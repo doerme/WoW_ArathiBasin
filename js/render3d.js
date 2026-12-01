@@ -83,6 +83,7 @@ var V3 = {
     this.petMeshes = new Map();       // 兽王猎宠物：猎人的附属战斗单元
     this.zoneMeshes = new Map();      // 日光术 / 冰冻陷阱：Sim.zones → 贴地圈
     this.starfalls = [];              // 星辰坠落：下落中的星光
+    this.gusts = [];                  // 台风：向前刮出的风锥
     this.starRipples = [];            // 星辰坠落：落地的扩散环
 
     this.buildTerrain();
@@ -643,6 +644,7 @@ var V3 = {
     this.syncGroundZones(now);
     this.syncStarfall();
     this.updateStarRipples();
+    this.updateGusts();
 
     /* --- 派发 sim 的 fx 事件 → pixelfx --- */
     this.dispatchFx();
@@ -667,6 +669,8 @@ var V3 = {
       event._v3 = true;
       if (event.kind === 'chain' || event.kind === 'healchain' || event.kind === 'beam') {
         this.spawnSpellLink(event);
+      } else if (event.kind === 'typhoon') {
+        this.spawnTyphoonFx(event);
       } else {
         this.spawnPixelFx(event);
       }
@@ -805,6 +809,49 @@ var V3 = {
       const k = 1 + 5.5 * p;
       r.ring.scale.set(k, k, k);
       r.ring.material.opacity = 0.65 * (1 - p);
+    }
+  },
+
+  /* --- 台风：3D 原生风扇，45° 扇形铺地、从施法者朝吹击方向展开，空放也可见 --- */
+  spawnTyphoonFx(event) {
+    const len = event.r + (event.kn || 60);
+    const theta = Math.PI / 4;                     // 45° 扇形开口
+    const thetaStart = -Math.PI / 2 - theta / 2;   // 扇形中心对准本地 +Z
+    const grp = new THREE.Group();
+    const mk = (geo, color, opacity) => {
+      const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({
+        color, transparent: true, opacity, depthWrite: false, side: THREE.DoubleSide }));
+      mesh.renderOrder = 17;
+      grp.add(mesh);
+      return mesh;
+    };
+    /* CircleGeometry 在 XY 平面，placeGroundRing 里 rotateX(-90°) 后
+       θ=-90° 的方向正好映射到本地 +Z —— 扇形居中朝前、贴地形 */
+    const disk = mk(new THREE.CircleGeometry(len, 24, thetaStart, theta), 0xbfe6ff, 0.20);
+    const rim  = mk(new THREE.RingGeometry(len * 0.9, len, 24, 1, thetaStart, theta), 0xe6f6ff, 0.55);
+    this.placeGroundRing(disk, event.x, event.y);
+    this.placeGroundRing(rim, event.x, event.y);
+    grp.position.set(event.x, 0, event.y);
+    grp.rotation.y = Math.atan2(event.dx, event.dy);
+    this.scene.add(grp);
+    this.gusts.push({ grp, meshes: [disk, rim], x: event.x, z: event.y, t0: Sim.t, dur: 0.7 });
+  },
+
+  updateGusts() {
+    for (let i = this.gusts.length - 1; i >= 0; i--) {
+      const g = this.gusts[i];
+      const p = (Sim.t - g.t0) / g.dur;
+      if (!(p >= 0) || p >= 1) {
+        for (const m of g.meshes) { m.geometry.dispose(); m.material.dispose(); }
+        this.scene.remove(g.grp);
+        this.gusts.splice(i, 1);
+        continue;
+      }
+      /* 扇形从脚边长到全范围，逐渐变淡 */
+      const k = 0.4 + 0.6 * p;
+      for (const m of g.meshes) m.scale.set(k, 1, k);
+      g.meshes[0].material.opacity = 0.20 * (1 - p);
+      g.meshes[1].material.opacity = 0.55 * (1 - p);
     }
   },
 

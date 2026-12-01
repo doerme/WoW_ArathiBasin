@@ -107,6 +107,10 @@ function fxDemoStart() {
   const u = Sim.add('p', 'ranged', 'steady', { hp: 1, atk: 1, spd: 1 }, 'bdruid');
   u.x = 760; u.y = 570;
   window.FXDEMO = u;
+  /* 假人当台风靶子，站平衡德正南方 */
+  const foe = Sim.add('e', 'melee', 'steady', { hp: 1, atk: 1, spd: 1 }, 'warrior');
+  foe.x = 850; foe.y = 780;
+  window.FXDEMO_FOE = foe;
   phase = 'fight';
   buildNodeList();
   buildSquadList();
@@ -128,6 +132,16 @@ function fxDemoTick() {
     u._zoneNext = Sim.t + 1.2;
     Sim.zones.push({ x: u.x, y: u.y, r: 20 * 3, until: Sim.t + 4, side: 'p', nextFx: Sim.t });
   }
+  /* 演示用假人保持存活并周期性吃一发台风 */
+  const foe = window.FXDEMO_FOE;
+  if (foe && !foe.dead) {
+    foe.hp = foe.maxHp;
+    if (Sim.t >= (u._tyNext || 0)) {
+      u._tyNext = Sim.t + 1.5;
+      Sim.castTactical(u, foe, CLASSES.bdruid.skills.tactical);
+    }
+  }
+  u.hp = u.maxHp;
   if (window.V3 && V3.controls) {
     V3.controls.target.set(u.x, 0, u.y);
     V3.camera.position.set(u.x + 120, 260, u.y + 340);
