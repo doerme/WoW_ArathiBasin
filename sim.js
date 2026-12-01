@@ -14,7 +14,50 @@ function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
 var CAP_NEUTRAL = 3.9;   // 开中立旗要几秒
 var CAP_ENEMY = 5.4;     // 抢敌方已占的点要几秒
 var WATER_SPEED = 0.26;  // 水里还剩多少速度（只有四分之一，蹚水基本等于送死）
-var RAMP_SPEED = 0.62;   // 坡道上还剩多少速度（爬坡慢，绕路更吃亏）
+function walkingSpeedFactor(x, y, dx, dy, layer) {
+  if (inRiver(x, y)) return WATER_SPEED;
+  const ramp = layer === 'r' && onRampAt(x, y);
+  if (ramp) return ramp.speedFactor;
+  const length = Math.hypot(dx, dy);
+  if (length === 0) return 1;
+  const step = Math.min(HG_CELL, length);
+  const ahead = terrainElevationAt(x + dx * step / length, y + dy * step / length);
+  return rampSpeedForGrade((ahead - terrainElevationAt(x, y)) / step);
+}
+
+function dropHeight(x, y, tx, ty) {
+  const dx = tx - x, dy = ty - y;
+  const length = Math.hypot(dx, dy);
+  if (length === 0) return 0;
+  // 边缘的网格会把崖面画成窄斜面，起跳高度取同层上沿。
+  const lipX = x - dx * 14 / length, lipY = y - dy * 14 / length;
+  const from = surfaceElevationAt(x, y);
+  const lip = heightAt(lipX, lipY) === heightAt(x, y) ? surfaceElevationAt(lipX, lipY) : from;
+  return Math.max(0, Math.max(lip, from) - surfaceElevationAt(tx, ty));
+}
+
+function firstDropHeight(x, y, tx, ty, startLayer) {
+  const length = Math.hypot(tx - x, ty - y);
+  const steps = Math.ceil(length / (HG_CELL / 2));
+  let px = x, py = y;
+  for (let i = 1; i <= steps; i++) {
+    const t = i / steps;
+    const nx = x + (tx - x) * t, ny = y + (ty - y) * t;
+    const layer = heightAt(nx, ny);
+    if (layer === 'r' || layer > startLayer) return null;
+    if (layer < startLayer) {
+      const beyond = Math.min(1, (i + Math.ceil(24 * steps / length)) / steps);
+      const lx = x + (tx - x) * beyond, ly = y + (ty - y) * beyond;
+      return heightAt(lx, ly) === layer ? dropHeight(px, py, lx, ly) : dropHeight(px, py, nx, ny);
+    }
+    px = nx; py = ny;
+  }
+  return null;
+}
+
+function fallDamageAtHeight(cls, height) {
+  return fallDamageFor(cls) * clamp((height - 12) / (96 - 12), 0, 1);
+}
 
 var Sim = {
   units: [], shots: [], fx: [],
@@ -1451,12 +1494,10 @@ var Sim = {
     return true;
   },
 
-  /* 上下两层之间打不到：崖壁挡着，箭也射不上来。坡道上算连通。 */
   canHit(a, b) {
-    const ha = heightAt(a.x, a.y);
-    const hb = heightAt(b.x, b.y);
-    if (ha === 'r' || hb === 'r') return true;
-    return ha === hb;
+    const from = surfaceElevationAt(a.x, a.y), to = surfaceElevationAt(b.x, b.y);
+    if (a.role && a.role !== 'ranged' && Math.abs(from - to) > 14) return false;
+    return hasTerrainSight(a.x, a.y, from + 12, b.x, b.y, to + 12);
   },
 
   /* 这个人是不是正在开某面旗？返回他开的那面旗，没在开就是 null */
@@ -1486,9 +1527,8 @@ var Sim = {
     let best = null, bd = 1e9;
     for (const o of this.units) {
       if (o.dead || o.side === u.side) continue;
-      if (this.isHidden(o, u) || !this.canHit(u, o)) continue;
       const d = Math.hypot(o.x - u.x, o.y - u.y);
-      if (d <= r && d < bd) { bd = d; best = o; }
+      if (d <= r && d < bd && !this.isHidden(o, u) && this.canHit(u, o)) { bd = d; best = o; }
     }
     return best;
   },
@@ -1505,11 +1545,8 @@ var Sim = {
       if (n.capSide === u.side) continue;
       const o = this.unitById(n.capBy);
       if (!o || o.dead || o.side === u.side) continue;
-      if (!this.canHit(u, o)) continue;          // 崖壁挡着，看不见也打不到
-      if (this.isHidden(o, u)) continue;
       const d = Math.hypot(o.x - u.x, o.y - u.y);
-      if (d > R) continue;
-      if (d < bd) { bd = d; best = o; }
+      if (d <= R && d < bd && !this.isHidden(o, u) && this.canHit(u, o)) { bd = d; best = o; }
     }
     return best;
   },
@@ -1526,12 +1563,12 @@ var Sim = {
     for (const o of this.units) {
       if (o.dead || o.side === u.side) continue;
       if (!o.castKind) continue;
-      if (!this.canHit(u, o) || this.isHidden(o, u)) continue;
       const d = Math.hypot(o.x - u.x, o.y - u.y);
-      if (d > R) continue;
+      if (d > R || d >= bd) continue;
       const dn = Math.hypot(o.x - n.x, o.y - n.y);
-      if (dn > n.r + R + 40) continue;   // 别被地图另一头的读条钓走岗位
-      if (d < bd) { bd = d; best = o; }
+      if (dn > n.r + R + 40 || this.isHidden(o, u) || !this.canHit(u, o)) continue;
+      bd = d;
+      best = o;
     }
     return best;
   },
@@ -1602,9 +1639,8 @@ var Sim = {
     for (const o of this.units) {
       if (o.dead || o.side === u.side) continue;
       if (this.t >= o.foodT) continue;   // 只在真坐下的那 6 秒窗口内
-      if (this.isHidden(o, u) || !this.canHit(u, o)) continue;
       const d = Math.hypot(o.x - u.x, o.y - u.y);
-      if (d <= 100 && d < dd) { dd = d; duck = o; }
+      if (d <= 100 && d < dd && !this.isHidden(o, u) && this.canHit(u, o)) { dd = d; duck = o; }
     }
     if (duck) return duck;
 
@@ -1645,9 +1681,7 @@ var Sim = {
     let best = null, bd = 1e9;
     for (const o of this.units) {
       if (o.dead || o.side === u.side) continue;
-      if (!this.canHit(u, o)) continue;
       if (this.t < (o.feignT || 0)) continue;   // 假死期间没人锁得了他
-      if (this.isHidden(o, u)) continue;   // 潜行且没被他察觉的人，索敌列表里没有
       if (ringR && Math.hypot(o.x - n.x, o.y - n.y) > ringR) continue;
       const d = Math.hypot(o.x - u.x, o.y - u.y);
       const capN = this.capNodeOf(o);       // 正在开旗的人：放宽距离，评分大幅加分
@@ -1660,6 +1694,7 @@ var Sim = {
       if (dn > 300 && !capN) continue;   // 追出据点太远就没必要了
       if (!atPost && !close && !capN) continue;
       if (!atPost && d > reach && !capN) continue;
+      if (this.isHidden(o, u) || !this.canHit(u, o)) continue;
 
       const hpR = o.hp / o.maxHp;
       let score = d - (hpR < 0.4 ? 30 : 0);   // 普通职业保持原样，不折腾
@@ -1689,10 +1724,9 @@ var Sim = {
       if (!o || o.dead || o.side === u.side) return false;
       if (o.hp > killHp) return false;
       if (o.hp / o.maxHp > 0.45) return false;
-      if (this.isHidden(o, u) || !this.canHit(u, o)) return false;
       if (Math.hypot(o.x - u.x, o.y - u.y) > r) return false;
       if (Math.hypot(o.x - n.x, o.y - n.y) > dnMax) return false;
-      return true;
+      return !this.isHidden(o, u) && this.canHit(u, o);
     };
     if (ok(u.tgt)) return u.tgt;         // 已经咬着就别换，免得来回横跳
     let best = null, bd = 1e9;
@@ -2209,7 +2243,7 @@ var Sim = {
       if ((s.targets || 1) > 1 && chainHit.length > 1) this.pushChainFx(u, chainHit);
       this.stat.heals++;
     } else {
-      if (!t || t.dead) return;
+      if (!t || t.dead || !this.canHit(u, t)) return;
       const mul = s.dmg || 1;
       const dmg = u.castDmg || u.atk * mul * (0.9 + Math.random() * 0.2);
       /* 资源结算：读条完成的这一下才算真出手，漩涡/怒气在这里加扣。
@@ -2222,6 +2256,7 @@ var Sim = {
         // 弹速放到能看清的档位：620 时飞完 118 只要 0.19 秒，火球一闪就没了
         this.shots.push({
           x: u.x, y: u.y - 6, tgt: t, dmg,
+          originX: u.x, originY: u.y, originHeight: surfaceElevationAt(u.x, u.y) + 12,
           side: u.side, sp: 320, kind: 'spell', from: u,
           skill: s, style: s.style || 'arrow',
         });
@@ -3405,6 +3440,7 @@ var Sim = {
     if (pick.s && pick.s.cd) u.atkCd[pick.s.name] = this.t + pick.s.cd;
     this.shots.push({
       x: u.x, y: u.y - 6, tgt: t, dmg,
+      originX: u.x, originY: u.y, originHeight: surfaceElevationAt(u.x, u.y) + 12,
       side: u.side, sp: 420, kind: 'arrow', from: u,
       skill: pick.s, style: pick.s ? (pick.s.style || 'arrow') : 'arrow',
     });
@@ -3836,8 +3872,9 @@ var Sim = {
      跳下去再摔 50%，直接把自己送掉——「没血了还跳落差」就是这么来的。
      现在：免疫职业随便滑翔；会摔伤的职业，残血或这一跳可能摔死就一律
      老实绕坡道（脱战的自然会先坐下吃喝回血），只有血够厚且确实危急才跳。 */
-  canRiskDrop(u) {
-    const loss = fallDamageFor(u.cls);
+  canRiskDrop(u, height) {
+    if (height === null) return false;
+    const loss = fallDamageAtHeight(u.cls, height);
     if (loss <= 0) return this.isUrgent(u);          // 滑翔无伤，残血跳也没风险
     const hp = u.hp / u.maxHp;
     if (hp - loss <= 0.12) return false;             // 这一跳会摔死/濒死
@@ -3869,7 +3906,7 @@ var Sim = {
       if (segCrossRiver(x0, y0, mine.x, mine.y)) head *= 2.2;
       let tail = Math.hypot(far.x - tx, far.y - ty);
       if (segCrossRiver(far.x, far.y, tx, ty)) tail *= 2.2;
-      let c = head + Math.hypot(mine.x - far.x, mine.y - far.y) + tail;
+      let c = head + r.length / r.speedFactor + tail;
       // 刚走过这条坡道就别再换：两条路一样长时，人会在这儿来回横跳
       if (prefer && prefer === r) c -= 90;
       if (c < bc) { bc = c; best = { r: r, mine: mine, far: far, cost: c }; }
@@ -3986,15 +4023,12 @@ var Sim = {
         const far = pick.far;
         const straight = Math.hypot(tx - u.x, ty - u.y);
 
-        // 绕坡道要花的时间：坡道上只走六成速度，来回两段都算上
-        const dMine = Math.hypot(u.x - mine.x, u.y - mine.y);
-        const rampLen = Math.hypot(mine.x - far.x, mine.y - far.y);
-        const dFar = Math.hypot(far.x - tx, far.y - ty);
-        const detourT = dMine + rampLen / RAMP_SPEED + dFar;
+        const detourT = pick.cost + (u.lastRamp === pick.r ? 90 : 0);
 
         // 往下跳：不危急就老实绕坡道，急了才跳；残血/可能摔死的一律不跳。
         // 这个 drop 标记是「允许主动跳崖」的唯一通道，moveTo 会据此决定真跳还是贴边绕。
-        if (dest < h0 && this.canRiskDrop(u) && detourT > straight * 1.25) {
+        if (dest < h0 && detourT > straight * 1.25 && this.isUrgent(u)
+            && this.canRiskDrop(u, firstDropHeight(u.x, u.y, tx, ty, h0))) {
           return { x: tx, y: ty, water: false, drop: true };
         }
 
@@ -4011,7 +4045,7 @@ var Sim = {
   /* 从台地边缘掉下去：落到硬地上摔伤，扑进水里不算。
      以前不管落哪儿都扣一半血，人从岛边往湖里跳也会「跳下高台 · 重伤」，
      水明明接住了他。这里按落点所在的地形分开处理。 */
-  dropDown(u, intoWater) {
+  dropDown(u, intoWater, height) {
     if (intoWater) {
       // 落水只是溅个水花，不扣血、不算跳崖重伤、也不占跳崖冷却
       if (this.t - (u.splashT || -99) < 0.45) return;
@@ -4021,19 +4055,18 @@ var Sim = {
       this.pushEvent('跃入湖中');
       return;
     }
-    if (this.t - u.dropT < 1.6) return;
+    if (height <= 12 || this.t - u.dropT < 1.6) return;
     u.dropT = this.t;
     this.stat.drops++;
 
-    // 落到硬地才按职业算摔伤：滑翔职业免疫，轻身职业减半，其余摔 50%
-    const pct = fallDamageFor(u.cls);
+    const pct = fallDamageAtHeight(u.cls, height);
     const cname = (CLASSES[u.cls] || CLASSES.warrior).name;
     let grade = 'full', label = '跳下高台 · 重伤';
     if (pct <= 0) {
       grade = 'glide';
       label = cname + ' 滑翔落地 · 无伤';
       this.stat.glide++;
-    } else if (pct < FALL_BASE) {
+    } else if (fallDamageFor(u.cls) < FALL_BASE) {
       grade = 'soft';
       label = cname + ' 轻身落地 · 伤害减半';
       this.stat.softDrop++;
@@ -4058,7 +4091,6 @@ var Sim = {
       }
     }
 
-    const wet = inRiver(u.x, u.y);
     const dx = gx - u.x, dy = gy - u.y;
     const d = Math.hypot(dx, dy);
     if (d < 0.6) return;
@@ -4067,12 +4099,11 @@ var Sim = {
     // 高度层：低处爬不上去，高处掉下去要摔
     const h0 = heightAt(u.x, u.y);
     if (h0 === 'r') { const r0 = onRampAt(u.x, u.y); if (r0) u.lastRamp = r0; }
-    // 上下坡道本来就慢，走一段等于平地走一段半
     const sp = u.speed * (mul || 1) * (this.t < u.spdT ? CRATE_SPD : 1)
       * (this.t < (u.hasteT || 0) ? 1 + (u.hasteMul || 0) : 1)
       * (this.t < u.slowT ? (u.slowMul || 0.78) : 1)
       * (u.stealth && this.stealthOf(u) ? this.stealthOf(u).speed : 1)
-      * (wet ? WATER_SPEED : h0 === 'r' ? RAMP_SPEED : 1);
+      * walkingSpeedFactor(u.x, u.y, dx, dy, h0);
     const k = Math.min(1, (sp * dt) / d);
 
     const nx = u.x + dx * k, ny = u.y + dy * k;
@@ -4095,8 +4126,15 @@ var Sim = {
        其余跨层踏空一律当成撞墙：贴着崖边横移找坡道，绝不白丢 50% 血。
        以前这里 fall 无条件真跳，基地开在坑边/台地凸角上，人一出生朝桥头走
        就切过坑缘掉下去，一局能白白重伤好几个人。 */
-    const diveOK = inRiver(nx, ny) && this.canDive(u);
-    const willDrop = fall && (dropOK || diveOK);
+    let landingX = nx, landingY = ny, fallHeight = 0, intoWater = false, willDrop = false;
+    if (fall) {
+      const jump = Math.min(30, d);
+      const jx = u.x + (dx / d) * jump, jy = u.y + (dy / d) * jump;
+      if (heightAt(jx, jy) === h1) { landingX = jx; landingY = jy; }
+      fallHeight = dropHeight(u.x, u.y, landingX, landingY);
+      intoWater = inRiver(landingX, landingY);
+      willDrop = intoWater ? this.canDive(u) : dropOK && this.canRiskDrop(u, fallHeight);
+    }
     if (climb || wallIn || fall) {
       if (climb || wallIn || (fall && !willDrop)) {
         /* 崖壁挡着，往上爬不上去，就贴着崖壁横着挪，绕不过去也该先挪到坡道口。
@@ -4151,15 +4189,11 @@ var Sim = {
         return;
       }
 
-      // 跳崖：顺着方向真跃出去一段，不是贴着崖壁往下蹭
-      const jump = Math.min(30, d);
-      const jx = u.x + (dx / d) * jump, jy = u.y + (dy / d) * jump;
-      if (heightAt(jx, jy) === h1) { u.x = jx; u.y = jy; }
-      else { u.x = nx; u.y = ny; }
+      u.x = landingX;
+      u.y = landingY;
       u.moving = true;
       u.face = dx >= 0 ? 1 : -1;
-      // 落点是水面就只溅水花；落在平地、矿坑、沙滩上才摔伤
-      this.dropDown(u, inRiver(u.x, u.y));
+      this.dropDown(u, intoWater, fallHeight);
       return;
     }
 
@@ -4192,11 +4226,11 @@ var Sim = {
       * (this.t < u.spdT ? CRATE_SPD : 1)
       * (this.t < (u.hasteT || 0) ? 1 + (u.hasteMul || 0) : 1)
       * (u.stealth && this.stealthOf(u) ? this.stealthOf(u).speed : 1)
-      * (this.t < u.slowT ? (u.slowMul || 0.78) : 1) * (wet ? WATER_SPEED : 1);
+      * (this.t < u.slowT ? (u.slowMul || 0.78) : 1);
     const h0 = heightAt(u.x, u.y);
     const ux = -dx / d, uy = -dy / d;    // 「远离敌人」的单位向量
-    const step = sp * dt;
     const go = (vx, vy, a) => {
+      const step = sp * dt * walkingSpeedFactor(u.x, u.y, vx * HG_CELL, vy * HG_CELL, h0);
       u.x += vx * step; u.y += vy * step;
       u.moving = true;
       u.kiteA = a;
@@ -4270,7 +4304,7 @@ var Sim = {
     const cp = this.clearDirCached(u) || this.clearDir(u, 6);
     if (cp) {
       const cdd = Math.hypot(cp.x - u.x, cp.y - u.y) || 1;
-      const st = Math.min(cdd, step);
+      const st = Math.min(cdd, sp * dt * walkingSpeedFactor(u.x, u.y, cp.x - u.x, cp.y - u.y, h0));
       u.x += ((cp.x - u.x) / cdd) * st;
       u.y += ((cp.y - u.y) / cdd) * st;
       u.moving = true;
@@ -4758,8 +4792,9 @@ var Sim = {
       if (s.done) continue;
       const t = s.tgt;
       if (!t || t.dead) { s.done = true; continue; }
-      // 目标躲到另一层去了，箭就落空
-      if (!this.canHit({ x: s.x, y: s.y }, t)) { s.done = true; continue; }
+      // 从发射位置重新检查移动目标，穿过崖壁的弹道作废。
+      if (!hasTerrainSight(s.originX, s.originY, s.originHeight,
+          t.x, t.y, surfaceElevationAt(t.x, t.y) + 12)) { s.done = true; continue; }
       const dx = t.x - s.x, dy = (t.y - 8) - s.y;
       const d = Math.hypot(dx, dy);
       const step = s.sp * dt;

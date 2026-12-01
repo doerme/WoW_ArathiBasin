@@ -50,13 +50,30 @@ function place(scene, node, label, dx, dz, groundY) {
   return group;
 }
 
-function fence(group, x1, z1, x2, z2) {
-  const w = Math.hypot(x2 - x1, z2 - z1);
-  const rail = box(group, materials.timber, w, 3, 3, (x1 + x2) / 2, 9, (z1 + z2) / 2);
-  rail.rotation.y = -Math.atan2(z2 - z1, x2 - x1);
-  const sections = Math.ceil(w / 24);
+function localGround(group, groundY) {
+  return (x, z) => groundY(group.position.x + x, group.position.z + z) - group.position.y;
+}
+
+function groundBox(group, material, w, h, d, x, y, z, ground) {
+  const geometry = new THREE.BoxGeometry(w, h, d, Math.ceil(w / 6), 1, Math.ceil(d / 6));
+  const points = geometry.attributes.position;
+  for (let i = 0; i < points.count; i++) {
+    points.setY(i, points.getY(i) + ground(x + points.getX(i), z + points.getZ(i)));
+  }
+  geometry.computeVertexNormals();
+  return addMesh(group, geometry, material, x, y, z);
+}
+
+function fence(group, x1, z1, x2, z2, ground) {
+  const sections = Math.ceil(Math.hypot(x2 - x1, z2 - z1) / 24);
+  const dx = (x2 - x1) / sections, dz = (z2 - z1) / sections;
+  const length = Math.hypot(dx, dz);
   for (let i = 0; i < sections; i++) {
-    box(group, materials.darkWood, 4, 13, 4, x1 + (x2 - x1) * i / sections, 6.5, z1 + (z2 - z1) * i / sections);
+    const x = x1 + dx * i, z = z1 + dz * i;
+    const base = ground(x, z), rise = ground(x + dx, z + dz) - base;
+    const rail = box(group, materials.timber, Math.hypot(length, rise), 3, 3, x + dx / 2, base + 9 + rise / 2, z + dz / 2);
+    rail.rotation.set(0, -Math.atan2(dz, dx), Math.atan2(rise, length), 'YXZ');
+    box(group, materials.darkWood, 4, 13, 4, x, base + 6.5, z);
   }
 }
 
@@ -117,13 +134,15 @@ function buildFarm(scene, node, groundY) {
   }
 
   const field = place(scene, node, 'farm-fields', 113, 49, groundY);
-  box(field, soil, 106, 0.8, 56, 0, 0, 0);
+  const ground = localGround(field, groundY);
+  groundBox(field, soil, 106, 0.8, 56, 0, 0.4, 0, ground);
   for (let x = -41; x <= 41; x += 12) {
-    box(field, clay, 8, 1.2, 49, x, 0.8, 0);
-    for (const z of [-13, 13]) box(field, crop, 5.5, 3, 22, x, 2, z);
+    groundBox(field, clay, 8, 1.2, 49, x, 1.2, 0, ground);
+    for (const z of [-13, 13]) groundBox(field, crop, 5.5, 3, 22, x, 2.4, z, ground);
   }
-  fence(field, -53, -28, 53, -28);
-  fence(field, 53, -28, 53, 28);
+  fence(field, -53, -28, 53, -28, ground);
+  fence(field, 53, -28, 53, 28, ground);
+  box(field, darkWood, 4, 13, 4, 53, ground(53, 28) + 6.5, 28);
 }
 
 function buildStables(scene, node, groundY) {
@@ -138,14 +157,17 @@ function buildStables(scene, node, groundY) {
   for (const x of [-22, 0, 22]) box(stable, thatch, 14, 3.5, 13, x, 1.75, 6);
 
   const paddock = place(scene, node, 'stables-paddock', -88, 98, groundY);
-  fence(paddock, -43, -17, -43, 21);
-  fence(paddock, -43, 21, 43, 21);
-  fence(paddock, 43, 21, 43, -17);
-  box(paddock, darkWood, 24, 7, 9, 21, 3.5, 5);
-  box(paddock, slate, 20, 1.5, 6, 21, 7, 5);
+  const ground = localGround(paddock, groundY);
+  fence(paddock, -43, -17, -43, 21, ground);
+  fence(paddock, -43, 21, 43, 21, ground);
+  fence(paddock, 43, 21, 43, -17, ground);
+  box(paddock, darkWood, 4, 13, 4, 43, ground(43, -17) + 6.5, -17);
+  const troughY = ground(21, 5);
+  box(paddock, darkWood, 24, 7, 9, 21, troughY + 3.5, 5);
+  box(paddock, slate, 20, 1.5, 6, 21, troughY + 7, 5);
 
   const horse = new THREE.Group();
-  horse.position.set(-15, 0, 5);
+  horse.position.set(-15, ground(-15, 5), 5);
   horse.rotation.y = -0.25;
   paddock.add(horse);
   const coatShape = new THREE.SphereGeometry(1, 8, 6);

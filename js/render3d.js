@@ -63,7 +63,7 @@ var V3 = {
     this.scene.fog = new THREE.Fog(0x0a0d09, 1600, 2600);
 
     /* 相机：斜俯视战场，OrbitControls 让玩家可以转着看 */
-    this.camera = new THREE.PerspectiveCamera(46, 4 / 3, 10, 4000);
+    this.camera = new THREE.PerspectiveCamera(46, 4 / 3, 10, 7500);
     this.camera.position.set(760, 900, 1520);
     this.camera.lookAt(760, 0, 570);
 
@@ -73,7 +73,7 @@ var V3 = {
     this.controls.dampingFactor = 0.08;
     this.controls.maxPolarAngle = Math.PI * 0.49;   // 别钻到地下
     this.controls.minDistance = 300;
-    this.controls.maxDistance = 2400;
+    this.controls.maxDistance = 5400;
     this.controls.mouseButtons = {
       LEFT: THREE.MOUSE.ROTATE,
       MIDDLE: THREE.MOUSE.DOLLY,
@@ -128,37 +128,41 @@ var V3 = {
     if (dir.lengthSq() < 1) dir.set(0, 0.62, 0.78);
     dir.normalize();
 
-    // 战场四角 + 台地/矿坑顶面采样点：这些是投影包络的极值点
-    const samples = [
-      [0, 0], [this.W, 0], [0, this.H], [this.W, this.H],
-      [245, 450], [1275, 320],          // 台地北口 / 矿坑西口一带的高地
-    ].map(([x, z]) => new THREE.Vector3(x, Math.max(0, this.groundY(x, z)), z));
+    const samples = [];
+    for (const x of [0, this.W]) {
+      for (const z of [0, this.H]) samples.push(new THREE.Vector3(x, this.groundY(x, z), z));
+    }
+    for (const region of TERRAIN) {
+      const top = region.elevation + (region.h > 0 ? 62 : 0);
+      for (const x of [region.cx - region.ra, region.cx + region.ra]) {
+        for (const z of [region.cy - region.rb, region.cy + region.rb]) samples.push(new THREE.Vector3(x, top, z));
+      }
+    }
 
     const v = new THREE.Vector3();
-    for (let d = 600; d <= 2600; d += 20) {
-      this.camera.position.copy(target).addScaledVector(dir, d);
-      this.camera.updateProjectionMatrix();
+    let near = this.controls.minDistance, far = this.controls.maxDistance;
+    for (let i = 0; i < 13; i++) {
+      const distance = (near + far) / 2;
+      this.camera.position.copy(target).addScaledVector(dir, distance);
+      this.camera.lookAt(target);
       this.camera.updateMatrixWorld(true);
-      let ok = true;
-      for (const p of samples) {
-        v.copy(p).project(this.camera);
-        if (v.x < -1 + margin || v.x > 1 - margin || v.y < -1 + margin || v.y > 1 - margin) { ok = false; break; }
-      }
-      if (ok) break;
+      const fits = samples.every(point => {
+        v.copy(point).project(this.camera);
+        return Math.abs(v.x) <= 1 - margin && Math.abs(v.y) <= 1 - margin && Math.abs(v.z) <= 1;
+      });
+      if (fits) far = distance;
+      else near = distance;
     }
+    this.camera.position.copy(target).addScaledVector(dir, far);
     this.controls.update();
   },
 
   /* ================= 地形 ================= */
 
   buildTerrain() {
-    /* 约每 16 个世界单位采样一次地形高度。 */
-    const STEP = 16;
-    const nx = Math.floor(this.W / STEP) + 1;
-    const nz = Math.floor(this.H / STEP) + 1;
-
-    /* 水面以下（河道）压低一点，让水有「洼」的感觉 */
-    const geo = new THREE.PlaneGeometry(this.W, this.H, nx - 1, nz - 1);
+    const { cols, rows, dx, dy, values } = ELEVATION_GRID;
+    const nx = cols + 1, nz = rows + 1;
+    const geo = new THREE.PlaneGeometry(this.W, this.H, cols, rows);
     geo.rotateX(-Math.PI / 2);
     const pos = geo.attributes.position;
     const colors = new Float32Array(pos.count * 3);
@@ -171,13 +175,10 @@ var V3 = {
     for (let j = 0; j < nz; j++) {
       for (let i = 0; i < nx; i++) {
         const idx = j * nx + i;
-        const x = pos.getX(idx) + this.W / 2, z = pos.getZ(idx) + this.H / 2;
-        let y = this.groundY(x, z);
-        const wk = waterK(x, z);
+        const x = i * dx, z = j * dy;
         const onBridge = onBridgeAt(x, z);
         const river = inRiver(x, z);
-        if (river) y -= 7 + 12 * (1 - wk);
-        pos.setY(idx, y);
+        pos.setY(idx, values[idx]);
 
         /* 顶点色：草地/台地/坑/路/河床，按 2D 时代的着色逻辑 */
         const hz = heightAt(x, z);
@@ -231,7 +232,7 @@ var V3 = {
     geometry.rotateX(-Math.PI / 2);
     const material = new THREE.MeshLambertMaterial({ color: 0x2e5a66, transparent: true, opacity: 0.72 });
     this.water = new THREE.Mesh(geometry, material);
-    this.water.position.set(WATER.cx, -4, WATER.cy);
+    this.water.position.set(WATER.cx, WATER_LEVEL, WATER.cy);
     this.scene.add(this.water);
   },
 
@@ -246,18 +247,15 @@ var V3 = {
       bridge.rotation.y = -Math.atan2(b.y2 - b.y1, b.x2 - b.x1);
       const count = Math.ceil(len / 8);
       const step = len / count;
-      const riseAt = distance => {
-        const t = distance / len;
-        return Math.max(0, this.groundY(b.x1 + (b.x2 - b.x1) * t, b.y1 + (b.y2 - b.y1) * t));
-      };
-      const deck = new THREE.InstancedMesh(new THREE.BoxGeometry(step - 0.35, 4, BRIDGE_HALF * 2), wood, count);
+      const riseAt = distance => bridgeDeckAt(b, distance / len) - BRIDGE_DECK;
+      const deck = new THREE.InstancedMesh(new THREE.BoxGeometry(step - 0.35, BRIDGE_DECK, BRIDGE_HALF * 2), wood, count);
       const plankMatrix = new THREE.Matrix4();
       const plankColor = new THREE.Color();
       const tones = [0x93764d, 0x80643f, 0x886c47, 0x9b7c52];
       for (let i = 0; i < count; i++) {
         const start = riseAt(i * step), end = riseAt((i + 1) * step);
         plankMatrix.makeRotationZ(Math.atan2(end - start, step));
-        plankMatrix.setPosition((i + 0.5) * step - len / 2, 2 + (start + end) / 2, 0);
+        plankMatrix.setPosition((i + 0.5) * step - len / 2, (BRIDGE_DECK + start + end) / 2, 0);
         deck.setMatrixAt(i, plankMatrix);
         deck.setColorAt(i, plankColor.setHex(tones[i % tones.length]));
       }
@@ -408,7 +406,7 @@ var V3 = {
       cone.position.y = 24 * s;
       cone.castShadow = true;
       g.add(cone);
-      g.position.set(x, 0, y);
+      g.position.set(x, this.groundY(x, y), y);
       this.scene.add(g);
       placed++;
     }
@@ -439,17 +437,17 @@ var V3 = {
         new THREE.RingGeometry(b.r * 0.86, b.r, 48),
         new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.4, side: THREE.DoubleSide })
       );
-      ring.rotation.x = -Math.PI / 2;
-      ring.position.set(b.x, 0.6, b.y);
+      this.placeGroundRing(ring, b.x, b.y);
       this.scene.add(ring);
 
       const pole = new THREE.Mesh(new THREE.CylinderGeometry(1.6, 2, 44, 6), poleMat);
-      pole.position.set(b.x, 22, b.y);
+      const baseY = this.groundY(b.x, b.y);
+      pole.position.set(b.x, baseY + 22, b.y);
       pole.castShadow = true;
       this.scene.add(pole);
       const flagMat = new THREE.MeshLambertMaterial({ color: col, side: THREE.DoubleSide });
       const flag = new THREE.Mesh(new THREE.PlaneGeometry(26, 16), flagMat);
-      flag.position.set(b.x + 13, 38, b.y);
+      flag.position.set(b.x + 13, baseY + 38, b.y);
       this.scene.add(flag);
       this.baseMeshes[side] = { ring, flag, mat: flagMat, c };
     }
@@ -464,19 +462,7 @@ var V3 = {
 
   /* 世界坐标：2D 的 (x, y) 直接映射为 three 的 (x, z)，高度另算 */
   groundY(x, y) {
-    const hz = heightAt(x, y);
-    if (hz === 'r') {
-      const r = onRampAt(x, y);
-      if (r) {
-        const dx = r.x2 - r.x1, dy = r.y2 - r.y1;
-        const len2 = dx * dx + dy * dy || 1;
-        const t = Math.max(0, Math.min(1, ((x - r.x1) * dx + (y - r.y1) * dy) / len2));
-        return (r.z1 * (1 - t) + r.z2 * t) * 46;
-      }
-      return 0;
-    }
-    if (typeof hz === 'number') return hz * 46;
-    return 0;
+    return terrainElevationAt(x, y);
   },
 
   ensureUnit(u) {
@@ -579,7 +565,7 @@ var V3 = {
     }));
     const fp = fxFootprint(meta, def.scale);
     spr.scale.set(fp * 2, fp * 2 * (h / w), 1);
-    spr.position.set(x, this.groundY(x, y) + fp * 0.62, y);
+    spr.position.set(x, surfaceElevationAt(x, y) + fp * 0.62, y);
     spr.renderOrder = 20;
     this.scene.add(spr);
 
@@ -633,9 +619,7 @@ var V3 = {
         if (u.stealth) {
           g.traverse(o => { if (o.material && o.material.opacity !== undefined) { o.material.transparent = true; o.material.opacity = 0.4; } });
         }
-        const gy = this.groundY(u.x, u.y);
-        const wet = inRiver(u.x, u.y);
-        g.position.set(u.x, wet ? gy - 3 : gy, u.y);
+        g.position.set(u.x, surfaceElevationAt(u.x, u.y), u.y);
         const bob = Math.sin((u.walk || 0) * 1.5 + u.sway) * (u.moving ? 0.14 : 0.05);
         g.userData.body.position.y = u.role && ROLES[u.role] ? ROLES[u.role].rr * 0.95 + bob : 9 + bob;
 
@@ -683,10 +667,10 @@ var V3 = {
     /* --- 推进 pixelfx --- */
     this.updatePixelFx(dt);
 
-    /* --- 水面微动 --- */
-    if (this.water) this.water.position.y = -4 + Math.sin(now / 900) * 0.4;
-
     this.controls.update();
+    const distance = this.camera.position.distanceTo(this.controls.target);
+    this.scene.fog.near = Math.max(1600, distance - 250);
+    this.scene.fog.far = Math.max(2600, distance + 1500);
     this.renderer.render(this.scene, this.camera);
   },
 
@@ -747,24 +731,33 @@ var V3 = {
   },
 
   /* --- 据点占领圈：透明环 + 占领进度 --- */
+  placeGroundRing(ring, x, z) {
+    const geometry = ring.geometry;
+    geometry.rotateX(-Math.PI / 2);
+    const points = geometry.attributes.position;
+    for (let i = 0; i < points.count; i++) {
+      points.setY(i, surfaceElevationAt(x + points.getX(i), z + points.getZ(i)) + 0.7);
+    }
+    ring.position.set(x, 0, z);
+  },
+
   updateNodeRings(now) {
     if (!this.nodeRings) {
       this.nodeRings = new Map();
       for (const n of Sim.nodes) {
         const grp = new THREE.Group();
         const ring = new THREE.Mesh(
-          new THREE.RingGeometry(n.r * 0.94, n.r, 48),
+          new THREE.RingGeometry(n.r * 0.94, n.r, 144, 2),
           new THREE.MeshBasicMaterial({ color: 0xd0ba84, transparent: true, opacity: 0.42, side: THREE.DoubleSide })
         );
-        ring.rotation.x = -Math.PI / 2;
+        this.placeGroundRing(ring, n.x, n.y);
         grp.add(ring);
         const inner = new THREE.Mesh(
-          new THREE.RingGeometry(n.r * 0.72, n.r * 0.75, 40),
+          new THREE.RingGeometry(n.r * 0.72, n.r * 0.75, 112),
           new THREE.MeshBasicMaterial({ color: 0xf0c96a, transparent: true, opacity: 0.0, side: THREE.DoubleSide })
         );
-        inner.rotation.x = -Math.PI / 2;
+        this.placeGroundRing(inner, n.x, n.y);
         grp.add(inner);
-        grp.position.set(n.x, this.groundY(n.x, n.y) + 0.5, n.y);
         this.scene.add(grp);
         this.nodeRings.set(n.id, { grp, ring, inner });
       }
@@ -809,7 +802,7 @@ var V3 = {
         m = this.crateMeshes.get(c);
       }
       const bob = Math.sin(now / 450 + c.bob) * 2.2;
-      m.grp.position.set(c.x, this.groundY(c.x, c.y) + 9 + bob, c.y);
+      m.grp.position.set(c.x, surfaceElevationAt(c.x, c.y) + 9 + bob, c.y);
       m.box.rotation.y = now / 1400;
     }
     for (const [c, m] of this.crateMeshes) {
@@ -841,7 +834,7 @@ var V3 = {
         this.totemMeshes.set(o, { grp, orb });
         m = this.totemMeshes.get(o);
       }
-      m.grp.position.set(o.x, this.groundY(o.x, o.y), o.y);
+      m.grp.position.set(o.x, surfaceElevationAt(o.x, o.y), o.y);
     }
     for (const [o, m] of this.totemMeshes) {
       if (!seen.has(o)) { this.scene.remove(m.grp); this.totemMeshes.delete(o); }

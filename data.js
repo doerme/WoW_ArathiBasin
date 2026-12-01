@@ -78,16 +78,16 @@ var BRIDGE_APPROACH = [
    bs   铁匠铺的高台（h = 1）—— 湖心岛整块隆起，和伐木场台地一样大；
         南北两座桥的后半段都是引桥，顺着桥面就能爬上旗边；
         东西两侧收出沙滩缺口，可以从水里直接上岸走短坡
-   基础地面 h = 0。不同高度之间互相打不到：崖壁挡着，箭射不上去也射不下来。 */
+   h 是寻路和占领使用的层编号。连续高度单独保存在高度场中。 */
 var TERRAIN = [
   // 湖心岛整块都是高台：台地边界和岛岸基本重合（同 ia/ib、同 seed），
   // 岛边直接是崖壁。只有东（3 点）、西（9 点）两个方向例外 ——
   // 崖线在那儿往里收了一口，留出能下水、能上岸的沙滩（见 bayDip）。
-  { id: 'bs',   kind: 'hill', cx: 760,  cy: 570, ra: 190, rb: 180, seed: 2.9, amp: 0.42, h: 1, bays: true },
+  { id: 'bs',   kind: 'hill', cx: 760,  cy: 570, ra: 190, rb: 180, seed: 2.9, amp: 0.42, h: 1, elevation: 32, bays: true },
   // 矿坑与台地是同一块形状转 180°：同心、同尺寸、同一个 seed。
   // 形状一致 = 双方从各自据点爬到旗子面前的路况完全对等。
-  { id: 'pit',  kind: 'pit',  cx: 1275, cy: 350, ra: 190, rb: 180, seed: 3.1, h: -1 },
-  { id: 'hill', kind: 'hill', cx: 245,  cy: 790, ra: 190, rb: 180, seed: 3.1, h: 1 },
+  { id: 'pit',  kind: 'pit',  cx: 1275, cy: 350, ra: 190, rb: 180, seed: 3.1, h: -1, elevation: -52 },
+  { id: 'hill', kind: 'hill', cx: 245,  cy: 790, ra: 190, rb: 180, seed: 3.1, h: 1, elevation: 96 },
 ];
 
 /* 坡道：两端各自的高度 z1 / z2，half 是半宽。
@@ -325,6 +325,7 @@ function onBridgePad(x, y) {
 
 /* 这里是不是水面（桥面和岛不算） */
 function inRiver(x, y) {
+  if (Math.abs(x - WATER.cx) >= WATER.oa * 1.16 || Math.abs(y - WATER.cy) >= WATER.ob * 1.16) return false;
   if (waterK(x, y) >= 1) return false;
   if (inIsland(x, y)) return false;
   if (onBridgePad(x, y)) return false;
@@ -365,15 +366,17 @@ function bridgeRoute(ux, uy, tx, ty) {
   let best = null;
   const legs = [];
   for (const b of BRIDGES) {
-    legs.push({ ax: b.x1, ay: b.y1, bx: b.x2, by: b.y2 });
-    legs.push({ ax: b.x2, ay: b.y2, bx: b.x1, by: b.y1 });
+    const ramp = RAMPS.find(r => r.bridge && (r.y1 < WATER.cy) === (b.y1 < WATER.cy));
+    const cost = Math.hypot(b.x2 - b.x1, b.y2 - b.y1) / ramp.speedFactor;
+    legs.push({ ax: b.x1, ay: b.y1, bx: b.x2, by: b.y2, cost });
+    legs.push({ ax: b.x2, ay: b.y2, bx: b.x1, by: b.y1, cost });
   }
 
   // 单桥
   for (const e of legs) {
     if (segCrossRiver(ux, uy, e.ax, e.ay)) continue;   // 走到桥头还得下水，这条不通
     if (segCrossRiver(e.bx, e.by, tx, ty)) continue;   // 出桥后还得下水，这条不通
-    const cost = Math.hypot(ux - e.ax, uy - e.ay) + Math.hypot(e.bx - tx, e.by - ty);
+    const cost = Math.hypot(ux - e.ax, uy - e.ay) + e.cost + Math.hypot(e.bx - tx, e.by - ty);
     if (!best || cost < best.cost) best = { cost: cost, ax: e.ax, ay: e.ay, bx: e.bx, by: e.by };
   }
   if (best) return best;
@@ -390,7 +393,7 @@ function bridgeRoute(ux, uy, tx, ty) {
       if (segCrossRiver(e2.bx, e2.by, tx, ty)) continue;
       const cost = Math.hypot(ux - e1.ax, uy - e1.ay)
         + Math.hypot(e1.bx - e2.ax, e1.by - e2.ay)
-        + Math.hypot(e2.bx - tx, e2.by - ty);
+        + Math.hypot(e2.bx - tx, e2.by - ty) + e1.cost + e2.cost;
       if (!best || cost < best.cost) best = { cost: cost, ax: e1.ax, ay: e1.ay, bx: e2.bx, by: e2.by };
     }
   }
@@ -477,6 +480,112 @@ function heightAt(x, y) {
 }
 
 buildHeightGrid();
+
+/* 连续高度和逻辑层共享地形轮廓。网格的对角线与 Three.js PlaneGeometry 一致。 */
+var WATER_LEVEL = -4;
+var BRIDGE_DECK = 4;
+
+function smoothElevation(t) {
+  t = Math.max(0, Math.min(1, t));
+  return t * t * (3 - 2 * t);
+}
+
+function landElevation(x, y) {
+  for (const region of TERRAIN) {
+    const k = terrainK(x, y, region);
+    // 崖壁在逻辑边界内落下，外侧仍接平地；坡口在下面单独切入。
+    if (k < 1) return region.elevation * smoothElevation((1 - k) / 0.10);
+  }
+  let relief = 0;
+  for (const site of [NODES[3], NODES[4], BASES.p, BASES.e]) {
+    const distance = Math.hypot(x - site.x, y - site.y);
+    relief = Math.max(relief, 12 * smoothElevation((150 - distance) / 80));
+  }
+  return relief;
+}
+
+function rampElevation(r, t) {
+  return r.elevation1 + (r.elevation2 - r.elevation1) * t;
+}
+
+function rampSpeedForGrade(grade) {
+  return Math.max(0.55, 1 - 0.85 * Math.abs(grade));
+}
+
+function buildElevationGrid() {
+  for (const r of RAMPS) {
+    r.elevation1 = landElevation(r.x1, r.y1);
+    r.elevation2 = landElevation(r.x2, r.y2);
+    r.length = Math.hypot(r.x2 - r.x1, r.y2 - r.y1);
+    r.speedFactor = rampSpeedForGrade((r.elevation2 - r.elevation1) / r.length);
+  }
+  // 每对坡道共享较慢的速度，保持双方镜像开局路线的通行时间接近。
+  for (const [a, b] of [[0, 1], [2, 3], [4, 6], [5, 7]]) {
+    RAMPS[a].speedFactor = RAMPS[b].speedFactor = Math.min(RAMPS[a].speedFactor, RAMPS[b].speedFactor);
+  }
+
+  const cols = Math.ceil(FIELD.w / HG_CELL), rows = Math.ceil(FIELD.h / HG_CELL);
+  const dx = FIELD.w / cols, dy = FIELD.h / rows;
+  const values = new Float32Array((cols + 1) * (rows + 1));
+  for (let j = 0; j <= rows; j++) {
+    for (let i = 0; i <= cols; i++) {
+      const x = i * dx, y = j * dy;
+      let elevation = landElevation(x, y);
+      const r = onRampAt(x, y);
+      if (r) {
+        const rx = r.x2 - r.x1, ry = r.y2 - r.y1;
+        const t = Math.max(0, Math.min(1, ((x - r.x1) * rx + (y - r.y1) * ry) / (r.length * r.length)));
+        const offset = Math.abs((x - r.x1) * ry - (y - r.y1) * rx) / r.length;
+        const blend = smoothElevation((r.half - offset) / 9);
+        elevation += (rampElevation(r, t) - elevation) * blend;
+      }
+      if (inRiver(x, y)) elevation = WATER_LEVEL - 4 - 12 * (1 - waterK(x, y));
+      values[j * (cols + 1) + i] = elevation;
+    }
+  }
+  return { cols, rows, dx, dy, values };
+}
+
+var ELEVATION_GRID = buildElevationGrid();
+
+function terrainElevationAt(x, y) {
+  const { cols, rows, dx, dy, values } = ELEVATION_GRID;
+  const gx = Math.max(0, Math.min(cols, x / dx)), gy = Math.max(0, Math.min(rows, y / dy));
+  const i = Math.min(cols - 1, gx | 0), j = Math.min(rows - 1, gy | 0);
+  const fx = gx - i, fy = gy - j;
+  const index = j * (cols + 1) + i;
+  const a = values[index], b = values[index + 1];
+  const c = values[index + cols + 1], d = values[index + cols + 2];
+  if (fx + fy <= 1) return a + (b - a) * fx + (c - a) * fy;
+  return d + (c - d) * (1 - fx) + (b - d) * (1 - fy);
+}
+
+function bridgeDeckAt(b, t) {
+  return terrainElevationAt(b.x1 + (b.x2 - b.x1) * t, b.y1 + (b.y2 - b.y1) * t) + BRIDGE_DECK;
+}
+
+function surfaceElevationAt(x, y) {
+  // 两座主桥都沿南北轴，桥板只占桥段内的矩形；桥头的干岸仍取地面高度。
+  if (Math.abs(x - WATER.cx) <= BRIDGE_HALF) {
+    for (const b of BRIDGES) {
+      const t = (y - b.y1) / (b.y2 - b.y1);
+      if (t >= 0 && t <= 1) return Math.max(terrainElevationAt(x, y), bridgeDeckAt(b, t));
+    }
+  }
+  const elevation = terrainElevationAt(x, y);
+  return elevation < WATER_LEVEL && inRiver(x, y) ? WATER_LEVEL : elevation;
+}
+
+function hasTerrainSight(x, y, elevation, tx, ty, targetElevation) {
+  const dx = tx - x, dy = ty - y;
+  const steps = Math.ceil(Math.hypot(dx, dy) / HG_CELL);
+  for (let i = 1; i < steps; i++) {
+    const t = i / steps;
+    const ray = elevation + (targetElevation - elevation) * t;
+    if (surfaceElevationAt(x + dx * t, y + dy * t) > ray) return false;
+  }
+  return true;
+}
 
 /* 连通 z=a 与 z=b 两层的坡道 */
 function rampBetween(a, b) {
