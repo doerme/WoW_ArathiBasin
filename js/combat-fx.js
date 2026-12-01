@@ -19,6 +19,9 @@ import * as Quake from '../lib/pixelfx/fx/nature/quake.js';
 import * as Roots from '../lib/pixelfx/fx/nature/root-snare.js';
 import * as Bloom from '../lib/pixelfx/fx/nature/healing-bloom.js';
 import * as Poof from '../lib/pixelfx/fx/spawn/poof.js';
+/* 专精招牌技能 → 专属特效。命中/范围/治疗仍按学派走下面的表，
+   这里只负责「技能放出来」那一下，让 40 个专精各认得出自己。 */
+import { SKILL_FX } from './pixelfx-spec-fx.js';
 
 const fel = ['#152015', '#354819', '#557a22', '#85bf36', '#c9f576', '#f3ffd7'];
 const capture = {
@@ -55,6 +58,16 @@ export function spellSchool(event) {
 }
 
 export function pixelEffectFor(event) {
+  /* 技能释放：先查专精对照表（key 是技能名，sim 把技能名放在 event.text）。
+     表里没有的技能不放特效 —— 普通技能已经有命中/读条反馈，全都放会糊成一锅。 */
+  if (event.kind === 'skill') {
+    const signature = SKILL_FX[event.text];
+    if (!signature) return null;
+    // soft 表示不是爆发读条（顺手开的战术/生存技能）：同款特效缩小一档，别盖过爆发
+    if (!event.soft) return signature;
+    const [mod, scale, speed, options, life] = signature;
+    return [mod, scale * 0.78, speed, options, life];
+  }
   const school = spellSchool(event);
   if (event.kind === 'hit' || event.kind === 'aoe' || event.kind === 'heal') {
     const bank = effects[event.kind];

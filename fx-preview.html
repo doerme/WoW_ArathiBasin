@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>spec fx grid</title>
+<style>
+  body { margin: 0; background: #111; color: #ddd; font: 11px/1.3 system-ui, "Microsoft YaHei", sans-serif; }
+  #grid { display: grid; grid-template-columns: repeat(9, 150px); gap: 4px; padding: 6px; }
+  figure { margin: 0; background: #1a1a1a; border: 1px solid #2c2c2c; padding: 2px; }
+  figcaption { font-size: 10px; color: #9fd; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  canvas { display: block; width: 100%; height: 110px; object-fit: contain; background: #0b0b0b; }
+</style>
+</head>
+<body>
+<div id="grid"></div>
+<script type="module">
+import { createFrame, clearFrame, createFx, composite } from './lib/pixelfx/core/fx.js';
+import { SKILL_FX } from './js/pixelfx-spec-fx.js';
+
+const grid = document.getElementById('grid');
+for (const [name, def] of Object.entries(SKILL_FX)) {
+  const [mod, scale, speed] = def;
+  const { size: [w, h], origin: [ox, oy], duration } = mod.meta;
+  const fig = document.createElement('figure');
+  const cap = document.createElement('figcaption');
+  cap.textContent = name;
+  const cv = document.createElement('canvas');
+  cv.width = w; cv.height = h;
+  fig.append(cap, cv, document.createElement('figcaption'));
+  fig.lastChild.textContent = mod.meta.name + ' %' + scale;
+  grid.append(fig);
+
+  const fx = createFx(mod, { x: ox, y: oy, seed: 7, ...(def[3] || {}) });
+  const frame = createFrame(w, h);
+  const img = new ImageData(w, h);
+  // 先在几个时间点各测一次有效像素，取峰值：只看单帧会误判（爆炸中间有空拍）
+  let peak = 0;
+  for (let k = 0; k < 6; k++) {
+    const probe = createFx(mod, { x: ox, y: oy, seed: 7, ...(def[3] || {}) });
+    probe.update(duration * (0.1 + k * 0.14));
+    clearFrame(frame);
+    probe.draw(frame);
+    composite(frame, img.data, null);
+    let ink = 0;
+    for (let i = 3; i < img.data.length; i += 4) if (img.data[i] > 8) ink++;
+    peak = Math.max(peak, ink / (w * h) * 100);
+  }
+  // 截图用 45% 时刻，动作中段最有代表性
+  fx.update(duration * 0.45);
+  clearFrame(frame);
+  fx.draw(frame);
+  composite(frame, img.data, null);
+  cv.getContext('2d').putImageData(img, 0, 0);
+  fig.lastChild.textContent = mod.meta.name + ' %' + scale + ' peak=' + peak.toFixed(1);
+  fig.dataset.ink = peak.toFixed(1);
+  fig.dataset.skill = name;
+  fig.dataset.fx = mod.meta.name;
+}
+document.title = 'done ' + Object.keys(SKILL_FX).length;
+</script>
+</body>
+</html>

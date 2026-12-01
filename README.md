@@ -52,6 +52,9 @@ macOS / Linux 也可以直接跑 `./start.sh`。
 | `js/render3d.js` | three.js 3D 渲染层（单位、地形、宠物、特效） |
 | `js/unit-figures.js` / `js/unit-forms.js` | 低多边形单位模型与德鲁伊形态 |
 | `serve.js` / `start.bat` / `start.sh` | 本地静态服务器与一键启动脚本 |
+| `js/combat-fx.js` | 命中 / 范围 / 治疗按学派挑 pixelfx 特效 |
+| `js/pixelfx-spec-fx.js` | 专精招牌技能 → 专属特效对照表（107 条） |
+| `fx-preview.html` | 特效预览页：把所有招牌特效排成网格，肉眼验收用 |
 | `class-icons.png` / `crate-types.png` | 素材资源 |
 
 ## 📄 License
