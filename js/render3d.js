@@ -747,25 +747,25 @@ var V3 = {
       const x = u.x + Math.cos(ang) * d;
       const z = u.y + Math.sin(ang) * d;
       const star = new THREE.Mesh(
-        new THREE.SphereGeometry(1.7, 8, 8),
+        new THREE.SphereGeometry(3.2, 10, 10),
         new THREE.MeshBasicMaterial({ color: Math.random() < 0.7 ? 0xffe9a8 : 0xc9a6ff, transparent: true, depthWrite: false })
       );
       /* 光尾：拖在星体上方，坠势更明显 */
       const tail = new THREE.Mesh(
-        new THREE.ConeGeometry(1.0, 14, 6, 1, true),
-        new THREE.MeshBasicMaterial({ color: 0xc9a6ff, transparent: true, opacity: 0.3, depthWrite: false })
+        new THREE.ConeGeometry(1.8, 24, 6, 1, true),
+        new THREE.MeshBasicMaterial({ color: 0xc9a6ff, transparent: true, opacity: 0.45, depthWrite: false })
       );
-      tail.position.y = 10;
+      tail.position.y = 15;
       star.add(tail);
       star.renderOrder = 18;
       this.scene.add(star);
-      this.starfalls.push({ star, x, z, gy: surfaceElevationAt(x, z), t0: Sim.t, drop: 0.5 + Math.random() * 0.25 });
+      this.starfalls.push({ star, x, z, gy: surfaceElevationAt(x, z), t0: Sim.t, drop: 0.6 + Math.random() * 0.3 });
     }
 
     for (let i = this.starfalls.length - 1; i >= 0; i--) {
       const s = this.starfalls[i];
       const p = (Sim.t - s.t0) / s.drop;
-      if (!(p > 0) || p >= 1) {
+      if (!(p >= 0) || p >= 1) {
         /* p<=0 多半是比赛重置，直接收走；p>=1 落地开花 */
         this.scene.remove(s.star);
         this.starfalls.splice(i, 1);
@@ -795,7 +795,7 @@ var V3 = {
     for (let i = this.starRipples.length - 1; i >= 0; i--) {
       const r = this.starRipples[i];
       const p = (Sim.t - r.t0) / 0.45;
-      if (!(p > 0) || p >= 1) {
+      if (!(p >= 0) || p >= 1) {
         this.scene.remove(r.ring);
         r.ring.geometry.dispose();
         r.ring.material.dispose();
