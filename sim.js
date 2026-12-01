@@ -10,8 +10,8 @@
    资源：真实阿拉希 2000 获胜、每 5 秒按「点数 × 5」跳一跳，点与点等价；
    本图压缩成每秒一跳、每点每跳 5。占不满三个点就攒不到 2000 ——
    「三点是生命线」是机制保证的，不是口号。
-   复活：灵魂医者 6 秒一波（真实 30 秒 → 6 秒），阵亡者在
-   己方占领的、离阵亡处最近的据点墓地将复活；一个点都没有才回老家。
+   复活：灵魂医者 10 秒一波（死亡惩罚拉长，丢了点才有「抢不回来」的代价），
+   阵亡者在己方占领的、离阵亡处最近的据点墓地将复活；一个点都没有才回老家。
    行军默认绕桥，绕太远才会蹚水，水里速度只剩一半。
    ========================================================== */
 
@@ -26,6 +26,17 @@ var RES_PER_NODE = 5;    // 每个据点每跳产出（真实「n 点每跳 5n�
 var WATER_SPEED = 0.26;  // 水里还剩多少速度（只有四分之一，蹚水基本等于送死）
 var TRAVEL_DELAY = 2.0;  // 旅行形态：脱战多久才变旅行（真实是脱战即可，这里留一点反应时间避免边缘反复横跳）
 var TRAVEL_SAFE_R = 130; // 旅行形态：这个半径内有可见敌人就退回熊形态（同吃喝安全半径）
+var RESPAWN_WAVE = 10;   // 复活波间隔：6 秒抢不回铁匠铺，拉长到 10 秒（死亡惩罚更真实）
+
+/* 法术派系表：烙印加成按伤害派系分流 —— 法术系吃魔法烙印，
+   其余（物理/无标注的平砍、宠物咬）吃物理烙印。 */
+var SPELL_SCHOOLS = { fire: 1, lightning: 1, bolt: 1, storm: 1, frost: 1,
+  water: 1, arcane: 1, holy: 1, shadow: 1, fel: 1, nature: 1, spell: 1 };
+function isSpellSchool(sc) { return !!sc && !!SPELL_SCHOOLS[sc]; }
+
+/* 下落展翅的职业：DH（滑翔）、唤魔师（双翼）、平衡德（枭形态）。
+   跳落差时推 wings 特效，渲染层展开翅膀做缓慢飘落表现。 */
+var WING_GLIDE = { havoc: 1, vengeance: 1, devastation: 1, preservation: 1, bdruid: 1 };
 
 /* ---------- AI 硬安全规则（修改点：优先级高于性格权重，性格只能打分、不能推翻）----------
    修三类智障行为：大路中间喝水 / 看见敌人路过不打 / 无脑追击被风筝拉扯。 */
@@ -95,7 +106,7 @@ var Sim = {
   t: 0, over: false, winner: null, reason: '',
   score: { p: 0, e: 0 },
   scoreTarget: 2000, timeLimit: 200,
-  respawnEvery: 6, nextRespawn: 3, resTick: 0,
+  respawnEvery: RESPAWN_WAVE, nextRespawn: 3, resTick: 0,
   capMul: { p: 1, e: 1 },
   uid: 1,
   allocTimer: 0,
@@ -132,7 +143,7 @@ var Sim = {
     }));
     this.scoreTarget = opts.target || 2000;
     this.timeLimit = opts.time || 200;
-    this.respawnEvery = opts.respawnEvery || 6;
+    this.respawnEvery = opts.respawnEvery || RESPAWN_WAVE;
     this.nextRespawn = 3;
     this.resTick = 0.5;
     this.capMul = { p: 1, e: 1 };
@@ -279,6 +290,12 @@ var Sim = {
       silenceT: 0,
       /* 爆发窗口：暗影之舞那种「开一轮限时增伤」，和 wrath 的一次性增伤不同 */
       burstT: 0, burstMul: 1, burstName: '',
+      /* ---- 烙印（DH/武僧被动）----
+         被恶魔猎手打到的敌人挂「魔法烙印」：受到的法术伤害永久 +5%；
+         被武僧打到的挂「物理烙印」：受到的物理伤害永久 +5%。
+         没有到期时刻 —— 只有目标死亡才清除，圣盾术也能驱散掉。
+         字段记的是挂烙印的人 id，方便 UI 标注来源。 */
+      brandSpellBy: 0, brandPhysBy: 0,
       openingMul: 0,   // 潜行首击加成（敏锐先手）
       dotBoost: 0,     // 毒药：流血/DoT 伤害放大
       /* ---- 护盾：吸收量 + 到期时刻。持续时间到了还没被打光就一起消失，
@@ -520,7 +537,8 @@ var Sim = {
           }
           if (best) {
             const src = owner || o;
-            this.hurt(best, (src.atk || 1) * o.val * INSTANT_BALANCE, src);
+            this.hurt(best, (src.atk || 1) * o.val * INSTANT_BALANCE, src,
+              o.kind === 'wolves' ? undefined : 'fire');
             this.fx.push({ kind: 'hit', x: best.x, y: best.y - 8, worldY: best.y, t: 0, style: o.kind === 'wolves' ? 'slash' : 'fire' });
           }
           o.nextTick += o.tick;
@@ -712,6 +730,7 @@ var Sim = {
         d.energyChance = s.dotEnergyChance || 0; d.energyGain = s.dotEnergyGain || 0; }
     } else {
       t.dots.push({ key, until: this.t + s.dot, dps, from, seed: !!s.seed,
+        school: s.fxSchool || s.style || 'spell',   // 烙印分流：DoT 也按派系算
         /* 分跳 DoT（月火术）：每 2 秒一跳，每跳 10% 回 5 能量。
            连续伤害仍走 dps 字段兜底，分跳技能才读 tick/perTick。 */
         tick: s.dotTick || 0, nextTick: s.dotTick ? this.t + s.dotTick : 0,
@@ -729,11 +748,11 @@ var Sim = {
     const from = t.igniteBy;
     t.igniteT = 0; t.ignitePool = 0; t.igniteBy = 0;
     this.fx.push({ kind: 'aoe', school: 'fire', x: t.x, y: t.y, t: 0, r: 50, color: '#FF7A29' });
-    this.hurt(t, pool, from || t);
+    this.hurt(t, pool, from || t, 'fire');
     if (from) {
       for (const o of this.units) {
         if (o.dead || o.side === from.side || o === t) continue;
-        if (dist(o.x, o.y, t.x, t.y) <= 50) this.hurt(o, pool * 0.15, from);
+        if (dist(o.x, o.y, t.x, t.y) <= 50) this.hurt(o, pool * 0.15, from, 'fire');
       }
     }
   },
@@ -760,7 +779,7 @@ var Sim = {
       t.igniteT = 0; t.ignitePool = 0;
     }
     if (pay > 0) {
-      this.hurt(t, pay, from);
+      this.hurt(t, pay, from, 'shadow');
       this.fx.push({ kind: 'aoe', school: 'shadow', x: t.x, y: t.y, t: 0, r: 60, color: '#8B4AE0' });
     }
   },
@@ -831,6 +850,7 @@ var Sim = {
     u.mistT = 0; u.mistBy = 0; u.teaT = 0;
     if (u.castGuardCdVal) u.castGuardCd = 0;   // 星界沟通：复活后护读条可用
     u.burstT = 0; u.burstMul = 1; u.burstName = '';
+    u.brandSpellBy = 0; u.brandPhysBy = 0;   // 烙印不跨复活
     u.totemDmgT = 0; u.totemDmg = 0; u.totemDrT = 0; u.totemDr = 0;   // 萨满图腾光环
     u.springCd = 0;   // 恢复萨：治疗之泉图腾的独立周期
     u.leechT = 0;     // 限时吸血（萨满之怒）：到期清掉 leech
@@ -945,6 +965,17 @@ var Sim = {
     this.checkEnd();
   },
 
+  /* 换岗登记：所有 task 赋值走这里，留下「上次岗位 + 换岗时间」，
+     供 postScore 的惯性与回摆惩罚使用 —— 没有这两条，
+     两秒一重排的指挥官会把人像摆棋子一样来回倒手。 */
+  setTask(u, i) {
+    if (u.task === i) return;
+    u.lastTask = u.task;
+    u.lastTaskT = this.t;
+    u.task = i;
+    u.taskT = this.t;
+  },
+
   /* ---------------- 指挥官分岗 ----------------
      先算每个点该放几个人，再按性格把「人 × 岗位」配对。
      正在开旗的人不参与重排，否则旗会一直被打断。 */
@@ -976,7 +1007,9 @@ var Sim = {
     /* 钉岗：正在开旗的人不动；还在往湖心岛路上的进攻承诺也先钉住
        （湖心岛来回二十多秒，两秒一重排的话人永远在半路上）。
        但点一旦打下来，承诺当场失效 —— 这就是「开完旗瞬间分流」：
-       只按守点表留人，其余全部转机动，绝不原地蹲到变色。 */
+       只按守点表留人，其余全部转机动，绝不原地蹲到变色。
+       （确认期不需要全员钉死：敌方确认期内开不了旗，期满必易主，
+       留护旗的两个人就够，其余继续推进 —— 全钉死就退回「等占领」了。） */
     const urgent = st.some(s => s.own === side && (s.foeIn > 0 || s.foeCapping || s.alarm));
     const bsMine = st[NODE_BS].own === side;
     const locked = [];
@@ -1004,18 +1037,38 @@ var Sim = {
     });
     /* 增援只允许三种情况，每种最多 +1，合计上限 2：
        敌方持续强行开旗 / 敌方 2 人以上集火 / 守军已经不在圈里。
-       敌情一消失这里就归零，多出来的人下一轮立刻回机动位。
-       单纯有 1 个敌人站在圈里不算 —— 那是常驻守军自己的活。 */
+       增援档位带迟滞：升档要敌情持续 4 秒才确认（敌人踩一下圈就走
+       的情况不值得派人跑半张图），降档后再多守 6 秒才撤 ——
+       否则守点人数在 1↔3 之间抖，每一轮重排都在换人，
+       这就是「反复横跳」的另一半来源。
+       唯一例外：敌人正在强行开旗（foeCapping）是最响的警报，
+       第一档立即生效不等确认。 */
+    if (!this.reinLvl) this.reinLvl = {};
+    const rs = this.reinLvl[side]
+      || (this.reinLvl[side] = this.nodes.map(() => ({ lvl: 0, upT: -999, dnT: -999, pend: 0 })));
     const defTotal = this.nodes.map((n, i) => {
       const d = NODE_DEF[n.id];
-      if (!d || st[i].own !== side) return 0;
-      let add = 0;
-      if (st[i].foeCapping) add += 1;
-      if (st[i].foeIn >= 2) add += 1;
-      if (st[i].foeIn > 0 && st[i].myIn === 0) add += 1;
-      add = Math.min(DEF_REINFORCE_MAX, add);
+      if (!d || st[i].own !== side) { rs[i].lvl = 0; rs[i].upT = -999; rs[i].dnT = -999; return 0; }
+      let raw = 0;
+      if (st[i].foeCapping) raw += 1;
+      if (st[i].foeIn >= 2) raw += 1;
+      if (st[i].foeIn > 0 && st[i].myIn === 0) raw += 1;
+      raw = Math.min(DEF_REINFORCE_MAX, raw);
+      const r = rs[i];
+      if (raw > r.lvl) {
+        if (st[i].foeCapping && r.lvl === 0) { r.lvl = 1; r.pend = 0; r.upT = -999; }
+        else {
+          if (r.pend !== raw) { r.pend = raw; r.upT = this.t; }
+          if (this.t - r.upT >= 4) { r.lvl = raw; r.pend = 0; r.upT = -999; r.dnT = -999; }
+        }
+      } else if (raw < r.lvl) {
+        if (r.dnT === -999) r.dnT = this.t;
+        if (this.t - r.dnT >= 6) { r.lvl = raw; r.dnT = -999; }
+      } else {
+        r.pend = 0; r.upT = -999; r.dnT = -999;
+      }
       // 兽栏没有常驻位：只有真打起来才回防 1–2 人
-      return defBase[i] > 0 ? defBase[i] + add : Math.min(2, add);
+      return defBase[i] > 0 ? defBase[i] + r.lvl : Math.min(2, r.lvl);
     });
     for (let i = 0; i < this.nodes.length; i++) {
       if (defTotal[i] > quota[i]) quota[i] = defTotal[i];
@@ -1070,10 +1123,13 @@ var Sim = {
     }
 
     // 5) 剩下的全去抢点：挑两个最值得打的，主力压一个
+    // 修正「等据点完全占领」：确认期（assaultBy = 我方）的点已经开完旗、
+    // 谁也不能再开，守满 12 秒自动易主 —— 那里只需要守点表留的 2 个护旗手，
+    // 机动部队必须去下一个目标，不能再把主力压在旗下干等变色。
     let rest = all.length - quota.reduce((a, b) => a + b, 0);
     let cand = [];
     if (rest > 0) {
-      cand = st.filter(s => s.own !== side).map(s => {
+      cand = st.filter(s => s.own !== side && s.n.assaultBy !== side).map(s => {
         let d = 0;
         for (const u of list) d += Math.hypot(u.x - s.n.x, u.y - s.n.y);
         d /= Math.max(1, list.length);
@@ -1117,7 +1173,18 @@ var Sim = {
         if (rest > 0) quota[order[0].i] += rest;
         rest = 0;
       } else {
-        const mainI = cand[0].s.i;
+        /* 主攻点粘性：第一名与上一轮主攻分差 < 10 时沿用旧目标。
+           距离分随人潮流动 —— 人往 B 走，B 的均距就变小、分数就涨，
+           两秒后整队又被吸回去，这是全队 A→B→A 的总开关。
+           只有新目标明显更值得打（领先 ≥10 分）才换。 */
+        if (!this.allocMain) this.allocMain = {};
+        let mainI = cand[0].s.i;
+        const prevMain = this.allocMain[side];
+        if (prevMain != null) {
+          const pc = cand.find(c => c.s.i === prevMain);
+          if (pc && cand[0].sc - pc.sc < 10) mainI = prevMain;
+        }
+        this.allocMain[side] = mainI;
         const toMain = clamp(Math.round(rest * 0.55), Math.min(4, rest), rest);
         quota[mainI] += toMain;
         rest -= toMain;
@@ -1147,6 +1214,12 @@ var Sim = {
     const taken = {};
     for (const u of locked) taken[u.id] = 1;
 
+    /* 记住排岗前每个人的岗位：落位后做「椅子互换」还原 ——
+       u1 A→B 且 u2 B→A 的纯交换没有任何战术价值，
+       只是两个人对着跑一趟全图，这是肉眼最明显的一种横跳。 */
+    const prevTask = new Map();
+    for (const u of list) prevTask.set(u.id, u.task);
+
     const pairs = [];
     for (const u of list) {
       for (let i = 0; i < this.nodes.length; i++) {
@@ -1166,10 +1239,23 @@ var Sim = {
     for (const p of pairs) {
       if (taken[p.u.id]) continue;
       if (assigned[p.i] >= quota[p.i]) continue;
-      p.u.task = p.i;
+      this.setTask(p.u, p.i);
       commitBS(p.u, p.i);
       assigned[p.i]++;
       taken[p.u.id] = 1;
+    }
+    /* 椅子互换还原：互换对配额是中性的（两边计数不变），直接还原。 */
+    const moved = list.filter(u => prevTask.get(u.id) !== u.task);
+    for (let a = 0; a < moved.length; a++) {
+      for (let b = a + 1; b < moved.length; b++) {
+        const u1 = moved[a], u2 = moved[b];
+        if (!u1 || !u2) continue;
+        if (prevTask.get(u1.id) === u2.task && prevTask.get(u2.id) === u1.task) {
+          u1.task = prevTask.get(u1.id);
+          u2.task = prevTask.get(u2.id);
+          moved[a] = null; moved[b] = null;
+        }
+      }
     }
     /* 潜行渗透：潜行游击队（贼 ×2 + 野德）抽出来摸没人守的点。
        阿拉希的经典配置就是「1 贼 1 德」的游击组 —— 潜行职业的价值
@@ -1188,13 +1274,17 @@ var Sim = {
       const used = {};
       for (let si = 0; si < 2 && si < spots.length && si < stealthers.length; si++) {
         const spot = spots[si];
+        /* 最短驻留 8 秒：敌人进圈又出圈会让 foeIn 在 0↔1 抖，
+           把贼拉出来又派回去 —— 不到 8 秒不折腾他（岗位换人除外）。 */
         const sneaker = stealthers.find(u => !used[u.id]
           && (assigned[u.task] || 0) > 1
+          && ((st[u.task] && st[u.task].own === side)
+            || this.t - (u.taskT || -999) > 8)
           && !(st[u.task] && st[u.task].own !== side && st[u.task].foeIn === 0));
         if (!sneaker) break;
         used[sneaker.id] = 1;
         assigned[sneaker.task] = Math.max(0, (assigned[sneaker.task] || 0) - 1);
-        sneaker.task = spot.i;
+        this.setTask(sneaker, spot.i);
         commitBS(sneaker, spot.i);
         quota[spot.i] = Math.max(quota[spot.i], 1);
         assigned[spot.i] = (assigned[spot.i] || 0) + 1;
@@ -1205,7 +1295,7 @@ var Sim = {
     const extra = cand.length ? cand[0].s.i : NODE_BS;
     for (const u of list) {
       if (taken[u.id]) continue;
-      u.task = extra;
+      this.setTask(u, extra);
       commitBS(u, extra);
       taken[u.id] = 1;
     }
@@ -1426,8 +1516,16 @@ var Sim = {
       }
     }
 
-    // 惯性：已经在往这儿走的，别因为一点风吹草动就掉头
-    if (s.i === u.task) sc += 20;
+    /* 惯性：已经在往这儿走的，别因为一点风吹草动就掉头。
+       基础 20 分之外，刚换岗 12 秒内再叠一份衰减奖励 ——
+       「刚到新岗位就被抽走」是最典型的横跳来源；
+       反向：从某岗位被调走 20 秒内又想回去，按剩余时间扣分，
+       A→B→A 的三连跳就断在这一条上。 */
+    if (s.i === u.task) {
+      sc += 20 + 46 * Math.max(0, (12 - (this.t - (u.taskT || 0))) / 12);
+    } else if (s.i === u.lastTask && this.t < (u.lastTaskT || -999) + 20) {
+      sc -= 34 * (1 - (this.t - (u.lastTaskT || 0)) / 20);
+    }
 
     // 死守型绝不出自家半场 —— 但开局一个点都没有时，得先跟着去打一个
     if (tr.home && !mine && hasHome) sc -= 140;
@@ -1547,7 +1645,7 @@ var Sim = {
       }
     }
     /* 持续伤害 / 持续治疗：DoT 也算战斗，会阻止坐下吃喝 */
-    if (this.t < u.dotT && u.dotDps > 0) this.hurt(u, u.dotDps * dt, u.dotFrom);
+    if (this.t < u.dotT && u.dotDps > 0) this.hurt(u, u.dotDps * dt, u.dotFrom, 'spell');
     /* 多 DoT 各自按帧跳伤，不同技能并存、同技能续时。 */
     if (u.dots.length) {
       for (let i = u.dots.length - 1; i >= 0; i--) {
@@ -1557,13 +1655,13 @@ var Sim = {
           /* 月火术：2 秒一跳，每跳按几率给施法者回星界能量；
              不用连续 dps，跳与跳之间不结算，数字才对得上技能描述。 */
           while (this.t >= d.nextTick && d.nextTick <= d.until) {
-            this.hurt(u, d.perTick, d.from);
+            this.hurt(u, d.perTick, d.from, d.school);
             if (d.energyGain && d.from && !d.from.dead && Math.random() < (d.energyChance || 0)) {
               d.from.rage = Math.min(d.from.rageMax || 100, (d.from.rage || 0) + d.energyGain);
             }
             d.nextTick += d.tick;
           }
-        } else this.hurt(u, d.dps * dt, d.from);
+        } else this.hurt(u, d.dps * dt, d.from, d.school);
       }
     }
     /* 多个 HoT 各自跳：不同 key 并存、同 key 续时。每 tick 秒才跳一大口，
@@ -1755,6 +1853,15 @@ var Sim = {
         }
       } else u.driveT = 0;
       if (!danger && u.state === 'capture') u.driveT = 0;
+
+      /* 修「开旗人被打断后呆站原地挨射」：连续被打断 2 次以上、
+         且打我的就是眼前这个射手（就在射程边上），先出去把人解决掉，
+         别站在圈里无限复读 0.45 秒的读条冷却。 */
+      if (!danger && inCapRing && (u.capBreak || 0) >= 2
+          && tgt.id === u.lastHitId && this.t < u.revengeT
+          && dtar <= Math.max(role.range + 80, 120)) {
+        danger = true;
+      }
 
       if (danger && u.state === 'capture') u.fightHoldT = this.t + 0.45;
     }
@@ -2264,8 +2371,10 @@ var Sim = {
         const d = Math.hypot(av.x - u.x, av.y - u.y);
         const dn = Math.hypot(av.x - n.x, av.y - n.y);
         // 追出去可以，但不能被一路引到地图另一头，把自己点位丢了
+        // 修「开旗人被圈外射手点着却永远不还手」：仇恨目标允许追到
+        // 旗圈外一小段（ringR+55），否则站在圈里无限复读读条
         if (d < (this.stealthOf(u) ? 110 : 380) && dn < 380
-            && (!ringR || dn <= ringR)) return av;   // 守旗时只回手圈内的挑衅
+            && (!ringR || dn <= ringR + 55)) return av;   // 守旗时只回手圈内的挑衅
       }
     }
 
@@ -2592,9 +2701,22 @@ var Sim = {
     }
     const school = s?.fxSchool || s?.style || (u.role === 'ranged' ? 'physical' : 'slash');
     if (!s?.aoe) this.fx.push({ kind: 'hit', school, x: t.x, y: t.y, t: 0, flip: u.x > t.x });
-    if (!s) { this.hitTotems(t, dmg, u); this.hurt(t, dmg, u); return; }
+    if (!s) { this.hitTotems(t, dmg, u); this.hurt(t, dmg, u, school); return; }
     const cls = CLASSES[u.cls] || CLASSES.warrior;
     const immune = this.t < (t.immuneT || 0);   // 圣盾术期间负面效果一律不挂
+    /* 烙印被动：恶魔猎手命中 → 目标挂「魔法烙印」（受法术伤害 +5%）；
+       武僧命中 → 挂「物理烙印」（受物理伤害 +5%）。
+       永久存在，只有目标死亡或开圣盾术才清除；圣盾期间不挂新的。 */
+    if (!t.dead && !immune) {
+      const fam = (typeof CLASS_FAMILY !== 'undefined' && CLASS_FAMILY[u.cls]) || '';
+      if (fam === '恶魔猎手' && t.brandSpellBy !== u.id) {
+        t.brandSpellBy = u.id;
+        this.fx.push({ kind: 'skill', soft: true, x: t.x, y: t.y - 30, t: 0, text: '魔法烙印', color: '#A330C9' });
+      } else if (fam === '武僧' && t.brandPhysBy !== u.id) {
+        t.brandPhysBy = u.id;
+        this.fx.push({ kind: 'skill', soft: true, x: t.x, y: t.y - 30, t: 0, text: '物理烙印', color: '#00FF98' });
+      }
+    }
     if (u.frostbite && !t.dead && !immune) t.slowT = Math.max(t.slowT || 0, this.t + u.frostbite);
     /* 凶猛撕咬：二选一终结技。对「已经流血」的目标不再挂流血、改打一大发
        直接伤害；只有未流血的目标才挂流血。判定必须在挂本次 DoT 之前 ——
@@ -2814,7 +2936,7 @@ var Sim = {
           /* 刀扇：DoT 也跟着溅射，刺杀的多线流血才成立。
              主目标由上面的 applySkillHit 开头挂，这里补的是周围那些。 */
           if (s.dot && this.t >= (o.immuneT || 0)) this.addDot(o, s, u);
-          this.hurt(o, dmg * 0.6, u);
+          this.hurt(o, dmg * 0.6, u, school);
         }
       }
       if (!chainPts) this.fx.push({ kind: 'aoe', school, x: t.x, y: t.y, t: 0, r: s.aoe, color: cls.color });
@@ -2827,12 +2949,12 @@ var Sim = {
        DoT 也不走这里 —— 符合「图腾不吃 AOE/DoT，只吃单体技能和平砍」。 */
     if (!s.aoe) this.hitTotems(t, dmg, u);
     if (s.pierce) u.pierceNext = true;   // 混乱之箭：这一发无视减伤
-    this.hurt(t, dmg, u);
+    this.hurt(t, dmg, u, school);
     /* 凶猛撕咬斩流血：目标出手前已在流血 → 本发不挂流血（上面已跳过），
        改打 1.0 倍大伤害，相当于把挂流血和斩两个终结技捏成一个。
        走 hurt 吃同样的减伤/护甲，但不再带 DoT/追加字段，杜绝递归。 */
     if (bleedTarget && !t.dead) {
-      this.hurt(t, dmg * s.execOnDot, u);
+      this.hurt(t, dmg * s.execOnDot, u, school);
       this.fx.push({ kind: 'hit', x: t.x, y: t.y - 12, t: 0, dmg: dmg * s.execOnDot, crit: false, color: cls.color });
     }
     /* 消耗型标记在真正命中后才清，没打中（目标已死）不消耗 */
@@ -4265,7 +4387,11 @@ var Sim = {
       u.tauntBy = 0; u.tauntT = 0;
       u.castKind = ''; u.castSkill = null; u.castTgt = null; u.castFriends = null;
     }
-    if (s.immune) u.immuneT = this.t + (s.drT || 5);
+    if (s.immune) {
+      u.immuneT = this.t + (s.drT || 5);
+      /* 圣盾术驱散身上的烙印：魔法烙印/物理烙印一并清掉 */
+      u.brandSpellBy = 0; u.brandPhysBy = 0;
+    }
     if (s.blind && tgt && !tgt.dead && this.t >= (tgt.immuneT || 0) && this.t >= (tgt.frenzyT || 0)) {
       tgt.blindT = this.t + s.blind;
     }
@@ -4365,6 +4491,7 @@ var Sim = {
     const wet0 = inRiver(u.x, u.y);
     const want = Math.min(maxD, Math.max(0, d - u.range * 0.7));
     let lx = u.x, ly = u.y;
+    const sx = u.x, sy = u.y;   // 起点记下来，给冲锋拖尾特效用
     for (let s = 10; s <= want; s += 10) {
       const nx = u.x + dx / d * s, ny = u.y + dy / d * s;
       if (nx < 34 || nx > FIELD.w - 34 || ny < 34 || ny > FIELD.h - 34) break;
@@ -4375,6 +4502,12 @@ var Sim = {
     }
     const moved = Math.hypot(lx - u.x, ly - u.y);
     u.x = lx; u.y = ly; u.h = heightAt(u.x, u.y);
+    /* 冲锋拖尾：从起点到落点拉一条渐隐的残影带（渲染层画）。
+       位移太小（撞墙/贴脸）就不推，别为 4px 的挪动放特效。 */
+    if (moved > 16) {
+      this.fx.push({ kind: 'charge', x: sx, y: sy, x2: u.x, y2: u.y,
+        t: 0, side: u.side, color: (CLASSES[u.cls] || CLASSES.warrior).color });
+    }
     return moved;
   },
 
@@ -4668,7 +4801,9 @@ var Sim = {
     return t.hp - before;
   },
 
-  hurt(t, dmg, from) {
+  /* hurt 的 school 参数：伤害派系（fire/shadow/物理…），烙印加成靠它分流。
+     没传的按物理处理 —— 平砍、宠物咬、图腾拍击都是物理。 */
+  hurt(t, dmg, from, school) {
     if (t.dead) return;
     if (this.t < (t.immuneT || 0)) return;   // 圣盾术：刀箭直接穿过
     if (this.t < (t.cycloneT || 0)) return;  // 旋风：吹上天免疫一切伤害（DoT tick 也走这里被拦）
@@ -4686,6 +4821,14 @@ var Sim = {
     if (t.pDr) dmg *= 1 - t.pDr;
     // 猎人印记：全队对这个目标的伤害都吃 +8%，不是只有猎人自己
     if (t.markT > this.t && t.markDmg > 0) dmg *= 1 + t.markDmg;
+    /* 烙印：目标带魔法烙印时法术伤害 +5%，带物理烙印时物理伤害 +5%。
+       两种烙印独立挂、可以同时存在（被 DH 和武僧都打过）；
+       放在减伤之前、印记之后，和易伤同一档结算。 */
+    if (from && from !== t) {
+      const spellHit = isSpellSchool(school);
+      if (t.brandSpellBy && spellHit) dmg *= 1.05;
+      else if (t.brandPhysBy && !spellHit) dmg *= 1.05;
+    }
     /* 混乱之箭：这一发无视目标减伤（护盾仍然能吸收） */
     const pierce = !!(from && from.pierceNext);
     if (pierce && from) from.pierceNext = false;
@@ -4837,13 +4980,16 @@ var Sim = {
       this.fx.push({ kind: 'totemDown', x: o.x, y: o.y, t: 0, color: o.color });
       this.totems.splice(i, 1);
     }
-    /* 兽王猎一死，宠物随即阵亡等待召唤（复活后由 summonPet 重新挂）。 */
-    if (u.pet && u.pet.state !== 'dead') {
-      const p = u.pet;
-      p.hp = 0; p.state = 'dead'; p.tgt = null;
-      p.respawnAt = this.t + 15; u.petSummonCd = p.respawnAt;
-      this.fx.push({ kind: 'totemDown', x: p.x, y: p.y, t: 0, color: p.color });
+    /* 兽王猎一死，宠物直接消失（不留尸体、不进复活队列）；
+       复活后由 spawn 末尾的 summonPet 重新召唤一只全新的。 */
+    if (u.pet) {
+      const pi = this.pets.indexOf(u.pet);
+      if (pi >= 0) this.pets.splice(pi, 1);
+      u.pet = null;
+      this.fx.push({ kind: 'totemDown', x: u.x + 12, y: u.y + 8, t: 0, color: '#D2A679' });
     }
+    /* 烙印随死亡清除：DH/武僧挂的加伤 debuff 不跨复活 */
+    u.brandSpellBy = 0; u.brandPhysBy = 0;
     /* 腐蚀之种：带腐蚀的目标死亡时爆开，给周围敌人挂上剩余腐蚀伤害。 */
     if (u.seedBy && this.t < (u.seedT || 0) && !u.seedBy.dead) {
       const src = u.seedBy;
@@ -5201,6 +5347,11 @@ var Sim = {
       this.stat.hardDrop++;
     }
     this.fx.push({ kind: 'drop', x: u.x, y: u.y, t: 0, grade: grade });
+    /* DH / 龙人 / 鸟德跳落差：展开翅膀缓慢飘落（渲染层的展翅特效） */
+    if (WING_GLIDE[u.cls]) {
+      this.fx.push({ kind: 'wings', x: u.x, y: u.y, t: 0, side: u.side,
+        cls: u.cls, dur: grade === 'glide' ? 1.4 : 1.0 });
+    }
     this.pushEvent(label);
     if (pct > 0) this.hurt(u, u.maxHp * pct, from || null);
   },
@@ -6012,7 +6163,7 @@ var Sim = {
         if (s.skill && s.from) this.applySkillHit(s.from, t, s.skill, s.dmg);
         else {
           this.hitTotems(t, s.dmg, s.from || null);
-          this.hurt(t, s.dmg, s.from || null);
+          this.hurt(t, s.dmg, s.from || null, s.school);
           this.fx.push({ kind: 'hit', school: s.school || s.style, x: t.x, y: t.y, t: 0 });
         }
         s.done = true;
@@ -6034,6 +6185,7 @@ var Sim = {
     this.fx = this.fx.filter(p => p.t < (p.kind === 'down' ? 0.9 : p.kind === 'cap' ? 1.4
       : p.kind === 'healchain' || p.kind === 'chain' ? 1.0
         : p.kind === 'beam' ? 0.5 : p.kind === 'gate' || p.kind === 'aura' ? 1.2
+        : p.kind === 'wings' ? 1.4 : p.kind === 'charge' ? 0.5
         : p.kind === 'dmg' ? 0.8 : 0.6));
     if (this.events.length > 60) this.events = this.events.slice(-40);
   },

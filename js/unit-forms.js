@@ -4,10 +4,10 @@ const CLASS_FORMS = {
   priest: 'robe', discpriest: 'robe', shadowpriest: 'robe',
   warlock: 'robe', affwarlock: 'robe', deswarlock: 'robe',
   shaman: 'robe', elsham: 'robe', rstsham: 'robe',
-  evoker: 'robe', devastation: 'robe', preservation: 'robe',
+  evoker: 'dracthyr', devastation: 'dracthyr', preservation: 'dracthyr',
 };
 
-const FORM_HEIGHT = { humanoid: 30, robe: 30, bear: 22, cat: 17, moonkin: 35, tree: 39, wolf: 19 };
+const FORM_HEIGHT = { humanoid: 30, robe: 30, dracthyr: 33, bear: 22, cat: 17, moonkin: 35, tree: 39, wolf: 19 };
 
 export function unitForm(unit, time) {
   if (time < (unit.ghostWolfUntil || 0)) return 'wolf';
@@ -102,6 +102,59 @@ export function drawMoonkin(rig, batch, stride, casting, team, flare, phase) {
       rig.drawPart(batch, body, 'head', 0xf4dcff, Math.sin(angle) * 12, 25 + Math.sin(angle * 2) * 2,
         Math.cos(angle) * 8, 1.6, 3, 1.6, 0, angle);
     }
+  }
+}
+
+/* 龙人（唤魔师真身）：不再是长袍人形 —— 龙首长吻 + 双角 + 长尾 + 背翼，
+   两足立地。配色随阵营走，鳞片青铜 + 腹甲亮色，一眼认出是龙不是人。 */
+export function drawDracthyr(rig, batch, stride, casting, team) {
+  const body = rig.root.matrix;
+  const scale = 0x9a744a;      // 青铜鳞
+  const scaleDark = 0x6e5233;  // 背部深鳞
+  const belly = 0xd8c9a0;      // 腹甲
+  /* 躯干：前倾的龙胸，比人形厚一倍 */
+  rig.drawPart(batch, body, 'head', scale, 0, 17.5, 1.2, 10.4, 11.4, 8.6);
+  rig.drawPart(batch, body, 'block', belly, 0, 14.2, 4.6, 7.6, 7.4, 1.6);
+  rig.drawPart(batch, body, 'block', team, 0, 20.4, 4.9, 6.6, 1.7, 1.2, -0.3);
+  /* 背脊：沿背一排小锯齿 */
+  for (let i = 0; i < 3; i++) {
+    rig.drawPart(batch, body, 'taper', scaleDark, 0, 23.2 - i * 1.1, 1.0 - i * 3.1,
+      1.5, 3.0 - i * 0.5, 1.5, -0.35, 0);
+  }
+  /* 龙首：长吻 + 下颌 + 鼻孔，前伸不是圆脸 */
+  rig.drawPart(batch, body, 'head', scale, 0, 26.6, 6.4, 7.0, 6.0, 7.4);
+  rig.drawPart(batch, body, 'head', scale, 0, 25.2, 11.6, 4.6, 3.6, 6.4);   // 上吻
+  rig.drawPart(batch, body, 'block', belly, 0, 23.4, 12.2, 3.4, 1.7, 5.6);  // 下颌
+  rig.drawPart(batch, body, 'block', 0x2c2013, 1.55, 26.9, 15.1, 0.8, 0.6, 0.6);
+  rig.drawPart(batch, body, 'block', 0x2c2013, -1.55, 26.9, 15.1, 0.8, 0.6, 0.6);
+  /* 双角：向后弯的两支，龙的辨识度核心 */
+  for (const side of [-1, 1]) {
+    rig.drawPart(batch, body, 'taper', scaleDark, side * 2.9, 30.4, 4.2,
+      1.5, 6.6, 1.5, -0.85, -side * 0.34);
+    /* 眉脊 + 亮色眼睛 */
+    rig.drawPart(batch, body, 'block', scaleDark, side * 2.7, 29.3, 8.6, 2.0, 1.1, 2.4);
+    rig.drawPart(batch, body, 'block', 0xffdf7e, side * 3.1, 27.8, 9.6, 0.9, 0.9, 0.9);
+  }
+  /* 背翼：平时收拢在背后，读条时张开 */
+  for (const side of [-1, 1]) {
+    const wing = rig.setPivot(side * 4.6, 22.6, -2.4,
+      casting ? -0.9 : -0.25, side * (casting ? 0.95 : 0.5));
+    rig.drawPart(batch, wing, 'block', scaleDark, 0, -3.2, -0.6, 1.9, 9.4, 5.2, 0.2, -side * 0.3);
+    rig.drawPart(batch, wing, 'block', scale, side * 1.1, -6.6, -1.2, 1.4, 5.6, 3.6, 0.15, -side * 0.5);
+  }
+  /* 长尾：三节，随步伐摆动 */
+  const tailSwing = stride * 0.5;
+  rig.drawPart(batch, body, 'taper', scale, 0, 14.5, -7.4, 5.2, 9.0, 5.2, 1.15, tailSwing * 0.4);
+  rig.drawPart(batch, body, 'taper', scaleDark, 0, 8.4 - tailSwing * 0.8, -13.2,
+    3.4, 8.0, 3.4, 1.15, tailSwing * 0.8);
+  rig.drawPart(batch, body, 'taper', scaleDark, 0, 3.4 - tailSwing * 1.2, -18.6,
+    2.0, 6.4, 2.0, 1.25, tailSwing * 1.2);
+  /* 两足立地：弯折的龙腿 + 爪 */
+  for (const side of [-1, 1]) {
+    const leg = rig.setPivot(side * 4.4, 12.6, 1.0, side * stride * 0.42);
+    rig.drawPart(batch, leg, 'block', scale, 0, -3.4, 1.2, 3.8, 7.0, 4.2, 0.35);   // 大腿前倾
+    rig.drawPart(batch, leg, 'block', scaleDark, 0, -8.0, -0.4, 3.0, 5.4, 3.0, -0.4); // 小腿后收
+    rig.drawPart(batch, leg, 'block', belly, 0, -11.6, 1.4, 3.4, 1.7, 4.6);        // 爪
   }
 }
 

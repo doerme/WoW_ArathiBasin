@@ -76,7 +76,7 @@ function startBattle() {
     time: 200,
     wave: run.wave,
     headP: 0,
-    respawnEvery: 6,     // 灵魂医者 6 秒一波（真实 30 秒，时间尺度 1:5）
+    respawnEvery: RESPAWN_WAVE,   // 灵魂医者 10 秒一波（6 秒太短，丢了铁匠铺根本抢不回来）
   });
   Sim.capMul = { p: 1, e: 1 };
 
@@ -358,27 +358,40 @@ function refreshSquad() {
   }
 }
 
-/* ---------------- 渲染：底部 ---------------- */
+/* ---------------- 渲染：底部 ----------------
+   以前每 110ms 整个 innerHTML 重建一次：鼠标按下的按钮经常在抬起前
+   被换掉，click 事件就丢在了旧节点上 —— 加速按钮「点了没反应」的元凶。
+   现在只在 phase 切换时重建骨架，之后只更新文字/选中态，按钮不动。 */
 function renderBottom() {
   const el = $('bottom');
   if (phase === 'fight') {
     el.className = 'fightbar';
     const feed = Sim.events.slice(-3).reverse();
-    el.innerHTML =
-      '<div class="fstat"><span>交 战 中</span>' +
-      '<em>联盟 ' + Sim.units.filter(u => u.side === 'p' && !u.dead).length +
-      ' · 部落 ' + Sim.units.filter(u => u.side === 'e' && !u.dead).length + '</em></div>' +
-      '<div class="feed">' + feed.map(e => '<span>' + e.text + '</span>').join('') + '</div>' +
-      '<div class="spd" id="spd">' +
-      '<button data-s="0">❚❚</button><button data-s="1">1×</button>' +
-      '<button data-s="2">2×</button><button data-s="3">3×</button></div>';
+    const feedHtml = feed.map(e => '<span>' + e.text + '</span>').join('');
+    const allies = Sim.units.filter(u => u.side === 'p' && !u.dead).length;
+    const foes = Sim.units.filter(u => u.side === 'e' && !u.dead).length;
+    const countText = '联盟 ' + allies + ' · 部落 ' + foes;
+    if (el.dataset.mode !== 'fight') {
+      el.dataset.mode = 'fight';
+      el.innerHTML =
+        '<div class="fstat"><span>交 战 中</span><em id="fstat-n"></em></div>' +
+        '<div class="feed" id="feed"></div>' +
+        '<div class="spd" id="spd">' +
+        '<button data-s="0">❚❚</button><button data-s="1">1×</button>' +
+        '<button data-s="2">2×</button><button data-s="3">3×</button></div>';
+    }
+    $('fstat-n').textContent = countText;
+    $('feed').innerHTML = feedHtml;
     const cur = Engine.speed;
     for (const b of el.querySelectorAll('#spd button')) {
       b.className = (+b.dataset.s === cur) ? 'on' : '';
     }
   } else {
-    el.className = 'fightbar';
-    el.innerHTML = '<div class="fstat"><span>战 斗 结 束</span></div>';
+    if (el.dataset.mode !== 'over') {
+      el.dataset.mode = 'over';
+      el.className = 'fightbar';
+      el.innerHTML = '<div class="fstat"><span>战 斗 结 束</span></div>';
+    }
   }
 }
 

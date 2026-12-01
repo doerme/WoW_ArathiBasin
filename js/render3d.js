@@ -85,6 +85,8 @@ var V3 = {
     this.starfalls = [];              // 星辰坠落：下落中的星光
     this.gusts = [];                  // 台风：向前刮出的风锥
     this.starRipples = [];            // 星辰坠落：落地的扩散环
+    this.charges = [];                // 冲锋：起点→落点的渐隐残影带
+    this.wingsFx = [];                // 跳落差展翅：DH/龙人/鸟德的缓慢飘落
 
     this.buildTerrain();
     this.buildStatics();
@@ -645,6 +647,8 @@ var V3 = {
     this.syncStarfall();
     this.updateStarRipples();
     this.updateGusts();
+    this.updateCharges();
+    this.updateWingsFx();
 
     /* --- 派发 sim 的 fx 事件 → pixelfx --- */
     this.dispatchFx();
@@ -671,6 +675,10 @@ var V3 = {
         this.spawnSpellLink(event);
       } else if (event.kind === 'typhoon') {
         this.spawnTyphoonFx(event);
+      } else if (event.kind === 'charge') {
+        this.spawnChargeFx(event);
+      } else if (event.kind === 'wings') {
+        this.spawnWingsFx(event);
       } else {
         this.spawnPixelFx(event);
       }
@@ -852,6 +860,98 @@ var V3 = {
       for (const m of g.meshes) m.scale.set(k, 1, k);
       g.meshes[0].material.opacity = 0.20 * (1 - p);
       g.meshes[1].material.opacity = 0.55 * (1 - p);
+    }
+  },
+
+  /* --- 冲锋残影：从起点到落点拉一条渐隐的残影带 + 落点小尘土 ---
+     没有 它冲锋和瞬移没区别；有了这条带，冲了多远、朝哪个冲一眼可见。 */
+  spawnChargeFx(event) {
+    const dx = event.x2 - event.x, dz = event.y2 - event.y;
+    const len = Math.max(6, Math.hypot(dx, dz));
+    const gy = surfaceElevationAt((event.x + event.x2) / 2, (event.y + event.y2) / 2);
+    const trail = new THREE.Mesh(
+      new THREE.BoxGeometry(7, 12, len),
+      new THREE.MeshBasicMaterial({
+        color: new THREE.Color(event.color || '#ffffff'),
+        transparent: true, opacity: 0.5, depthWrite: false, blending: THREE.AdditiveBlending,
+      })
+    );
+    trail.position.set((event.x + event.x2) / 2, gy + 7, (event.y + event.y2) / 2);
+    trail.rotation.y = Math.atan2(dx, dz);
+    trail.renderOrder = 17;
+    this.scene.add(trail);
+    this.charges.push({ trail, t0: Sim.t, dur: 0.45 });
+  },
+
+  updateCharges() {
+    for (let i = this.charges.length - 1; i >= 0; i--) {
+      const c = this.charges[i];
+      const p = (Sim.t - c.t0) / c.dur;
+      if (!(p >= 0) || p >= 1) {
+        this.scene.remove(c.trail);
+        c.trail.geometry.dispose();
+        c.trail.material.dispose();
+        this.charges.splice(i, 1);
+        continue;
+      }
+      c.trail.material.opacity = 0.5 * (1 - p);
+      c.trail.scale.x = 1 - 0.55 * p;   // 残影往中间收窄，像被风扯散
+    }
+  },
+
+  /* --- 跳落差展翅：DH / 龙人 / 鸟德落地时两片翅膀展开再收拢 ---
+     滑翔类职业跳下来不该和战士一样「啪叽」砸地；翅膀给足仪式感。 */
+  spawnWingsFx(event) {
+    const wingColor = event.cls === 'bdruid' ? 0xc9a6ff
+      : event.cls === 'devastation' || event.cls === 'preservation' ? 0x67e8c8
+      : 0xa330c9;   // DH 的邪能紫
+    const grp = new THREE.Group();
+    const mat = new THREE.MeshBasicMaterial({
+      color: wingColor, transparent: true, opacity: 0.62,
+      side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending,
+    });
+    const wingShape = new THREE.Shape();
+    wingShape.moveTo(0, 0);
+    wingShape.quadraticCurveTo(14, 8, 22, 4);
+    wingShape.quadraticCurveTo(13, 2.6, 0, -3);
+    wingShape.closePath();
+    const geo = new THREE.ShapeGeometry(wingShape);
+    const wings = [];
+    for (const side of [-1, 1]) {
+      const w = new THREE.Mesh(geo, mat);
+      w.scale.x = side;
+      grp.add(w);
+      wings.push(w);
+    }
+    grp.position.set(event.x, surfaceElevationAt(event.x, event.y) + 20, event.y);
+    grp.renderOrder = 18;
+    this.scene.add(grp);
+    this.wingsFx.push({ grp, wings, mat, geo, t0: Sim.t, dur: event.dur || 1.2 });
+  },
+
+  updateWingsFx() {
+    for (let i = this.wingsFx.length - 1; i >= 0; i--) {
+      const w = this.wingsFx[i];
+      const p = (Sim.t - w.t0) / w.dur;
+      if (!(p >= 0) || p >= 1) {
+        this.scene.remove(w.grp);
+        w.geo.dispose();
+        w.mat.dispose();
+        this.wingsFx.splice(i, 1);
+        continue;
+      }
+      /* 展开（0→0.3）→ 展翅保持并轻扇（0.3→0.75）→ 收拢渐隐（0.75→1） */
+      let spread, lift;
+      if (p < 0.3) { spread = p / 0.3; lift = 6 * spread; }
+      else if (p < 0.75) { spread = 1; lift = 6 + Math.sin((p - 0.3) * 14) * 2; }
+      else { spread = 1 - (p - 0.75) / 0.25; lift = 6 * spread; }
+      for (const wing of w.wings) {
+        wing.scale.y = 0.6 + 0.4 * spread;
+        wing.rotation.y = (1 - spread) * 1.1 + Math.sin(p * 18) * 0.1 * spread;
+      }
+      w.grp.position.y = surfaceElevationAt(w.grp.position.x, w.grp.position.z) + 20 + lift;
+      w.grp.rotation.x = -(1 - spread) * 0.5;
+      w.mat.opacity = 0.62 * spread;
     }
   },
 
@@ -1055,7 +1155,71 @@ var V3 = {
     }
   },
 
-  /* --- 物资箱：小木箱 + 底光 --- */
+  /* --- 箱盖小标记：疗愈=一片叶子 / 疾行=一双飞翼短靴 / 锋锐=一把大宝剑。
+     2D 时代箱盖上就有剪影小图标，3D 里用低模几何还原 —— 立在箱盖上，
+     跟着箱子一起旋转，远处一眼分清是哪种物资。 */
+  makeCrateIcon(kind) {
+    const grp = new THREE.Group();
+    const leafMat = new THREE.MeshLambertMaterial({ color: 0x5cbf62 });
+    const stemMat = new THREE.MeshLambertMaterial({ color: 0x3a7a3e });
+    const bootMat = new THREE.MeshLambertMaterial({ color: 0x6a5a3c });
+    const wingMat = new THREE.MeshLambertMaterial({
+      color: 0xe8f2ff, transparent: true, opacity: 0.85, side: THREE.DoubleSide });
+    const steelMat = new THREE.MeshLambertMaterial({ color: 0xc8d5d5 });
+    const goldMat = new THREE.MeshLambertMaterial({ color: 0xd0a94e });
+    if (kind === 'heal') {
+      /* 叶子：压扁的球体 + 短叶柄，斜插在箱盖上 */
+      const leaf = new THREE.Mesh(new THREE.SphereGeometry(4.2, 8, 6), leafMat);
+      leaf.scale.set(1.15, 0.32, 0.62);
+      leaf.position.set(1.1, 1.6, 0);
+      leaf.rotation.z = -0.5;
+      grp.add(leaf);
+      const stem = new THREE.Mesh(new THREE.BoxGeometry(0.9, 2.6, 0.9), stemMat);
+      stem.position.set(-1.9, 1.0, 0);
+      stem.rotation.z = 0.5;
+      grp.add(stem);
+    } else if (kind === 'spd') {
+      /* 飞翼短靴：两只小靴子，鞋跟各挂一片白翅膀 */
+      for (const side of [-1, 1]) {
+        const boot = new THREE.Mesh(new THREE.BoxGeometry(2.6, 3.2, 4.6), bootMat);
+        boot.position.set(side * 2.4, 1.7, 0);
+        grp.add(boot);
+        const toe = new THREE.Mesh(new THREE.BoxGeometry(2.6, 1.4, 1.6), bootMat);
+        toe.position.set(side * 2.4, 1.1, 2.9);
+        grp.add(toe);
+        const wingGeo = new THREE.Shape();
+        wingGeo.moveTo(0, 0);
+        wingGeo.quadraticCurveTo(4.5, 2.6, 7, 1.2);
+        wingGeo.quadraticCurveTo(4, 0.6, 0, -1.2);
+        wingGeo.closePath();
+        const wing = new THREE.Mesh(new THREE.ShapeGeometry(wingGeo), wingMat);
+        wing.position.set(side * 3.4, 2.8, -1.6);
+        wing.rotation.y = side * 0.9;
+        grp.add(wing);
+      }
+    } else {
+      /* 大宝剑：剑身 + 护手 + 柄头，斜插在箱盖上 */
+      const blade = new THREE.Mesh(new THREE.BoxGeometry(1.7, 9.5, 0.8), steelMat);
+      blade.position.set(0, 5.6, 0);
+      grp.add(blade);
+      const tip = new THREE.Mesh(new THREE.ConeGeometry(1.15, 2.4, 4), steelMat);
+      tip.position.y = 11.4;
+      grp.add(tip);
+      const guard = new THREE.Mesh(new THREE.BoxGeometry(5.4, 1.1, 1.3), goldMat);
+      guard.position.y = 0.8;
+      grp.add(guard);
+      const hilt = new THREE.Mesh(new THREE.BoxGeometry(1.1, 2.6, 1.1), bootMat);
+      hilt.position.y = -1.4;
+      grp.add(hilt);
+      const pommel = new THREE.Mesh(new THREE.SphereGeometry(0.9, 6, 5), goldMat);
+      pommel.position.y = -2.9;
+      grp.add(pommel);
+      grp.rotation.z = 0.34;
+    }
+    return grp;
+  },
+
+  /* --- 物资箱：小木箱 + 底光 + 箱盖标记 --- */
   syncCrates(now) {
     const seen = new Set();
     for (const c of (Sim.crates || [])) {
@@ -1079,6 +1243,10 @@ var V3 = {
         grp.add(box); grp.add(glow);
         this.scene.add(grp);
         this.crateMeshes.set(c, { grp, box, glow });
+        /* 箱盖标记挂在 box 上：跟着箱子一起旋转，立在箱盖顶面 */
+        const icon = this.makeCrateIcon(c.kind === 'heal' ? 'heal' : c.kind === 'spd' ? 'spd' : 'dmg');
+        icon.position.y = 7.4;
+        box.add(icon);
         m = this.crateMeshes.get(c);
       }
       const bob = Math.sin(now / 450 + c.bob) * 2.2;
