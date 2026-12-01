@@ -113,6 +113,38 @@ var V3 = {
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
+    this.fitCamera();
+  },
+
+  /* 自动取景：沿当前视线方向后退，直到战场四角（含台地高点）全部
+     投影进画框。透视相机斜着看，离镜头近的底部两角最容易出框 ——
+     窗口越扁越明显，所以每次尺寸变化都重新对一遍。 */
+  fitCamera(margin = 0.05) {
+    if (!this.controls || !this.groundY) return;
+    const target = this.controls.target;
+    const dir = this.camera.position.clone().sub(target);
+    if (dir.lengthSq() < 1) dir.set(0, 0.62, 0.78);
+    dir.normalize();
+
+    // 战场四角 + 台地/矿坑顶面采样点：这些是投影包络的极值点
+    const samples = [
+      [0, 0], [this.W, 0], [0, this.H], [this.W, this.H],
+      [245, 450], [1275, 320],          // 台地北口 / 矿坑西口一带的高地
+    ].map(([x, z]) => new THREE.Vector3(x, Math.max(0, this.groundY(x, z)), z));
+
+    const v = new THREE.Vector3();
+    for (let d = 600; d <= 2600; d += 20) {
+      this.camera.position.copy(target).addScaledVector(dir, d);
+      this.camera.updateProjectionMatrix();
+      this.camera.updateMatrixWorld(true);
+      let ok = true;
+      for (const p of samples) {
+        v.copy(p).project(this.camera);
+        if (v.x < -1 + margin || v.x > 1 - margin || v.y < -1 + margin || v.y > 1 - margin) { ok = false; break; }
+      }
+      if (ok) break;
+    }
+    this.controls.update();
   },
 
   /* ================= 地形 ================= */
