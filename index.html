@@ -268,9 +268,10 @@
 
   <div class="main">
     <div class="stagewrap">
-      <canvas id="cv" width="1520" height="1140"></canvas>
+      <div id="stage3d" style="width:100%; aspect-ratio:1520/1140; cursor:grab"></div>
       <div class="ov ov-l" id="hud-p">15</div>
       <div class="ov ov-r" id="hud-e">15</div>
+      <div id="viewhint" style="position:absolute; right:8px; bottom:8px; font-size:9px; letter-spacing:.08em; color:rgba(230,228,210,.4); pointer-events:none; text-shadow:0 1px 2px #000">左键旋转 · 右键平移 · 滚轮缩放</div>
     </div>
 
     <div class="side">
@@ -317,10 +318,18 @@
   </div>
 </div>
 
+<script type="importmap">
+{
+  "imports": {
+    "three": "./lib/three/three.module.min.js",
+    "three/addons/": "./lib/three/addons/"
+  }
+}
+</script>
 <script src="data.js"></script>
 <script src="sim.js"></script>
 <script src="icons.js"></script>
-<script src="draw.js"></script>
+<script type="module" src="js/render3d.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

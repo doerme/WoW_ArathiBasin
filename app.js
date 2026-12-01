@@ -116,7 +116,7 @@ Engine.start = function () {
       if (Sim.over) onEnd();
     }
 
-    Cv.render(ts);
+    if (window.V3) V3.render(ts, raw);
     this.uiT += raw * 1000;
     if (this.uiT > 110) { this.uiT = 0; refreshTop(); refreshSide(); }
   };
@@ -506,15 +506,18 @@ Engine.setSpeed = function (s) {
 
 /* ---------------- 启动 ---------------- */
 window.addEventListener('DOMContentLoaded', () => {
-  Cv.init($('cv'));
   bind();
   const s = loadRun();
   newRun(s);
-  // 非战斗阶段（如结算覆盖层）继续渲染战场
-  Engine.renderIdle = true;
-  const idle = () => {
-    if (phase !== 'fight') Cv.render(performance.now());
+  // 3D 渲染层是 ES module，加载完才能接手主循环的渲染
+  import('./js/render3d.js').then(({ V3 }) => {
+    window.V3 = V3;
+    V3.init($('stage3d'));
+    Engine.renderIdle = true;
+    const idle = () => {
+      if (phase !== 'fight') V3.render(performance.now(), 1 / 60);
+      requestAnimationFrame(idle);
+    };
     requestAnimationFrame(idle);
-  };
-  requestAnimationFrame(idle);
+  });
 });

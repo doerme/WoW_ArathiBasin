@@ -1,0 +1,750 @@
+/* ==========================================================
+   3D 渲染层：three.js 场景 + pixelfx 像素特效（billboard 纹理）
+   ----------------------------------------------------------
+   sim.js 的战斗逻辑完全不动，这里只消费 Sim 的状态：
+     · 地形：从 2D 画布时代的高度场生成起伏地形 mesh
+     · 单位：职业色圆盘 + 阵营环 + 血条 sprite，同 draw.js 的视觉语言
+     · 特效：pixelfx 渲染到离屏 canvas → CanvasTexture → Sprite
+   ========================================================== */
+
+import * as THREE from '../lib/three/three.module.min.js';
+import { OrbitControls } from '../lib/three/addons/controls/OrbitControls.js';
+import { createFrame, clearFrame, createFx, composite } from '../lib/pixelfx/core/fx.js';
+import * as FX_CRIT from '../lib/pixelfx/fx/impacts/crit-hit.js';
+import * as FX_HIT from '../lib/pixelfx/fx/impacts/hit-spark.js';
+import * as FX_POOF from '../lib/pixelfx/fx/spawn/poof.js';
+import * as FX_EXPLOSION from '../lib/pixelfx/fx/explosions/small-explosion.js';
+import * as FX_HEAL from '../lib/pixelfx/fx/holy/heal.js';
+import * as FX_HEAL_RING from '../lib/pixelfx/fx/holy/heal-aoe.js';
+import * as FX_CHAIN from '../lib/pixelfx/fx/lightning/chain-lightning.js';
+import * as FX_SHOCK from '../lib/pixelfx/fx/lightning/lightning-strike.js';
+import * as FX_NOVA from '../lib/pixelfx/fx/ice/frost-nova.js';
+
+/* ---------- 职业技能 → pixelfx 特效映射 ----------
+   sim.js 的 fx 事件 kind：hit / dmg / aoe / cast / cap / down / rise /
+   slash / mortal / break / chain / healchain / heal / dodge / stun ...
+   挑其中「打中了 / 炸开了 / 奶上了」三类最出效果的接 pixelfx，
+   其余保留 canvas 时代的淡出圈逻辑（下面 drawSimpleFx）。 */
+const PIXELFX_MAP = {
+  hit:   { mod: FX_HIT,  scale: 0.42 },   // 每次普攻命中的火花
+  crit:  { mod: FX_CRIT, scale: 0.5 },    // 大数字伤害
+  aoe:   { mod: FX_EXPLOSION, scale: 0.55 },  // AOE 炸裂
+  heal:  { mod: FX_HEAL, scale: 0.4 },    // 单体治疗
+  chain: { mod: FX_CHAIN, scale: 0.5 },   // 闪电链
+  down:  { mod: FX_POOF, scale: 0.45 },   // 倒地
+  rise:  { mod: FX_HEAL_RING, scale: 0.5 },   // 复活波：治疗光环滚一圈
+};
+
+/* pixelfx 特效在战场上的实际半径（世界单位）。
+   原始 sprite 尺寸从 meta.size 拿，按 scale 折算。 */
+function fxFootprint(meta, scale) {
+  return Math.max(meta.size[0], meta.size[1]) * scale * 0.5;
+}
+
+var V3 = {
+
+  /* ================= 生命周期 ================= */
+
+  init(container) {
+    this.container = container;
+    this.W = FIELD.w; this.H = FIELD.h;
+
+    /* 渲染器：抗锯齿开，像素比封顶 2（4K 屏不爆帧） */
+    this.renderer = new THREE.WebGLRenderer({ antialias: true });
+    this.renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    container.appendChild(this.renderer.domElement);
+
+    /* 场景：深色雾把远处压暗，和 2D 时代的暗角一个味道 */
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color(0x0a0d09);
+    this.scene.fog = new THREE.Fog(0x0a0d09, 1600, 2600);
+
+    /* 相机：斜俯视战场，OrbitControls 让玩家可以转着看 */
+    this.camera = new THREE.PerspectiveCamera(46, 4 / 3, 10, 4000);
+    this.camera.position.set(760, 900, 1520);
+    this.camera.lookAt(760, 0, 570);
+
+    this.controls = new OrbitControls(this.camera, this.renderer.domElement);
+    this.controls.target.set(760, 0, 570);
+    this.controls.enableDamping = true;
+    this.controls.dampingFactor = 0.08;
+    this.controls.maxPolarAngle = Math.PI * 0.49;   // 别钻到地下
+    this.controls.minDistance = 300;
+    this.controls.maxDistance = 2400;
+    this.controls.mouseButtons = {
+      LEFT: THREE.MOUSE.ROTATE,
+      MIDDLE: THREE.MOUSE.DOLLY,
+      RIGHT: THREE.MOUSE.PAN,
+    };
+
+    /* 光照：暖阳 + 冷天光，影子朝东南，同 2D 的「左上亮」 */
+    const sun = new THREE.DirectionalLight(0xfff2cc, 2.2);
+    sun.position.set(-500, 900, -300);
+    sun.castShadow = true;
+    sun.shadow.mapSize.set(2048, 2048);
+    sun.shadow.camera.left = -1100; sun.shadow.camera.right = 1100;
+    sun.shadow.camera.top = 1100; sun.shadow.camera.bottom = -1100;
+    sun.shadow.camera.far = 3000;
+    sun.shadow.bias = -0.0006;
+    this.scene.add(sun);
+    this.scene.add(new THREE.HemisphereLight(0x9db8d8, 0x2a3320, 0.85));
+
+    /* 运行时容器（buildStatics 里要往 flagMeshes 写，必须先建好） */
+    this.unitMeshes = new Map();      // unit.id → THREE.Group
+    this.fxSprites = [];              // pixelfx 活动 sprite
+    this.textSprites = new Map();     // unit.id → 血条 sprite
+    this.flagMeshes = new Map();      // node.id → 旗杆组
+    this.baseMeshes = {};
+    this.crateMeshes = new Map();
+    this.totemMeshes = new Map();
+
+    this.buildTerrain();
+    this.buildStatics();
+
+    window.addEventListener('resize', () => this.resize());
+    this.resize();
+  },
+
+  resize() {
+    const box = this.container.getBoundingClientRect();
+    const w = Math.max(320, box.width), h = Math.max(240, box.height);
+    this.renderer.setSize(w, h, false);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+  },
+
+  /* ================= 地形 ================= */
+
+  buildTerrain() {
+    /* 高度采样：把 2D 时代的高度标签（1 台地 / -1 矿坑 / 0 平地 / 'r' 坡道）
+       折成连续高度，桥面上方当平地。采样密度 16px，够顺滑也够快。 */
+    const STEP = 16;
+    const nx = Math.floor(this.W / STEP) + 1;
+    const nz = Math.floor(this.H / STEP) + 1;
+    const H_SCALE = 46;    // 台地总抬升
+
+    const hOf = (x, y) => {
+      const hz = heightAt(x, y);
+      let v = 0;
+      if (hz === 'r') {
+        // 坡道：沿坡道轴线插值两端高度
+        const r = onRampAt(x, y);
+        if (r) {
+          const dx = r.x2 - r.x1, dy = r.y2 - r.y1;
+          const len2 = dx * dx + dy * dy || 1;
+          const t = Math.max(0, Math.min(1, ((x - r.x1) * dx + (y - r.y1) * dy) / len2));
+          v = (r.z1 * (1 - t) + r.z2 * t) * H_SCALE;
+        }
+      } else if (typeof hz === 'number') {
+        v = hz * H_SCALE;
+      }
+      return v;
+    };
+
+    /* 水面以下（河道）压低一点，让水有「洼」的感觉 */
+    const geo = new THREE.PlaneGeometry(this.W, this.H, nx - 1, nz - 1);
+    geo.rotateX(-Math.PI / 2);
+    const pos = geo.attributes.position;
+    const colors = new Float32Array(pos.count * 3);
+    const cGrass = new THREE.Color(0x46583a), cGrass2 = new THREE.Color(0x3a4c30);
+    const cHigh = new THREE.Color(0x5d6b47), cPit = new THREE.Color(0x3a3529);
+    const cRoad = new THREE.Color(0x6e5c3c), cWaterBed = new THREE.Color(0x2c3a30);
+    const tmp = new THREE.Color();
+
+    for (let j = 0; j < nz; j++) {
+      for (let i = 0; i < nx; i++) {
+        const idx = j * nx + i;
+        const x = i * STEP, z = j * STEP;
+        let y = hOf(x, z);
+        const wk = waterK(x, z);
+        const onBridge = this.onBridgeAt(x, z);
+        if (wk < 1 && !onBridge) y -= 14 * (1 - Math.max(0, wk));   // 河床下沉
+        pos.setY(idx, y);
+
+        /* 顶点色：草地/台地/坑/路/河床，按 2D 时代的着色逻辑 */
+        const hz = heightAt(x, z);
+        if (wk < 1 && !onBridge) tmp.copy(cWaterBed);
+        else if (hz === 'r' || onBridge) tmp.copy(cRoad);
+        else if (typeof hz === 'number' && hz > 0) tmp.copy(cHigh);
+        else if (typeof hz === 'number' && hz < 0) tmp.copy(cPit);
+        else tmp.lerpColors(cGrass2, cGrass, (Math.sin(x * 0.013) + Math.cos(z * 0.011)) * 0.25 + 0.5);
+
+        // 道路染色：离路近的顶点往土色偏
+        if (wk >= 1 && (hz === 0 || hz === 'r')) {
+          let nearRoad = 1e9;
+          for (const r of ROADS) {
+            const d = segDistTo(x, z, r[0], r[1], r[2], r[3]);
+            if (d < nearRoad) nearRoad = d;
+          }
+          if (nearRoad < 26) tmp.lerp(cRoad, 1 - nearRoad / 26);
+        }
+
+        colors[idx * 3] = tmp.r; colors[idx * 3 + 1] = tmp.g; colors[idx * 3 + 2] = tmp.b;
+      }
+    }
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    geo.computeVertexNormals();
+
+    const mat = new THREE.MeshLambertMaterial({ vertexColors: true });
+    const mesh = new THREE.Mesh(geo, mat);
+    /* PlaneGeometry 以原点为中心，而战场坐标是 0..W / 0..H，平移对齐 */
+    mesh.position.set(this.W / 2, 0, this.H / 2);
+    mesh.receiveShadow = true;
+    this.scene.add(mesh);
+
+    /* 水面：半透明蓝绿平板，压在河床上方 */
+    const waterGeo = new THREE.PlaneGeometry(this.W, this.H);
+    waterGeo.rotateX(-Math.PI / 2);
+    const waterMat = new THREE.MeshLambertMaterial({
+      color: 0x2e5a66, transparent: true, opacity: 0.72,
+    });
+    this.water = new THREE.Mesh(waterGeo, waterMat);
+    this.water.position.set(this.W / 2, -4, this.H / 2);
+    this.scene.add(this.water);
+
+    /* 桥：两座木桥按 BRIDGES 数据立起来 */
+    this.buildBridges(H_SCALE);
+  },
+
+  onBridgeAt(x, y) {
+    for (const b of BRIDGES) {
+      const dx = b.x2 - b.x1, dy = b.y2 - b.y1;
+      const len2 = dx * dx + dy * dy || 1;
+      let t = ((x - b.x1) * dx + (y - b.y1) * dy) / len2;
+      if (t < -0.05 || t > 1.05) continue;
+      t = Math.max(0, Math.min(1, t));
+      const px = b.x1 + dx * t, py = b.y1 + dy * t;
+      if (Math.hypot(x - px, y - py) <= (b.half || 18)) return b;
+    }
+    return null;
+  },
+
+  buildBridges(H_SCALE) {
+    const wood = new THREE.MeshLambertMaterial({ color: 0x6f5a39 });
+    const woodDark = new THREE.MeshLambertMaterial({ color: 0x4a3b25 });
+    for (const b of BRIDGES) {
+      const len = Math.hypot(b.x2 - b.x1, b.y2 - b.y1);
+      const hw = b.half || 18;
+      const ang = Math.atan2(b.y2 - b.y1, b.x2 - b.x1);
+      const deck = new THREE.Mesh(new THREE.BoxGeometry(len, 4, hw * 2), wood);
+      deck.rotation.y = -ang;
+      deck.position.set((b.x1 + b.x2) / 2, 2, (b.y1 + b.y2) / 2);
+      deck.castShadow = deck.receiveShadow = true;
+      this.scene.add(deck);
+
+      // 栏杆立柱
+      for (const s of [-1, 1]) {
+        for (let d = 6; d < len; d += 26) {
+          const px = b.x1 + (b.x2 - b.x1) * d / len + Math.cos(ang + Math.PI / 2) * s * (hw - 1);
+          const pz = b.y1 + (b.y2 - b.y1) * d / len + Math.sin(ang + Math.PI / 2) * s * (hw - 1);
+          const post = new THREE.Mesh(new THREE.BoxGeometry(2.4, 9, 2.4), woodDark);
+          post.position.set(px, 6, pz);
+          post.castShadow = true;
+          this.scene.add(post);
+        }
+      }
+    }
+  },
+
+  /* ================= 静态物件 ================= */
+
+  buildStatics() {
+    /* 树：2D 时代有 20 片林子，3D 里在空地上撒锥形树。随机但要避开
+       据点 / 基地 / 河道 / 道路，否则把战场糊住。 */
+    const trunkMat = new THREE.MeshLambertMaterial({ color: 0x4a3820 });
+    const leafMat = new THREE.MeshLambertMaterial({ color: 0x2e4a28 });
+    const leafMat2 = new THREE.MeshLambertMaterial({ color: 0x3c5c32 });
+    let placed = 0, tries = 0;
+    while (placed < 90 && tries++ < 2000) {
+      const x = 30 + Math.random() * (this.W - 60);
+      const y = 30 + Math.random() * (this.H - 60);
+      if (waterK(x, y) < 1.15) continue;
+      if (this.onBridgeAt(x, y)) continue;
+      let bad = false;
+      for (const n of NODES) if (Math.hypot(x - n.x, y - n.y) < n.r + 42) { bad = true; break; }
+      if (bad) continue;
+      for (const k in BASES) if (Math.hypot(x - BASES[k].x, y - BASES[k].y) < 100) { bad = true; break; }
+      if (bad) continue;
+      for (const r of ROADS) if (segDistTo(x, y, r[0], r[1], r[2], r[3]) < 46) { bad = true; break; }
+      if (bad) continue;
+      const hz = heightAt(x, y);
+      if (typeof hz === 'number' && hz !== 0) continue;   // 不上台地不下坑
+
+      const s = 0.8 + Math.random() * 0.9;
+      const g = new THREE.Group();
+      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(2.2 * s, 3 * s, 14 * s, 6), trunkMat);
+      trunk.position.y = 7 * s;
+      trunk.castShadow = true;
+      g.add(trunk);
+      const cone = new THREE.Mesh(new THREE.ConeGeometry(11 * s, 26 * s, 7), Math.random() > 0.5 ? leafMat : leafMat2);
+      cone.position.y = 24 * s;
+      cone.castShadow = true;
+      g.add(cone);
+      g.position.set(x, 0, y);
+      this.scene.add(g);
+      placed++;
+    }
+
+    /* 五个据点的建筑剪影：简单几何体拼，能认出是哪类建筑就行 */
+    const wallMat = new THREE.MeshLambertMaterial({ color: 0x55503e });
+    const roofMat = new THREE.MeshLambertMaterial({ color: 0x7a3c28 });
+    const stoneMat = new THREE.MeshLambertMaterial({ color: 0x6a6a62 });
+    for (const n of NODES) {
+      const g = new THREE.Group();
+      if (n.id === 'bs') {
+        // 铁匠铺：石屋 + 烟囱
+        const house = new THREE.Mesh(new THREE.BoxGeometry(46, 26, 34), stoneMat);
+        house.position.y = 13; g.add(house);
+        const chim = new THREE.Mesh(new THREE.BoxGeometry(8, 40, 8), stoneMat);
+        chim.position.set(14, 20, -8); g.add(chim);
+      } else {
+        // 其余：木屋 + 双坡顶
+        const house = new THREE.Mesh(new THREE.BoxGeometry(40, 20, 30), wallMat);
+        house.position.y = 10; g.add(house);
+        const roof = new THREE.Mesh(new THREE.ConeGeometry(28, 16, 4), roofMat);
+        roof.position.y = 28; roof.rotation.y = Math.PI / 4; g.add(roof);
+      }
+      g.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+      g.position.set(n.x, 0, n.y + 6);
+      this.scene.add(g);
+    }
+
+    /* 旗帜：每据点一根旗杆，旗面颜色随 owner 变 */
+    const poleMat = new THREE.MeshLambertMaterial({ color: 0x2c2618 });
+    for (const n of NODES) {
+      const g = new THREE.Group();
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(1.2, 1.6, 58, 6), poleMat);
+      pole.position.y = 29;
+      g.add(pole);
+      const flagMat = new THREE.MeshLambertMaterial({ color: 0xd0ba84, side: THREE.DoubleSide });
+      const flag = new THREE.Mesh(new THREE.PlaneGeometry(20, 12), flagMat);
+      flag.position.set(10, 50, 0);
+      g.add(flag);
+      g.position.set(n.x + n.r * 0.55, 0, n.y - n.r * 0.55);
+      this.scene.add(g);
+      this.flagMeshes.set(n.id, { group: g, flag, mat: flagMat });
+    }
+
+    /* 双方营地：地面圈 + 大旗 */
+    for (const side of ['p', 'e']) {
+      const b = BASES[side];
+      const col = side === 'p' ? 0x5b9bd8 : 0xc4553c;
+      const c = this.color(side);
+      const ring = new THREE.Mesh(
+        new THREE.RingGeometry(b.r * 0.86, b.r, 48),
+        new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.4, side: THREE.DoubleSide })
+      );
+      ring.rotation.x = -Math.PI / 2;
+      ring.position.set(b.x, 0.6, b.y);
+      this.scene.add(ring);
+
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(1.6, 2, 44, 6), poleMat);
+      pole.position.set(b.x, 22, b.y);
+      pole.castShadow = true;
+      this.scene.add(pole);
+      const flagMat = new THREE.MeshLambertMaterial({ color: col, side: THREE.DoubleSide });
+      const flag = new THREE.Mesh(new THREE.PlaneGeometry(26, 16), flagMat);
+      flag.position.set(b.x + 13, 38, b.y);
+      this.scene.add(flag);
+      this.baseMeshes[side] = { ring, flag, mat: flagMat, c };
+    }
+  },
+
+  color(side) {
+    return side === 'p' ? { main: '#5b9bd8', lt: '#a6d0f2', dk: '#2f5f8e', rgb: '91,155,216' }
+                        : { main: '#c4553c', lt: '#efa894', dk: '#7d2c1d', rgb: '196,85,60' };
+  },
+
+  /* ================= 单位 ================= */
+
+  /* 世界坐标：2D 的 (x, y) 直接映射为 three 的 (x, z)，高度另算 */
+  groundY(x, y) {
+    const hz = heightAt(x, y);
+    if (hz === 'r') {
+      const r = onRampAt(x, y);
+      if (r) {
+        const dx = r.x2 - r.x1, dy = r.y2 - r.y1;
+        const len2 = dx * dx + dy * dy || 1;
+        const t = Math.max(0, Math.min(1, ((x - r.x1) * dx + (y - r.y1) * dy) / len2));
+        return (r.z1 * (1 - t) + r.z2 * t) * 46;
+      }
+      return 0;
+    }
+    if (typeof hz === 'number') return hz * 46;
+    return 0;
+  },
+
+  ensureUnit(u) {
+    const cls = CLASSES[u.cls] || CLASSES.warrior;
+    const role = ROLES[u.role];
+    const rr = role.rr;
+    const g = new THREE.Group();
+
+    // 影子：贴地的暗盘
+    const shadow = new THREE.Mesh(
+      new THREE.CircleGeometry(rr * 1.05, 20),
+      new THREE.MeshBasicMaterial({ color: 0x061006, transparent: true, opacity: 0.4 })
+    );
+    shadow.rotation.x = -Math.PI / 2;
+    shadow.position.y = 0.15;
+    g.add(shadow);
+
+    // 本体：职业色圆盘（billboard 球更省事，但 2D 语言的「圆点」用扁球最像）
+    const body = new THREE.Mesh(
+      new THREE.SphereGeometry(rr, 20, 14),
+      new THREE.MeshLambertMaterial({ color: new THREE.Color(cls.color) })
+    );
+    body.scale.y = 0.82;
+    body.position.y = rr * 0.95;
+    body.castShadow = true;
+    g.add(body);
+    g.userData.body = body;
+
+    // 阵营环：贴着本体的一道环
+    const ring = new THREE.Mesh(
+      new THREE.TorusGeometry(rr * 0.98, rr * 0.16, 8, 24),
+      new THREE.MeshBasicMaterial({ color: u.side === 'p' ? 0x5b9bd8 : 0xc4553c })
+    );
+    ring.rotation.x = Math.PI / 2;
+    ring.position.y = rr * 0.95;
+    g.add(ring);
+    g.userData.ring = ring;
+
+    // 血条 sprite：canvas 画，跟着单位走
+    const bar = this.makeBarSprite();
+    bar.position.y = rr * 2.6;
+    g.add(bar);
+    g.userData.bar = bar;
+
+    this.scene.add(g);
+    this.unitMeshes.set(u.id, g);
+    return g;
+  },
+
+  makeBarSprite() {
+    const c = document.createElement('canvas');
+    c.width = 64; c.height = 10;
+    const tex = new THREE.CanvasTexture(c);
+    tex.minFilter = THREE.LinearFilter;
+    c.tex = tex;   // drawBar 里靠它标脏
+    const spr = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false }));
+    spr.scale.set(44, 7, 1);
+    spr.renderOrder = 10;
+    return spr;
+  },
+
+  drawBar(cv, u) {
+    const g = cv.getContext('2d');
+    g.clearRect(0, 0, 64, 10);
+    if (u.dead) return;
+    const f = Math.max(0, u.hp / u.maxHp);
+    g.fillStyle = 'rgba(0,0,0,.62)';
+    g.fillRect(0, 0, 64, 10);
+    g.fillStyle = u.side === 'p' ? '#66b0e6' : '#d06a4c';
+    g.fillRect(1, 1, 62 * f, 8);
+    cv.tex.needsUpdate = true;
+  },
+
+  /* ================= pixelfx 特效 ================= */
+
+  /* 每个 Sim.fx 事件按 kind 派一个 pixelfx 实例，渲染到离屏 canvas，
+     每帧 composite 出 RGBA 喂给 CanvasTexture，贴在 Sprite 上。 */
+  spawnPixelFx(kind, x, y, opts) {
+    const def = PIXELFX_MAP[kind];
+    if (!def) return;
+    const meta = def.mod.meta;
+    const w = meta.size[0], h = meta.size[1];
+    const cv = document.createElement('canvas');
+    cv.width = w; cv.height = h;
+    const tex = new THREE.CanvasTexture(cv);
+    tex.magFilter = THREE.NearestFilter;   // 像素风的关键：不放糊
+    tex.minFilter = THREE.LinearFilter;
+    tex.colorSpace = THREE.SRGBColorSpace;
+
+    const fx = createFx(def.mod, {
+      x: meta.origin[0], y: meta.origin[1],
+      seed: (Math.random() * 9999) | 0,
+      ...opts,
+    });
+    const frame = createFrame(w, h);
+    const img = new ImageData(w, h);
+
+    const spr = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: tex, transparent: true, depthWrite: false,
+    }));
+    const fp = fxFootprint(meta, def.scale);
+    spr.scale.set(fp * 2, fp * 2 * (h / w), 1);
+    spr.position.set(x, this.groundY(x, y) + fp * 0.62, y);
+    spr.renderOrder = 20;
+    this.scene.add(spr);
+
+    this.fxSprites.push({ fx, frame, img, cv, tex, spr, life: meta.duration + 0.35, t: 0 });
+  },
+
+  updatePixelFx(dt) {
+    for (let i = this.fxSprites.length - 1; i >= 0; i--) {
+      const f = this.fxSprites[i];
+      f.t += dt;
+      f.fx.update(dt);
+      if (f.t >= f.life) {
+        this.scene.remove(f.spr);
+        f.tex.dispose();
+        this.fxSprites.splice(i, 1);
+        continue;
+      }
+      clearFrame(f.frame);
+      f.fx.draw(f.frame, 'back');
+      f.fx.draw(f.frame, 'front');
+      composite(f.frame, f.img.data, null);
+      f.cv.getContext('2d').putImageData(f.img, 0, 0);
+      f.tex.needsUpdate = true;
+    }
+  },
+
+  /* ================= 每帧渲染 ================= */
+
+  render(now, dt) {
+    /* init 没跑完（或 WebGL 起不来）时不渲染，主循环照常推进 sim */
+    if (!this.renderer || !this.unitMeshes) return;
+
+    /* --- 单位同步 --- */
+    const seen = new Set();
+    for (const u of Sim.units) {
+      seen.add(u.id);
+      let g = this.unitMeshes.get(u.id);
+      if (!g) g = this.ensureUnit(u);
+
+      if (u.dead) {
+        // 死亡：压扁 + 沉暗，2D 时代的血泊语言
+        g.visible = u.deadT < 1.6;
+        const k = Math.min(1, u.deadT / 0.75);
+        g.userData.body.scale.setScalar(1 + k * 0.6);
+        g.userData.body.scale.y = 0.82 * (1 - k * 0.85);
+        g.userData.body.material.color.setRGB(0.16, 0.07, 0.06);
+        g.userData.ring.visible = false;
+        g.userData.bar.visible = false;
+      } else {
+        g.visible = u.stealth ? 0.35 : true;
+        if (u.stealth) {
+          g.traverse(o => { if (o.material && o.material.opacity !== undefined) { o.material.transparent = true; o.material.opacity = 0.4; } });
+        }
+        const gy = this.groundY(u.x, u.y);
+        const wet = inRiver(u.x, u.y);
+        g.position.set(u.x, wet ? gy - 3 : gy, u.y);
+        const bob = Math.sin((u.walk || 0) * 1.5 + u.sway) * (u.moving ? 0.14 : 0.05);
+        g.userData.body.position.y = u.role && ROLES[u.role] ? ROLES[u.role].rr * 0.95 + bob : 9 + bob;
+
+        // 受击闪白
+        if (u.hitFlash > 0) {
+          g.userData.body.material.color.setRGB(1, 0.95, 0.9);
+        } else {
+          const cls = CLASSES[u.cls] || CLASSES.warrior;
+          g.userData.body.material.color.set(cls.color);
+        }
+        g.userData.bar.visible = u.hp < u.maxHp - 0.5;
+        if (g.userData.bar.visible) this.drawBar(g.userData.bar.userData.cv || (g.userData.bar.userData.cv = g.userData.bar.material.map.image), u);
+      }
+    }
+    // 清理已消失的单位（重开一局 Sim.reset 后 units 换了一批）
+    for (const [id, g] of this.unitMeshes) {
+      if (!seen.has(id)) {
+        this.scene.remove(g);
+        g.traverse(o => { if (o.geometry) o.geometry.dispose(); });
+        this.unitMeshes.delete(id);
+      }
+    }
+
+    /* --- 据点圈 + 旗帜颜色 --- */
+    for (const n of Sim.nodes) {
+      const fm = this.flagMeshes.get(n.id);
+      if (fm && fm.mat.userData.owner !== n.owner) {
+        fm.mat.userData.owner = n.owner;
+        fm.mat.color.set(n.owner ? (n.owner === 'p' ? 0x5b9bd8 : 0xc4553c) : 0xd0ba84);
+      }
+    }
+
+    /* --- 据点占领圈：2D 的椭圆改 3D 贴地环，含进度 --- */
+    this.updateNodeRings(now);
+
+    /* --- 物资箱 --- */
+    this.syncCrates(now);
+
+    /* --- 图腾 --- */
+    this.syncTotems();
+
+    /* --- 派发 sim 的 fx 事件 → pixelfx --- */
+    this.dispatchFx();
+
+    /* --- 推进 pixelfx --- */
+    this.updatePixelFx(dt);
+
+    /* --- 水面微动 --- */
+    if (this.water) this.water.position.y = -4 + Math.sin(now / 900) * 0.4;
+
+    this.controls.update();
+    this.renderer.render(this.scene, this.camera);
+  },
+
+  /* Sim.fx 是「事件帧列表」，且会被 updateFx 按寿命 filter 裁剪 ——
+     索引游标会随数组收缩错位，所以给每条事件打 _v3 标记，
+     只派发没标记过的新事件。Sim.reset 换了新数组自然全无标记。 */
+  dispatchFx() {
+    for (const p of Sim.fx) {
+      if (p._v3) continue;
+      p._v3 = true;
+      switch (p.kind) {
+        case 'hit':
+          this.spawnPixelFx('hit', p.x, p.y);
+          break;
+        case 'dmg':
+          // 大伤害（≥60）升级成暴击星爆，其余已有飘字 sprite
+          if (p.big || (parseInt(p.text) >= 60)) this.spawnPixelFx('crit', p.x, p.y);
+          break;
+        case 'aoe':
+          this.spawnPixelFx('aoe', p.x, p.y, { palette: this.paletteOf(p.color) });
+          break;
+        case 'heal':
+          this.spawnPixelFx('heal', p.x, p.y);
+          break;
+        case 'chain':
+          // 闪电链在最后一个落点炸
+          if (p.pts && p.pts.length) {
+            const last = p.pts[p.pts.length - 1];
+            this.spawnPixelFx('chain', last.x, last.y);
+          }
+          break;
+        case 'rise':
+          this.spawnPixelFx('rise', p.x, p.y);
+          break;
+        case 'down':
+          this.spawnPixelFx('down', p.x, p.y);
+          break;
+        case 'cap':
+          this.spawnPixelFx('aoe', p.x, p.y, {
+            palette: p.side === 'p'
+              ? ['#0a1a2e', '#12365c', '#2f6b9e', '#5b9bd8', '#93c7ef', '#d8ecff']
+              : ['#2e0d06', '#5c1d10', '#8e3626', '#c4553c', '#e6a68e', '#ffe4d8'],
+          });
+          break;
+      }
+    }
+  },
+
+  /* 2D 时代 fx 带的 css 颜色 → pixelfx 的暗到亮色阶 */
+  paletteOf(css) {
+    const MAP = {
+      '#FF7A29': ['#2e0d06', '#5c1d10', '#a3431c', '#e06a28', '#ffb35c', '#ffe9b8'],
+      '#8B4AE0': ['#17082e', '#2e1454', '#5c2a99', '#8B4AE0', '#b98df0', '#eadcff'],
+      '#00FF98': ['#062e1c', '#0a5c38', '#14a860', '#00FF98', '#8fffcf', '#eafff4'],
+    };
+    if (css && MAP[css]) return MAP[css];
+    return ['#2e0d06', '#5c1d10', '#a3431c', '#e06a28', '#ffb35c', '#ffe9b8'];
+  },
+
+  /* --- 据点占领圈：透明环 + 占领进度 --- */
+  updateNodeRings(now) {
+    if (!this.nodeRings) {
+      this.nodeRings = new Map();
+      for (const n of Sim.nodes) {
+        const grp = new THREE.Group();
+        const ring = new THREE.Mesh(
+          new THREE.RingGeometry(n.r * 0.94, n.r, 48),
+          new THREE.MeshBasicMaterial({ color: 0xd0ba84, transparent: true, opacity: 0.42, side: THREE.DoubleSide })
+        );
+        ring.rotation.x = -Math.PI / 2;
+        grp.add(ring);
+        const inner = new THREE.Mesh(
+          new THREE.RingGeometry(n.r * 0.72, n.r * 0.75, 40),
+          new THREE.MeshBasicMaterial({ color: 0xf0c96a, transparent: true, opacity: 0.0, side: THREE.DoubleSide })
+        );
+        inner.rotation.x = -Math.PI / 2;
+        grp.add(inner);
+        grp.position.set(n.x, this.groundY(n.x, n.y) + 0.5, n.y);
+        this.scene.add(grp);
+        this.nodeRings.set(n.id, { grp, ring, inner });
+      }
+    }
+    const t = now / 1000;
+    for (const n of Sim.nodes) {
+      const nr = this.nodeRings.get(n.id);
+      if (!nr) continue;
+      const c = n.owner === 'p' ? 0x5b9bd8 : n.owner === 'e' ? 0xc4553c : 0xd0ba84;
+      nr.ring.material.color.set(c);
+      nr.ring.material.opacity = n.owner ? 0.55 : 0.42;
+      // 争夺中：内环闪
+      const contested = n.pIn > 0 && n.eIn > 0;
+      nr.inner.material.opacity = contested ? 0.3 + 0.3 * Math.sin(t * 7) : 0;
+    }
+  },
+
+  /* --- 物资箱：小木箱 + 底光 --- */
+  syncCrates(now) {
+    const seen = new Set();
+    for (const c of (Sim.crates || [])) {
+      if (c.taken) continue;
+      seen.add(c);
+      let m = this.crateMeshes.get(c);
+      if (!m) {
+        const ty = crateTypeOf(c.kind);
+        const box = new THREE.Mesh(
+          new THREE.BoxGeometry(16, 14, 16),
+          new THREE.MeshLambertMaterial({ color: 0x8a6236 })
+        );
+        box.castShadow = true;
+        const glow = new THREE.Mesh(
+          new THREE.CircleGeometry(22, 20),
+          new THREE.MeshBasicMaterial({ color: new THREE.Color(ty.color), transparent: true, opacity: 0.3 })
+        );
+        glow.rotation.x = -Math.PI / 2;
+        glow.position.y = 0.3;
+        const grp = new THREE.Group();
+        grp.add(box); grp.add(glow);
+        this.scene.add(grp);
+        this.crateMeshes.set(c, { grp, box, glow });
+        m = this.crateMeshes.get(c);
+      }
+      const bob = Math.sin(now / 450 + c.bob) * 2.2;
+      m.grp.position.set(c.x, this.groundY(c.x, c.y) + 9 + bob, c.y);
+      m.box.rotation.y = now / 1400;
+    }
+    for (const [c, m] of this.crateMeshes) {
+      if (!seen.has(c)) { this.scene.remove(m.grp); this.crateMeshes.delete(c); }
+    }
+  },
+
+  /* --- 图腾：柱子 + 顶珠 --- */
+  syncTotems() {
+    const seen = new Set();
+    for (const o of (Sim.totems || [])) {
+      seen.add(o);
+      let m = this.totemMeshes.get(o);
+      if (!m) {
+        const grp = new THREE.Group();
+        const pole = new THREE.Mesh(
+          new THREE.CylinderGeometry(2.4, 3.2, 20, 6),
+          new THREE.MeshLambertMaterial({ color: 0x5a4630 })
+        );
+        pole.position.y = 10;
+        pole.castShadow = true;
+        const orb = new THREE.Mesh(
+          new THREE.SphereGeometry(4.4, 12, 10),
+          new THREE.MeshLambertMaterial({ color: new THREE.Color(o.color || '#00FF98'), emissive: new THREE.Color(o.color || '#00FF98'), emissiveIntensity: 0.7 })
+        );
+        orb.position.y = 22;
+        grp.add(pole); grp.add(orb);
+        this.scene.add(grp);
+        this.totemMeshes.set(o, { grp, orb });
+        m = this.totemMeshes.get(o);
+      }
+      m.grp.position.set(o.x, this.groundY(o.x, o.y), o.y);
+    }
+    for (const [o, m] of this.totemMeshes) {
+      if (!seen.has(o)) { this.scene.remove(m.grp); this.totemMeshes.delete(o); }
+    }
+  },
+};
+
+window.V3 = V3;
+export { V3 };
