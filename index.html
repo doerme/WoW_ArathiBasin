@@ -78,6 +78,15 @@
     box-shadow:0 18px 46px rgba(0,0,0,.6), inset 0 0 0 1px rgba(220,190,106,.05);
   }
   #cv{display:block; width:100%; aspect-ratio:1520/1140}
+  /* 3D 舞台：宽度定高会超出屏幕，限制为「不超过视口减去顶栏/底栏的高度」，
+     窗口矮的时候按高度收缩，保证整局画面一屏看得全 */
+  #stage3d{
+    width:100%;
+    aspect-ratio:1520/1140;
+    max-height:calc(100vh - 150px);
+    min-height:420px;
+    cursor:grab;
+  }
   .ov{
     position:absolute; top:9px; display:flex; align-items:center; gap:5px;
     font:800 12px/1 ui-monospace,monospace; letter-spacing:.04em;
@@ -268,7 +277,7 @@
 
   <div class="main">
     <div class="stagewrap">
-      <div id="stage3d" style="width:100%; aspect-ratio:1520/1140; cursor:grab"></div>
+      <div id="stage3d"></div>
       <div class="ov ov-l" id="hud-p">15</div>
       <div class="ov ov-r" id="hud-e">15</div>
       <div id="viewhint" style="position:absolute; right:8px; bottom:8px; font-size:9px; letter-spacing:.08em; color:rgba(230,228,210,.4); pointer-events:none; text-shadow:0 1px 2px #000">左键旋转 · 右键平移 · 滚轮缩放</div>
