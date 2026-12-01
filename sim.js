@@ -562,6 +562,7 @@ var Sim = {
     u.hp = u.maxHp;
     u.dead = false;
     u.deadT = 0;
+    u.weaponStrike = null;
     u.cd = Math.random() * 0.6;
     u.stealth = false;
     u.seenBy = {};
@@ -1855,6 +1856,9 @@ var Sim = {
 
   /* 技能命中效果：DoT、减疗、减速、范围、嘲讽、震退、闪避、自我治疗、冲刺 */
   applySkillHit(u, t, s, dmg) {
+    if (u.role !== 'ranged' && !s?.cast && !u.dead && dist(u.x, u.y, t.x, t.y) <= u.range + 6) {
+      u.weaponStrike = { time: this.t, yaw: Math.atan2(t.x - u.x, t.y - u.y), hand: -(u.weaponStrike?.hand || -1) };
+    }
     const school = s?.fxSchool || s?.style || (u.role === 'ranged' ? 'physical' : 'slash');
     if (!s?.aoe) this.fx.push({ kind: 'hit', school, x: t.x, y: t.y, t: 0, flip: u.x > t.x });
     if (!s) { this.hitTotems(t, dmg, u); this.hurt(t, dmg, u); return; }
