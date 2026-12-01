@@ -17,6 +17,13 @@
 **方式一：Windows 双击 `start.bat`**（推荐）
 
 会自动在 8123 端口起一个零依赖静态服务器并打开浏览器。
+脚本会自己找可用的运行时，**机器上不装 Node.js 也能跑**：
+
+1. Node.js —— 系统 PATH、Program Files、nvm，以及 WorkBuddy 自带的 Node；
+2. Python 3（`py` 启动器或 `python`）；
+3. 都没有时，退到 Windows 自带的 PowerShell 兜底服务器（`serve.ps1`）。
+
+端口被占用时可以直接传参换端口：`start.bat 8080`。
 
 **方式二：命令行起服务**
 
@@ -51,7 +58,8 @@ macOS / Linux 也可以直接跑 `./start.sh`。
 | `icons.js` | 图标绘制 |
 | `js/render3d.js` | three.js 3D 渲染层（单位、地形、宠物、特效） |
 | `js/unit-figures.js` / `js/unit-forms.js` | 低多边形单位模型与德鲁伊形态 |
-| `serve.js` / `start.bat` / `start.sh` | 本地静态服务器与一键启动脚本 |
+| `serve.js` / `serve.ps1` / `start.bat` / `start.sh` | 本地静态服务器（Node 与 PowerShell 兜底）与一键启动脚本 |
+| `js/combat-fx.js` | 命中 / 范围 / 治疗按学派挑 pixelfx 特效 |
 | `class-icons.png` / `crate-types.png` | 素材资源 |
 
 ## 📄 License

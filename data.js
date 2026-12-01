@@ -678,13 +678,14 @@ var HEAL_RANGE = HEAL_RANGE_YD * YARD;   // 120 个坐标单位 = 40 码
    萨满/德鲁伊虽然也会放闪电箭、月火术，但本作里是近战定位（凑 7 近战
    编制），所以它们的 30 码只在以后改成远程定位时才会生效。 */
 var RANGED_YD = {
-  hunter: 40,
+  hunter: 40, markhunter: 40, bmhunter: 40,
   mage: 35,
+  discpriest: 35, shadowpriest: 35,
   priest: 35,
   warlock: 35,
   shaman: 30,
   elsham: 35,   // 元素萨：远程定位，法系 35 码
-  druid: 30,
+  druid: 30, bdruid: 30,
   evoker: 25,
   firemage: 35, frostmage: 35,
   affwarlock: 35, deswarlock: 35,
@@ -708,6 +709,23 @@ var CLASS_ORDER = [
 /* 老存档里的旧模型 key → 现行专精。只为存档兼容，不参与游戏内抽取。 */
 var LEGACY_CLASS = { paladin: 'hpal', rogue: 'assassin', dk: 'fdk', druid: 'rdruid', hunter: 'markhunter', priest: 'discpriest', monk: 'mwmonk', shaman: 'rstsham', mage: 'firemage', warlock: 'affwarlock', dh: 'havoc', evoker: 'devastation' };
 function playableClass(k) { return CLASS_ORDER.indexOf(k) >= 0; }
+
+/* 配置名单的下拉按职业系分组（30 个专精平铺已经难找了） */
+var CLASS_FAMILY = {
+  warrior: '战士', pwar: '战士',
+  hpal: '圣骑士', retpal: '圣骑士',
+  markhunter: '猎人', survhunter: '猎人', bmhunter: '猎人',
+  assassin: '盗贼', subtlety: '盗贼',
+  discpriest: '牧师', shadowpriest: '牧师',
+  rstsham: '萨满', elsham: '萨满', ensham: '萨满',
+  firemage: '法师', frostmage: '法师',
+  affwarlock: '术士', deswarlock: '术士',
+  wwmonk: '武僧', mwmonk: '武僧',
+  gdruid: '德鲁伊', fdruid: '德鲁伊', rdruid: '德鲁伊', bdruid: '德鲁伊',
+  fdk: '死亡骑士', bdk: '死亡骑士',
+  havoc: '恶魔猎手', vengeance: '恶魔猎手',
+  devastation: '唤魔师', preservation: '唤魔师',
+};
 
 /* skills 是真正接进模拟的技能：
    attacks 无 CD，轮转替代普通攻击（仍受公共攻击间隔限制）；
@@ -1402,7 +1420,7 @@ var CLASSES = {
   /* 平衡德：唯一改 role 的专精。ranged 基础血 76，stat.hp 1.42 补到 108，
      否则会变成全场最脆的远程。星界能量循环：星火读条攒 20、月火每跳 10%
      回 5，满 100 甩瞬发星涌（50% 晕 1.5 秒，没晕则减速保底）。
-     星辰坠落 60 秒 CD、10 秒自身 30 码光环，每跳概率自动补月火但每目标
+     星辰坠落瞬发、60 秒 CD、10 秒自身 40 码光环，每跳概率自动补月火但每目标
      本次只补一次（防批量刷 DoT）。月神铠甲是护盾流自保：吸收 + 月火增伤
      + 减控减击退 + 结束 AoE。蚀星回响把月火和星火/星涌串成一条联动链。 */
   bdruid: {
@@ -1410,7 +1428,7 @@ var CLASSES = {
     stat: { hp: 1.42, atk: 1.12, spd: 0.96 },
     fall: 0,   // 振翅：免疫落差伤害；枭兽形态约束见 passive（无治疗技能）
     active: { name: '星辰坠落', cd: 60, aura: 10, auraDps: 0.13, r: 30 * YARD,
-      auraMoonfire: 0.10, desc: '10 秒内以自身为圆心 30 码每秒 AOE，每跳 10% 自动补月火' },
+      auraMoonfire: 0.10, desc: '10 秒内以自身为圆心 40 码每秒 AOE，每跳 10% 自动补月火' },
     passive: [
       { key: 'pdr', name: '枭兽形态', val: 0.06, spell: 0.08,
         desc: '枭兽形态：受到伤害 -6%，法术伤害 +8%；形态下不能施放治疗法术' },
@@ -1435,9 +1453,9 @@ var CLASSES = {
           ccMissSlow: 2, ccMissSlowMul: 0.70, dotDmgBonus: 0.15, style: 'arcane',
           desc: '瞬发；消耗 100 星界能量造成大伤害，50% 概率眩晕 1.5 秒，没晕则减速 2 秒；月火目标伤害 +15%' },
       ],
-      burst: { name: '星辰坠落', cd: 60, dmg: 0.30, cast: 2, aura: 10, auraDps: 0.13,
-        r: 30 * YARD, auraMoonfire: 0.10, burstT: 10, burstMul: 1.0,
-        desc: '10 秒星辰坠落：自身 30 码每秒 AOE，每跳 10% 概率补月火（每目标本次仅一次）' },
+      burst: { name: '星辰坠落', cd: 60, dmg: 0.30, aura: 10, auraDps: 0.13,
+        r: 40 * YARD, auraMoonfire: 0.10, burstT: 10, burstMul: 1.0,
+        desc: '瞬发；10 秒星辰坠落：自身 40 码每秒 AOE，每跳 10% 概率补月火（每目标本次仅一次）' },
       survival: { kind: 'moonarmor', name: '月神铠甲', cd: 45, dur: 6, at: 0.55,
         shield: 0.18, moonDotBoost: 0.25, endAoe: 8 * YARD, endDmg: 0.30, endSlow: 2, endSlowMul: 0.70,
         desc: '6 秒月光护盾吸收 18% 最大生命；期间月火 DoT 伤害 +25%、受减速/击退时长减半；结束对周围 8 码造成小额伤害并减速' },
@@ -1445,8 +1463,8 @@ var CLASSES = {
         knock: 20 * YARD, slow: 3, slowMul: 0.60,
         desc: '前方 30 码锥形击退 20 码并减速 40% 持续 3 秒' },
       interrupt: { kind: 'silencezone', name: '日光术', cd: 30, range: 30 * YARD,
-        dur: 5, r: 8 * YARD,
-        desc: '目标位置生成 5 秒日光区域，立刻打断正在施放的法术，区域内敌人无法施法' },
+        dur: 5, r: 20 * YARD,
+        desc: '目标位置生成 5 秒 20 码日光区域，立刻打断正在施放的法术，区域内敌人无法施法' },
     },
   },
   dk: {

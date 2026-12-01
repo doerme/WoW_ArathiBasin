@@ -96,6 +96,58 @@ function startBattle() {
   Engine.start();
 }
 
+/* ---------------- 特效演示模式 ----------------
+   ?fxdemo：跳过菜单直接开一场只有平衡德的表演局，星辰坠落持续激活、
+   脚下持续刷新日光圈，镜头跟着人走 —— 用来截图验收 3D 原生技能表现。 */
+function fxDemoStart() {
+  /* 演示局也要给侧栏一个最小可用的 run，免得 refreshTop 读 run.wave 报错 */
+  run = { wave: 1, fair: true, mode: 'rated', lineup: ['bdruid'], foeLineup: ['warrior'] };
+  Sim.reset({ target: 9999999, time: 99999, respawnEvery: 6 });
+  Sim.capMul = { p: 1, e: 1 };
+  const u = Sim.add('p', 'ranged', 'steady', { hp: 1, atk: 1, spd: 1 }, 'bdruid');
+  u.x = 760; u.y = 570;
+  window.FXDEMO = u;
+  /* 假人当台风靶子，站平衡德正南方 */
+  const foe = Sim.add('e', 'melee', 'steady', { hp: 1, atk: 1, spd: 1 }, 'warrior');
+  foe.x = 850; foe.y = 780;
+  window.FXDEMO_FOE = foe;
+  phase = 'fight';
+  buildNodeList();
+  buildSquadList();
+  renderAll();
+  Engine.speed = 2;
+  Engine.start();
+}
+function fxDemoTick() {
+  const u = window.FXDEMO;
+  if (!u || u.dead) return;
+  /* 星辰坠落常开：auraT 永远比当前时刻多 2 秒，渲染层据此持续落星 */
+  u.auraT = Sim.t + 2;
+  u.auraNext = Math.min(u.auraNext || Sim.t, Sim.t + 1);
+  u.auraR = 40 * 3;
+  u.auraDps = 0.13;
+  u.auraMoonfire = 0.10;
+  /* 日光圈跟随：每 1.2 秒在脚下压一片 20 码区域 */
+  if (Sim.t >= (u._zoneNext || 0)) {
+    u._zoneNext = Sim.t + 1.2;
+    Sim.zones.push({ x: u.x, y: u.y, r: 20 * 3, until: Sim.t + 4, side: 'p', nextFx: Sim.t });
+  }
+  /* 演示用假人保持存活并周期性吃一发台风 */
+  const foe = window.FXDEMO_FOE;
+  if (foe && !foe.dead) {
+    foe.hp = foe.maxHp;
+    if (Sim.t >= (u._tyNext || 0)) {
+      u._tyNext = Sim.t + 1.5;
+      Sim.castTactical(u, foe, CLASSES.bdruid.skills.tactical);
+    }
+  }
+  u.hp = u.maxHp;
+  if (window.V3 && V3.controls) {
+    V3.controls.target.set(u.x, 0, u.y);
+    V3.camera.position.set(u.x + 120, 260, u.y + 340);
+  }
+}
+
 /* ---------------- 主循环 ---------------- */
 Engine.start = function () {
   if (this.raf) return;
@@ -105,6 +157,7 @@ Engine.start = function () {
     const raw = Math.min(0.06, (ts - this.last) / 1000);
     this.last = ts;
 
+    if (window.FXDEMO) fxDemoTick();
     if (phase === 'fight' && this.speed > 0) {
       let remain = raw * this.speed;
       let guard = 0;
@@ -391,12 +444,23 @@ function buildLineupUI() {
   const grid = $('lineup-grid');
   grid.innerHTML = Array.from({ length: SQUAD_SIZE }, (_, i) => {
     const key = run.lineup[i] || DEFAULT_CLASS_LINEUP[i];
-    const opts = CLASS_ORDER.map(k => {
-      // 只有远程定位才真的按码数开火；萨满/德鲁伊等近战定位仍贴身输出
-      const yd = CLASSES[k].role === 'ranged' ? rangeYdOf(k) : 0;
-      return '<option value="' + k + '"' + (k === key ? ' selected' : '') + '>'
-        + CLASSES[k].name + (yd ? ' · ' + yd + '码' : ' · 近战') + '</option>';
-    }).join('');
+    // 按职业系分组：30 个专精平铺下拉已经翻不过来，optgroup 后按家族找
+    if (!buildLineupUI._groups) {
+      buildLineupUI._groups = [];
+      for (const k of CLASS_ORDER) {
+        const fam = CLASS_FAMILY[k] || '其他';
+        let g = buildLineupUI._groups.find(x => x.fam === fam);
+        if (!g) buildLineupUI._groups.push(g = { fam, keys: [] });
+        g.keys.push(k);
+      }
+    }
+    const opts = buildLineupUI._groups.map(g => '<optgroup label="' + g.fam + '">'
+      + g.keys.map(k => {
+        // 只有远程定位才真的按码数开火；萨满/德鲁伊等近战定位仍贴身输出
+        const yd = CLASSES[k].role === 'ranged' ? rangeYdOf(k) : 0;
+        return '<option value="' + k + '"' + (k === key ? ' selected' : '') + '>'
+          + CLASSES[k].name + (yd ? ' · ' + yd + '码' : ' · 近战') + '</option>';
+      }).join('') + '</optgroup>').join('');
     const kc = CLASSES[key].color;
     return '<label class="lu-row"><b>' + (i + 1) + '</b>' +
       '<i class="lu-ic" data-cls="' + key + '" style="background-color:' + kc +
@@ -519,7 +583,9 @@ Engine.setSpeed = function (s) {
 window.addEventListener('DOMContentLoaded', () => {
   bind();
   const s = loadRun();
-  newRun(s);
+  /* 特效演示模式：?fxdemo 直接进表演局（import 仍要走，渲染层必须加载） */
+  if (/[?&]fxdemo/.test(location.search)) fxDemoStart();
+  else newRun(s);
   // 3D 渲染层是 ES module，加载完才能接手主循环的渲染
   import('./js/render3d.js').then(({ V3 }) => {
     window.V3 = V3;

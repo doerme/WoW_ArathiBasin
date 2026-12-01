@@ -4154,6 +4154,9 @@ var Sim = {
       const R = s.range || 45;
       const fx = tgt ? tgt.x - u.x : (u.face || 1), fy = tgt ? tgt.y - u.y : 0;
       const fl = Math.hypot(fx, fy) || 1;
+      /* 台风起手即推专属事件：3D 原生风锥，空放也有可见表现 */
+      this.fx.push({ kind: 'typhoon', x: u.x, y: u.y, dx: fx / fl, dy: fy / fl,
+        r: R, kn: s.knock || 60, t: 0, color: cls.color });
       let any = false;
       for (const o of this.units) {
         if (o.dead || o.side === u.side || this.isHidden(o, u)) continue;
