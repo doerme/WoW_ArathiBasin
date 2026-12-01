@@ -151,30 +151,10 @@ var V3 = {
   /* ================= 地形 ================= */
 
   buildTerrain() {
-    /* 高度采样：把 2D 时代的高度标签（1 台地 / -1 矿坑 / 0 平地 / 'r' 坡道）
-       折成连续高度，桥面上方当平地。采样密度 16px，够顺滑也够快。 */
+    /* 约每 16 个世界单位采样一次地形高度。 */
     const STEP = 16;
     const nx = Math.floor(this.W / STEP) + 1;
     const nz = Math.floor(this.H / STEP) + 1;
-    const H_SCALE = 46;    // 台地总抬升
-
-    const hOf = (x, y) => {
-      const hz = heightAt(x, y);
-      let v = 0;
-      if (hz === 'r') {
-        // 坡道：沿坡道轴线插值两端高度
-        const r = onRampAt(x, y);
-        if (r) {
-          const dx = r.x2 - r.x1, dy = r.y2 - r.y1;
-          const len2 = dx * dx + dy * dy || 1;
-          const t = Math.max(0, Math.min(1, ((x - r.x1) * dx + (y - r.y1) * dy) / len2));
-          v = (r.z1 * (1 - t) + r.z2 * t) * H_SCALE;
-        }
-      } else if (typeof hz === 'number') {
-        v = hz * H_SCALE;
-      }
-      return v;
-    };
 
     /* 水面以下（河道）压低一点，让水有「洼」的感觉 */
     const geo = new THREE.PlaneGeometry(this.W, this.H, nx - 1, nz - 1);
@@ -182,30 +162,32 @@ var V3 = {
     const pos = geo.attributes.position;
     const colors = new Float32Array(pos.count * 3);
     const cGrass = new THREE.Color(0x46583a), cGrass2 = new THREE.Color(0x3a4c30);
-    const cHigh = new THREE.Color(0x5d6b47), cPit = new THREE.Color(0x3a3529);
+    const cHigh = new THREE.Color(0x5d6b47);
+    const cPit = new THREE.Color(0x69523b), cGravel = new THREE.Color(0x8b7253);
     const cRoad = new THREE.Color(0x6e5c3c), cWaterBed = new THREE.Color(0x2c3a30);
     const tmp = new THREE.Color();
 
     for (let j = 0; j < nz; j++) {
       for (let i = 0; i < nx; i++) {
         const idx = j * nx + i;
-        const x = i * STEP, z = j * STEP;
-        let y = hOf(x, z);
+        const x = pos.getX(idx) + this.W / 2, z = pos.getZ(idx) + this.H / 2;
+        let y = this.groundY(x, z);
         const wk = waterK(x, z);
         const onBridge = this.onBridgeAt(x, z);
-        if (wk < 1 && !onBridge) y -= 14 * (1 - Math.max(0, wk));   // 河床下沉
+        const river = inRiver(x, z) && !onBridge;
+        if (river) y -= 7 + 12 * (1 - wk);
         pos.setY(idx, y);
 
         /* 顶点色：草地/台地/坑/路/河床，按 2D 时代的着色逻辑 */
         const hz = heightAt(x, z);
-        if (wk < 1 && !onBridge) tmp.copy(cWaterBed);
+        if (river) tmp.copy(cWaterBed);
         else if (hz === 'r' || onBridge) tmp.copy(cRoad);
         else if (typeof hz === 'number' && hz > 0) tmp.copy(cHigh);
-        else if (typeof hz === 'number' && hz < 0) tmp.copy(cPit);
+        else if (hz === -1) tmp.lerpColors(cPit, cGravel, 0.5 + 0.28 * Math.sin(x * 0.071 + z * 0.028) + 0.20 * Math.cos(z * 0.067));
         else tmp.lerpColors(cGrass2, cGrass, (Math.sin(x * 0.013) + Math.cos(z * 0.011)) * 0.25 + 0.5);
 
         // 道路染色：离路近的顶点往土色偏
-        if (wk >= 1 && (hz === 0 || hz === 'r')) {
+        if (!river && (hz === 0 || hz === -1 || hz === 'r')) {
           let nearRoad = 1e9;
           for (const r of ROADS) {
             const d = segDistTo(x, z, r[0], r[1], r[2], r[3]);
@@ -227,18 +209,29 @@ var V3 = {
     mesh.receiveShadow = true;
     this.scene.add(mesh);
 
-    /* 水面：半透明蓝绿平板，压在河床上方 */
-    const waterGeo = new THREE.PlaneGeometry(this.W, this.H);
-    waterGeo.rotateX(-Math.PI / 2);
-    const waterMat = new THREE.MeshLambertMaterial({
-      color: 0x2e5a66, transparent: true, opacity: 0.72,
-    });
-    this.water = new THREE.Mesh(waterGeo, waterMat);
-    this.water.position.set(this.W / 2, -4, this.H / 2);
-    this.scene.add(this.water);
+    this.buildWater();
+    this.buildBridges();
+  },
 
-    /* 桥：两座木桥按 BRIDGES 数据立起来 */
-    this.buildBridges(H_SCALE);
+  buildWater() {
+    // 沿 waterK = 1 取外岸轮廓，岛、沙滩和桥头由高于水面的地形遮住。
+    const shore = new THREE.Shape();
+    const segments = 128;
+    for (let i = 0; i < segments; i++) {
+      const angle = i * Math.PI * 2 / segments;
+      const dx = Math.cos(angle) * WATER.oa;
+      const dz = Math.sin(angle) * WATER.ob;
+      const k = waterK(WATER.cx + dx, WATER.cy + dz);
+      if (i === 0) shore.moveTo(dx / k, -dz / k);
+      else shore.lineTo(dx / k, -dz / k);
+    }
+    shore.closePath();
+    const geometry = new THREE.ShapeGeometry(shore);
+    geometry.rotateX(-Math.PI / 2);
+    const material = new THREE.MeshLambertMaterial({ color: 0x2e5a66, transparent: true, opacity: 0.72 });
+    this.water = new THREE.Mesh(geometry, material);
+    this.water.position.set(WATER.cx, -4, WATER.cy);
+    this.scene.add(this.water);
   },
 
   onBridgeAt(x, y) {
@@ -254,7 +247,7 @@ var V3 = {
     return null;
   },
 
-  buildBridges(H_SCALE) {
+  buildBridges() {
     const wood = new THREE.MeshLambertMaterial({ color: 0x6f5a39 });
     const woodDark = new THREE.MeshLambertMaterial({ color: 0x4a3b25 });
     for (const b of BRIDGES) {
@@ -282,6 +275,85 @@ var V3 = {
   },
 
   /* ================= 静态物件 ================= */
+
+  buildMine(node) {
+    const mine = new THREE.Group();
+    mine.name = 'mine-entrance';
+    // 装卸区留在旗圈和物资箱刷新带的外侧。
+    const x = node.x + 108, z = node.y - 68;
+    mine.position.set(x, this.groundY(x, z), z);
+
+    const rock = new THREE.MeshLambertMaterial({ color: 0x746454, flatShading: true });
+    const wood = new THREE.MeshLambertMaterial({ color: 0x9c6b3b });
+    const iron = new THREE.MeshLambertMaterial({ color: 0x8b8880 });
+    const ore = new THREE.MeshLambertMaterial({ color: 0xd0a14d, flatShading: true });
+    const lamp = new THREE.MeshBasicMaterial({ color: 0xffc66a });
+    const addBox = (material, w, h, d, px, py, pz) => {
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), material);
+      mesh.position.set(px, py, pz);
+      mine.add(mesh);
+      return mesh;
+    };
+
+    // 岩体围住洞口，洞口朝坑底，轨道从洞内伸到装卸区。
+    const rockShape = new THREE.DodecahedronGeometry(1, 0);
+    for (const [px, py, pz, sx, sy, sz, angle] of [
+      [-32, 16, -10, 27, 29, 28, 0.4], [33, 16, -11, 28, 30, 27, -0.5],
+      [-12, 39, -15, 31, 18, 24, -0.3], [23, 32, -19, 32, 24, 23, 0.8],
+      [-48, 5, 16, 13, 9, 15, 0.5], [45, 6, 20, 14, 10, 13, 1.1],
+    ]) {
+      const mesh = new THREE.Mesh(rockShape, rock);
+      mesh.position.set(px, py, pz);
+      mesh.scale.set(sx, sy, sz);
+      mesh.rotation.y = angle;
+      mine.add(mesh);
+    }
+    const opening = new THREE.Shape();
+    opening.moveTo(-24, 0);
+    opening.lineTo(24, 0);
+    opening.lineTo(24, 24);
+    opening.lineTo(15, 35);
+    opening.lineTo(-15, 35);
+    opening.lineTo(-24, 24);
+    opening.closePath();
+    const tunnel = new THREE.Mesh(new THREE.ShapeGeometry(opening), new THREE.MeshBasicMaterial({ color: 0x15100b }));
+    tunnel.position.z = 7;
+    mine.add(tunnel);
+    for (const side of [-1, 1]) {
+      const post = addBox(wood, 6, 34, 7, side * 23, 17, 11);
+      post.rotation.z = side * 0.12;
+      addBox(iron, 2.5, 1.2, 76, side * 7, 2, 45);
+    }
+    addBox(wood, 48, 6, 9, 0, 34, 11);
+    addBox(lamp, 4, 7, 4, -20, 24, 17);
+    for (let d = 12; d <= 80; d += 9) addBox(wood, 24, 1.4, 3, 0, 1, d);
+
+    // 侧板围出矿车车斗，露出矿石，便于从俯视角辨认。
+    addBox(wood, 20, 3, 25, 0, 7, 58);
+    for (const side of [-1, 1]) {
+      addBox(wood, 2, 10, 25, side * 9, 12, 58);
+      addBox(wood, 18, 10, 2, 0, 12, 58 + side * 11.5);
+    }
+    const wheelShape = new THREE.CylinderGeometry(3.5, 3.5, 2.5, 8);
+    for (const px of [-9, 9]) {
+      for (const pz of [50, 66]) {
+        const wheel = new THREE.Mesh(wheelShape, iron);
+        wheel.rotation.z = Math.PI / 2;
+        wheel.position.set(px, 5.5, pz);
+        mine.add(wheel);
+      }
+    }
+    for (const [px, py, pz, size] of [[-4, 13, 54, 5], [3, 14, 61, 6], [-4, 12, 64, 4], [48, 5, 32, 7], [40, 4, 36, 5]]) {
+      const nugget = new THREE.Mesh(rockShape, ore);
+      nugget.scale.setScalar(size);
+      nugget.position.set(px, py, pz);
+      mine.add(nugget);
+    }
+    mine.traverse(mesh => {
+      if (mesh.isMesh && mesh.material.isMeshLambertMaterial) mesh.castShadow = mesh.receiveShadow = true;
+    });
+    this.scene.add(mine);
+  },
 
   buildStatics() {
     /* 树：2D 时代有 20 片林子，3D 里在空地上撒锥形树。随机但要避开
@@ -325,6 +397,10 @@ var V3 = {
     const roofMat = new THREE.MeshLambertMaterial({ color: 0x7a3c28 });
     const stoneMat = new THREE.MeshLambertMaterial({ color: 0x6a6a62 });
     for (const n of NODES) {
+      if (n.id === 'mine') {
+        this.buildMine(n);
+        continue;
+      }
       const g = new THREE.Group();
       if (n.id === 'bs') {
         // 铁匠铺：石屋 + 烟囱
@@ -340,7 +416,8 @@ var V3 = {
         roof.position.y = 28; roof.rotation.y = Math.PI / 4; g.add(roof);
       }
       g.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
-      g.position.set(n.x, 0, n.y + 6);
+      const z = n.y + 6;
+      g.position.set(n.x, this.groundY(n.x, z), z);
       this.scene.add(g);
     }
 
@@ -355,7 +432,8 @@ var V3 = {
       const flag = new THREE.Mesh(new THREE.PlaneGeometry(20, 12), flagMat);
       flag.position.set(10, 50, 0);
       g.add(flag);
-      g.position.set(n.x + n.r * 0.55, 0, n.y - n.r * 0.55);
+      const x = n.x + n.r * 0.55, z = n.y - n.r * 0.55;
+      g.position.set(x, this.groundY(x, z), z);
       this.scene.add(g);
       this.flagMeshes.set(n.id, { group: g, flag, mat: flagMat });
     }
