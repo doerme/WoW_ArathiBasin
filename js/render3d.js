@@ -808,7 +808,8 @@ var V3 = {
     }
   },
 
-
+  /* --- 据点占领圈：透明环 + 占领进度 --- */
+  placeGroundRing(ring, x, z) {
     const geometry = ring.geometry;
     geometry.rotateX(-Math.PI / 2);
     const points = geometry.attributes.position;
