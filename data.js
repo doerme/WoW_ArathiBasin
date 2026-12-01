@@ -1077,7 +1077,7 @@ var CLASSES = {
       tactical: { kind: 'kick', name: '风剪', cd: 12, dmg: 0.20, range: 20 * YARD, style: 'storm', desc: '打断读条并锁系 2 秒' },
       survival: { kind: 'tremor', name: '战栗图腾', cd: 40, at: 0.55, ccImmune: 3, desc: '解除自身控制并 3 秒免控' },
       support: { kind: 'riptide', name: '激流', fxSchool: 'water', cd: 8, pct: 0.10, hot: { key: 'riptide', dur: 12, tick: 3, total: 0.10 }, range: HEAL_RANGE, allyAt: 0.90, selfAt: 0.60, desc: '瞬发治疗 + 12 秒持续' },
-      mobility: { kind: 'haste', name: '幽魂之狼', cd: 14, groupHaste: 0.30, hasteT: 4, desc: '自身加速 30% / 4 秒' },
+      mobility: { kind: 'haste', name: '幽魂之狼', visualForm: 'wolf', cd: 14, groupHaste: 0.30, hasteT: 4, desc: '自身加速 30% / 4 秒' },
       springTotem: { kind: 'spring', name: '治疗之泉图腾', cd: 20, totem: { kind: 'spring', name: '治疗之泉', hp: 40, dur: 20, effect: 'heal', val: 0.06, tick: 2, r: 90 } },
     },
   },
@@ -1102,7 +1102,7 @@ var CLASSES = {
       tactical: { kind: 'kick', name: '风剪', cd: 12, dmg: 0.20, range: 20 * YARD, style: 'storm', desc: '打断读条并锁系 2 秒' },
       survival: { kind: 'dr', name: '星界转移', cd: 40, dr: 0.40, drT: 8, at: 0.45, desc: '减伤 40% 持续 8 秒' },
       support: { kind: 'stormburst', name: '雷霆风暴', fxSchool: 'lightning', cd: 30, r: 10 * YARD, knock: 48, slow: 4, slowMul: 0.50, desc: '以自身为圆心击退敌人并减速 50%/4s' },
-      mobility: { kind: 'haste', name: '幽魂之狼', cd: 14, groupHaste: 0.30, hasteT: 4, desc: '自身加速 30% / 4 秒' },
+      mobility: { kind: 'haste', name: '幽魂之狼', visualForm: 'wolf', cd: 14, groupHaste: 0.30, hasteT: 4, desc: '自身加速 30% / 4 秒' },
     },
   },
   /* 增强萨（ensham）：近战爆发，风怒「每 3 次出手必追加一发」是确定性触发
@@ -1126,7 +1126,7 @@ var CLASSES = {
       tactical: { kind: 'root', name: '冰霜震击', cd: 20, dmg: 0.30, root: 1.5, range: 20 * YARD, style: 'frost', desc: '定身 1.5 秒' },
       survival: { kind: 'dr', name: '萨满之怒', cd: 40, dr: 0.30, drT: 6, at: 0.45, leech: 0.30, desc: '减伤 30% + 吸血 30% / 6 秒' },
       support: { name: '风怒图腾', cd: 18, totem: { kind: 'windfury', name: '风怒', hp: 40, dur: 20, effect: 'aura', val: 0.15, r: 90 } },
-      mobility: { kind: 'haste', name: '幽魂之狼', cd: 14, groupHaste: 0.30, hasteT: 4, desc: '自身加速 30% / 4 秒' },
+      mobility: { kind: 'haste', name: '幽魂之狼', visualForm: 'wolf', cd: 14, groupHaste: 0.30, hasteT: 4, desc: '自身加速 30% / 4 秒' },
     },
   },
   mage: {
@@ -1329,12 +1329,11 @@ var CLASSES = {
     },
   },
   /* 平衡德：唯一改 role 的专精。ranged 基础血 76，stat.hp 1.42 补到 108，
-     否则会变成全场最脆的远程。枭兽形态与星辰坠落绑在同一技能上：
-     砸完 AOE 顺带开 15 秒 15% 增伤窗口，不占额外按键。 */
+     否则会变成全场最脆的远程。星辰坠落命中后开启 15 秒 15% 增伤窗口。 */
   bdruid: {
     name: '平衡德', color: '#9D7BD8', role: 'ranged',
     stat: { hp: 1.42, atk: 1.12, spd: 0.96 },
-    active: { name: '星辰坠落', cd: 20, dmg: 1.50, aoe: 90, burstT: 15, burstMul: 1.15, desc: '范围伤害并开启枭兽形态' },
+    active: { name: '星辰坠落', cd: 20, dmg: 1.50, aoe: 90, burstT: 15, burstMul: 1.15, desc: '范围伤害并获得 15 秒伤害加成' },
     passive: [
       { key: 'castBonus', name: '自然之赐', val: 0.10, desc: '施法伤害 +10%' },
       { key: 'castGuard', name: '星界沟通', cd: 20, desc: '每 20 秒一次，读条不被打断' },

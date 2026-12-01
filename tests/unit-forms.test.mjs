@@ -1,0 +1,45 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import { formHeight, unitForm } from '../js/unit-forms.js';
+
+const scripts = ['data.js', 'sim.js'].map(file => readFileSync(new URL(`../${file}`, import.meta.url), 'utf8'));
+const { Sim, CLASSES } = new Function(scripts.join('\n') + '\nreturn { Sim, CLASSES };')();
+
+test('按专精保留四种德鲁伊形态和法袍', () => {
+  const forms = ['gdruid', 'fdruid', 'bdruid', 'rdruid'].map(cls => unitForm({ cls }, 0));
+  assert.deepEqual(forms, ['bear', 'cat', 'moonkin', 'tree']);
+  assert.ok(formHeight('cat') < formHeight('bear'));
+  assert.ok(formHeight('tree') > formHeight('robe'));
+  for (const cls of ['frostmage', 'discpriest', 'affwarlock', 'elsham', 'rstsham', 'preservation', 'devastation']) {
+    assert.equal(unitForm({ cls }, 0), 'robe');
+  }
+  assert.equal(unitForm({ cls: 'markhunter' }, 0), 'humanoid');
+  assert.equal(unitForm({ cls: 'ensham' }, 0), 'humanoid');
+});
+
+test('幽魂之狼仅影响施法者，其他加速和复活不会保留狼形', () => {
+  for (const cls of ['rstsham', 'elsham', 'ensham']) {
+    Sim.reset();
+    const shaman = Sim.add('p', CLASSES[cls].role, 'steady', null, cls);
+    const ally = Sim.add('p', 'melee', 'steady', null, 'warrior');
+    ally.x = shaman.x;
+    ally.y = shaman.y;
+    const skill = CLASSES[cls].skills.mobility;
+    const original = unitForm(shaman, Sim.t);
+    Sim.t = 5;
+    Sim.castTactical(shaman, null, skill);
+    const until = Sim.t + skill.hasteT;
+    assert.equal(shaman.ghostWolfUntil, until);
+    assert.equal(unitForm(shaman, until - 0.1), 'wolf');
+    assert.equal(unitForm(ally, Sim.t), 'humanoid');
+    assert.equal(ally.hasteT, until);
+    Sim.t += 1;
+    Sim.castTactical(shaman, null, { name: '额外加速', haste: 0.5, hasteT: 10 });
+    assert.ok(shaman.hasteT > until);
+    assert.equal(unitForm(shaman, until), original);
+    Sim.spawn(shaman);
+    assert.equal(shaman.ghostWolfUntil, 0);
+    assert.equal(unitForm(shaman, Sim.t), original);
+  }
+});

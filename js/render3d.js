@@ -599,7 +599,7 @@ var V3 = {
     /* init 没跑完（或 WebGL 起不来）时不渲染，主循环照常推进 sim */
     if (!this.renderer || !this.figures) return;
 
-    this.figures.sync(Sim.units, Sim.t, surfaceElevationAt);
+    this.figures.sync(Sim.units, Sim.t, surfaceElevationAt, Sim.totems);
 
     /* --- 据点圈 + 旗帜颜色 --- */
     for (const n of Sim.nodes) {
@@ -732,6 +732,7 @@ var V3 = {
   syncTotems() {
     const seen = new Set();
     for (const o of (Sim.totems || [])) {
+      if (o.kind === 'wolves') continue;
       seen.add(o);
       let m = this.totemMeshes.get(o);
       if (!m) {

@@ -575,6 +575,7 @@ var Sim = {
     u.revengeT = 0; u.fightHoldT = 0;
     u.lastFightT = 0; u.dmgT = 0; u.spdT = 0; u.healT = 0;
     u.hasteT = 0; u.hasteMul = 0;
+    u.ghostWolfUntil = 0;
     u.buffKind = ''; u.buffColor = '#f4ce6e'; u.crate = null; u.crateT = 0;
     u.skillCd = 0; u.healCutT = 0; u.atkCd = {};
     u.burstCd = 0; u.atkIdx = 0;
@@ -3183,6 +3184,7 @@ var Sim = {
         u.hasteMul = Math.max(u.hasteMul, s.haste);
       }
     }
+    if (s.visualForm === 'wolf') u.ghostWolfUntil = this.t + (s.hasteT || 4);
     if (s.groupHaste) {
       for (const o of this.units) {
         if (o.dead || o.side !== u.side) continue;

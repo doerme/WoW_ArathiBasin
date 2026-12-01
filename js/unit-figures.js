@@ -1,9 +1,10 @@
 import * as THREE from '../lib/three/three.module.min.js';
+import { drawMoonkin, drawQuadruped, drawTree, formHeight, unitForm } from './unit-forms.js';
 
 const HUNTERS = new Set(['hunter', 'markhunter', 'survhunter']);
 const TEAM = { p: 0x73c3f5, e: 0xf08361 };
 const LEATHER = 0x514131, STEEL = 0xc8d5d5, FACE = 0xdab389, BELT = 0x76604a;
-const MAX_PARTS = { block: 18, head: 2, shield: 2, ring: 1 };
+const MAX_PARTS = { block: 18, head: 16, shield: 2, taper: 8, ring: 1 };
 
 function makeHealthBar() {
   const canvas = document.createElement('canvas');
@@ -18,10 +19,10 @@ function makeHealthBar() {
   return { sprite, texture, context: canvas.getContext('2d'), lastFill: -1 };
 }
 
-function updateHealthBar(bar, unit, floor) {
+function updateHealthBar(bar, unit, floor, height) {
   bar.sprite.visible = !unit.dead && unit.hp < unit.maxHp - 0.5;
   if (!bar.sprite.visible) return;
-  bar.sprite.position.set(unit.x, floor + 37, unit.y);
+  bar.sprite.position.set(unit.x, floor + height + 7, unit.y);
   const fill = Math.round(62 * THREE.MathUtils.clamp(unit.hp / unit.maxHp, 0, 1));
   if (fill === bar.lastFill) return;
   bar.lastFill = fill;
@@ -50,10 +51,14 @@ export class UnitFigures {
       block: new THREE.BoxGeometry(1, 1, 1),
       head: new THREE.IcosahedronGeometry(1, 0),
       shield: new THREE.CylinderGeometry(1, 1, 1, 6),
+      taper: new THREE.CylinderGeometry(0.51, 1, 1, 6),
       ring: new THREE.RingGeometry(8.8, 10.1, 24).rotateX(-Math.PI / 2),
     };
     this.opaqueMaterial = new THREE.MeshLambertMaterial();
     this.stealthMaterial = new THREE.MeshLambertMaterial({ transparent: true, opacity: 0.42, depthWrite: false });
+    this.spiritMaterial = new THREE.MeshLambertMaterial({
+      transparent: true, opacity: 0.64, depthWrite: false, emissive: 0x1f7899, emissiveIntensity: 0.45,
+    });
     this.ringMaterial = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.88, depthWrite: false });
     this.root = new THREE.Object3D();
     this.pivot = new THREE.Object3D();
@@ -83,13 +88,15 @@ export class UnitFigures {
       this.scene.add(mesh);
       return mesh;
     };
-    const solid = {}, stealth = {};
-    for (const shape of ['block', 'head', 'shield']) {
+    const solid = {}, stealth = {}, spirit = {};
+    for (const shape of ['block', 'head', 'shield', 'taper']) {
       solid[shape] = add(shape, this.opaqueMaterial, 'solid');
       stealth[shape] = add(shape, this.stealthMaterial, 'stealth');
+      if (shape !== 'shield') spirit[shape] = add(shape, this.spiritMaterial, 'spirit');
     }
     this.solid = solid;
     this.stealth = stealth;
+    this.spirit = spirit;
     this.rings = add('ring', this.ringMaterial, 'team');
   }
 
@@ -152,11 +159,9 @@ export class UnitFigures {
 
   drawUnit(unit, state, time, floor, elevationAt) {
     if (unit.dead && unit.deadT >= 1.6) return;
-    const role = unit.role;
-    const width = role === 'melee' ? 10.8 : role === 'scout' ? 7.8 : 9.2;
     const team = TEAM[unit.side];
-    const armor = CLASSES[unit.cls]?.color ?? CLASSES.warrior.color;
-    const batch = unit.stealth && !unit.dead ? this.stealth : this.solid;
+    const form = state.form;
+    const batch = unit.stealth && !unit.dead ? this.stealth : form === 'wolf' ? this.spirit : this.solid;
     const fall = unit.dead ? THREE.MathUtils.smoothstep(unit.deadT, 0, 0.38) : 0;
     const revive = THREE.MathUtils.smoothstep(time - state.revivedAt, 0, 0.22);
     const stride = unit.dead ? 0 : Math.sin(state.stride) * state.gait;
@@ -166,33 +171,62 @@ export class UnitFigures {
     this.root.rotation.set(-fall * Math.PI / 2, state.yaw, 0, 'YXZ');
     this.root.scale.set(1, 0.72 + 0.28 * revive, 1);
     this.root.updateMatrix();
-    const body = this.root.matrix;
-
-    this.drawPart(batch, body, 'block', armor, 0, 18.4, 0, width, 10.6, 6.6);
-    this.drawPart(batch, body, 'block', BELT, 0, 12.6, 0, width * 0.88, 2.4, 6.4);
-    this.drawPart(batch, body, 'head', FACE, 0, 26.4, 0.2, 3.7, 4.1, 3.7);
-    this.drawPart(batch, body, 'block', LEATHER, 0, 27.1, 3.32, 4.2, 1.15, 0.55);
-
     const attack = unit.dead ? 0 : Math.max(0, 1 - (time - state.strikeAt) / 0.23);
     const casting = !unit.dead && unit.castKind;
-    for (const side of [-1, 1]) {
-      const leg = this.setPivot(side * 2.9, 11.8, 0, side * stride * 0.47);
-      this.drawPart(batch, leg, 'block', armor, 0, -4.2, 0, 4, 8.8, 4.1);
-      this.drawPart(batch, leg, 'block', LEATHER, 0, -10.25, 1.0, 4.2, 2.9, 5.5);
-
-      const armPitch = casting ? -1.02 : -side * stride * 0.38 - (side === 1 ? attack * 1.4 : 0);
-      const arm = this.setPivot(side * (width / 2 + 0.72), 22, 0, armPitch, side * 0.12);
-      const shoulder = role === 'melee' ? 4.6 : 3.7;
-      this.drawPart(batch, arm, 'block', team, 0, -0.1, 0, shoulder, 3.25, 5.1);
-      this.drawPart(batch, arm, 'block', LEATHER, 0, -4.25, 0, 3.1, 6.25, 3.55);
-      this.drawPart(batch, arm, 'block', FACE, 0, -8.15, 0, 2.6, 2.15, 2.6);
-      this.drawEquipment(unit, batch, arm, side, team);
+    switch (form) {
+      case 'bear':
+      case 'cat':
+      case 'wolf':
+        drawQuadruped(this, batch, form, stride, team, attack);
+        break;
+      case 'moonkin': {
+        const duration = CLASSES.bdruid.skills.burst.burstT;
+        const flare = !unit.dead && unit.burstT - time > duration - 0.85;
+        drawMoonkin(this, batch, stride, casting, team, flare, time);
+        break;
+      }
+      case 'tree':
+        drawTree(this, batch, stride, casting, team);
+        break;
+      default:
+        this.drawHumanoid(unit, batch, stride, casting, attack, team, form === 'robe');
     }
     if (!unit.dead) this.drawTeamRing(unit, floor, team, elevationAt);
   }
 
-  drawEquipment(unit, batch, arm, side, team) {
-    if (unit.role === 'ranged') {
+  drawHumanoid(unit, batch, stride, casting, attack, team, robe) {
+    const role = unit.role;
+    const width = robe ? 8.6 : role === 'melee' ? 10.8 : role === 'scout' ? 7.8 : 9.2;
+    const armor = CLASSES[unit.cls]?.color ?? CLASSES.warrior.color;
+    const body = this.root.matrix;
+    this.drawPart(batch, body, 'block', armor, 0, 18.4, 0, width, 10.6, 6.6);
+    this.drawPart(batch, body, 'block', BELT, 0, 12.6, 0, width * 0.88, 2.4, 7.25);
+    this.drawPart(batch, body, 'head', FACE, 0, 26.4, 0.2, 3.7, 4.1, 3.7);
+    this.drawPart(batch, body, 'block', LEATHER, 0, 27.1, 3.32, 4.2, 1.15, 0.55);
+    if (robe) {
+      this.drawPart(batch, body, 'taper', armor, 0, 7.4, 0, 7.2, 13.7, 5.9, stride * 0.06);
+      this.drawPart(batch, body, 'taper', team, 0, 1.45, 0, 7.35, 1.65, 6.05);
+      this.drawPart(batch, body, 'block', 0xd2b480, 0, 12.7, 3.8, 2.25, 2.25, 0.75);
+    }
+
+    for (const side of [-1, 1]) {
+      const leg = this.setPivot(side * 2.9, 11.8, 0, side * stride * 0.47);
+      if (!robe) this.drawPart(batch, leg, 'block', armor, 0, -4.2, 0, 4, 8.8, 4.1);
+      this.drawPart(batch, leg, 'block', LEATHER, 0, -10.25, 1.0, 4.2, 2.9, 5.5);
+
+      const armPitch = casting ? -1.02 : -side * stride * 0.38 - (side === 1 ? attack * 1.4 : 0);
+      const arm = this.setPivot(side * (width / 2 + 0.72), 22, 0, armPitch, side * 0.12);
+      const shoulder = !robe && role === 'melee' ? 4.6 : 3.7;
+      this.drawPart(batch, arm, 'block', team, 0, -0.1, 0, shoulder, 3.25, 5.1);
+      if (robe) this.drawPart(batch, arm, 'taper', armor, 0, -4.35, 0, 2.25, 7, 2.3);
+      else this.drawPart(batch, arm, 'block', LEATHER, 0, -4.25, 0, 3.1, 6.25, 3.55);
+      this.drawPart(batch, arm, 'block', FACE, 0, -8.15, 0, 2.6, 2.15, 2.6);
+      this.drawEquipment(unit, batch, arm, side, team, robe);
+    }
+  }
+
+  drawEquipment(unit, batch, arm, side, team, robe) {
+    if (unit.role === 'ranged' || robe) {
       if (side === 1 && HUNTERS.has(unit.cls)) {
         this.drawPart(batch, arm, 'block', 0xb57b46, 1.9, -7.5, 1.9, 1.25, 6.3, 1.55);
         this.drawPart(batch, arm, 'block', 0xb57b46, 0.8, -3, 1.9, 1.20, 5.2, 1.55, 0, 0.46);
@@ -225,8 +259,25 @@ export class UnitFigures {
     this.append(this.rings, this.part.matrix, this.color);
   }
 
-  sync(units, time, elevationAt) {
-    if (units.length > this.capacity) this.configureBatches(units.length);
+  drawWolfPack(totem, time, elevationAt) {
+    this.hitFlash = 0;
+    this.shade = 1;
+    for (const side of [-1, 1]) {
+      const phase = time * 4.5 + side;
+      const x = totem.x + side * 9.5 + Math.sin(phase) * 1.6;
+      const z = totem.y + side * 3.7 + Math.cos(phase) * 2.2;
+      this.root.position.set(x, elevationAt(x, z), z);
+      this.root.rotation.set(0, (totem.side === 'p' ? 0.96 : 0.96 - Math.PI) + side * 0.24, 0);
+      this.root.scale.setScalar(0.75);
+      this.root.updateMatrix();
+      drawQuadruped(this, this.spirit, 'wolf', Math.sin(phase) * 0.46, TEAM[totem.side]);
+    }
+  }
+
+  sync(units, time, elevationAt, totems = []) {
+    const wolfPacks = totems.filter(totem => totem.kind === 'wolves' && totem.hp > 0 && time < totem.until);
+    const capacity = units.length + wolfPacks.length * 2;
+    if (capacity > this.capacity) this.configureBatches(Math.max(capacity, this.capacity * 2));
     for (const mesh of this.meshes) mesh.count = 0;
     const active = new Set(units);
     for (const [unit, view] of this.views) {
@@ -245,9 +296,11 @@ export class UnitFigures {
       }
       const floor = elevationAt(unit.x, unit.y);
       this.updatePose(unit, view.state, time);
+      if (!unit.dead || !view.state.form) view.state.form = unitForm(unit, time);
       this.drawUnit(unit, view.state, time, floor, elevationAt);
-      updateHealthBar(view.bar, unit, floor);
+      updateHealthBar(view.bar, unit, floor, formHeight(view.state.form));
     }
+    for (const pack of wolfPacks) this.drawWolfPack(pack, time, elevationAt);
     for (const mesh of this.meshes) {
       if (mesh.count === 0) continue;
       mesh.instanceMatrix.needsUpdate = true;
