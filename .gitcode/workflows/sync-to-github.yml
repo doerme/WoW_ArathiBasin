@@ -1,0 +1,20 @@
+name: 同步到 GitHub Pages 镜像
+
+on:
+  push:
+    branches:
+      - main
+
+jobs:
+  sync:
+    name: 推送 main 到 GitHub 镜像
+    runs-on: [ubuntu-latest, x64, small]
+    steps:
+      - name: Checkout source code
+        uses: checkout
+      - name: Push to GitHub
+        run: |
+          git config user.name "gitcode-sync-bot"
+          git config user.email "noreply@atomgit.com"
+          git remote add github https://doerme:${{ secrets.GH_PAGES_TOKEN }}@github.com/doerme/WoW_ArathiBasin.git
+          git push github main
