@@ -776,6 +776,7 @@ var Cv = {
     this.drawNodes(now);
     this.drawCrates(now);
     this.drawTotems(now);
+    this.drawPets(now);
     this.drawGates(now);
     this.drawHealRange(now);
 
@@ -917,6 +918,36 @@ var Cv = {
         g.fillText(left.toFixed(1) + 's', o.x, o.y - 28);
         g.restore();
       }
+    }
+  },
+
+  /* 兽王猎宠物：跟随猎人身边的小兽。四态用颜色/形状区分 ——
+     跟随=实心点、攻击=尖角朝目标、召回=虚线圈、阵亡=不画。带血条。 */
+  drawPets(now) {
+    const g = this.ctx;
+    for (const p of (Sim.pets || [])) {
+      if (p.state === 'dead') continue;
+      const col = p.color || '#D2A679';
+      g.save();
+      g.translate(p.x, p.y);
+      g.fillStyle = 'rgba(8,12,10,.5)';
+      g.beginPath(); g.ellipse(0, 5, 8, 3, 0, 0, 7); g.fill();
+      if (p.state === 'recall') {
+        g.strokeStyle = col; g.lineWidth = 1.5; g.setLineDash([3, 2]);
+        g.beginPath(); g.arc(0, -2, 7, 0, 7); g.stroke();
+      } else if (p.state === 'attack') {
+        g.fillStyle = col;
+        g.beginPath(); g.moveTo(8, -2); g.lineTo(-4, -6); g.lineTo(-4, 2); g.closePath(); g.fill();
+      } else {
+        g.fillStyle = col;
+        g.beginPath(); g.arc(0, -2, 5, 0, 7); g.fill();
+      }
+      g.strokeStyle = 'rgba(0,0,0,.45)'; g.lineWidth = 1; g.stroke();
+      if (p.hp < p.maxHp) {
+        g.fillStyle = 'rgba(0,0,0,.55)'; g.fillRect(-9, 8, 18, 3);
+        g.fillStyle = col; g.fillRect(-9, 8, 18 * Math.max(0, p.hp / p.maxHp), 3);
+      }
+      g.restore();
     }
   },
 
@@ -1181,8 +1212,8 @@ var Cv = {
     g.fillStyle = 'rgba(38,32,18,.72)';
     g.beginPath(); g.ellipse(bx, by, 7 * k, 3 * k, 0, 0, 7); g.fill();
 
-    // 旗面
-    const side = n.owner || n.capSide;
+    // 旗面：确认期内旗已被突袭方换成他们的旗（真实阿拉希的占领确认期）
+    const side = n.assaultBy || n.owner || n.capSide;
     const c = side ? this.color(side) : null;
     const wave = Math.sin(now / 420 + n.x * 0.02) * 2 * k;
     const fw = 21 * k, fh = 16 * k;
@@ -1269,7 +1300,7 @@ var Cv = {
     for (const n of Sim.nodes) {
       this.drawCapRing(n);
 
-      const c = n.owner ? this.color(n.owner) : null;
+      const c = (n.assaultBy || n.owner) ? this.color(n.assaultBy || n.owner) : null;
       const ry = n.r * 0.72;
       const ly = n.y + ry + 32 * this.uiK;
       const nz = terrainAt(n.x, n.y);
@@ -1293,6 +1324,14 @@ var Cv = {
         g.strokeText(left.toFixed(1) + 's', n.x, n.y + ry - 6);
         g.fillStyle = this.color(n.capSide).lt;
         g.fillText(left.toFixed(1) + 's', n.x, n.y + ry - 6);
+      } else if (n.assaultBy) {
+        // 占领确认期：旗已易手但还没守满，倒计时归零才算完全占领
+        const left = Math.max(0, n.assaultUntil - Sim.t);
+        g.font = '800 ' + Math.round(12 * this.uiK) + 'px ui-monospace,monospace';
+        g.lineWidth = 3.2;
+        g.strokeText('守' + Math.ceil(left) + 's', n.x, n.y + ry - 6);
+        g.fillStyle = this.color(n.assaultBy).lt;
+        g.fillText('守' + Math.ceil(left) + 's', n.x, n.y + ry - 6);
       }
 
       if (n.pIn || n.eIn) {
@@ -1465,6 +1504,24 @@ var Cv = {
       g.strokeStyle = 'rgba(240,201,106,.5)';
       g.lineWidth = 1.6;
       g.beginPath(); g.arc(u.x, cy, r + 6, 0, 7); g.stroke();
+    }
+
+    /* 开旗读条：每个人头顶一条自己的进度，颜色是阵营色。
+       同圈里可以有好几条同时跑，谁先读完谁拿旗 —— 所以不再画成
+       「一个旗手」的样式，而是每个读条单位各画各的。 */
+    if (u.capNode && u.capNeed > 0 && !u.dead) {
+      const done = Math.max(0, Math.min(1, u.capT / u.capNeed));
+      const w = 30 * this.uiK, h = 3.4 * (this.uiK > 1.2 ? 1.3 : 1);
+      const bx = u.x - w / 2, by = cy - r - (u.hp < u.maxHp - 0.5 ? 18 : 11);
+      g.save();
+      g.fillStyle = 'rgba(6,9,7,.82)';
+      g.fillRect(bx - 1, by - 1, w + 2, h + 2);
+      g.fillStyle = u.side === 'p' ? '#5b9bd8' : '#c4553c';
+      g.fillRect(bx, by, w * done, h);
+      g.strokeStyle = 'rgba(240,201,106,.75)';
+      g.lineWidth = 0.7;
+      g.strokeRect(bx - 1, by - 1, w + 2, h + 2);
+      g.restore();
     }
 
     // 读条：技能名 + 金色进度条，一眼看出谁在施法

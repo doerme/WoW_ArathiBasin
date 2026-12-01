@@ -80,6 +80,7 @@ var V3 = {
     this.baseMeshes = {};
     this.crateMeshes = new Map();
     this.totemMeshes = new Map();
+    this.petMeshes = new Map();       // 兽王猎宠物：猎人的附属战斗单元
 
     this.buildTerrain();
     this.buildStatics();
@@ -604,9 +605,22 @@ var V3 = {
     /* --- 据点圈 + 旗帜颜色 --- */
     for (const n of Sim.nodes) {
       const fm = this.flagMeshes.get(n.id);
-      if (fm && fm.mat.userData.owner !== n.owner) {
-        fm.mat.userData.owner = n.owner;
-        fm.mat.color.set(n.owner ? (n.owner === 'p' ? 0x5b9bd8 : 0xc4553c) : 0xd0ba84);
+      /* 占领确认期：旗已经被突袭方开走但还没守满，旗面先换成突袭方的颜色，
+         和 2D 版 draw.js 的「旗已易手、守 N 秒」是同一套语义。 */
+      const shown = n.assaultBy || n.owner;
+      if (fm && fm.mat.userData.owner !== shown) {
+        fm.mat.userData.owner = shown;
+        fm.mat.color.set(shown ? (shown === 'p' ? 0x5b9bd8 : 0xc4553c) : 0xd0ba84);
+      }
+      if (fm) {
+        // 确认期旗面微微闪，提醒「这块还差一口气才真正归你」
+        if (n.assaultBy) {
+          const pulse = 0.16 + 0.16 * Math.sin(now / 130);
+          fm.mat.emissive.copy(fm.mat.color).multiplyScalar(pulse);
+        } else {
+          fm.mat.emissive.setScalar(0);
+        }
+        fm.flag.rotation.y = Math.sin(now / 620 + n.i) * 0.06;
       }
     }
 
@@ -618,6 +632,9 @@ var V3 = {
 
     /* --- 图腾 --- */
     this.syncTotems();
+
+    /* --- 兽王猎宠物 --- */
+    this.syncPets(now);
 
     /* --- 派发 sim 的 fx 事件 → pixelfx --- */
     this.dispatchFx();
@@ -684,12 +701,167 @@ var V3 = {
     for (const n of Sim.nodes) {
       const nr = this.nodeRings.get(n.id);
       if (!nr) continue;
-      const c = n.owner === 'p' ? 0x5b9bd8 : n.owner === 'e' ? 0xc4553c : 0xd0ba84;
+      /* 确认期圈也先跟着突袭方变色：旗已经开走，只是还没守满 */
+      const shown = n.assaultBy || n.owner;
+      const c = shown === 'p' ? 0x5b9bd8 : shown === 'e' ? 0xc4553c : 0xd0ba84;
       nr.ring.material.color.set(c);
-      nr.ring.material.opacity = n.owner ? 0.55 : 0.42;
-      // 争夺中：内环闪
+      nr.ring.material.opacity = shown ? 0.55 : 0.42;
+      // 争夺中 / 守旗确认期：内环闪
       const contested = n.pIn > 0 && n.eIn > 0;
-      nr.inner.material.opacity = contested ? 0.3 + 0.3 * Math.sin(t * 7) : 0;
+      const confirming = !!n.assaultBy && n.assaultUntil > Sim.t;
+      nr.inner.material.color.set(c);
+      nr.inner.material.opacity = contested
+        ? 0.3 + 0.3 * Math.sin(t * 7)
+        : (confirming ? 0.22 + 0.3 * Math.sin(t * 11) : 0);
+    }
+  },
+
+  /* --- 兽王猎宠物：低多边形小兽，跟随猎人；四态用动作/透明度区分 --- */
+  makePet(p) {
+    const grp = new THREE.Group();
+    const coat = new THREE.Color(p.color || '#D2A679');
+    const dark = coat.clone().multiplyScalar(0.66);
+    const matCoat = new THREE.MeshLambertMaterial({ color: coat });
+    const matDark = new THREE.MeshLambertMaterial({ color: dark });
+    const mats = [matCoat, matDark];
+
+    const body = new THREE.Mesh(new THREE.BoxGeometry(8.5, 7.6, 15), matCoat);
+    body.position.set(0, 9.6, -1);
+    body.castShadow = true;
+    grp.add(body);
+
+    const chest = new THREE.Mesh(new THREE.BoxGeometry(9, 8.4, 6.4), matCoat);
+    chest.position.set(0, 11.2, 4.6);
+    chest.castShadow = true;
+    grp.add(chest);
+
+    const head = new THREE.Mesh(new THREE.IcosahedronGeometry(5, 0), matCoat);
+    head.position.set(0, 14.8, 10);
+    head.castShadow = true;
+    grp.add(head);
+
+    const muzzle = new THREE.Mesh(new THREE.BoxGeometry(4.2, 3.3, 5.6), matDark);
+    muzzle.position.set(0, 13.2, 14.2);
+    grp.add(muzzle);
+
+    const nose = new THREE.Mesh(new THREE.BoxGeometry(1.6, 1.3, 1.2), matDark);
+    nose.position.set(0, 13.2, 17.2);
+    grp.add(nose);
+
+    // 耳朵：两只小锥体，狼/猫的辨识度主要靠这个
+    for (const side of [-1, 1]) {
+      const ear = new THREE.Mesh(new THREE.ConeGeometry(1.7, 4.2, 5), matDark);
+      ear.position.set(side * 2.9, 18.2, 9.2);
+      ear.rotation.z = -side * 0.22;
+      grp.add(ear);
+    }
+
+    // 四条腿挂在髋关节上，跑动时绕 x 轴摆
+    const legs = [];
+    for (const [sx, sz] of [[-1, 1], [1, 1], [-1, -1], [1, -1]]) {
+      const hip = new THREE.Group();
+      hip.position.set(sx * 3.3, 8.2, sz * 5.4);
+      const leg = new THREE.Mesh(new THREE.BoxGeometry(2.6, 8.2, 2.6), matCoat);
+      leg.position.y = -3.8;
+      leg.castShadow = true;
+      hip.add(leg);
+      grp.add(hip);
+      legs.push(hip);
+    }
+
+    const tail = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 8.4), matDark);
+    tail.position.set(0, 12.6, -10.4);
+    tail.rotation.x = -0.62;
+    grp.add(tail);
+
+    const ring = new THREE.Mesh(
+      new THREE.RingGeometry(10.6, 12.8, 24),
+      new THREE.MeshBasicMaterial({ color: 0x5b9bd8, transparent: true, opacity: 0.5, side: THREE.DoubleSide, depthWrite: false })
+    );
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.y = 0.9;
+    grp.add(ring);
+
+    // 血条：只在掉血时显示，和单位血条同一套画法
+    const canvas = document.createElement('canvas');
+    canvas.width = 64; canvas.height = 10;
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.minFilter = THREE.LinearFilter;
+    const bar = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false }));
+    bar.scale.set(26, 4, 1);
+    bar.position.y = 25;
+    bar.renderOrder = 10;
+    bar.visible = false;
+    grp.add(bar);
+
+    this.scene.add(grp);
+    return { grp, legs, ring, bar, tex, ctx: canvas.getContext('2d'), mats, yaw: 0, lastFill: -1 };
+  },
+
+  syncPets(now) {
+    const seen = new Set();
+    for (const p of (Sim.pets || [])) {
+      seen.add(p);
+      let m = this.petMeshes.get(p);
+      if (!m) { m = this.makePet(p); this.petMeshes.set(p, m); }
+      const gone = p.state === 'dead';
+      m.grp.visible = !gone;
+      if (gone) continue;
+
+      /* 朝向：咬人时盯目标，其余时候跟主人的方向一致。
+         p.tgt 存的是单位 id（数字），要回表拿坐标。 */
+      const owner = Sim.unitById(p.owner);
+      const target = (p.state === 'attack' && p.tgt) ? Sim.unitById(p.tgt) : null;
+      const face = target || owner;
+      let yaw = m.yaw;
+      if (face) {
+        const want = Math.atan2(face.x - p.x, face.y - p.y);
+        let d = want - yaw;
+        while (d > Math.PI) d -= Math.PI * 2;
+        while (d < -Math.PI) d += Math.PI * 2;
+        yaw += d * 0.22;
+      }
+      m.yaw = yaw;
+
+      const floor = surfaceElevationAt(p.x, p.y);
+      const bob = p.state === 'attack'
+        ? Math.abs(Math.sin(now / 95)) * 1.8
+        : Math.sin(now / 400 + p.id) * 0.7;
+      m.grp.position.set(p.x, floor + bob, p.y);
+      m.grp.rotation.y = yaw;
+
+      const chasing = p.state === 'attack' || (owner && Math.hypot(owner.x - p.x, owner.y - p.y) > 34);
+      const run = chasing ? 1 : 0.28;
+      for (let i = 0; i < 4; i++) {
+        m.legs[i].rotation.x = Math.sin(now / 105 + i * Math.PI * 0.5) * 0.55 * run;
+      }
+
+      // 召回态半透明，对应 2D 版的虚线圈
+      const alpha = p.state === 'recall' ? 0.5 : 1;
+      for (const mat of m.mats) {
+        mat.transparent = alpha < 1;
+        mat.opacity = alpha;
+      }
+      m.ring.material.color.set(p.side === 'p' ? 0x5b9bd8 : 0xc4553c);
+      m.ring.material.opacity = p.state === 'recall' ? 0.22 : 0.5;
+
+      m.bar.visible = p.hp < p.maxHp - 0.5;
+      if (m.bar.visible) {
+        const fill = Math.round(60 * Math.max(0, p.hp / p.maxHp));
+        if (fill !== m.lastFill) {
+          m.lastFill = fill;
+          const ctx = m.ctx;
+          ctx.clearRect(0, 0, 64, 10);
+          ctx.fillStyle = 'rgba(0,0,0,.72)';
+          ctx.fillRect(0, 0, 64, 10);
+          ctx.fillStyle = p.side === 'p' ? '#66b0e6' : '#d06a4c';
+          ctx.fillRect(1, 1, fill, 8);
+          m.tex.needsUpdate = true;
+        }
+      }
+    }
+    for (const [p, m] of this.petMeshes) {
+      if (!seen.has(p)) { this.scene.remove(m.grp); this.petMeshes.delete(p); }
     }
   },
 

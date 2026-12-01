@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <title>阿拉希 · 十五人对十五人</title>
+<link rel="icon" href="data:,">   <!-- 避免浏览器自动请求 /favicon.ico 造成 404 -->
 <style>
   :root{
     --bg:#0a0d09; --panel:#141813; --panel2:#1a2019;
@@ -88,6 +89,25 @@
     cursor:grab;
   }
   #stage3d > canvas{position:absolute; inset:0; display:block; width:100%; height:100%}
+  /* file:// 直开时浏览器会拦掉 ES module，给一张说明卡，别让人对着黑屏 */
+  #file-hint{
+    display:none; position:absolute; inset:0; z-index:6;
+    background:rgba(8,11,7,.94); color:#cfd4bd; padding:24px; overflow:auto;
+  }
+  #file-hint.show{display:flex; align-items:center; justify-content:center}
+  .fh-card{
+    max-width:600px; border:1px solid var(--line2); background:#0e120c;
+    padding:22px 24px; box-shadow:0 18px 46px rgba(0,0,0,.6);
+  }
+  .fh-card h3{margin:0 0 10px; font-size:15px; letter-spacing:.08em; color:#e6c877}
+  .fh-card p{margin:0 0 10px; font-size:12px; line-height:1.75; color:#a9b096}
+  .fh-card code{
+    font:11.5px ui-monospace,monospace; color:#e2dcc2; background:#161b13;
+    border:1px solid #2a3124; padding:2px 6px;
+  }
+  .fh-card ol{margin:8px 0 0 18px; padding:0; font-size:12px; line-height:1.95; color:#c4cab2}
+  .fh-card b{color:#f0e6c8}
+  .fh-note{margin-top:12px; font-size:11px; line-height:1.6; color:#77806a}
   .ov{
     position:absolute; top:9px; display:flex; align-items:center; gap:5px;
     font:800 12px/1 ui-monospace,monospace; letter-spacing:.04em;
@@ -266,7 +286,7 @@
     <div class="scorebox">
       <b class="sp" id="sc-p">0</b>
       <span class="obar"><i id="bar-p"></i></span>
-      <span class="tgt">400</span>
+      <span class="tgt">2000</span>
       <span class="obar"><i id="bar-e"></i></span>
       <b class="se" id="sc-e">0</b>
     </div>
@@ -280,6 +300,19 @@
   <div class="main">
     <div class="stagewrap">
       <div id="stage3d"></div>
+      <div id="file-hint">
+        <div class="fh-card">
+          <h3>3D 版需要通过本地服务器打开</h3>
+          <p>浏览器不允许 <code>file://</code> 页面加载 ES module，three.js 和 3D 渲染层会被安全策略直接拦掉，
+             所以双击 index.html 只会看到黑屏。换一种打开方式即可：</p>
+          <ol>
+            <li><b>Windows</b>：双击项目根目录的 <code>start.bat</code>，会自动起服务并打开浏览器。</li>
+            <li><b>命令行</b>：在项目目录执行 <code>node serve.js</code>，再访问 <code>http://127.0.0.1:8123/</code>。</li>
+            <li><b>Python</b>：<code>python -m http.server 8123</code> 也能用，效果一样。</li>
+          </ol>
+          <div class="fh-note">页面本身不需要联网；部署到 GitHub Pages 等静态托管时同样正常。</div>
+        </div>
+      </div>
       <div class="ov ov-l" id="hud-p">15</div>
       <div class="ov ov-r" id="hud-e">15</div>
       <div id="viewhint" style="position:absolute; right:8px; bottom:8px; font-size:9px; letter-spacing:.08em; color:rgba(230,228,210,.4); pointer-events:none; text-shadow:0 1px 2px #000">左键旋转 · 右键平移 · 滚轮缩放</div>
@@ -342,5 +375,12 @@
 <script src="icons.js"></script>
 <script type="module" src="js/render3d.js"></script>
 <script src="app.js"></script>
+<script>
+/* file:// 直开时模块脚本必被浏览器拦掉，先把说明卡亮出来，别让玩家对着黑屏 */
+if (location.protocol === 'file:') {
+  var fh = document.getElementById('file-hint');
+  if (fh) fh.classList.add('show');
+}
+</script>
 </body>
 </html>

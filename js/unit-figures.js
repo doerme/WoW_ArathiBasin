@@ -2,7 +2,7 @@ import * as THREE from '../lib/three/three.module.min.js';
 import { drawMoonkin, drawQuadruped, drawTree, formHeight, unitForm } from './unit-forms.js';
 import { meleeLoadout, strikeMotion } from './melee-loadouts.js';
 
-const HUNTERS = new Set(['hunter', 'markhunter', 'survhunter']);
+const HUNTERS = new Set(['hunter', 'markhunter', 'survhunter', 'bmhunter']);
 const TEAM = { p: 0x73c3f5, e: 0xf08361 };
 const LEATHER = 0x514131, STEEL = 0xc8d5d5, FACE = 0xdab389, BELT = 0x76604a;
 const MAX_PARTS = { block: 24, head: 16, shield: 2, taper: 8, ring: 1 };
@@ -34,6 +34,40 @@ function updateHealthBar(bar, unit, floor, height) {
   ctx.fillRect(0, 0, 64, 10);
   ctx.fillStyle = unit.side === 'p' ? '#66b0e6' : '#d06a4c';
   ctx.fillRect(1, 1, fill, 8);
+  bar.texture.needsUpdate = true;
+}
+
+/* 开旗进度条：每个正在读条的人头顶一条，颜色用他自己的阵营色。
+   和白字血条分开画（血条 +7，这条 +13），同时出现也不打架。 */
+function makeCapBar() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 64;
+  canvas.height = 8;
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.minFilter = THREE.LinearFilter;
+  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture, depthTest: false }));
+  sprite.scale.set(30, 4.2, 1);
+  sprite.renderOrder = 11;
+  sprite.visible = false;
+  return { sprite, texture, context: canvas.getContext('2d'), lastFill: -1, lastSide: '' };
+}
+
+function updateCapBar(bar, unit, floor, height) {
+  const active = !unit.dead && !!unit.capNode && unit.capNeed > 0;
+  bar.sprite.visible = active;
+  if (!active) return;
+  bar.sprite.position.set(unit.x, floor + height + 13, unit.y);
+  const fill = Math.round(62 * THREE.MathUtils.clamp(unit.capT / unit.capNeed, 0, 1));
+  const side = unit.side;
+  if (fill === bar.lastFill && side === bar.lastSide) return;
+  bar.lastFill = fill;
+  bar.lastSide = side;
+  const ctx = bar.context;
+  ctx.clearRect(0, 0, 64, 8);
+  ctx.fillStyle = 'rgba(0,0,0,.74)';
+  ctx.fillRect(0, 0, 64, 8);
+  ctx.fillStyle = side === 'p' ? '#5b9bd8' : '#c4553c';
+  ctx.fillRect(1, 1, fill, 6);
   bar.texture.needsUpdate = true;
 }
 
@@ -335,13 +369,19 @@ export class UnitFigures {
       this.scene.remove(view.bar.sprite);
       view.bar.texture.dispose();
       view.bar.sprite.material.dispose();
+      if (view.capBar) {
+        this.scene.remove(view.capBar.sprite);
+        view.capBar.texture.dispose();
+        view.capBar.sprite.material.dispose();
+      }
       this.views.delete(unit);
     }
     for (const unit of units) {
       let view = this.views.get(unit);
       if (!view) {
-        view = { state: poseState(unit, time), bar: makeHealthBar() };
+        view = { state: poseState(unit, time), bar: makeHealthBar(), capBar: makeCapBar() };
         this.scene.add(view.bar.sprite);
+        this.scene.add(view.capBar.sprite);
         this.views.set(unit, view);
       }
       const floor = elevationAt(unit.x, unit.y);
@@ -349,6 +389,7 @@ export class UnitFigures {
       if (!unit.dead || !view.state.form) view.state.form = unitForm(unit, time);
       this.drawUnit(unit, view.state, time, floor, elevationAt);
       updateHealthBar(view.bar, unit, floor, formHeight(view.state.form));
+      updateCapBar(view.capBar, unit, floor, formHeight(view.state.form));
     }
     for (const pack of wolfPacks) this.drawWolfPack(pack, time, elevationAt);
     for (const mesh of this.meshes) {

@@ -845,7 +845,7 @@ var CLASSES = {
   hunter: {
     name: '猎人', color: '#AAD372', role: 'ranged',
     stat: { hp: 0.94, atk: 1.06, spd: 1.02 },
-    active: { name: '瞄准射击', cd: 18, dmg: 2.30, desc: '超远高伤，优先打残血' },
+    active: { name: '瞄准射击', fxSchool: 'physical', cd: 18, dmg: 2.30, desc: '超远高伤，优先打残血' },
     passive: [{ name: '鹰眼', desc: '视野 +20%，更早触发警报' }, { name: '处决', desc: '目标低于 35% 血时伤害 +25%' }],
     skills: {
       attacks: [
@@ -896,6 +896,54 @@ var CLASSES = {
       survival: { kind: 'feign', name: '假死', cd: 35, at: 0.55, dur: 1.5, desc: '清空仇恨 1.5 秒，敌人改打别人' },
       tactical: { kind: 'root', name: '蛛网', cd: 20, dmg: 0.30, root: 1.2, range: 20 * YARD, desc: '20 码内定身 1.2 秒' },
       mobility: { kind: 'pull', name: '鱼叉', cd: 14, at: 46, range: 120, pull: 90, dmg: 0.30, desc: '把 120 码内目标拉近 90' },
+    },
+  },
+  /* 兽王猎：宠物是猎人的附属战斗单元，不独立跑完整性格 —— 跟随猎人的
+     性格/目标，只做「跟随 / 攻击 / 残血召回 / 阵亡等待召唤」四态。
+     集中值复用引擎 rage 字段；致死/标记/免控/受击破冻都复用现有钩子，
+     不为它单独开大分支。 */
+  bmhunter: {
+    name: '兽王猎', color: '#D2A679', role: 'ranged',
+    stat: { hp: 0.98, atk: 1.08, spd: 1.02 },
+    /* 兽王猎的本质：宠物是主要伤害来源，宠物输出应高于本体。
+       dmg0.60 + 攻速1.8s + 被动野兽掌控 +25% + 倒刺标记 +30%，实测宠物占
+       总伤约 60%、本体技能约 40%，总输出 935/场（与踏风 926/武器战 690 同档）。
+       初版 dmg0.85/1.2s 输出 1767/场超模；二版 dmg0.30 被砍成「带宠物的射击猎」，
+       宠物仅占 31% 丢了职业本质。当前值在「宠物主导 + 总伤受控」之间取平衡。 */
+    pet: { name: '宠物', hp: 70, dmg: 0.60, atkSpd: 1.8, keep: 26,
+      recallAt: 0.30, respawn: 15, color: '#D2A679' },
+    passive: [
+      { key: 'beastmaster', name: '野兽掌控', val: 0.25, retChance: 0.25, retGain: 6,
+        desc: '宠物伤害 +25%；宠物攻击命中 25% 概率返还猎人 6 集中值' },
+      { key: 'vision', name: '鹰眼', val: 0.20, desc: '视野 +20%，更早触发警报' },
+      { key: 'detect', name: '追踪', val: 6 * YARD, desc: '察觉潜行距离 +6 码' },
+    ],
+    skills: {
+      resource: { name: '集中值', max: 100, start: 0, color: '#F4D35E' },
+      attacks: [
+        /* 本体三技能伤害刻意压低（宠物主导）：本体只负责攒资源/标记/致死窗口，
+           真正的伤害让宠物咬出来。数值砍半后总输出与踏风同档，不超模。 */
+        { name: '眼镜蛇射击', dmg: 0.29, gain: 18, dot: 6, dotMul: 0.05,
+          style: 'arrow', nearAvoid: true,
+          desc: '瞬发攒 18 集中，挂 6 秒毒蛇钉刺；被贴脸时少放，优先拉开' },
+        { name: '杀戮命令', dmg: 0.98, cost: 35, cd: 8, petBite: true, needsPet: true,
+          healCut: 0.30, healCutT: 6,
+          desc: '消耗 35 集中，命令宠物撕咬并附加 30% 减疗 6 秒；宠物阵亡时不可用' },
+        { name: '倒刺射击', dmg: 0.31, cd: 12, gain: 6, petMark: 8, petMarkMul: 0.30,
+          style: 'arrow',
+          desc: '瞬发，标记目标 8 秒（宠物对其伤害 +30%），返还 6 集中' },
+      ],
+      /* 狂野怒火：借现有 burstT/burstMul 做猎人+宠物增伤窗口；frenzy 字段
+         让 stun/fear 在这一段失效（减速照常吃），杀戮命令免消耗。 */
+      burst: { name: '狂野怒火', cd: 75, burstT: 12, burstMul: 1.25, frenzy: true, dmg: 0.30,
+        desc: '12 秒猎人+宠物增伤 25%，免疫眩晕/恐惧，杀戮命令不消耗集中' },
+      survival: { kind: 'healpet', name: '治疗宠物', cd: 20, heal: 0.30, at: 0.55,
+        desc: '宠物血量偏低且周围安全时，给宠物回 30% 血' },
+      tactical: { kind: 'intimidate', name: '胁迫', cd: 30, cc: 2, range: 20 * YARD,
+        desc: '命令宠物攻击并眩晕目标 2 秒，抓单/断旗专用' },
+      support: { kind: 'freezetrap', name: '冰冻陷阱', cd: 30, range: 20 * YARD,
+        r: 12 * YARD, dur: 4, life: 15,
+        desc: '在目标位置布置陷阱，踩中冻结 4 秒，受伤即破冻；守点神器' },
     },
   },
   rogue: {
@@ -1006,7 +1054,6 @@ var CLASSES = {
     passive: [
       { key: 'atonement', name: '救赎', val: 0.20, dur: 15, max: 3, desc: '给队友挂救赎，造成伤害的 20% 转给带标记的队友（最多 3 人）' },
       { key: 'pdr', name: '真言', val: 0.10, desc: '自身受到伤害 -10%' },
-      { key: 'focus', name: '专注', val: 0.30, desc: '开旗被打断时保留 30% 进度' },
     ],
     skills: {
       attacks: [
@@ -1031,7 +1078,6 @@ var CLASSES = {
     passive: [
       { key: 'dotboost', name: '暗影亲和', val: 0.15, desc: '所有 DoT 伤害 +15%' },
       { key: 'leech', name: '吸血鬼之触', val: 0.10, desc: '造成伤害的 10% 回自身生命' },
-      { key: 'focus', name: '专注', val: 0.30, desc: '开旗被打断时保留 30% 进度' },
     ],
     skills: {
       attacks: [
@@ -1051,7 +1097,7 @@ var CLASSES = {
   shaman: {
     name: '萨满', color: '#0070DE', role: 'melee',
     stat: { hp: 0.96, atk: 1.00, spd: 1.00 },
-    active: { name: '地震术', cd: 18, dmg: 1.30, aoe: 80, desc: '范围伤害并打断开旗' },
+    active: { name: '地震术', fxSchool: 'earth', cd: 18, dmg: 1.30, aoe: 80, desc: '范围伤害并打断开旗' },
     passive: [{ name: '潮汐', desc: '涉水减速减半' }, { name: '元素余韵', desc: '出水后 4 秒伤害 +20%' }],
     skills: {
       attacks: [{ name: '闪电箭', dmg: 1.05, style: 'bolt', cast: 1.5 }],
@@ -1145,7 +1191,7 @@ var CLASSES = {
   warlock: {
     name: '术士', color: '#8788EE', role: 'ranged',
     stat: { hp: 0.94, atk: 1.05, spd: 0.96 },
-    active: { name: '召唤地狱火', cd: 25, dmg: 1.60, aoe: 90, desc: '范围压制' },
+    active: { name: '召唤地狱火', fxSchool: 'fire', cd: 25, dmg: 1.60, aoe: 90, desc: '范围压制' },
     passive: [{ name: '吸取生命', desc: '造成伤害时回血 15%' }, { name: '黑暗契约', desc: '血越低伤害越高，最多 +20%' }],
     skills: {
       attacks: [
@@ -1247,6 +1293,10 @@ var CLASSES = {
   /* ---------- 德鲁伊四形态：旧 druid 只留存档映射（→ rdruid），不再上场 ---------- */
   /* 守护德：坦克。和防战的差异是「靠狂暴回复回血」而不是「挨打攒盾」，
      外加 8 秒 CD 的嘲讽。atk 0.67 介于防战 0.70 与血DK 0.63 之间。 */
+  /* 守护德：真实熊德靠「挨打/平砍攒怒 → 花怒叠铁鬃护甲」站着不倒。
+     这里把护甲翻译成可叠加减伤：每花 40 怒叠一层 8% 减伤，每层独立计时
+     8 秒；怒气来自平砍和挨打（onHurt），所以越被围越硬 —— 这正是坦克该有的样子。
+     原来的「40% 减伤 / 40 秒 CD」铁鬃已移除，避免两套减伤并存。 */
   gdruid: {
     name: '守护德', color: '#FF7C0A', role: 'melee',
     stat: { hp: 1.18, atk: 0.67, spd: 0.92 },
@@ -1254,21 +1304,26 @@ var CLASSES = {
     passive: [
       { key: 'pdr', name: '厚皮', val: 0.10, desc: '受伤 -10%' },
       { key: 'capboost', name: '坚守', val: 0.20, desc: '开旗速度 +20%' },
+      { key: 'travel', name: '旅行形态', val: 0.40, desc: '脱战移动速度 +40%，交战立刻退回熊形态' },
       { name: '熊皮', desc: '最大生命 +18%（已计入基础值）' },
     ],
     skills: {
+      resource: { name: '怒气', max: 100, start: 30, onHurt: 5, onHurtGap: 0.55, color: '#FF7C0A' },
       attacks: [
-        { name: '裂伤', dmg: 0.95, gain: 6 },
-        { name: '痛击', dmg: 0.75, gain: 5, aoe: 60, slow: 1.0 },
+        { name: '裂伤', dmg: 0.95, gain: 8 },
+        { name: '痛击', dmg: 0.75, gain: 8, aoe: 60, slow: 1.0 },  // gain 对齐裂伤，单体也轮转得到（保留减速覆盖）
       ],
       burst: { name: '狂暴回复', cd: 22, selfHeal: 0.20, dr: 0.20, drT: 5 },
-      survival: { kind: 'dr', name: '铁鬃', cd: 40, dr: 0.40, drT: 6, at: 0.50, desc: '减伤 40% 持续 6 秒' },
+      fur: { name: '铁鬃', cost: 40, dr: 0.08, dur: 8, maxStack: 6, desc: '花 40 怒叠一层 8% 减伤，持续 8 秒，最多 6 层' },
+      support: { kind: 'roar', name: '狂奔怒吼', cd: 18, groupHaste: 0.30, hasteT: 4, desc: '附近友军移速 +30% 持续 4 秒' },
       taunt: { name: '嘲讽', cd: 8, range: 40, lock: 2.5, allyAt: 0.55, desc: '强制一名敌人打自己 2.5 秒' },
     },
   },
-  /* 野性德：潜行刺客位。猫形态潜入、背刺起手，斜掠 DoT + 撕碎轮转，
-     疾奔跑位、割碎自己定人。和敏锐贼的区别：没有暗影之舞那种长爆发窗口，
-     平伤更稳、能自己定人；和刺杀贼的区别：单体起手更重、不靠刀扇多线。 */
+  /* 野性德：潜行刺客位。连击点循环——撕碎攒星、凶猛撕咬耗星做终结技：
+     目标没流血就挂流血，已在流血则不再挂、改打一大发直接伤害（两合一）。
+     猛虎之怒开窗期间撕碎每击给 3 星、伤害 +40%，爆发期一夜连放咬。
+     疾奔跑位、割碎自己定人。和敏锐贼的区别：靠短窗稳定爆发+自己定人，
+     和刺杀贼的区别：单体起手更重、不靠刀扇多线。 */
   fdruid: {
     name: '野性德', color: '#FF9A2E', role: 'melee',
     stat: { hp: 1.02, atk: 1.05, spd: 1.14 },
@@ -1277,20 +1332,23 @@ var CLASSES = {
       speed: 0.88, detect: 5 * YARD, seeChance: 0.45,
       seeMem: 2.5, seeTick: 0.5, wait: 2.0,
     },
-    active: { name: '猛虎之怒', cd: 18, dmg: 1.80, desc: '一次高伤爆发' },
+    active: { name: '猛虎之怒', cd: 18, burstT: 8, burstMul: 1.40, desc: '8 秒内伤害 +40%，期间撕碎每击 +3 星' },
     passive: [
-      { key: 'opening', name: '背刺', val: 0.30, desc: '潜行未被察觉时第一击 +30%' },
+      { key: 'opening', name: '背刺', val: 0.10, desc: '潜行未被察觉时第一击 +10%' },
       { key: 'dotboost', name: '撕裂', val: 0.20, desc: '流血/毒药伤害 +20%' },
       { name: '猫形态', desc: '潜行移速 +12%（已计入 stealth.speed）' },
       { name: '野性轻盈', desc: '跳落差伤害减半' },
     ],
     skills: {
-      resource: { name: '能量', max: 5, start: 1, color: '#FF9A2E' },
+      resource: { name: '连击点', max: 5, start: 0, color: '#FFF468' },
       attacks: [
-        { name: '撕碎', dmg: 1.00, gain: 1 },
-        { name: '斜掠', dmg: 0.85, cost: 2, dot: 8, dotMul: 0.075 },
+        { name: '撕碎', dmg: 1.00, gain: 1, stealthMul: 1.5, burstGain: 3,
+          desc: '单体伤害并攒 1 星；潜行中释放伤害 ×1.5；猛虎之怒期间每击 +3 星' },
+        { name: '凶猛撕咬', dmg: 0.85, cost: 3, dot: 8, dotMul: 0.09, execOnDot: 1.0,
+          desc: '耗 3 星的终结技：目标未流血 → 挂 8 秒流血（每秒 9% 攻击力）；已流血 → 不再挂流血，改打 0.85+1.0=1.85 倍大伤害' },
       ],
-      burst: { name: '猛虎之怒', cd: 18, dmg: 1.80 },
+      burst: { name: '猛虎之怒', cd: 18, burstT: 8, burstMul: 1.40,
+        desc: '8 秒内伤害 +40%，期间撕碎每击 +3 星' },
       survival: { kind: 'dr', name: '生存本能', cd: 40, dr: 0.40, drT: 4, at: 0.45, desc: '减伤 40% 持续 4 秒' },
       tactical: { kind: 'root', name: '割碎', cd: 20, dmg: 0.40, root: 1.2, range: 20 * YARD, stealthHold: true, desc: '20 码内定身 1.2 秒，潜行中留手、出手后再补控' },
       mobility: { kind: 'haste', name: '疾奔', cd: 12, haste: 0.50, hasteT: 4, desc: '移速 +50% 持续 4 秒' },
@@ -1298,15 +1356,20 @@ var CLASSES = {
   },
   /* 恢复德：以持续治疗（HoT）为主。和别的治疗「读到血线才奶一口」不同，
      它先在目标身上铺一层层 HoT（生命绽放叠 3 层 + 回春 15s + 愈合小 HoT），
-     治疗量主要来自之后十几秒的持续跳；野性成长是范围群 HoT，迅捷治愈
-     消耗一个 HoT 换即时治疗并给其余 HoT 续时（翡翠灌注），把预铺的投资收回。
-     即时部分刻意压到 4%，避免退化成「换皮的圣光闪现」。 */
+     治疗量主要来自之后十几秒的持续跳；野性成长是范围群 HoT，激活点名
+     友军 6 秒全瞬发。即时部分刻意压到 4%，避免退化成「换皮的圣光闪现」。
+     控场双件套：旋风单体吹上天（暂停一人 4 秒）、群体缠绕 30 码钉一片；
+     生命之树形态三被动把治疗量抬上去，代价是输出伤害 -15%。 */
   rdruid: {
     name: '恢复德', color: '#7CFF6B', role: 'melee',
     stat: { hp: 1.02, atk: 0.98, spd: 1.06 },
     fall: 0.5,
     active: { name: '野性成长', cd: 20, groupHot: { dur: 8, tick: 4, total: 0.12 }, healRange: 100, desc: '范围内友军 8 秒内持续回血' },
     passive: [
+      { key: 'lifetree', name: '生命之树形态', val: 0.12, dmg: -0.15,
+        desc: '生命之树形态：治疗 +12%，输出伤害 -15%（形态代价）' },
+      { key: 'selfheal', name: '自然之愈', val: 0.30, desc: '对自己的治疗效果 +30%' },
+      { key: 'healmul', name: '自然集中', val: 0.10, desc: '所有治疗 +10%' },
       { name: '自然愈合', desc: '脱战回血 +40%' },
       { name: '旅行姿态', desc: '非战斗移速 +20%' },
       { name: '野性轻盈', desc: '跳落差伤害减半' },
@@ -1323,31 +1386,67 @@ var CLASSES = {
       },
       burst: { name: '野性成长', cd: 20, groupHot: { dur: 8, tick: 4, total: 0.12 }, healRange: 100 },
       survival: { kind: 'guard', name: '铁树皮术', cd: 40, range: HEAL_RANGE, dr: 0.35, drT: 5, allyAt: 0.60, selfAt: 0.45, desc: '给最危险的友军减伤 35% 持续 5 秒（治疗生存槽给别人）' },
-      support: { kind: 'swift', name: '迅捷治愈', cd: 15, range: HEAL_RANGE, pct: 0.09, extend: 4, allyAt: 0.80, desc: '消耗一个 HoT，立即回 9% 并给其余 HoT 续 4 秒' },
-      mobility: { kind: 'haste', name: '狂奔怒吼', cd: 18, groupHaste: 0.30, hasteT: 4, desc: '附近友军移速 +30% 持续 4 秒' },
-      interrupt: { kind: 'kick', name: '割碎', cd: 22, silence: 2, range: 20 * YARD, style: 'arcane', desc: '打断目标读条并锁系 2 秒' },
+      support: { kind: 'activate', name: '激活', cd: 45, range: HEAL_RANGE, dur: 6, desc: '点名一名友军，6 秒内其所有技能瞬发' },
+      /* 群体缠绕（替代狂奔怒吼）：30 码群体定身 3 秒 —— 团战把冲进来的
+         近战钉住，锁走位不打断读条（rootT 机制），范围内 ≥2 人才放。
+         保留 mobility 槽位但 classTags 排除 mobile 标签，避免分岗误判。 */
+      mobility: { kind: 'rootaoe', name: '群体缠绕', cd: 24, range: 30 * YARD, root: 3,
+        desc: '30 码内敌人群体定身 3 秒（锁走位不打断读条），≥2 人才放' },
+      /* 旋风（替代割碎，官方 Cyclone）：单体硬控 —— 吹上天 4 秒无法行动、
+         免疫一切伤害、无法被治疗/上增益，正在读条的当场掐断。
+         吃控制递减的技能 AI 一场放不了几次，不做递减。 */
+      tactical: { kind: 'cyclone', name: '旋风', cd: 30, range: 20 * YARD, dur: 4,
+        desc: '把一名敌人吹上天空 4 秒：无法行动、免疫伤害、无法被治疗，读条当场打断' },
     },
   },
   /* 平衡德：唯一改 role 的专精。ranged 基础血 76，stat.hp 1.42 补到 108，
-     否则会变成全场最脆的远程。星辰坠落命中后开启 15 秒 15% 增伤窗口。 */
+     否则会变成全场最脆的远程。星界能量循环：星火读条攒 20、月火每跳 10%
+     回 5，满 100 甩瞬发星涌（50% 晕 1.5 秒，没晕则减速保底）。
+     星辰坠落 60 秒 CD、10 秒自身 30 码光环，每跳概率自动补月火但每目标
+     本次只补一次（防批量刷 DoT）。月神铠甲是护盾流自保：吸收 + 月火增伤
+     + 减控减击退 + 结束 AoE。蚀星回响把月火和星火/星涌串成一条联动链。 */
   bdruid: {
     name: '平衡德', color: '#9D7BD8', role: 'ranged',
     stat: { hp: 1.42, atk: 1.12, spd: 0.96 },
-    active: { name: '星辰坠落', cd: 20, dmg: 1.50, aoe: 90, burstT: 15, burstMul: 1.15, desc: '范围伤害并获得 15 秒伤害加成' },
+    fall: 0,   // 振翅：免疫落差伤害；枭兽形态约束见 passive（无治疗技能）
+    active: { name: '星辰坠落', cd: 60, aura: 10, auraDps: 0.13, r: 30 * YARD,
+      auraMoonfire: 0.10, desc: '10 秒内以自身为圆心 30 码每秒 AOE，每跳 10% 自动补月火' },
     passive: [
+      { key: 'pdr', name: '枭兽形态', val: 0.06, spell: 0.08,
+        desc: '枭兽形态：受到伤害 -6%，法术伤害 +8%；形态下不能施放治疗法术' },
+      /* 蚀星回响：星火打带月火的目标额外回能概率 +35%（再回 10），
+         星涌打带月火的目标伤害 +15%。字段落在技能上，这两个被动值做展示。 */
+      { key: 'eclipse', name: '蚀星回响', chance: 0.35, gain: 10, dmg: 0.15,
+        desc: '星火术对月火目标额外回能概率 +35%；星涌术对月火目标伤害 +15%' },
       { key: 'castBonus', name: '自然之赐', val: 0.10, desc: '施法伤害 +10%' },
       { key: 'castGuard', name: '星界沟通', cd: 20, desc: '每 20 秒一次，读条不被打断' },
-      { name: '月之指引', desc: '夜间伤害 +8%（本作取平均，已计入基础值）' },
+      { name: '振翅', desc: '免疫落差伤害（fall=0）' },
     ],
     skills: {
+      resource: { name: '星界能量', max: 100, start: 0, color: '#B79CFF' },
       attacks: [
-        { name: '月火术', dmg: 0.55, dot: 8, dotMul: 0.075, style: 'arcane', cast: 1.5 },
-        { name: '星火术', dmg: 1.10, style: 'arcane', cast: 2 },
+        { name: '月火术', dmg: 0.35, dot: 8, dotMul: 0.05, dotTick: 2,
+          dotEnergyChance: 0.10, dotEnergyGain: 5, dotPriority: true, style: 'arcane',
+          desc: '瞬发；直伤 + 8 秒 DoT（每 2 秒一跳），每跳 10% 回 5 星界能量；目标已有月火只刷新时长不叠加' },
+        { name: '星火术', dmg: 1.10, cast: 2, gain: 20, aoe: 5 * YARD, style: 'arcane',
+          dotGainChance: 0.35, dotGain: 10,
+          desc: '2 秒读条；单体伤害并对目标位置 5 码内溅射，命中 +20 星界能量；被打断不获得；月火目标额外回能' },
+        { name: '星涌术', dmg: 1.85, cost: 100, cc: 1.5, ccChance: 0.5,
+          ccMissSlow: 2, ccMissSlowMul: 0.70, dotDmgBonus: 0.15, style: 'arcane',
+          desc: '瞬发；消耗 100 星界能量造成大伤害，50% 概率眩晕 1.5 秒，没晕则减速 2 秒；月火目标伤害 +15%' },
       ],
-      burst: { name: '星辰坠落', cd: 20, dmg: 1.50, aoe: 90, cast: 2, burstT: 15, burstMul: 1.15 },
-      survival: { kind: 'dr', name: '树皮术', cd: 40, dr: 0.30, drT: 6, at: 0.50, desc: '减伤 30% 持续 6 秒' },
-      tactical: { kind: 'root', name: '纠缠根须', fxSchool: 'nature', cd: 22, dmg: 0.30, root: 1.5, range: 20 * YARD, style: 'arcane', desc: '20 码内定身 1.5 秒' },
-      interrupt: { kind: 'kick', name: '割碎', cd: 22, silence: 2, range: 20 * YARD, style: 'arcane', desc: '打断目标读条并锁系 2 秒' },
+      burst: { name: '星辰坠落', cd: 60, dmg: 0.30, cast: 2, aura: 10, auraDps: 0.13,
+        r: 30 * YARD, auraMoonfire: 0.10, burstT: 10, burstMul: 1.0,
+        desc: '10 秒星辰坠落：自身 30 码每秒 AOE，每跳 10% 概率补月火（每目标本次仅一次）' },
+      survival: { kind: 'moonarmor', name: '月神铠甲', cd: 45, dur: 6, at: 0.55,
+        shield: 0.18, moonDotBoost: 0.25, endAoe: 8 * YARD, endDmg: 0.30, endSlow: 2, endSlowMul: 0.70,
+        desc: '6 秒月光护盾吸收 18% 最大生命；期间月火 DoT 伤害 +25%、受减速/击退时长减半；结束对周围 8 码造成小额伤害并减速' },
+      tactical: { kind: 'typhoon', name: '台风', cd: 20, dmg: 0.35, range: 30 * YARD,
+        knock: 20 * YARD, slow: 3, slowMul: 0.60,
+        desc: '前方 30 码锥形击退 20 码并减速 40% 持续 3 秒' },
+      interrupt: { kind: 'silencezone', name: '日光术', cd: 30, range: 30 * YARD,
+        dur: 5, r: 8 * YARD,
+        desc: '目标位置生成 5 秒日光区域，立刻打断正在施放的法术，区域内敌人无法施法' },
     },
   },
   dk: {
@@ -1694,7 +1793,7 @@ var RATED_SLOTS = [
   { n: 4, pool: ['discpriest', 'hpal', 'rstsham', 'rdruid', 'mwmonk', 'preservation'] },  // 治疗：恩护
   { n: 3, pool: ['warrior', 'pwar', 'retpal', 'gdruid', 'fdk', 'bdk', 'vengeance', 'ensham'] },  // 前排：复仇
   { n: 2, pool: ['assassin', 'subtlety', 'fdruid', 'havoc'] },          // 潜行位：浩劫进池
-  { n: 4, pool: ['markhunter', 'firemage', 'frostmage', 'affwarlock', 'deswarlock', 'bdruid', 'shadowpriest', 'devastation', 'elsham'] },
+  { n: 4, pool: ['markhunter', 'bmhunter', 'firemage', 'frostmage', 'affwarlock', 'deswarlock', 'bdruid', 'shadowpriest', 'devastation', 'elsham'] },
   { n: 2, pool: ['havoc', 'warrior', 'assassin', 'survhunter', 'wwmonk'] },
 ];
 

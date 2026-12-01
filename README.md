@@ -7,24 +7,32 @@
 - **15 v 15 战场模拟**：联盟 vs 部落，实时演算资源增长与开旗推进
 - **单位系统**：职业配置、性格与指令、评级与加成，按阵容模式生成对手
 - **可重开对局**：一键重开、公平模式开关、阵容调整后应用并重开
-- **纯静态实现**：原生 HTML / CSS / JavaScript，Canvas 渲染，零依赖
+- **纯静态实现**：原生 HTML / CSS / JavaScript + three.js，无需构建工具或后端，克隆后起个静态服务即玩
 
 ## 🚀 快速开始
 
-无需安装任何依赖，任选其一：
+3D 版用了 ES module（three.js）和 importmap，**不能直接双击 `index.html`**：
+浏览器的安全策略会把 `file://` 下的模块请求当作跨源请求拦掉，页面只会剩一块黑屏。
 
-**方式一：直接打开**
+**方式一：Windows 双击 `start.bat`**（推荐）
+
+会自动在 8123 端口起一个零依赖静态服务器并打开浏览器。
+
+**方式二：命令行起服务**
 
 ```bash
-open index.html
+node serve.js            # 默认 http://127.0.0.1:8123/
+node serve.js 8080       # 换端口
 ```
 
-**方式二：本地起个静态服务**（推荐，体验更稳定）
+或者用 Python：
 
 ```bash
-python3 -m http.server 8080
-# 然后访问 http://localhost:8080
+python -m http.server 8123
+# 然后访问 http://127.0.0.1:8123/
 ```
+
+macOS / Linux 也可以直接跑 `./start.sh`。
 
 ## 🎮 在线试玩
 
@@ -39,9 +47,11 @@ python3 -m http.server 8080
 | `index.html` | 入口页面与整体样式 |
 | `app.js` | 应用主逻辑与交互控制 |
 | `sim.js` | 战场模拟核心算法 |
-| `draw.js` | Canvas 渲染绘制 |
 | `data.js` | 职业 / 阵容 / 文案数据 |
 | `icons.js` | 图标绘制 |
+| `js/render3d.js` | three.js 3D 渲染层（单位、地形、宠物、特效） |
+| `js/unit-figures.js` / `js/unit-forms.js` | 低多边形单位模型与德鲁伊形态 |
+| `serve.js` / `start.bat` / `start.sh` | 本地静态服务器与一键启动脚本 |
 | `class-icons.png` / `crate-types.png` | 素材资源 |
 
 ## 📄 License

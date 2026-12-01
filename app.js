@@ -72,11 +72,11 @@ function startBattle() {
   const eBuff = fair ? { hp: 1, atk: 1, spd: 1 } : enemyBuff(run.wave);
 
   Sim.reset({
-    target: 400,
-    time: 170,
+    target: 2000,        // 经典阿拉希 2000 资源获胜
+    time: 200,
     wave: run.wave,
     headP: 0,
-    respawnEvery: 8,
+    respawnEvery: 6,     // 灵魂医者 6 秒一波（真实 30 秒，时间尺度 1:5）
   });
   Sim.capMul = { p: 1, e: 1 };
 
@@ -214,6 +214,9 @@ const NODE_SHORT = { mill: '伐木场', mine: '矿洞', bs: '铁匠铺', farm: '
 
 function refreshTop() {
   $('wave').textContent = run.wave;
+  /* 比分条中间的目标分跟 Sim.scoreTarget 走：经典阿拉希 2000，别在 HTML 里写死 */
+  const tgt = document.querySelector('.scorebox .tgt');
+  if (tgt && tgt.textContent !== String(Sim.scoreTarget)) tgt.textContent = Sim.scoreTarget;
   const sp = Math.floor(Sim.score.p), se = Math.floor(Sim.score.e);
   $('sc-p').textContent = sp;
   $('sc-e').textContent = se;
@@ -246,11 +249,18 @@ function refreshNodes() {
     const n = Sim.nodes[i];
     const dot = $('ndot' + i);
     if (!dot) continue;
-    dot.className = 'ndot' + (n.owner === 'p' ? ' p' : n.owner === 'e' ? ' e' : '');
+    /* 确认期旗已经归突袭方（旗面立刻换色），侧栏也跟旗面保持一致，
+       进度条改为「还要守多久」的倒计时，而不是空着。 */
+    const shown = n.assaultBy || n.owner;
+    dot.className = 'ndot' + (shown === 'p' ? ' p' : shown === 'e' ? ' e' : '');
     const bar = $('nbar' + i);
-    const f = Math.abs(n.v) * 100;
+    const conf = n.assaultBy && n.assaultUntil > Sim.t;
+    const f = conf
+      ? Math.max(0, Math.min(100, 100 * (1 - (n.assaultUntil - Sim.t) / ASSAULT_WINDOW)))
+      : Math.abs(n.v) * 100;
     bar.style.width = f + '%';
-    bar.style.background = n.v > 0 ? '#5b9bd8' : n.v < 0 ? '#c4553c' : 'transparent';
+    bar.style.background = n.assaultBy ? (n.assaultBy === 'p' ? '#5b9bd8' : '#c4553c')
+      : n.v > 0 ? '#5b9bd8' : n.v < 0 ? '#c4553c' : 'transparent';
     const c = $('nc' + i);
     c.textContent = n.pIn + '·' + n.eIn;
     c.className = 'nc' + (n.pIn > n.eIn ? ' p' : n.eIn > n.pIn ? ' e' : '');
@@ -520,5 +530,19 @@ window.addEventListener('DOMContentLoaded', () => {
       requestAnimationFrame(idle);
     };
     requestAnimationFrame(idle);
+  }).catch(err => {
+    /* 模块加载失败最常见的原因是 file:// 直开（浏览器按跨源拦掉 ES module），
+       其次是部署时路径不对。把原因摆到台面上，不要留一块黑屏。 */
+    console.error('3D 渲染层加载失败：', err);
+    const hint = $('file-hint');
+    if (!hint) return;
+    hint.classList.add('show');
+    if (location.protocol === 'file:') {
+      /* 内联脚本已经给出了 file:// 的完整说明，这里不覆盖文案 */
+      return;
+    }
+    const h = hint.querySelector('h3'), p = hint.querySelector('p');
+    if (h) h.textContent = '3D 渲染层加载失败';
+    if (p) p.textContent = '模块没能加载：' + (err && err.message ? err.message : err);
   });
 });

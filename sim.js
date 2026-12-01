@@ -1,19 +1,49 @@
 /* ==========================================================
-   模拟器：15 v 15 开旗战
+   模拟器：15 v 15 开旗战（规则对齐经典阿拉希盆地，时间尺度约 1:5）
 
    据点不是「站圈里慢慢涨」，而是真的要有人站在旗边把旗开出来：
      · 开旗要连续读条，中途被打就断，进度掉一半
      · 点里只要有敌人站着，旗就开不了，必须先清场
-     · 己方已经拿下的点不用管，敌方上来开旗可以再抢回去
+     · 开完旗并非立刻易主：进入「占领确认期」（真实 60 秒 → 12 秒），
+       期间不出产资源；原守方在期内重新开旗可把旗「还原」，
+       确认期守满才算完全占领、开始产出 —— 突袭的成果要守得住才算数
+   资源：真实阿拉希 2000 获胜、每 5 秒按「点数 × 5」跳一跳，点与点等价；
+   本图压缩成每秒一跳、每点每跳 5。占不满三个点就攒不到 2000 ——
+   「三点是生命线」是机制保证的，不是口号。
+   复活：灵魂医者 6 秒一波（真实 30 秒 → 6 秒），阵亡者在
+   己方占领的、离阵亡处最近的据点墓地将复活；一个点都没有才回老家。
    行军默认绕桥，绕太远才会蹚水，水里速度只剩一半。
    ========================================================== */
 
 function dist(ax, ay, bx, by) { return Math.hypot(ax - bx, ay - by); }
 function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
 
-var CAP_NEUTRAL = 3.9;   // 开中立旗要几秒
-var CAP_ENEMY = 5.4;     // 抢敌方已占的点要几秒
+var CAP_NEUTRAL = 3.6;   // 开中立旗读条（真实阿拉希统一 10 秒；压缩后保留打断博弈取 3.6 秒）
+var CAP_ENEMY = 3.6;     // 抢敌方点 / 还原被突袭的旗：真实阿拉希读条等长，这里同样等长
+var ASSAULT_WINDOW = 12; // 占领确认期（真实 60 秒 → 12 秒）：开完旗要守住这一阵才完全占领
+var RES_TICK = 1.0;      // 资源结算间隔（真实 5 秒一跳 → 1 秒一跳）
+var RES_PER_NODE = 5;    // 每个据点每跳产出（真实「n 点每跳 5n」，点与点等价）
 var WATER_SPEED = 0.26;  // 水里还剩多少速度（只有四分之一，蹚水基本等于送死）
+var TRAVEL_DELAY = 2.0;  // 旅行形态：脱战多久才变旅行（真实是脱战即可，这里留一点反应时间避免边缘反复横跳）
+var TRAVEL_SAFE_R = 130; // 旅行形态：这个半径内有可见敌人就退回熊形态（同吃喝安全半径）
+
+/* ---------- AI 硬安全规则（修改点：优先级高于性格权重，性格只能打分、不能推翻）----------
+   修三类智障行为：大路中间喝水 / 看见敌人路过不打 / 无脑追击被风筝拉扯。 */
+var VISION_R = 210;      // 通用视野半径（与守点视野、开旗手视野对齐）：进视野的敌人必须触发交战判定
+var BLOB_SIZE = 3;       // 视野内敌人聚到这个数量算「敌方大团」
+var BLOB_R = 170;        // 大团判定：以任一敌人为圆心数邻居的聚拢半径
+var CHASE_MAX_BASE = 300;// 追击距离上限基数：chase 权重只决定「愿不愿意追」，上限由硬规则钉死
+var CHASE_MAX_PER = 90;  // 每 1 点 chase 权重额外放宽的追击距离（猎手追得远，死守追得近）
+var CHASE_GIVEUP = 1.6;  // 放弃追击后这几秒不再锁同一个人，防止「放弃→再锁定」原地抽风
+
+/* 点到线段的距离：判断大团是否挡在「我 → 目标点」的必经路上 */
+function segDist(px, py, ax, ay, bx, by) {
+  const dx = bx - ax, dy = by - ay;
+  const L2 = dx * dx + dy * dy;
+  if (L2 < 1e-6) return Math.hypot(px - ax, py - ay);
+  const t = clamp(((px - ax) * dx + (py - ay) * dy) / L2, 0, 1);
+  return Math.hypot(px - (ax + dx * t), py - (ay + dy * t));
+}
 function walkingSpeedFactor(x, y, dx, dy, layer) {
   if (inRiver(x, y)) return WATER_SPEED;
   const ramp = layer === 'r' && onRampAt(x, y);
@@ -60,31 +90,39 @@ function fallDamageAtHeight(cls, height) {
 }
 
 var Sim = {
-  units: [], shots: [], fx: [],
+  units: [], shots: [], fx: [], zones: [],
   nodes: [],
   t: 0, over: false, winner: null, reason: '',
   score: { p: 0, e: 0 },
-  scoreTarget: 400, timeLimit: 170,
-  respawnEvery: 8, nextRespawn: 5,
+  scoreTarget: 2000, timeLimit: 200,
+  respawnEvery: 6, nextRespawn: 3, resTick: 0,
   capMul: { p: 1, e: 1 },
   uid: 1,
   allocTimer: 0,
   wave: 1,
   events: [],
-  stat: { drops: 0, glide: 0, softDrop: 0, hardDrop: 0, splash: 0, revenge: 0, ramp: 0, crates: 0 },
+  stat: { drops: 0, glide: 0, softDrop: 0, hardDrop: 0, splash: 0, revenge: 0, ramp: 0, crates: 0, knockoff: 0 },
 
   reset(opts) {
     opts = opts || {};
     this.units = []; this.shots = []; this.fx = []; this.events = [];
+    this.zones = [];    // 日光术：定点沉默区域，逐帧给区内敌人续沉默
     this.crates = [];
     this.totems = [];   // 萨满图腾：独立实体，有位置/血量/范围效果，只吃单体与平砍
+    this.pets = [];     // 兽王猎宠物：猎人的附属战斗单元，不进 units、不跑完整 AI
     this.gates = [];    // 恶魔之门：成对实体，A 进 B 出，友方有独立内置 CD
     this.t = 0; this.over = false; this.winner = null; this.reason = '';
     this.score = { p: opts.headP || 0, e: 0 };
     this.nodes = NODES.map((n, i) => ({
       i, id: n.id, name: n.name, x: n.x, y: n.y, r: n.r, w: n.w,
       owner: null,
-      capT: 0, capNeed: CAP_NEUTRAL, capBy: null, capSide: null,
+      /* capBy / capT / capNeed 现在只是「领先者聚合」，给 AI 和侧栏看；
+         真正的进度在每个人的 u.capT 上。capCount 是同时读条的人数。 */
+      capT: 0, capNeed: CAP_NEUTRAL, capBy: null, capSide: null, capCount: 0,
+      capP: 0, capE: 0,     // 双方各自有多少人正在读条（竞速时多个人同时读）
+      // 占领确认期：旗已被人开走但还没守满确认期。assaultBy 是突袭方，
+      // 确认期内禁止任何人再开旗，到期才真正易主、开始产出资源
+      assaultBy: null, assaultUntil: 0,
       lockT: 0, failT: 0, doneT: 0, capAt: -99,
       pIn: 0, eIn: 0, pHidden: 0, eHidden: 0, stall: 0, v: 0,
       // 正在开旗的人是不是潜行状态：潜行偷点时守军「看不见」，不会回防
@@ -92,15 +130,16 @@ var Sim = {
       // 守点人视野里发现敌人时拉响的警报（到期时刻），指挥官据此提前调人回防
       alarm: { p: 0, e: 0 }, alarmN: { p: 0, e: 0 }, alarmAt: { p: 0, e: 0 },
     }));
-    this.scoreTarget = opts.target || 400;
-    this.timeLimit = opts.time || 170;
-    this.respawnEvery = opts.respawnEvery || 8;
-    this.nextRespawn = 4;
+    this.scoreTarget = opts.target || 2000;
+    this.timeLimit = opts.time || 200;
+    this.respawnEvery = opts.respawnEvery || 6;
+    this.nextRespawn = 3;
+    this.resTick = 0.5;
     this.capMul = { p: 1, e: 1 };
     this.uid = 1;
     this.allocTimer = 0;
     this.wave = opts.wave || 1;
-    this.stat = { drops: 0, glide: 0, softDrop: 0, hardDrop: 0, splash: 0, revenge: 0, ramp: 0, crates: 0, food: 0, skills: 0, heals: 0, casts: 0, stealthCaps: 0, spotted: 0, breakAtk: 0, breakHit: 0, breakCap: 0, breakFood: 0 };
+    this.stat = { drops: 0, glide: 0, softDrop: 0, hardDrop: 0, splash: 0, revenge: 0, ramp: 0, crates: 0, food: 0, skills: 0, heals: 0, casts: 0, stealthCaps: 0, spotted: 0, breakAtk: 0, breakHit: 0, breakCap: 0, breakFood: 0, knockoff: 0 };
     // 每个据点附近刷一个箱子，位置随机，被捡走后隔一阵子再刷
     for (const n of this.nodes) this.crates.push(this.spawnCrate(n, true));
   },
@@ -133,6 +172,11 @@ var Sim = {
         ? TRAITS[traitKey].kite : KITE_DEFAULT,
       kiting: false,    // 这一帧是不是正在后撤（给 UI 用）
       kiteMode: '',     // 'run' = 冷却里主动风筝 / 'panic' = 被贴身逃生
+      /* 修改点（远程 panic 有效性校验）：连续贴脸 panic 的帧数 + 开始 panic 时的距离。
+         用来判断「后撤到底拉没拉开距离」——近战比远程快时，硬跑只会把出手分支饿死，
+         连着 panic 却拉不开就该放弃傻跑、改用瞬发/控制反制。 */
+      panicFrames: 0,
+      panicD0: 0,
       cd: 0,
       x: 0, y: 0,
       task: NODE_BS,
@@ -148,6 +192,12 @@ var Sim = {
       dmgDone: 0, healDone: 0, dmgTaken: 0, deaths: 0,
       nav: null,
       capSince: 0,
+      /* 开旗读条：每个单位一条独立进度，同阵营/敌方可以同时读、互不共享。
+         谁先读完谁拿旗，其余人的条立刻清空。 */
+      capNode: null,    // 正在开的旗（节点对象）；没在开就是 null
+      capT: 0,          // 自己这一条已经读了多久（秒）
+      capNeed: 0,       // 读完需要的总时长（中立旗 / 敌方旗）
+      capLockT: 0,      // 自己被打断后的短暂重开冷却（不影响别人）
       lastRamp: null,
       h: -1,            // 当前高度层：-1 低地 / 0,1 台地 / 'r' 坡道
       lastHitId: 0,     // 刚被谁打的：近战不能站着挨射
@@ -196,11 +246,14 @@ var Sim = {
       /* ---- 猎人：鹰眼视野 / 追踪反潜 / 野外求生吃喝 / 印记易伤 / 假死清仇恨 ---- */
       visionBonus: 0, detectBonus: 0, foodMul: 0,
       markT: 0, markDmg: 0, feignT: 0,
-      /* ---- 牧师：救赎（伤害转治疗）/ 专注（开旗保底）/ 消散（自锁减伤） ----
+      /* ---- 兽王猎：宠物引用（轻量实体在 Sim.pets）、狂野怒火免控窗口 ---- */
+      pet: null, frenzyT: 0, petSummonCd: 0,
+      petMarkT: 0, petMarkMul: 0, petMarkBy: 0,
+      /* ---- 牧师：救赎（伤害转治疗）/ 消散（自锁减伤） ----
          atonePct 是施法者身上的转化率，atoneT/atoneBy 是队友身上的标记，
-         focusKeep 是被打断后保底保留的进度比例，dissolveT 是消散自锁到期时刻。 */
+         dissolveT 是消散自锁到期时刻。 */
       atonePct: 0, atoneDur: 0, atoneMax: 0,
-      atoneT: 0, atoneBy: 0, focusKeep: 0, dissolveT: 0,
+      atoneT: 0, atoneBy: 0, dissolveT: 0,
       /* ---- 武僧：拳谱 / 分身 / 业报 / 缴械 / 雾 / 驱散 / 蓄茶 ----
          formStep 是下一招的拳谱索引，formTgt 是锁定目标，formT 是上次出招时刻，
          formBonus 是连招层数加成；karmaPool 是业报之触存下来的伤害池。 */
@@ -211,6 +264,8 @@ var Sim = {
       teaT: 0, teaMul: 0,
       /* ---- 资源（怒气/能量）：只有带 skills.resource 的职业才有 ---- */
       rage: 0, rageMax: 0,
+      /* ---- 守护德铁鬃：每层的到期时刻，独立计时、可叠加 ---- */
+      furStacks: [], furAt: 0,
       /* ---- 控制：ccT 是「动不了」的到期时刻，按 8 秒窗口递减 ---- */
       ccT: 0, ccCount: 0, ccLastT: -99, ccImmuneT: 0,
       rootT: 0,       // 血魔之握的短定身：只锁走位，不占 stun 递减
@@ -241,6 +296,8 @@ var Sim = {
       castKind: '', castT: 0, castDur: 0, castName: '', castStyle: '',
       castColor: '', castSkill: null, castTgt: null, castFriends: null,
       castDmg: 0, castBurst: false,
+      /* ---- 激活（恢复德功能槽）：目标身上的全瞬发窗口到期时刻 ---- */
+      instantT: 0,
       /* ---- 新专精通用字段（10 个职业重做批次） ----
          ignitePool/T 是火法点燃池；hotStreakT 是炎爆瞬发窗口；
          frostCount 是寒冰指计数；dragonMarkT 是湮灭印记；
@@ -261,6 +318,7 @@ var Sim = {
       channelT: 0, channelNext: 0, channelSkill: null,
       painShift: 0, rewindVal: 0, rewindDur: 0,
       lowHasteT: 0, lowHasteMul: 0,
+      travelMul: 0,   // 旅行形态：脱战移速加成（守护德被动）
       burstMaxHp: 0,
     };
     /* 被动族预计算：只有带 key 的被动才真正进模拟。
@@ -268,11 +326,15 @@ var Sim = {
        逐职业迁移时只需在数据里补 key，这里不用改。 */
     for (const p of (cls.passive || [])) {
       if (!p.key) continue;
-      if (p.key === 'pdr') u.pDr = Math.max(u.pDr, p.val || 0);
+      if (p.key === 'pdr') { u.pDr = Math.max(u.pDr, p.val || 0); u.spellBonus = Math.max(u.spellBonus || 0, p.spell || 0); }
+      /* 蚀星回响（平衡德）：星火对月火目标额外回能、星涌对月火目标增伤。
+         具体触发在 finishCast / skillMul，这里只把概率与系数挂到单位上。 */
+      else if (p.key === 'eclipse') { u.eclipseChance = p.chance || 0; u.eclipseGain = p.gain || 0; u.eclipseDmg = p.dmg || 0; }
       else if (p.key === 'veng') u.vengVal = p.val || 0.25;
       else if (p.key === 'exec') { u.execAt = p.at || 0.35; u.execVal = p.val || 0.15; }
       else if (p.key === 'ccres') u.ccRes = Math.min(0.8, p.val || 0.3);
       else if (p.key === 'capboost') u.capBoost = 1 + (p.val || 0);
+      else if (p.key === 'travel') u.travelMul = p.val || 0;
       else if (p.key === 'beacon') u.beacon = p.val || 0;
       else if (p.key === 'healTaken') u.healTaken = p.val || 0;
       else if (p.key === 'leech') u.leech = p.val || 0;
@@ -283,7 +345,6 @@ var Sim = {
       else if (p.key === 'detect') u.detectBonus = p.val || 0;
       else if (p.key === 'food') u.foodMul = p.val || 0;
       else if (p.key === 'atonement') { u.atonePct = p.val || 0; u.atoneDur = p.dur || 15; u.atoneMax = p.max || 3; }
-      else if (p.key === 'focus') u.focusKeep = p.val || 0;
       else if (p.key === 'castBonus') u.castBonus = p.val || 0;
       else if (p.key === 'castGuard') { u.castGuardCdVal = p.cd || 20; u.castGuardCd = 0; }
       else if (p.key === 'proc') { u.procChance = p.val || 0.15; u.procBonus = p.mul || 0.6; }
@@ -301,6 +362,12 @@ var Sim = {
       else if (p.key === 'highground') u.highDmgBonus = p.val || 0.10;
       else if (p.key === 'highgroundHeal') u.highHealBonus = p.val || 0.10;
       else if (p.key === 'lifebinder') u.lifeBinder = p.val || 0.20;
+      /* 野兽掌控：宠物伤害加成 + 命中回集中的概率，宠物攻击结算时读取 */
+      else if (p.key === 'beastmaster') { u.petDmgMul = p.val || 0; u.petRetChance = p.retChance || 0; u.petRetGain = p.retGain || 0; }
+      /* 恢复德三被动：生命之树形态（治疗+/输出-）、自然之愈（自愈+）、自然集中（治疗+） */
+      else if (p.key === 'lifetree') { u.treeHealMul = p.val || 0.12; u.treeDmgMul = (p.dmg != null ? p.dmg : -0.15); }
+      else if (p.key === 'selfheal') u.selfHealMul = p.val || 0.30;
+      else if (p.key === 'healmul') u.healMul = p.val || 0.10;
       else if (p.key === 'rewind') { u.rewindVal = p.pct || 0.40; u.rewindDur = p.dur || 5; u.rewindCdVal = p.cd || 25; }
       else if (p.key === 'demonspeed') u.killHaste = p.val || 0.30;
       else if (p.key === 'purge') { u.purgeEvery = p.every || 3; u.purgeCount = 0; }
@@ -327,7 +394,7 @@ var Sim = {
       u.mistMul = hm.mul || 0.35;
       u.mistMax = hm.max || 3;
     }
-    this.spawn(u);
+    this.spawn(u);   // 兽王猎宠物由 spawn 末尾统一召唤（开局与复活同一入口）
     this.units.push(u);
     return u;
   },
@@ -382,6 +449,38 @@ var Sim = {
       if (o.hp <= 0) {
         this.fx.push({ kind: 'totemDown', x: o.x, y: o.y, t: 0, color: o.color });
         this.pushEvent((CLASSES[o.ownerCls] || {}).name + '·' + o.name + ' 被摧毁');
+      }
+    }
+  },
+
+  /* 日光术区域：在目标位置留一片持续沉默区（5 秒），区内敌人每帧续 0.25 秒沉默。
+     用「每帧续短沉默」而不是打一次性长沉默：进圈的人照样被锁、离开就恢复，
+     符合 WoW 里 beam 区间的语义；野性位移/出圈就是破解办法。 */
+  updateZones(dt) {
+    for (let i = this.zones.length - 1; i >= 0; i--) {
+      const z = this.zones[i];
+      if (this.t >= z.until) { this.zones.splice(i, 1); continue; }
+      for (const o of this.units) {
+        if (o.dead || o.side === z.side) continue;
+        if (dist(o.x, o.y, z.x, z.y) > z.r) continue;
+        if (this.t < (o.immuneT || 0) || this.t < (o.scaleT || 0)) continue;
+        if (z.kind === 'freeze') {
+          /* 冰冻陷阱：踩中冻结 dur 秒，走 blindT —— 受击立即解除就是「受伤破冻」，
+             狂野怒火期间不生效（和硬控免役一致）。只触发一次，然后陷阱失效。 */
+          if (z.fired || this.t < (o.frenzyT || 0)) continue;
+          o.blindT = Math.max(o.blindT || 0, this.t + (z.dur || 4));
+          z.fired = true; z.until = this.t;
+          this.fx.push({ kind: 'stun', x: o.x, y: o.y - 18, t: 0, color: '#8ED6FF' });
+          this.pushEvent((CLASSES[o.cls] || {}).name + ' 被冰冻陷阱冻结');
+          continue;
+        }
+        o.silenceT = Math.max(o.silenceT || 0, this.t + 0.25);
+        o.castKind = ''; o.castSkill = null; o.castTgt = null; o.castFriends = null;
+      }
+      // 每 0.4 秒刷一次视觉，免得每帧往 fx 里堆同一圈
+      if (this.t >= z.nextFx) {
+        this.fx.push({ kind: 'aura', x: z.x, y: z.y, t: 0.4, r: z.r, color: z.kind === 'freeze' ? '#8ED6FF' : '#FFE066' });
+        z.nextFx = this.t + 0.4;
       }
     }
   },
@@ -446,6 +545,106 @@ var Sim = {
     }
   },
 
+  /* ---------------- 兽王猎宠物（猎人附属战斗单元） ----------------
+     宠物不是独立单位：不进 units、不参与分岗/索敌/开旗/吃喝，也「不跑完整
+     性格」。它只跟随猎人的性格与锁定目标，状态机四态：
+       follow 跟随 / attack 攻击 / recall 残血召回 / dead 阵亡等待召唤。
+     伤害、致死、标记、回能都复用现有 hurt/healCut/dots 钩子，不开新战场。 */
+  summonPet(u) {
+    const pc = (CLASSES[u.cls] || {}).pet;
+    if (!pc || !u || u.dead) return null;
+    const p = {
+      id: this.uid++, owner: u.id, side: u.side, ownerCls: u.cls,
+      x: u.x + (u.side === 'p' ? -18 : 18), y: u.y + 10,
+      hp: pc.hp, maxHp: pc.hp, state: 'follow', tgt: null,
+      nextAtk: 0, respawnAt: 0, color: pc.color || '#D2A679',
+    };
+    this.pets.push(p);
+    u.pet = p;
+    this.fx.push({ kind: 'skill', x: p.x, y: p.y - 12, t: 0, text: '召唤宠物', color: p.color });
+    return p;
+  },
+
+  /* 宠物攻击：伤害记在猎人名下（from=u），所以致死/回能/统计都走猎人。
+     野兽掌控的两件效果在这里结算：宠物增伤 + 命中概率返还集中值。 */
+  petBite(u, p, tgt) {
+    if (!tgt || tgt.dead) return;
+    const pc = (CLASSES[u.cls] || {}).pet || {};
+    const frenzy = this.t < (u.frenzyT || 0);
+    const dance = this.t < (u.burstT || 0) ? (u.burstMul || 1) : 1;
+    /* 倒刺标记：目标带猎人的 petMark 标记时宠物伤害提高 */
+    const marked = tgt.petMarkBy === u.id && this.t < (tgt.petMarkT || 0);
+    const dmg = u.atk * (pc.dmg || 0.85) * INSTANT_BALANCE
+      * (1 + (u.petDmgMul || 0)) * dance * (marked ? 1 + (tgt.petMarkMul || 0) : 1)
+      * (frenzy ? 1.25 : 1) * (0.9 + Math.random() * 0.2);
+    this.hurt(tgt, dmg, u);
+    if (Math.random() < (u.petRetChance || 0)) u.rage = Math.min(u.rageMax, u.rage + (u.petRetGain || 0));
+    this.fx.push({ kind: 'slash', x: (p.x + tgt.x) / 2, y: (p.y + tgt.y) / 2 - 4, t: 0,
+      ang: Math.atan2(tgt.y - p.y, tgt.x - p.x) });
+    this.stat.skills = (this.stat.skills || 0) + 1;
+  },
+
+  /* 宠物受击：宠物只吃「主人挨的那一口」的一部分伤害（不独立进索敌列表），
+     AOE 溅射照常走主人；这样宠物会掉血但不会喧宾夺主抢走战场单位。 */
+  hitPetByOwner(u, dmg) {
+    const p = u.pet;
+    if (!p || p.state === 'dead' || dmg <= 0) return;
+    p.hp -= dmg * 0.45;
+    if (p.hp <= 0) {
+      p.hp = 0; p.state = 'dead'; p.tgt = null; p.respawnAt = this.t + 15;
+      u.petSummonCd = this.t + 15;
+      this.fx.push({ kind: 'totemDown', x: p.x, y: p.y, t: 0, color: p.color });
+      this.pushEvent((CLASSES[u.cls] || {}).name + '·宠物阵亡 · 等待召唤');
+    }
+  },
+
+  /* 宠物逐帧：四态 + 跟随猎人目标。性格只通过猎人的 kite/守点行为间接体现，
+     宠物本身不读性格权重 —— 这是用户要求的「行为跟随猎人性格」。 */
+  updatePets(dt) {
+    const pc = { follow: 60, speed: 260 };
+    for (const p of this.pets) {
+      const u = this.unitById(p.owner);
+      if (!u || u.dead) continue;
+      /* 阵亡：到点自动重新召唤（召唤带 15 秒冷却，写在 respawnAt 上） */
+      if (p.state === 'dead') {
+        if (this.t >= p.respawnAt) { p.state = 'follow'; p.hp = p.maxHp; p.tgt = null; u.petSummonCd = 0; }
+        continue;
+      }
+      /* 目标跟随猎人：猎人锁谁宠物咬谁；猎人没有目标就回到跟随。 */
+      let tgt = u.tgt && !u.tgt.dead ? u.tgt : null;
+      if (tgt && this.t < (tgt.feignT || 0)) tgt = null;
+      /* 残血召回：低于阈值就跑回主人身边、不攻击；回到安全血量再恢复攻击。 */
+      const at = (CLASSES[u.cls].pet || {}).recallAt || 0.30;
+      if (p.state === 'recall') {
+        if (p.hp >= p.maxHp * 0.7) p.state = 'follow';
+        tgt = null;
+      } else if (p.hp < p.maxHp * at) {
+        p.state = 'recall'; tgt = null;
+      } else if (tgt) {
+        p.state = 'attack';
+      } else {
+        p.state = 'follow';
+      }
+      /* 移动：攻击态贴目标，其余态贴主人。用简单位移即可，不需要寻路。 */
+      const anchor = (p.state === 'attack' && tgt) ? tgt : u;
+      const dx = anchor.x - p.x, dy = anchor.y - p.y;
+      const d = Math.hypot(dx, dy) || 1;
+      const keep = (p.state === 'attack' && tgt) ? 22 : ((CLASSES[u.cls].pet || {}).keep || 26);
+      if (d > keep) {
+        const step = Math.min(pc.speed * dt, d - keep);
+        p.x += dx / d * step; p.y += dy / d * step;
+      }
+      /* 召回时缓慢自愈（脱战恢复），避免必须人工奶一口才能再用 */
+      if (p.state === 'recall') p.hp = Math.min(p.maxHp, p.hp + p.maxHp * 0.04 * dt);
+      /* 攻击：贴到近战距离后按攻速咬一口 */
+      if (p.state === 'attack' && tgt && d <= 38 && this.t >= p.nextAtk) {
+        this.petBite(u, p, tgt);
+        const aspd = (CLASSES[u.cls].pet || {}).atkSpd || 1.2;
+        p.nextAtk = this.t + aspd;
+      }
+    }
+  },
+
   /* ---------------- 恶魔之门（痛苦术专属全队转场） ----------------
      成对实体：A 门开在施法者脚下，B 门朝己方基地方向、受 maxDist 限制。
      不是踩上去就走 —— AI 必须被分派 gate 意图并走到 A 门主动交互才传送；
@@ -496,15 +695,28 @@ var Sim = {
   addDot(t, s, from) {
     if (!t || t.dead || !s || !s.dot || !s.dotMul) return;
     const key = s.name || 'dot';
-    const dps = from.atk * s.dotMul * (1 + (from.dotBoost || 0));
+    /* 月神铠甲：窗口内该平衡德挂的月火 DoT 伤害 +moonDotBoost(25%)。
+       用「挂 DoT 的那一刻」快照进 dps —— 铠甲 6 秒内补的月火都吃到，
+       铠甲结束后已挂的那些继续按快照跳完（符合 DoT 快照惯例）。 */
+    const moonBoost = (this.t < (from.moonArmorT || 0) && s.name === '月火术')
+      ? (1 + (from.moonDotBoost || 0)) : 1;
+    const dps = from.atk * s.dotMul * (1 + (from.dotBoost || 0)) * moonBoost
+      * (s.style ? 1 + (from.spellBonus || 0) : 1);
     let d = null;
     for (const x of t.dots) if (x.key === key) { d = x; break; }
     if (d) {
       d.until = this.t + s.dot;
       d.dps = dps;
       d.from = from;
+      if (s.dotTick) { d.tick = s.dotTick; d.nextTick = this.t + s.dotTick; d.perTick = dps * s.dotTick;
+        d.energyChance = s.dotEnergyChance || 0; d.energyGain = s.dotEnergyGain || 0; }
     } else {
-      t.dots.push({ key, until: this.t + s.dot, dps, from, seed: !!s.seed });
+      t.dots.push({ key, until: this.t + s.dot, dps, from, seed: !!s.seed,
+        /* 分跳 DoT（月火术）：每 2 秒一跳，每跳 10% 回 5 能量。
+           连续伤害仍走 dps 字段兜底，分跳技能才读 tick/perTick。 */
+        tick: s.dotTick || 0, nextTick: s.dotTick ? this.t + s.dotTick : 0,
+        perTick: s.dotTick ? dps * s.dotTick : 0,
+        energyChance: s.dotEnergyChance || 0, energyGain: s.dotEnergyGain || 0 });
     }
     if (s.seed) { t.seedT = this.t + s.dot; t.seedBy = from; }
   },
@@ -553,8 +765,25 @@ var Sim = {
     }
   },
 
+  /* 灵魂医者：真实阿拉希每个被占领的据点都有一处墓地，阵亡者在
+     离阵亡处最近的己方据点复活；一个点都没有才回老家墓地。
+     死在铁匠铺旁的守军从铁匠铺墓地将爬起来，而不是全军从基地重新出发 ——
+     这正是「丢了据点不止丢资源，还丢复活点优势」的由来。 */
+  graveyardAt(side, dx, dy) {
+    let best = null, bd = 1e9;
+    for (const n of this.nodes) {
+      if (n.owner !== side) continue;
+      const d = dx == null
+        ? dist(n.x, n.y, BASES[side].x, BASES[side].y)
+        : dist(dx, dy, n.x, n.y);
+      if (d < bd) { bd = d; best = n; }
+    }
+    if (!best) return BASES[side];
+    return { x: best.x, y: best.y };
+  },
+
   spawn(u) {
-    const base = BASES[u.side];
+    const base = this.graveyardAt(u.side, u.deathX, u.deathY);
     const a = Math.random() * Math.PI * 2;
     const r = 12 + Math.random() * 38;
     u.x = clamp(base.x + Math.cos(a) * r, 26, FIELD.w - 26);
@@ -587,8 +816,12 @@ var Sim = {
     u.hots = []; u.hotT = 0; u.hotDps = 0;
     u.drT = 0; u.dr = 1; u.immuneT = 0; u.dodgeT = 0; u.slowT = 0; u.slowMul = 0.78;
     u.markT = 0; u.markDmg = 0; u.feignT = 0;
+    u.pet = null; u.frenzyT = 0; u.petSummonCd = 0;   // 兽王猎：复活后宠物需重新召唤
+    u.petMarkT = 0; u.petMarkMul = 0; u.petMarkBy = 0;
     u.rage = u.rageMax ? Math.min(u.rageMax, u.rageStart || 0) : 0;
+    u.furStacks = []; u.furAt = 0;
     u.ccT = 0; u.ccCount = 0; u.ccLastT = -99; u.ccImmuneT = 0; u.rootT = 0;
+    u.cycloneT = 0;   // 旋风（恢复德）：吹上天期间无法行动/免伤/免治疗/不可锁定
     u.vengT = 0; u.reflectT = 0; u.reflectMul = 0;
     u.wrathT = 0; u.wrathCd = 0;   // wrathMul 是被动值，复活不清
     u.procT = 0; u.procMul = 1; u.silenceT = 0;
@@ -609,6 +842,7 @@ var Sim = {
     u.castKind = ''; u.castT = 0; u.castDur = 0; u.castName = ''; u.castStyle = '';
     u.castSkill = null; u.castTgt = null; u.castFriends = null;
     u.castDmg = 0; u.castBurst = false;
+    u.instantT = 0;   // 激活窗口不跨复活
     u.igniteT = 0; u.ignitePool = 0; u.igniteBy = 0;
     u.hotStreakT = 0; u.hotStreakHits = 0; u.hotStreakTgt = 0;
     u.frostCount = 0; u.fingerT = 0; u.dragonMarkT = 0; u.dragonMarkBy = 0;
@@ -627,6 +861,9 @@ var Sim = {
     u.wetT = 0; u.wetNet = 0; u.dryUntil = 0;
     u.wx = u.x; u.wy = u.y;
     u.h = heightAt(u.x, u.y);
+    /* 兽王猎：每次 spawn（含开局与复活）都重新召唤宠物。
+       旧宠物实体在 kill 里已标记为 dead 等待召唤，这里挂一只新的。 */
+    if ((CLASSES[u.cls] || {}).pet) this.summonPet(u);
   },
 
   alive(side) {
@@ -681,6 +918,7 @@ var Sim = {
     // 先算潜行/现形，再让视野、分岗、索敌读到最新的可见性
     this.updateStealth();
     this.updateAlerts();
+    this.updateZones(dt);   // 日光术：区域内敌人持续沉默（在 AI 决策前结算）
     this.updateCrates(dt);
 
     // 指挥官：每两秒多重新分一次岗
@@ -696,6 +934,7 @@ var Sim = {
     }
 
     this.updateTotems(dt);   // 萨满图腾：效果结算 + 到期/摧毁清理
+    this.updatePets(dt);     // 兽王猎宠物：跟随/攻击/召回/召唤四态
     this.updateGates(dt);    // 恶魔之门：AI 走到 A 门主动交互 → B 门
 
     this.clampBounds();
@@ -726,9 +965,10 @@ var Sim = {
       myIn: side === 'p' ? n.pIn : n.eIn,
       // 潜行的人对敌方「看不见」：不算进回防人数，也不暴露开旗进度
       foeIn: Math.max(0, side === 'p' ? n.eIn - n.eHidden : n.pIn - n.pHidden),
-      capping: n.capSide === side && n.capBy != null,
-      foeCapping: n.capSide === foe && n.capBy != null && !n.capStealth,
-      frac: n.capT / n.capNeed,
+      capping: (side === 'p' ? n.capP : n.capE) > 0,
+      foeCapping: (side === 'p' ? n.capE : n.capP) > 0
+        || (n.owner === side && n.assaultBy === foe),   // 确认期被突袭 = 旗正被人抢
+      frac: n.assaultBy ? 1 : n.capT / n.capNeed,
       alarm: n.alarm[side] > this.t,
       alarmN: n.alarmN[side],
     }));
@@ -780,9 +1020,11 @@ var Sim = {
     }
     /* 4) 我方正在开的点 —— 至少再派一个人护旗。
        不只看 capBy：旗手一被打断 capBy 就清空，但进度还留着 45%，
-       这时候正是最需要护旗、一口气按完的时候，不能立刻撤兵。 */
+       这时候正是最需要护旗、一口气按完的时候，不能立刻撤兵。
+       确认期同理：旗开完了但还没守满确认期，人走了旗就被还原。 */
     for (const s of st) {
-      const opening = s.capping || (s.n.capSide === side && s.n.capT > 0.4);
+      const opening = s.capping || (s.n.capSide === side && s.n.capT > 0.4)
+        || s.n.assaultBy === side;
       if (opening) quota[s.i] = Math.max(quota[s.i], 2);
     }
 
@@ -832,7 +1074,8 @@ var Sim = {
            主力被整批抽走，旗卡在半路。现在占优的点反过来加权，僵持惩罚
            只在「我方没占到人数优势」时才生效。 */
         const net = s.myIn - s.foeIn;
-        const opening = s.capping || (s.n.capSide === side && s.n.capT > 0.4);
+        const opening = s.capping || (s.n.capSide === side && s.n.capT > 0.4)
+          || s.n.assaultBy === side;   // 确认期内：把旗守满才算拿下，继续压人
         const sc = s.n.w * 36               // 点越肥越想打（铁匠铺是硬通货）
           - Math.max(0, -net) * 4.6         // 真以少打多才换软柿子
           + Math.min(3, Math.max(0, net)) * 6 // 人数占优的点压上打完
@@ -900,20 +1143,28 @@ var Sim = {
       assigned[p.i]++;
       taken[p.u.id] = 1;
     }
-    /* 潜行渗透：爱偷点的贼单独抽出来，派去一个没人守的点。
-       不抽出来的话他会被并进主攻队列，跟大部队一起撞正面，
-       潜行就白搭了。只在他原岗位还有别人时才抽，别把主攻点抽空。 */
+    /* 潜行渗透：潜行游击队（贼 ×2 + 野德）抽出来摸没人守的点。
+       阿拉希的经典配置就是「1 贼 1 德」的游击组 —— 潜行职业的价值
+       全在偷旗和骚扰，混进正面团等于白给。这里最多派两人分赴两个
+       空点，单走型（敏锐贼 / 野德）优先；只在他原岗位还有别人时才抽，
+       别把主攻点抽空。 */
     if (this.t >= 10) {
-      const spot = st.filter(s => s.own !== side && s.foeIn === 0)
-        .sort((a, b) => b.n.w - a.n.w)[0];
-      const sneaker = list.filter(u => this.stealthOf(u)
-        && (TRAITS[u.trait].sneak || 0) >= 0.5)
-        .sort((a, b) => (TRAITS[b.trait].sneak || 0) - (TRAITS[a.trait].sneak || 0))[0];
-      // 已经在摸某个空点就别再改派，否则两秒一次重排会让他来回横跳
-      const cur = sneaker ? st[sneaker.task] : null;
-      const alreadySneaking = !!(cur && cur.own !== side && cur.foeIn === 0);
-      if (spot && sneaker && sneaker.task !== spot.i && !alreadySneaking
-          && (assigned[sneaker.task] || 0) > 1) {
+      const spots = st.filter(s => s.own !== side && s.foeIn === 0)
+        .sort((a, b) => b.n.w - a.n.w);
+      const stealthers = list.filter(u => this.stealthOf(u))
+        .sort((a, b) => {
+          const la = this.classTags(a).lone ? 1 : 0, lb = this.classTags(b).lone ? 1 : 0;
+          if (la !== lb) return lb - la;   // 单走型优先
+          return (TRAITS[b.trait].sneak || 0) - (TRAITS[a.trait].sneak || 0);
+        });
+      const used = {};
+      for (let si = 0; si < 2 && si < spots.length && si < stealthers.length; si++) {
+        const spot = spots[si];
+        const sneaker = stealthers.find(u => !used[u.id]
+          && (assigned[u.task] || 0) > 1
+          && !(st[u.task] && st[u.task].own !== side && st[u.task].foeIn === 0));
+        if (!sneaker) break;
+        used[sneaker.id] = 1;
         assigned[sneaker.task] = Math.max(0, (assigned[sneaker.task] || 0) - 1);
         sneaker.task = spot.i;
         commitBS(sneaker, spot.i);
@@ -953,12 +1204,124 @@ var Sim = {
     }
   },
 
+  /* 职业定位标签（只算一次，缓存到单位上）。
+     指挥官以前只看性格，于是出现「奶妈单枪匹马去偷矿洞、刺杀贼钉在自家旗下
+     看旗、潜行贼混进铁匠铺正面团」这种错配。这里按技能表反推每个职业适合
+     干什么，再按岗位类型给适配分。 */
+  classTags(u) {
+    if (u._classTags) return u._classTags;
+    const c = CLASSES[u.cls] || {};
+    const sk = c.skills || {};
+    const hp = (c.stat && c.stat.hp) || 1;
+    const atk = (c.stat && c.stat.atk) || 1;
+    const list = [].concat(sk.attacks || [], sk.burst || [], sk.tactical || [],
+      sk.support || [], sk.mobility || [], sk.survival || []).filter(Boolean);
+    const tank = hp >= 1.08 && atk <= 0.92;
+    const stealth = !!c.stealth;
+    /* 单走型潜行（敏锐贼 / 野德）：有「潜行先手」被动，纯为偷点而生。
+       刺杀贼同样是贼 —— 阿拉希的潜行游击队就是「贼+德」标配，
+       两个贼专精都要承担偷点，只是单走型更纯粹。 */
+    const lone = stealth && (c.passive || []).some(p => p.key === 'opening');
+    const t = {
+      tank,
+      heal: !!sk.heal,
+      stealth,
+      lone,
+      /* 雷达职业（猎人鹰眼）：守点的本质是岗哨 —— 报警、拖时间、打断开旗，
+         视野加成让警报拉得更早，是最经典的守点职业。 */
+      scout: (c.passive || []).some(p => p.key === 'vision'),
+      /* 群体缠绕占 mobility 槽但不是位移 —— 分岗别把奶德当机动位派去偷点 */
+      mobile: c.role === 'scout' || (!!sk.mobility && sk.mobility.kind !== 'rootaoe'),
+      aoe: list.filter(x => x.aoe || (x.targets || 0) > 2).length >= 2,
+      caster: c.role === 'ranged',
+      duel: (c.role === 'melee' || c.role === 'scout') && atk >= 1.0 && !tank,
+      dot: list.filter(x => x.dot).length >= 2,
+    };
+    return (u._classTags = t);
+  },
+
+  /* 这个职业去这个岗位的适配分。和性格分叠加，不改性格权重。 */
+  postFit(u, s) {
+    const t = this.classTags(u);
+    const isBS = s.i === NODE_BS;
+    /* 只有伐木场 / 矿洞算「远点小队」。农场和马厩权重同为 1.0，
+       但离基地近、常年打遭遇战，用 w 判断会把它们误当远点让刺杀贼去单偷。 */
+    const small = s.n.id === 'mill' || s.n.id === 'mine';
+    const underAttack = s.foeIn > 0 || s.foeCapping || s.alarm;
+    let sc = 0;
+
+    if (s.own === u.side) {
+      /* 守自家点 = 岗哨，不是决战：坦克能扛、治疗能续航、雷达职业报警早。
+         纯近战输出守点没价值 —— 对方一转点就是空守；
+         潜行和机动型的价值全在「出去摸」，钉在旗下看旗是纯浪费。 */
+      if (t.tank) sc += 26;
+      if (t.heal) sc += 22;
+      if (t.aoe) sc += 12;
+      if (t.caster) sc += 6;
+      if (t.scout) sc += 10;
+      if (t.duel && !t.tank) sc -= 8;
+      if (t.stealth) sc -= 34;
+      if (t.mobile && !t.stealth) sc -= 8;
+      if (t.dot) sc -= 8;
+      // 真打起来了就别再挑职业，能扛能奶的立刻回防最值钱
+      if (underAttack) {
+        if (t.tank) sc += 18;
+        if (t.heal) sc += 16;
+        if (t.aoe) sc += 10;
+        if (t.stealth) sc += 12;
+      }
+    } else if (isBS) {
+      /* 铁匠铺 = 湖心大团：治疗 / AOE / 坦克的正面战场。
+         治疗加分不能给太狠，否则全队奶妈一窝蜂挤在湖心、别的点没人奶。
+         潜行是偷点游击队，塞进正面团等于白给 —— 阿拉希的铁律：
+         潜行职业不该出现在打团的路上。 */
+      if (t.heal) sc += 18;
+      if (t.tank) sc += 16;
+      if (t.aoe) sc += 18;
+      if (t.caster) sc += 8;
+      if (t.stealth) sc -= (t.lone ? 30 : 18);
+      if (t.mobile && !t.stealth) sc -= 6;
+      if (t.dot) sc -= 8;
+    } else if (small) {
+      if (s.foeIn === 0 && !s.foeCapping) {
+        /* 空远点：潜行游击队的主场（矿洞地形隐蔽，是偷袭最佳选择）。
+           两个贼专精 + 野德都要承担偷点；单走型（敏锐/野德）更纯粹，分更高。
+           坦克走得慢、治疗打不死人、慢热 DoT 还没叠起来旗就没了。 */
+        if (t.stealth) sc += t.lone ? 38 : 30;
+        if (t.mobile) sc += 14;
+        if (t.duel) sc += 8;
+        if (t.tank) sc -= 24;
+        if (t.heal) sc -= 30;
+        if (t.caster && !t.mobile) sc -= 6;
+      } else {
+        /* 有人守的远点变成遭遇战：能打、能奶、能扛的反而合适 */
+        if (t.duel) sc += 14;
+        if (t.aoe) sc += 12;
+        if (t.heal) sc += 12;
+        if (t.tank) sc += 8;
+        if (t.stealth) sc -= 8;
+      }
+    } else {
+      /* 农场 / 马厩近点：家门口，攻守都快。空着的近点潜行顺手就能开；
+         有人守时坦克治疗稍微优先，潜行别窝在家门口打消耗战。 */
+      if (t.tank) sc += 10;
+      if (t.heal) sc += 10;
+      if (t.caster) sc += 6;
+      if (s.foeIn === 0 && !s.foeCapping) {
+        if (t.stealth) sc += 12;
+      } else {
+        if (t.stealth) sc -= 14;
+      }
+    }
+    return sc;
+  },
+
   /* 我这个性格，去这个岗位合不合适 */
   postScore(u, s, hasHome) {
     const tr = TRAITS[u.trait];
     const d = Math.hypot(u.x - s.n.x, u.y - s.n.y);
     const mine = s.own === u.side;
-    let sc = -d * 0.055;
+    let sc = -d * 0.055 + this.postFit(u, s);
 
     if (mine) {
       sc += 11 * tr.hold;
@@ -969,8 +1332,8 @@ var Sim = {
       if (s.foeCapping) sc += (34 + s.frac * 40) * tr.recall;   // 旗快被开掉了，拼了
       if (s.alarm && s.foeIn === 0) sc += (16 + s.alarmN * 3) * tr.recall;  // 守点人求援
       if (s.foeIn > 0 && s.myIn === 0) sc += 12;
-      // 爱偷点的贼别留在自家旗下看旗，那是浪费
-      if (this.stealthOf(u)) sc -= 16 * (tr.sneak || 0);
+      // 单走型潜行别留在自家旗下看旗，那是浪费（刺杀贼不在此列）
+      if (this.classTags(u).lone) sc -= 16 * (tr.sneak || 0);
     } else {
       sc += (27 * s.n.w + 9) * tr.push;
       if (s.foeCapping) sc += 13 * tr.recall;                   // 敌人正在开别的点
@@ -978,13 +1341,12 @@ var Sim = {
       /* 有人守 + 僵持才劝退；我方人数占优时那是正在推进，别掉头 */
       if (s.foeIn > s.myIn && s.n.stall > 5 && u.task !== s.i && s.n.w < 1.4) sc -= 22;
 
-      /* 盗贼按性格挑活：sneak 高的专摸空点，低的跟着主力打团。
-         空点对潜行贼是白送的旗；有人守就绕着走，别去送。 */
-      if (this.stealthOf(u)) {
+      /* 单走型潜行按性格挑活：sneak 高的专摸空点，有人守就绕着走。
+         刺杀贼虽也潜行，但定位是团战持续伤害，跟大队推进才对。 */
+      if (this.classTags(u).lone) {
         const sn = tr.sneak || 0;
         if (s.foeIn === 0) sc += 10 + 34 * sn;
         else sc -= 14 + 26 * sn;
-        if (s.foeIn > 0) sc += 14 * (1 - sn);   // 团战型爱往人堆里扎
       }
       /* 治疗本职是跟团奶人，不抢旗手：我方人多的点才值得跟过去，
          独自去空点开旗既浪费奶量又容易被单杀。 */
@@ -1059,11 +1421,31 @@ var Sim = {
       } finally { this._reflecting = false; }
       this.pushEvent('踏风僧·业报之触 · 反弹 ' + Math.round(pay));
     }
+    /* 月神铠甲结束：6 秒窗口到期时对周围 8 码敌人造成一次小额月光伤害 +
+       轻微减速。用 moonArmorFired 保证只触发一次（每帧都会走到这里）。 */
+    if (u.moonArmorEndT && !u.moonArmorFired && this.t >= u.moonArmorEndT) {
+      u.moonArmorFired = true;
+      if (u.moonArmorEndAoe && u.moonArmorEndDmg) {
+        let hit = false;
+        for (const o of this.units) {
+          if (o.dead || o.side === u.side) continue;
+          if (dist(u.x, u.y, o.x, o.y) > u.moonArmorEndAoe) continue;
+          if (this.t < (o.immuneT || 0)) continue;
+          this.hurt(o, u.atk * u.moonArmorEndDmg * INSTANT_BALANCE, u);
+          if (u.moonArmorEndSlow && !o.dead) {
+            o.slowT = Math.max(o.slowT || 0, this.t + this.ccDur(o, u.moonArmorEndSlow));
+            o.slowMul = Math.min(o.slowMul || 0.78, u.moonArmorEndSlowMul || 0.70);
+          }
+          hit = true;
+        }
+        if (hit) this.fx.push({ kind: 'aoe', x: u.x, y: u.y, t: 0, r: u.moonArmorEndAoe, color: '#C9A6FF' });
+      }
+    }
     /* 点燃池到期：一次性爆开，和「持续流血」不是一回事 */
     this.explodeIgnite(u);
-    /* 献祭光环：以自身为中心的持续 AOE，每跳回碎片，跟着人走 */
+    /* 献祭光环 / 星辰坠落：以自身为中心的持续 AOE，每跳回碎片，跟着人走 */
     if (u.auraT && this.t >= u.auraT) {
-      u.auraT = 0; u.auraNext = 0;
+      u.auraT = 0; u.auraNext = 0; u.auraMoonfire = 0;
     } else if (u.auraT) {
       while (this.t >= u.auraNext && u.auraNext <= u.auraT) {
         let hit = false;
@@ -1072,6 +1454,19 @@ var Sim = {
           if (dist(u.x, u.y, o.x, o.y) <= (u.auraR || 30)) {
             this.hurt(o, (u.auraDps || 0) * u.atk, u);
             hit = true;
+            /* 星辰坠落：受 AOE 伤害的敌人有 10% 概率被自动补一发月火。
+               补充版硬约束：单个目标在「本次」星辰坠落里最多触发一次 ——
+               用 starfallCd 记该目标本次光环的到期时刻，跳伤时比对：光环
+               已刷新（新到期时刻）才算新一轮，杜绝连跳把整片刷满 DoT。 */
+            if (u.auraMoonfire && !o.dead && this.t >= (o.immuneT || 0)
+                && this.t >= (o.starfallCd || 0)) {
+              const mf = (((CLASSES[u.cls] || {}).skills || {}).attacks || [])
+                .find(a => a.name === '月火术');
+              if (mf && Math.random() < u.auraMoonfire) {
+                this.addDot(o, mf, u);
+                o.starfallCd = u.auraT;   // 本次光环到期前不再触发
+              }
+            }
           }
         }
         if (hit) {
@@ -1088,7 +1483,17 @@ var Sim = {
       for (let i = u.dots.length - 1; i >= 0; i--) {
         const d = u.dots[i];
         if (d.until <= this.t || !d.from || d.from.dead) { u.dots.splice(i, 1); continue; }
-        this.hurt(u, d.dps * dt, d.from);
+        if (d.tick) {
+          /* 月火术：2 秒一跳，每跳按几率给施法者回星界能量；
+             不用连续 dps，跳与跳之间不结算，数字才对得上技能描述。 */
+          while (this.t >= d.nextTick && d.nextTick <= d.until) {
+            this.hurt(u, d.perTick, d.from);
+            if (d.energyGain && d.from && !d.from.dead && Math.random() < (d.energyChance || 0)) {
+              d.from.rage = Math.min(d.from.rageMax || 100, (d.from.rage || 0) + d.energyGain);
+            }
+            d.nextTick += d.tick;
+          }
+        } else this.hurt(u, d.dps * dt, d.from);
       }
     }
     /* 多个 HoT 各自跳：不同 key 并存、同 key 续时。每 tick 秒才跳一大口，
@@ -1112,9 +1517,11 @@ var Sim = {
     }
 
     /* 硬控：动不了、出不了手、开不了旗。DoT/HoT 在上面已经结算过，
-       所以「晕住 = 无敌」不成立；冷却照常往前走（被控不是蓄力）。 */
-    if (this.t < u.ccT || this.t < (u.blindT || 0)) {
-      u.state = this.t < u.ccT ? 'stun' : 'blind';
+       所以「晕住 = 无敌」不成立；冷却照常往前走（被控不是蓄力）。
+       旋风例外：吹上天的人同时免疫伤害/治疗（hurt/heal 单独拦）。 */
+    if (this.t < u.ccT || this.t < (u.blindT || 0) || this.t < (u.cycloneT || 0)) {
+      u.state = this.t < (u.cycloneT || 0) ? 'cyclone'
+        : this.t < u.ccT ? 'stun' : 'blind';
       u.moving = false;
       return;
     }
@@ -1131,7 +1538,10 @@ var Sim = {
       // 只要有人贴进安全半径就起来 —— 不能等 pickEnemy 选中他：
       // 那套索敌会放掉「路过但不在我岗位上」的敌人，坐着的就成了活靶子。
       const foe = this.foeNearby(u, FOOD_SAFE_R);
-      if (foe || u.engaged > 0 || this.t - u.lastFightT < FOOD_DELAY) {
+      /* 修改点（硬安全规则·喝水）：坐下之后条件仍然要持续成立 ——
+         身上跳着 DoT、或脚下变成争夺热点，也立刻起身，已回的血保留。 */
+      if (foe || u.engaged > 0 || this.t - u.lastFightT < FOOD_DELAY
+          || this.hasDot(u) || this.hotZone(u)) {
         u.foodT = 0;
       } else {
         this.heal(u, u.maxHp * FOOD_HEAL / FOOD_TIME * (1 + (u.foodMul || 0)) * dt);
@@ -1217,13 +1627,17 @@ var Sim = {
     // 旧版把开旗排在最前，开旗的人被弓手点着也站着读条。
     const tgt = this.pickEnemy(u);
     u.tgt = tgt;
+    // 守护德铁鬃：交战中怒气够就叠一层，不打断正常战斗/开旗流程
+    this.tryFur(u);
     /* 站在待开的旗圈里被骚扰时怎么办，由性格决定（TRAITS.cap）：
        hold 顶着开 —— 只有血见底、或近战已经能砍到才放手回击；
        drive 先驱逐 —— 只打圈里的，人赶出圈就回去接着开；
        chase 追杀 —— 谁动手就追出去弄死他。
        以前所有人都是「有敌人就先打完」，于是混战里旗永远开不动。 */
     const capStyle = (TRAITS[u.trait] || TRAITS.steady).cap || 'drive';
-    const inCapRing = dc <= n.r * 0.95 && n.owner !== u.side;
+    /* 这面旗值不值得我开：不是我的点，或者我的点正被敌人突袭（还原旗）。 */
+    const needCap = n.owner !== u.side || !!(n.assaultBy && n.assaultBy !== u.side);
+    const inCapRing = dc <= n.r * 0.95 && needCap;
     if (!inCapRing && this.t - (u.capBreakT || 0) > 12) u.capBreak = 0;  // 离开旗圈一阵就把账清了
     let danger = false;
     if (tgt) {
@@ -1235,9 +1649,9 @@ var Sim = {
       // 有人在开别的旗：打断比开自己的值钱，但顶着开的性格不管
       const foeCapper = !!this.capNodeOf(tgt) && dtar < 150;
       /* 旗已经开了大半：什么性格都先顶完这最后一段，
-         被打断一次掉 55% 进度，重来比挨两下贵得多。 */
+         被打断一次进度就清零，重来比挨两下贵得多。 */
       const capN = u.state === 'capture' ? this.capNodeOf(u) : null;
-      const capP = capN ? capN.capT / capN.capNeed : 0;
+      const capP = (capN && u.capNeed) ? u.capT / u.capNeed : 0;
       /* 连着被打断三次：说明「先清场再开」这条路根本清不干净，
          换成硬顶——血还剩三分之二以上就顶着把旗按完。
          这一条对三种性格都生效，是给「开旗意愿」兜底的最后一道。 */
@@ -1280,14 +1694,14 @@ var Sim = {
     /* 混合职业：队友掉到阈值以下就补一口，但旗已经快开了就先开完——
        读条治疗会把 capture 状态顶掉，进度直接断掉一半多。 */
     const capNow = u.state === 'capture' ? this.capNodeOf(u) : null;
-    const capFrac = capNow ? capNow.capT / capNow.capNeed : 0;
+    const capFrac = (capNow && u.capNeed) ? u.capT / u.capNeed : 0;
     /* 旗手站在待开旗圈里、身边没有贴脸威胁时，先把旗按完再谈治疗。
        以前只看「正处于 capture 状态的人」的进度：旗手一被打断，state 就
        变了、capFrac 归 0，于是「进度 <30% 允许治疗」每帧恒成立，治疗职业
        站在旗圈里无限读条，旗卡在半路没人推；指挥官一看「有人守 + 僵持」
        就把 2v1 占优的人抽去软柿子点 —— 伐木场开不下旗就跑农场是这个死循环。
        濒死（<35%）例外：命都快没了先保命。 */
-    const onFlag = !danger && dc <= n.r * 0.85 && n.owner !== u.side
+    const onFlag = !danger && dc <= n.r * 0.85 && needCap
       && this.isCapper(u, n) && this.canCapture(u, n);
     const flagFirst = onFlag && u.hp / u.maxHp >= 0.35;
     /* 保命先于读条：治疗职业低血时以前会一直刷自己的圣光闪现，
@@ -1296,7 +1710,7 @@ var Sim = {
     if (u.cd <= 0 && !flagFirst && capFrac < 0.3 && this.castHeal(u)) return;
 
     if (!danger && this.t >= (u.fightHoldT || 0)
-        && dc <= n.r * 0.85 && n.owner !== u.side && this.canCapture(u, n) && this.isCapper(u, n)) {
+        && dc <= n.r * 0.85 && needCap && this.canCapture(u, n) && this.isCapper(u, n)) {
       if (u.state !== 'capture') u.capSince = this.t;
       u.state = 'capture';
       u.tgt = null;
@@ -1340,6 +1754,18 @@ var Sim = {
       u.state = 'fight';
       const dx = tgt.x - u.x, dy = tgt.y - u.y;
       const d = Math.hypot(dx, dy);
+      /* 修改点（硬安全规则·追击上限）：chase 权重只决定追击意愿，
+         距离上限由硬规则钉死 —— 目标把我拉出 chaseLimit 就放手，
+         回到任务点。记 dropId/dropT 短期不再锁同一个人，
+         防止「放手 → 立刻又锁定」原地抽风被无限风筝。 */
+      if (d > this.chaseLimit(u)) {
+        u.dropId = tgt.id;
+        u.dropT = this.t + CHASE_GIVEUP;
+        u.tgt = null;
+        u.state = 'move';
+        this.moveTo(u, n.x, n.y, dt, 1);
+        return;
+      }
       u.face = dx >= 0 ? 1 : -1;
       /* 站定状态：连着三次换方向都走不动，就别再挪了 ——
          眼前这个够得着就先打完，够不着才继续想办法绕。 */
@@ -1350,16 +1776,17 @@ var Sim = {
       if (u.cd <= 0 && this.tryTactical(u, tgt, d)) return;
 
       if (role.key === 'ranged') {
-        /* 远程怎么站位由性格决定：
-           backAt  —— 敌人贴到这么近就必须后撤，站桩型要等真正近身才挪；
-           runAt   —— 打带跑型在冷却里退到的舒适距离，越爱风筝越贴射程上限。
-           开火不移动、读条整段不移动，只有「冷却空窗」才撤，
-           所以既不打断读条，也不丢输出。 */
+        /* 远程站位重构（修「只会跑打不出」死循环）：
+           老逻辑把 panic 后撤放在出手前面，近战一贴脸（d<backAt≈44）就每帧
+           命中后撤分支、出手分支永远走不到；而后撤速度又追不上近战，距离
+           锁死 27px，于是整局 panic 却 0 输出。打断 CD 其实完全正常——
+           根本不是「一直被打断」，是自己把自己饿死了。
+           新顺序：① 能出手先出手（读条中上面已 return，天然屏蔽 panic，护栏A）；
+                   ② 只有 CD 空窗/够不着才处理 panic，且校验后撤是否真能拉开；
+                   ③ 跑不动就别傻跑，站住用瞬发/控制反制。 */
         const kite = u.kite == null ? KITE_DEFAULT : u.kite;
         const backAt = Math.max(44, u.keep * (0.32 + 0.38 * kite));
         const runAt = u.range * (0.55 + 0.30 * kite);
-        /* 打带跑只躲近战：对着另一个远程往后退没有意义，只会把自己
-           退进别人的射程；真正的威胁是有近战正贴着往脸上冲。 */
         let meleeNear = false;
         for (const o of this.units) {
           if (o.dead || o.side === u.side || o.role !== 'melee') continue;
@@ -1368,24 +1795,49 @@ var Sim = {
         const wantRun = tgt.role === 'melee' ? d < runAt : meleeNear;
         u.kiting = false;
         u.kiteMode = '';
-        /* 正在开旗的人不许被「风筝」掉：远程看见旗手就贴上去打，哪怕
-           他就在脸上。以前只要进了 backAt 就只管后撤、不开火，结果
-           旗手贴着旗读到 100% 都没人打断。留一点身位（34）别站进
-           近战刀圈即可。 */
         const capTgt = !!this.capNodeOf(tgt);
         const castTgt = !!tgt.castKind;   // 站桩读条的人也别风筝掉，冲上去打断
-        const panic = d < backAt && !((capTgt || castTgt) && d > 34);
-        if (panic && !rooted) {
-          u.kiting = true; u.kiteMode = 'panic';
-          this.moveAway(u, dx, dy, dt, kite);
-        } else if (d > u.range && !rooted) {
-          this.chase(u, tgt, d, dt);
-        } else if (u.cd <= 0 && this.canHit(u, tgt)) {
+        /* 护栏：正在开旗读条的人不进入 panic 后撤（和读条中 return 同一条规则），
+           否则被贴脸时 panic 会抢走 state，自己的开旗条直接被清掉。 */
+        const panic = d < backAt && !u.capNode && !((capTgt || castTgt) && d > 34);
+
+        /* 第一优先：射程内 + CD 好 + 打得到 → 先出手。
+           正在开旗/读条的敌人即使贴脸也打（下面 panic 判定已排除这种情况）。
+           shoot() 内部若选到读条技能会 beginCast，下一帧在 1360 段直接
+           return，整段读条不触发 panic —— 这就是护栏A，读条一旦启动就读完。 */
+        if (d <= u.range && u.cd <= 0 && this.canHit(u, tgt)) {
+          u.panicFrames = 0;   // 能出手就不算 panic 死循环
           this.shoot(u, tgt);
+        } else if (panic && !rooted) {
+          /* 第二优先：当前没法出手才处理贴脸恐慌。
+             有效性校验：连着 panic 却没拉开距离 = 追兵比我快，硬跑只会继续
+             饿死出手。累计到阈值就放弃后撤，站住让瞬发/控制技能接管。 */
+          if (u.panicFrames === 0) u.panicD0 = d;
+          u.panicFrames++;
+          const stalled = u.panicFrames > 22 && d - u.panicD0 < 8;
+          if (!stalled) {
+            u.kiting = true; u.kiteMode = 'panic';
+            this.moveAway(u, dx, dy, dt, kite);
+          } else {
+            /* 跑不动：不再原地傻跑，站住用瞬发/控制反制。
+               1587 的战术通道有 u.cd<=0 门槛，CD 空窗时放不出控制；
+               这里补一次不带普攻 CD 门槛的调用（各战术槽内部有自己的
+               tacCd/intCd/survCd，不会重复放），让贴脸时也能甩控制/盾/打断。
+               性格味道保留：kite 越高越能跑（stalled 阈值更晚到），
+               勇猛/死守贴脸本就不怕（backAt 小），快进反制=站桩对轰。 */
+            u.kiteMode = 'counter';
+            if (this.tryTactical(u, tgt, d)) return;
+          }
+        } else if (d > u.range && !rooted) {
+          u.panicFrames = 0;
+          this.chase(u, tgt, d, dt);
         } else if (!u.castKind && kite >= 0.45 && wantRun) {
           // 打带跑：趁下一发冷却，退回射程边缘等机会
+          u.panicFrames = 0;
           u.kiting = true; u.kiteMode = 'run';
           this.moveAway(u, dx, dy, dt, kite);
+        } else {
+          u.panicFrames = 0;
         }
       } else {
         if (d > role.range * 0.9 && !rooted) {
@@ -1400,10 +1852,18 @@ var Sim = {
     // 脱战吃喝：坐下就现形，所以必须先在周围没人的地方坐。
     // 之前只看「自己没在打/挨打」，结果跑敌人跟前潜行一下就坐下了 —— 那等于送人头。
     // 现在先按真实距离查一次：附近有人就先退开，退到安全半径外再吃。
+    /* 修改点（硬安全规则·喝水五条）：foodAt 只是「尝试喝水」的血量门槛，
+       不等于允许喝水。五条全部满足才坐：
+       ① 血量 ≤ 性格 foodAt          ② 视野内没有可见敌人（foeNearby）
+       ③ 不在争夺热点区域（hotZone）  ④ 没有持续伤害 DoT（hasDot）
+       ⑤ 没有紧急指挥任务（hotZone 里的任务点被突袭/敌方开旗判定）
+       ②不满足时改为向安全区域撤退（下面 foeNearby 分支），不是原地坐下。 */
     if (u.hp < u.maxHp * (TRAITS[u.trait].foodAt || 0.4)
         && this.t >= u.foodCd && u.engaged <= 0
         && this.t - u.lastFightT >= FOOD_DELAY
-        && !inRiver(u.x, u.y)) {
+        && !inRiver(u.x, u.y)
+        && !this.hasDot(u)          // 硬规则④
+        && !this.hotZone(u)) {      // 硬规则③⑤
       const near = this.foeNearby(u, FOOD_SAFE_R);
       if (near) {
         /* 有人就别坐：潜行的悄悄挪开（保持潜行），没潜行的拉开距离。
@@ -1425,8 +1885,11 @@ var Sim = {
 
     if (dc > n.r * 0.6) {
       u.state = 'move';
-      this.moveTo(u, n.x, n.y, dt, 1);
-      u.wx = n.x; u.wy = n.y;
+      /* 修改点（硬安全规则·大团规避）：敌方大团挡在去任务点的路上时
+         不强行穿团接战，横向绕到人少的另一侧；没挡路就照常直达。 */
+      const det = this.detourTo(u, n.x, n.y);
+      this.moveTo(u, det.x, det.y, dt, 1);
+      u.wx = det.x; u.wy = det.y;
     } else {
       u.state = 'hold';
       this.wander(u, n, dt);
@@ -1458,41 +1921,31 @@ var Sim = {
     };
   },
 
-  /* 这个点上该由谁去开旗：我方离旗最近的那个。
-     试过「跳过正在打架的人、让下一个空闲的开」，结果更糟：
-     几个人轮流上去开、轮流被打断，进度每人只推一点点，
-     总时长比一个人硬顶还长。旗手就是一个人，换人解决不了打断。
-
-     唯一例外是治疗职业：它的本职是跟团奶人，站桩按旗是浪费。
-     只要旗圈里还有别的队友，治疗就把旗手让给最近的那个队友；
-     只有孤身一人（没人可让）时才自己顶上，免得旗永远没人开。 */
+  /* 这个点上该由谁去开旗：不再排他。
+     每个人读自己的一条进度、同时读、谁先读完谁拿旗 —— 所以「谁去开」
+     不需要再挑唯一旗手。只保留治疗让位：旗圈里有别的队友时，治疗把
+     开旗让出去（本职是奶人，站桩按旗是浪费），孤身一人时才自己顶。 */
   isCapper(u, n) {
-    if (n.capBy) return n.capBy === u.id;
-    let bd = Math.hypot(u.x - n.x, u.y - n.y);
-    const healer = this.isHealer(u);
-    let hasOther = false;
+    if (u.capNode === n) return true;          // 已经在读，继续读自己的
+    if (!this.isHealer(u)) return true;
     for (const o of this.units) {
       if (o === u || o.dead || o.side !== u.side || o.task !== n.i) continue;
-      const od = Math.hypot(o.x - n.x, o.y - n.y);
-      if (healer && od <= n.r * 0.95) hasOther = true;  // 圈内有队友可接手
-      if (od < bd) return false;
+      if (Math.hypot(o.x - n.x, o.y - n.y) <= n.r * 0.95) return false;
     }
-    if (healer && hasOther) return false;
     return true;
   },
 
   /* 能不能开这个旗
-     真实阿拉希里混战中也能开，只是会被打断。
-     这里允许「我方在点里不比敌人少」时开旗——压不住就别自找打断。 */
+     参与条件只有三条：进圈、活着、没有硬控（硬控在 updateNodes 里挡）。
+     不再比较双方人数 —— 人少也可以硬抢，被不被打算它自己的事。 */
   canCapture(u, n) {
-    if (n.owner === u.side) return false;          // 已经是我方的
-    if (n.lockT > 0) return false;                 // 刚被抢/刚开完，冷却中
-    if (n.capBy && n.capBy !== u.id) return false; // 同队已经有人在开
+    /* 旗刚被开完：确认期（旗帜重置）内谁也不能再开，双方一起等重置。
+       以前原守方能在期内回开还原，现在按竞速规则统一禁止。 */
+    if (n.assaultBy) return false;
+    if (n.owner === u.side) return false;          // 已经是我方的点
+    if (n.lockT > 0) return false;                 // 刚开完的短暂冷却
+    if (u.capLockT > this.t) return false;         // 自己刚被打断，短暂不能再开
     if (heightAt(u.x, u.y) !== heightAt(n.x, n.y)) return false;  // 不在同一层，够不着旗
-    const my = u.side === 'p' ? n.pIn : n.eIn;
-    // 对方潜行的人我也看不见，别因为「摸不着的人」就放弃开旗
-    const foe = Math.max(0, u.side === 'p' ? n.eIn - n.eHidden : n.pIn - n.pHidden);
-    if (foe > 0 && my < foe) return false;         // 人少就先打，别去当活靶子
     return true;
   },
 
@@ -1504,9 +1957,7 @@ var Sim = {
 
   /* 这个人是不是正在开某面旗？返回他开的那面旗，没在开就是 null */
   capNodeOf(u) {
-    if (!u) return null;
-    for (const n of this.nodes) if (n.capBy === u.id) return n;
-    return null;
+    return (u && u.capNode) ? u.capNode : null;
   },
 
   /* 半径内还有几个敌人。给「范围技能值不值得放」用 ——
@@ -1533,6 +1984,98 @@ var Sim = {
       if (d <= r && d < bd && !this.isHidden(o, u) && this.canHit(u, o)) { bd = d; best = o; }
     }
     return best;
+  },
+
+  /* ---------- 修改点：AI 硬安全规则的感知辅助 ----------
+     视野扫描 / DoT 检查 / 热点区判定 / 大团识别 / 追击上限。
+     这些是「硬规则」的事实来源：性格权重只负责在安全前提下打分。 */
+
+  /* 身上有没有还在跳的持续伤害（新槽 dots 或旧职业单槽 dotT）。
+     喝水硬规则④：挂着他 DoT 坐下等于把自己坐成血皮。 */
+  hasDot(u) {
+    if (u.dots && u.dots.length) return true;
+    return this.t < u.dotT && u.dotDps > 0;
+  },
+
+  /* 热点区判定（喝水硬规则③⑤）：
+     · 站在任何一个「正在争夺」的旗圈附近（点不是我方的、或正被突袭/开旗中）
+     · 我自己的任务点正被敌人突袭或敌方开旗 —— 这是紧急任务（回援/守点）
+     · 视野里刚探到敌方大团 —— 主干道交战热点的近似
+     命中任意一条都不许坐下吃喝。 */
+  hotZone(u) {
+    const n = this.nodes[u.task] || this.nodes[NODE_BS];
+    if ((n.assaultBy && n.assaultBy !== u.side) || (n.capSide && n.capSide !== u.side)) return true;
+    for (const nd of this.nodes) {
+      const contested = nd.owner !== u.side
+        || (nd.assaultBy && nd.assaultBy !== u.side)
+        || (nd.capSide && nd.capSide !== u.side);
+      if (!contested) continue;
+      if (dist(u.x, u.y, nd.x, nd.y) <= nd.r + 40) return true;
+    }
+    if (u.blob && this.t < u.blob.t) return true;   // 附近有大团出没
+    return false;
+  },
+
+  /* 视野扫描：视野半径内所有「看得见、同层」的敌人名单。
+     潜行且未被察觉的敌人不进来（看不见就是看不见），同层用 canHit 过滤。 */
+  visionFoes(u, r) {
+    const out = [];
+    for (const o of this.units) {
+      if (o.dead || o.side === u.side) continue;
+      if (this.isHidden(o, u) || !this.canHit(u, o)) continue;
+      if (dist(o.x, o.y, u.x, u.y) <= r) out.push(o);
+    }
+    return out;
+  },
+
+  /* 大团判定：视野名单里找最大的聚团 —— 以任一敌人为圆心数邻居，
+     凑够 BLOB_SIZE 个就算大团，返回团心坐标和人数，没有就返回 null。 */
+  enemyBlob(list, minN, clusterR) {
+    for (const a of list) {
+      let cx = 0, cy = 0, n = 0;
+      for (const b of list) {
+        if (dist(a.x, a.y, b.x, b.y) <= clusterR) { cx += b.x; cy += b.y; n++; }
+      }
+      if (n >= minN) return { x: cx / n, y: cy / n, n };
+    }
+    return null;
+  },
+
+  /* 追击距离上限：追出这么远就必须放手回岗位，防止被一个人无限拉扯。
+     chase 权重高的追得远（猎手 1.75 → 457），权重低的追得近（死守 0.42 → 338）。 */
+  chaseLimit(u) {
+    const tr = TRAITS[u.trait] || TRAITS.steady;
+    return CHASE_MAX_BASE + CHASE_MAX_PER * tr.chase;
+  },
+
+  /* 大团绕行：大团大致挡在「我 → 目标点」的连线上时，把临时路点
+     横向挪到人少的另一侧；没挡路就照常直达。给赶路分支用。 */
+  detourTo(u, tx, ty) {
+    if (u.blob && this.t < u.blob.t) {
+      const b = u.blob;
+      if (segDist(b.x, b.y, u.x, u.y, tx, ty) < 110) {
+        const dx = tx - u.x, dy = ty - u.y;
+        const L = Math.hypot(dx, dy) || 1;
+        const nx = -dy / L, ny = dx / L;   // 连线的单位垂线
+        // 大团偏垂线哪一侧，就往另一侧绕
+        const side = ((b.x - u.x) * nx + (b.y - u.y) * ny) >= 0 ? -1 : 1;
+        return { x: b.x + nx * side * 140, y: b.y + ny * side * 140 };
+      }
+    }
+    return { x: tx, y: ty };
+  },
+
+  /* 旅行形态（守护德被动）：脱战跑图加速，交战立刻退回熊形态。
+     真实游戏里旅行形态是非战斗形态，被打/出手就变回熊 —— 所以判定用
+     「没在交战、一段时间没动手、附近没有可见敌人、没在读条/开旗/吃喝」，
+     任何一条不满足就掉回基础移速。速度收益只落在赶路上，团战肉度丝毫不影响。
+     判定每帧现算（不写状态字段），天然无复活/切换残留问题。 */
+  isTraveling(u) {
+    if (!(u.travelMul > 0)) return false;                       // 只有守护德有
+    if (u.engaged > 0 || this.t - u.lastFightT < TRAVEL_DELAY) return false;
+    if (u.castKind || u.state === 'capture' || this.t < u.foodT) return false;
+    if (this.foeNearby(u, TRAVEL_SAFE_R)) return false;
+    return true;
   },
 
   /* 视野内正在开旗的敌人。
@@ -1623,9 +2166,12 @@ var Sim = {
 
     // 刚被谁射了：守旗的人不能等着被风筝死，得还手打回去。
     // 盗贼例外——只对贴脸的挑衅还手，别被前排一路牵着走，忘了后排。
+    // 修改点：刚被硬规则放手的目标（超出追击上限）这几秒不接回来，
+    // 否则「放弃追击 → 记仇再锁」等于追击上限白设。
     if (this.t < u.revengeT) {
       const av = this.unitById(u.lastHitId);
-      if (av && !av.dead && !this.isHidden(av, u) && this.canHit(u, av)) {
+      if (av && !av.dead && !(this.t < (u.dropT || 0) && u.dropId === av.id)
+          && !this.isHidden(av, u) && this.canHit(u, av)) {
         const d = Math.hypot(av.x - u.x, av.y - u.y);
         const dn = Math.hypot(av.x - n.x, av.y - n.y);
         // 追出去可以，但不能被一路引到地图另一头，把自己点位丢了
@@ -1646,6 +2192,35 @@ var Sim = {
     }
     if (duck) return duck;
 
+    /* 修改点（硬安全规则·视野交战）：赶路/守位途中撞见敌人不许擦肩而过。
+       先扫视野，再区分两种情况：
+       · 少量落单敌人（视野内 <BLOB_SIZE 个）→ 交战判定：追杀意愿由
+         chase 权重决定接敌距离，接了就打，防「路过不打」；
+       · 敌方大团（视野内聚够 BLOB_SIZE 个）→ 不强行接团：记下团心，
+         本帧不接战，移动层会绕开，喝水判定也会把它当热点。
+       潜行中的例外：潜行是在执行偷点任务（紧急指挥任务），不打、
+       也不现身交战，保持原路线。正在开旗圈里（ringR）的也不走这条，
+       那里有圈内的既定规则。 */
+    if (!ringR && !this.stealthOf(u)) {
+      const vis = this.visionFoes(u, VISION_R);
+      if (vis.length) {
+        const blob = this.enemyBlob(vis, BLOB_SIZE, BLOB_R);
+        if (blob) {
+          u.blob = { x: blob.x, y: blob.y, t: this.t + 2 };   // 移动/喝水层共用
+        } else {
+          const engageR = Math.max(u.range + 60, 110 + 70 * tr.chase);
+          let near = null, nd = 1e9;
+          for (const o of vis) {
+            const d = dist(o.x, o.y, u.x, u.y);
+            if (d < nd) { nd = d; near = o; }
+          }
+          if (near && nd <= engageR && !(this.t < (u.dropT || 0) && u.dropId === near.id)) {
+            return near;   // 落单敌人在接敌距离内：交战，禁止无视
+          }
+        }
+      }
+    }
+
     /* 补刀优先：能几下收掉的人，先收掉再去后排。
        残血近战、被集火的治疗、正在往后退的远程都算。
        这条不按职业权重打分 —— 一个人头等于对面躺 5 秒，
@@ -1664,6 +2239,7 @@ var Sim = {
         && !(tc.skills && tc.skills.heal);
     }
     if (!huntBack && u.tgt && !u.tgt.dead && this.t >= (u.tgt.feignT || 0)
+        && !(this.t < (u.dropT || 0) && u.dropId === u.tgt.id)   // 修改点：刚放手的目标不回接
         && !this.isHidden(u.tgt, u) && this.canHit(u, u.tgt)) {
       const d = Math.hypot(u.tgt.x - u.x, u.tgt.y - u.y);
       // 别被风筝一路引到地图边上，把岗位丢了；但正在点射我的人要追到
@@ -1684,6 +2260,7 @@ var Sim = {
     for (const o of this.units) {
       if (o.dead || o.side === u.side) continue;
       if (this.t < (o.feignT || 0)) continue;   // 假死期间没人锁得了他
+      if (this.t < (u.dropT || 0) && o.id === u.dropId) continue;   // 修改点：刚放手的目标不回接
       if (ringR && Math.hypot(o.x - n.x, o.y - n.y) > ringR) continue;
       const d = Math.hypot(o.x - u.x, o.y - u.y);
       const capN = this.capNodeOf(o);       // 正在开旗的人：放宽距离，评分大幅加分
@@ -1748,6 +2325,34 @@ var Sim = {
   },
 
   /* 选技能：大招 CD 好了就放，否则轮转无 CD 攻击替代普攻 */
+  /* 月神铠甲（平衡德）：护甲窗口内「受到的」减速时长、击退距离减半。
+     所有施加减速/击退的点都过这两个函数，以后别的减控被动也能复用。 */
+  ccDur(u, dur) { return (u && this.t < (u.moonArmorT || 0)) ? dur * 0.5 : dur; },
+  ccDist(u, d) { return (u && this.t < (u.moonArmorT || 0)) ? d * 0.5 : d; },
+
+  /* 击退落差判定（台风/雷霆风暴共用）：目标 o 被从施法者 u 沿 o-u 方向推开 kn。
+     只有「起点在高处(台地 h=1)、落点落到低处(平地/矿坑)」才构成落差摔伤。
+     落水不摔（有 splash 分支处理）、坡道' r '不算、滑翔职业由 dropDown 自己免疫。
+     返回 true 表示这一推真把人推下了台，调用方据此调 dropDown 结算。 */
+  knockOff(u, o, kn) {
+    const h0 = heightAt(o.x, o.y);
+    /* 任何"从高到低"的跨层都算落差，不只台地(1)：平地(0)→矿坑(-1) 同样摔 50%。
+       坡道'r'和非数字层不算起点（坡道是过渡带，推到坡上不会掉）。 */
+    if (h0 === 'r' || typeof h0 !== 'number' || h0 <= -1) return false;
+    const dx = o.x - u.x, dy = o.y - u.y;
+    const d = Math.hypot(dx, dy) || 1;
+    const nx = clamp(o.x + dx / d * kn, 20, FIELD.w - 20);
+    const ny = clamp(o.y + dy / d * kn, 20, FIELD.h - 20);
+    const h1 = heightAt(nx, ny);
+    return h1 !== 'r' && typeof h1 === 'number' && h1 < h0 && !inRiver(nx, ny);
+  },
+
+  /* AI 瞄准落差：给定一个候选目标 o，从 u 位置把它沿 o-u 推 kn 能否推下台。
+     台风/雷霆风暴选目标时，把"能推下台"的敌人排在普通目标前面。 */
+  knockOffScore(u, o, kn) {
+    return this.knockOff(u, o, kn) ? 1 : 0;
+  },
+
   chooseSkill(u, t) {
     const cls = CLASSES[u.cls] || CLASSES.warrior;
     const sk = cls.skills;
@@ -1771,6 +2376,17 @@ var Sim = {
           if (dist(o.x, o.y, t.x, t.y) <= b.aoe) near++;
         }
         ok = near >= 2 || (b.breakCap && this.nearFlag(t));
+      }
+      /* 性格挂钩（平衡德·星辰坠落）：防守型（稳重/死忠/死守）不裸开 ——
+         等主目标周围扎堆 ≥2 人、或正在守点/抢旗时才开；进攻型（勇猛/游击/
+         猎手）CD 好就开，抢节奏。只作用于鸟德这一个爆发点，不动性格系统。 */
+      if (ok && u.cls === 'bdruid' && HOLDY.indexOf(u.trait) >= 0) {
+        let near = 0;
+        if (t) for (const o of this.units) {
+          if (o.dead || o.side === u.side) continue;
+          if (dist(o.x, o.y, t.x, t.y) <= (b.r || 150)) near++;
+        }
+        if (near < 2 && !this.nearFlag(t)) ok = false;
       }
       if (ok) {
         u.burstCd = this.t + b.cd;
@@ -1812,15 +2428,36 @@ var Sim = {
        判断只有一条「怒 ≥ 消耗」，因为攒耗比是 2:1 的整数倍；
        挑 cost 最高的可行项，以后有 20/40/60 三档时也不用改这里。 */
     if (sk.resource) {
+      /* 修改点：月火术这类「不攒资源、但必须维持 DoT」的技能，
+         目标身上没它的 DoT 时优先打一次；否则 fills 只按 gain 排序，
+         星火术（+20）会把月火术永远挤掉，8 秒分跳回能就废了。
+         短 CD 防止弹丸在飞的这几帧重复选同一招。 */
+      for (const a of list) {
+        if (!a.dotPriority || !a.dot || !t) continue;
+        if (this.t < (u.atkCd[a.name] || 0)) continue;
+        if (t.dots && t.dots.some(d => d.key === a.name && d.until > this.t)) continue;
+        u.atkCd[a.name] = this.t + Math.max(2, a.dot - 2);
+        return { s: a, burst: false };
+      }
       /* 眼棱要 50 怒，刃舞 30 怒：没有保留线的话，一攒到 30 就被刃舞花掉，
          爆发整场都开不出来。爆发 CD 快好（或已经好了）时，普通耗怒招
          不能把怒气压到爆发阈值以下，让位给攒怒填充招。 */
       const reserve = sk.burst && sk.burst.cost && this.t >= (u.burstCd || 0) - 3
         ? sk.burst.cost : 0;
+      /* 兽王猎两处特化（都是「技能能不能放」的前置判断，不是新分支）：
+         ①杀戮命令需要宠物活着 —— 宠物阵亡期间这个技能直接不能用；
+         ②狂野怒火窗口内杀戮命令免消耗 —— 消耗视为 0，和攒资源招并列。 */
+      const frenzy = this.t < (u.frenzyT || 0);
+      const canPay = (a) => {
+        if (a.needsPet && (!u.pet || u.pet.state === 'dead')) return false;
+        const cost = (frenzy && a.petBite) ? 0 : (a.cost || 0);
+        if (u.rage < cost) return false;
+        if (u.rage - cost < reserve) return false;
+        return true;
+      };
       let spend = null;
       for (const a of list) {
-        if (!a.cost || u.rage < a.cost) continue;
-        if (u.rage - a.cost < reserve) continue;
+        if (!a.cost || !canPay(a)) continue;
         if (!spend || a.cost > spend.cost) spend = a;
       }
       if (spend) return { s: spend, burst: false };
@@ -1828,12 +2465,17 @@ var Sim = {
          否则挑攒得最多的。坦克靠这一条才会在混战里改成雷霆一击 ——
          只按 gain 排序的话，雷霆一击永远排在盾牌猛击后面，一次都不会用。 */
       const fills = [];
+      /* 眼镜蛇射击 nearAvoid：被近战贴脸时不再无脑攒资源，让位给后撤/控制；
+         但仍保留在列表里 —— 周围没别的攒气招时不能把自己饿死。 */
+      const faceNear = t && dist(u.x, u.y, t.x, t.y) < 60;
       for (const a of list) {
         if (!a.gain) continue;
         if (a.cd && this.t < (u.atkCd[a.name] || 0)) continue;   // 攒气技自带 CD（审判）：冷却中不选，落到下一个
         if (a.aoe && this.foesNear(u, a.aoe) >= 2) return { s: a, burst: false };
+        if (faceNear && a.nearAvoid) continue;
         fills.push(a);
       }
+      if (!fills.length && faceNear) for (const a of list) if (a.nearAvoid && a.gain) fills.push(a);
       /* 攒气技按 gain 从高到低，同 gain 轮转：元素萨闪电箭/烈焰震击都是 +1，
          轮转才两个都放（DoT 挂得上、每种漩涡都涨）。以前只挑第一个，
          烈焰震击永远不放。武器战只有一条 gain 时轮转退化为固定招。 */
@@ -1865,9 +2507,16 @@ var Sim = {
     const cls = CLASSES[u.cls] || CLASSES.warrior;
     const immune = this.t < (t.immuneT || 0);   // 圣盾术期间负面效果一律不挂
     if (u.frostbite && !t.dead && !immune) t.slowT = Math.max(t.slowT || 0, this.t + u.frostbite);
+    /* 凶猛撕咬：二选一终结技。对「已经流血」的目标不再挂流血、改打一大发
+       直接伤害；只有未流血的目标才挂流血。判定必须在挂本次 DoT 之前 ——
+       否则刚挂上的流血会让自己永远满足条件，永远走「斩」分支。
+       目标身上有任意活跃 DoT 即算流血（不限来源，符合「对流血目标」的语义）。 */
+    const bleedTarget = s.execOnDot && t && !t.dead
+      && t.dots.some(d => d.until > this.t);
     /* DoT 不覆盖仍在跳的旧 DoT（和 HoT 同一条规则）：暗牧的精神鞭笞 2 秒短
-       流血和暗言术：痛 6 秒长流血若互相覆盖，长 DoT 永远跳不满，输出直接掉一档。 */
-    if (s.dot && !immune) this.addDot(t, s, u);
+       流血和暗言术：痛 6 秒长流血若互相覆盖，长 DoT 永远跳不满，输出直接掉一档。
+       凶猛撕咬打已流血目标时上面已判定走「斩」分支，这里连挂都不挂。 */
+    if (s.dot && !bleedTarget && !immune) this.addDot(t, s, u);
     /* 火法点燃：火系命中把这一发的伤害存进目标身上的池子，到期再爆。
        累计不清零，所以连续火球会滚成一个大数字。 */
     if (s.ignite && !immune && u.igniteDur) {
@@ -1909,9 +2558,11 @@ var Sim = {
         }
       }
     }
-    if (s.slow && !immune) t.slowT = this.t + s.slow;
+    if (s.slow && !immune) t.slowT = this.t + this.ccDur(t, s.slow);
     /* 风暴打击易伤：目标在 markT 内受到的伤害 +mark（增强萨招牌，复用猎人印记字段） */
     if (s.mark && !immune) { t.markT = this.t + (s.markT || 8); t.markDmg = s.mark; }
+    /* 倒刺射击标记：只放大该猎人宠物对目标的伤害，按 owner id 认领防串台 */
+    if (s.petMark && !immune) { t.petMarkT = this.t + s.petMark; t.petMarkMul = s.petMarkMul || 0.30; t.petMarkBy = u.id; }
     if (s.silence && !immune) {
       t.silenceT = Math.max(t.silenceT || 0, this.t + s.silence);
       if (t.castKind) { t.castKind = ''; t.castSkill = null; t.castTgt = null; t.castFriends = null; }
@@ -1952,6 +2603,7 @@ var Sim = {
       u.auraDps = s.dmg || 0.18;
       u.auraGain = s.gain || 0;
       u.auraTickGain = s.tickGain || 0;
+      u.auraMoonfire = s.auraMoonfire || 0;   // 星辰坠落：每跳 10% 自动补月火
       this.fx.push({ kind: 'aura', x: u.x, y: u.y, t: 0, r: u.auraR, color: '#FF7A29' });
     }
     if (s.groupHot) {
@@ -1973,10 +2625,19 @@ var Sim = {
     /* 减伤 / 反击：同一份持续时间，写在出手者身上而不是目标身上 */
     if (s.dr) { u.drT = this.t + (s.drT || 5); u.dr = 1 - s.dr; }
     if (s.reflect) { u.reflectT = this.t + (s.drT || 5); u.reflectMul = s.reflect; }
-    /* 硬控：走统一递减，见 stun() */
-    if (s.cc && !immune) this.stun(t, s.cc, u);
+    /* 硬控：走统一递减，见 stun()。
+       星涌术补充版：50% 概率眩晕 1.5 秒，没掷中（也没被免疫）时给 2 秒减速
+       保底 —— 100 能量的终结技不该因为掷骰失败就完全没收益。 */
+    if (s.cc && !immune) {
+      if (!s.ccChance || Math.random() < s.ccChance) this.stun(t, s.cc, u);
+      else if (s.ccMissSlow) {
+        t.slowT = Math.max(t.slowT || 0, this.t + this.ccDur(t, s.ccMissSlow));
+        t.slowMul = Math.min(t.slowMul || 0.78, s.ccMissSlowMul || 0.70);
+      }
+    }
     if (s.breakCap && !immune) {
-      for (const n of this.nodes) if (n.capBy === t.id) this.breakCap(n);
+      /* 破旗类技能：只断挨打的这一个人（其他人各读各的，不受牵连） */
+      if (t.capNode) this.cancelUnitCap(t, true);
     }
     if (s.taunt && !immune) {
       for (const o of this.units) {
@@ -1987,8 +2648,9 @@ var Sim = {
     if (s.knock && !immune) {
       const dx = t.x - u.x, dy = t.y - u.y;
       const d = Math.hypot(dx, dy) || 1;
-      t.x = clamp(t.x + dx / d * s.knock, 20, FIELD.w - 20);
-      t.y = clamp(t.y + dy / d * s.knock, 20, FIELD.h - 20);
+      const kn = this.ccDist(t, s.knock);   // 月神铠甲：击退距离减半
+      t.x = clamp(t.x + dx / d * kn, 20, FIELD.w - 20);
+      t.y = clamp(t.y + dy / d * kn, 20, FIELD.h - 20);
     }
     /* 血魔之握：把人拽到面前 + 短定身。定身走 rootT（走位兜底那个字段），
        不占 stun 的递减窗口 —— 0.8 秒的定身不该把后面的真晕抗掉。 */
@@ -1996,6 +2658,13 @@ var Sim = {
     if (s.root && !immune) t.rootT = Math.max(t.rootT || 0, this.t + s.root);
     if (s.dodgeT) u.dodgeT = this.t + s.dodgeT;
     if (s.burstT) { u.burstT = this.t + s.burstT; u.burstMul = s.burstMul || 1; }
+    /* 狂野怒火：frenzy 字段把免硬控窗口也写上（与 burstT 同长），宠物增伤
+       读同一个 burstT/burstMul，杀戮命令免消耗也读 frenzyT。 */
+    if (s.frenzy) {
+      u.frenzyT = this.t + s.burstT;
+      this.fx.push({ kind: 'aura', x: u.x, y: u.y, t: 0.6, r: 40, color: '#D2A679' });
+      this.pushEvent((CLASSES[u.cls] || {}).name + '·狂野怒火 · 宠物狂暴');
+    }
     /* 恶魔变形：临时 +25% 最大生命，窗口结束由 updateUnit 收回 */
     if (s.maxHp && !u.burstMaxHp) {
       u.burstMaxHp = u.maxHp * s.maxHp;
@@ -2067,6 +2736,13 @@ var Sim = {
     if (!s.aoe) this.hitTotems(t, dmg, u);
     if (s.pierce) u.pierceNext = true;   // 混乱之箭：这一发无视减伤
     this.hurt(t, dmg, u);
+    /* 凶猛撕咬斩流血：目标出手前已在流血 → 本发不挂流血（上面已跳过），
+       改打 1.0 倍大伤害，相当于把挂流血和斩两个终结技捏成一个。
+       走 hurt 吃同样的减伤/护甲，但不再带 DoT/追加字段，杜绝递归。 */
+    if (bleedTarget && !t.dead) {
+      this.hurt(t, dmg * s.execOnDot, u);
+      this.fx.push({ kind: 'hit', x: t.x, y: t.y - 12, t: 0, dmg: dmg * s.execOnDot, crit: false, color: cls.color });
+    }
     /* 消耗型标记在真正命中后才清，没打中（目标已死）不消耗 */
     if (s.iceLance) u.fingerT = 0;
     if (s.markBonus && this.t < t.dragonMarkT) { t.dragonMarkT = 0; t.dragonMarkBy = 0; }
@@ -2088,6 +2764,9 @@ var Sim = {
   stun(t, dur, from) {
     if (!t || t.dead || !dur) return 0;
     if (this.t < (t.immuneT || 0)) return 0;
+    /* 狂野怒火（兽王猎）：12 秒内免疫眩晕/恐惧这类硬控，但减速照常吃 ——
+       减速不走 stun()，所以这里只拦硬控入口，不影响 slowT。 */
+    if (this.t < (t.frenzyT || 0)) return 0;
     if (this.t < t.ccImmuneT) return 0;
     if (this.t - (t.ccLastT || -99) > CC_WINDOW) t.ccCount = 0;
     t.ccCount = (t.ccCount || 0) + 1;
@@ -2127,7 +2806,10 @@ var Sim = {
     const cls = CLASSES[u.cls] || CLASSES.warrior;
     /* 窒息：沉默期间起不了新条，也不会偷偷把旧条读下去 */
     if (this.t < (u.silenceT || 0)) { u.cd = Math.max(u.cd, 0.6); return; }
-    const dur = skill.cast || 0;
+    /* 激活（恢复德功能槽）：目标 6 秒窗口内所有读条瞬发。
+       在统一入口把读条时长抹成 0，攻击/治疗/带 cast 的战术技能一并覆盖；
+       castDmg 的站桩加成随 dur=0 自然消失（和炎爆瞬发同一规则）。 */
+    const dur = (this.t < (u.instantT || 0)) ? 0 : (skill.cast || 0);
     if (skill.channel) kind = 'channel';   // 眼棱这类持续引导，逐跳结算
     if (u.stealth) this.breakStealth(u, 'attack');   // 起手施法即现形
     u.castKind = kind;
@@ -2258,6 +2940,12 @@ var Sim = {
          漩涡 → 闪电链一次都放不出来。打空（目标已死）上面已 return，不白拿资源。 */
       if (s.cost) u.rage = Math.max(0, u.rage - s.cost);
       if (s.gain) u.rage = Math.min(u.rageMax, u.rage + s.gain);
+      /* 蚀星回响：星火术命中「已挂月火」的目标，额外概率再回一笔能量。
+         打空（目标已死）上面已 return，这里只在实际命中时掷骰。 */
+      if (s.dotGain && t && t.dots && t.dots.some(d => d.key === '月火术' && d.until > this.t)
+          && Math.random() < (u.eclipseChance || s.dotGainChance || 0)) {
+        u.rage = Math.min(u.rageMax, u.rage + (u.eclipseGain || s.dotGain || 0));
+      }
       if (s.cd) u.atkCd[s.name] = this.t + s.cd;
       if (u.role === 'ranged') {
         // 弹速放到能看清的档位：620 时飞完 118 只要 0.19 秒，火球一闪就没了
@@ -2426,12 +3114,14 @@ var Sim = {
 
   /* 出手时的被动乘数：条件增伤（处决：打残血更疼）+ 触发增伤（复仇：挨打后一下）。
      复仇是一次性的，算进去就清空窗口 —— 不这样的话「挨打」等于永久 +25%。
-     只有填了 key 的被动才生效，没填的职业一律返回 1，行为与改动前一致。 */
+     只有填了 key 的被动才生效，没填的职业一律返回 1，行为与改动前一致。
+     注意：vengT 窗口是 hurt() 给「所有挨打的人」挂的，增伤必须再过 u.vengVal
+     这道门；早期写成 `u.vengVal || 0.25` 让没被动的职业白嫖 25%，已修。 */
   passiveMul(u, t) {
     let m = 1;
     if (u.execVal && t && !t.dead && t.hp / t.maxHp <= u.execAt) m *= 1 + u.execVal;
-    if (this.t < u.vengT) {
-      m *= 1 + (u.vengVal || 0.25);
+    if (u.vengVal && this.t < u.vengT) {
+      m *= 1 + u.vengVal;
       u.vengT = 0;
     }
     /* 痛苦术黑暗契约：自己血越低，伤害越高（最多 20%） */
@@ -2448,6 +3138,14 @@ var Sim = {
   skillMul(u, t, s) {
     let m = 1;
     if (!s || !t) return m;
+    /* 生命之树形态（恢复德）：治疗提高的代价 —— 输出伤害 -15%（平砍与技能共用）。 */
+    if (u.treeDmgMul) m *= 1 + u.treeDmgMul;
+    /* 枭兽形态：法术伤害 +8%（带 style 的都是法术技能，物理平砍 style 为空） */
+    if (s.style && u.spellBonus) m *= 1 + u.spellBonus;
+    /* 蚀星回响：星涌术打「已挂月火」的目标伤害 +15%。月火 DoT 在目标
+       dots 里按 key 查，未过期才算 —— 和凶猛撕咬的流血判定同一套。 */
+    if (s.dotDmgBonus && t.dots && t.dots.some(d => d.key === '月火术' && d.until > this.t))
+      m *= 1 + s.dotDmgBonus;
     const rooted = this.t < (t.rootT || 0) || this.t < (t.ccT || 0);
     if (s.hotStreak) m *= (u.hotStreakMul || 1.30);
     if (s.iceLance) {
@@ -2473,9 +3171,68 @@ var Sim = {
 
   /* 生存槽：血线到点就开。单独拆出来是为了让它在「自愈读条」之前判断 ——
      以前治疗职业血量一低就先读圣光闪现，生存技能永远轮不到，等于没装。 */
+  /* 守护德铁鬃：没有 CD，怒气够就花 40 叠一层减伤。
+     · 每层独立记到期时刻（8 秒），各自过期，可叠加（上限 maxStack）
+     · 只在交战中叠（有目标或刚挨打），脱战不空耗怒气
+     · 用 furAt 做 0.4 秒节流，免得一帧内把攒的怒气一次花光 */
+  tryFur(u) {
+    const fur = ((CLASSES[u.cls] || {}).skills || {}).fur;
+    if (!fur) return false;
+    const cost = fur.cost || 40;
+    if (u.rage < cost || this.t < (u.furAt || 0)) return false;
+    if (!u.tgt && u.engaged <= 0) return false;
+    // 先清掉过期层，再判断上限
+    const dur = fur.dur || 8;
+    u.furStacks = (u.furStacks || []).filter(exp => exp > this.t);
+    const cap = fur.maxStack || 6;
+    if (u.furStacks.length >= cap) return false;
+    u.rage -= cost;
+    u.furStacks.push(this.t + dur);
+    u.furAt = this.t + 0.4;
+    this.stat.skills = (this.stat.skills || 0) + 1;
+    this.fx.push({ kind: 'skill', x: u.x, y: u.y - 18, t: 0, text: fur.name, color: (CLASSES[u.cls] || {}).color });
+    return true;
+  },
+
   trySurvival(u, tgt, d) {
     const sv = ((CLASSES[u.cls] || {}).skills || {}).survival;
     if (!sv || this.t < u.survCd) return false;
+    /* 治疗宠物（兽王猎）：宠物血量偏低、且周围相对安全（近处无敌人）才用。
+       受击会打断 —— 用「本帧周围有敌人就不施放」近似，不引入新的读条分支。 */
+    if (sv.kind === 'healpet') {
+      const p = u.pet;
+      if (!p || p.state === 'dead' || p.hp / p.maxHp > (sv.at || 0.55)) return false;
+      if (this.foesNear(u, 90) > 0) return false;
+      p.hp = Math.min(p.maxHp, p.hp + p.maxHp * (sv.heal || 0.30));
+      u.survCd = this.t + sv.cd;
+      this.fx.push({ kind: 'heal', x: p.x, y: p.y - 12, t: 0, side: u.side, pct: sv.heal || 0.30 });
+      this.pushEvent((CLASSES[u.cls] || {}).name + '·治疗宠物');
+      this.stat.skills = (this.stat.skills || 0) + 1;
+      return true;
+    }
+    /* 月神铠甲（平衡德）：护盾流自保。血线到点（被贴脸）就开 ——
+       6 秒护盾吸收 18% 最大生命、月火 DoT 伤害 +25%、受到的减速/击退
+       时长减半（ccDur/ccDist 全局接入），到期再对周围 8 码补一发 AoE。
+       结束 AoE 的到期时刻写在 moonArmorEndT，由 updateUnit 结算，
+       用 moonArmorFired 防止同一窗口重复触发。 */
+    if (sv.kind === 'moonarmor') {
+      if (u.hp / u.maxHp > (sv.at || 0.55)) return false;
+      u.moonArmorT = this.t + (sv.dur || 6);
+      u.moonDotBoost = sv.moonDotBoost || 0;
+      u.moonArmorEndT = this.t + (sv.dur || 6);
+      u.moonArmorEndAoe = sv.endAoe || 0;
+      u.moonArmorEndDmg = sv.endDmg || 0;
+      u.moonArmorEndSlow = sv.endSlow || 0;
+      u.moonArmorEndSlowMul = sv.endSlowMul || 0.70;
+      u.moonArmorFired = false;
+      if (sv.shield) { u.shieldHp = Math.max(u.shieldHp, u.maxHp * sv.shield); u.shieldT = this.t + (sv.dur || 6); }
+      u.survCd = this.t + sv.cd;
+      u.cd = Math.max(u.cd, 0.55);
+      u.lastFightT = this.t;
+      this.stat.skills = (this.stat.skills || 0) + 1;
+      this.fx.push({ kind: 'skill', x: u.x, y: u.y - 18, t: 0, text: sv.name, color: (CLASSES[u.cls] || {}).color });
+      return true;
+    }
     /* 痛苦压制（guard）：保的是「最危险的队友」，不是自己。队友血到线就开，
        自己血到线也能用（自己也算候选），但只看血量比例最低的那个。 */
     /* 业报之触（踏风）：低血时开 6 秒池子，挨的打一半存起来。
@@ -2618,11 +3375,34 @@ var Sim = {
        空余战术槽而永远拿不到打断。 */
     const it = sk.interrupt;
     if (it && this.t >= u.intCd) {
+      /* 日光术：不是单体打断，而是在目标脚下丢一片 5 秒沉默区。
+         有读条目标优先；没有就锁旗手/射程内最近敌人 —— 区域封锁本来
+         就是守株待兔的打断，不必等对面起手才交。 */
+      if (it.kind === 'silencezone') {
+        let pick = this.pickKickTarget(u, it.range);
+        if (!pick) {
+          let pd = 1e9;
+          for (const o of this.units) {
+            if (o.dead || o.side === u.side || this.isHidden(o, u)) continue;
+            if (this.t < (o.immuneT || 0)) continue;
+            const od = dist(u.x, u.y, o.x, o.y);
+            if (od > (it.range || u.range) || od >= pd) continue;
+            if (!this.capNodeOf(o) && o !== tgt) continue;   // 旗手或当前目标才值得封
+            pick = o; pd = od;
+          }
+        }
+        if (pick) {
+          this.castTactical(u, pick, it);
+          u.intCd = this.t + it.cd;
+          return true;
+        }
+      } else {
       const pick = this.pickKickTarget(u, it.range);
       if (pick) {
         this.castTactical(u, pick, it);
         u.intCd = this.t + it.cd;
         return true;
+      }
       }
     }
 
@@ -2630,6 +3410,30 @@ var Sim = {
        和生存槽分开：生存救自己，功能救队友，两者不互相挤 CD。 */
     const sp = sk.support;
     if (sp && this.t >= u.suppCd) {
+      /* 冰冻陷阱（兽王猎）：在目标位置布置陷阱，敌人踩中冻结 4 秒。
+         冻结复用 blindT（定身 + 受击立即解除 = 「受伤破冻」），守点神器；
+         不打断读条、不占眩晕递减 —— 这是冰冻陷阱和胁迫的定位区别。 */
+      if (sp.kind === 'freezetrap') {
+        let pick = null;
+        if (tgt && !tgt.dead) pick = tgt;
+        if (!pick) {
+          let pd = 1e9;
+          for (const o of this.units) {
+            if (o.dead || o.side === u.side || this.isHidden(o, u)) continue;
+            const od = Math.hypot(o.x - u.x, o.y - u.y);
+            if (od > (sp.range || 60) || od >= pd) continue;
+            pick = o; pd = od;
+          }
+        }
+        if (!pick) return false;
+        this.zones.push({ x: pick.x, y: pick.y, r: sp.r || 36, until: this.t + (sp.life || 15),
+          side: u.side, kind: 'freeze', dur: sp.dur || 4, nextFx: this.t, fired: false, by: u.id });
+        u.suppCd = this.t + sp.cd;
+        this.fx.push({ kind: 'skill', x: u.x, y: u.y - 18, t: 0, text: sp.name, color: (CLASSES[u.cls] || {}).color });
+        if (u.side === 'p') this.pushEvent((CLASSES[u.cls] || {}).name + '·冰冻陷阱');
+        this.stat.skills = (this.stat.skills || 0) + 1;
+        return true;
+      }
       /* 恶魔之门：A 门在脚下、B 门朝己方基地，周围队友各自被分派一个门意图，
          走到 A 门主动交互才传送。每个队友还有 60 秒内置 CD。 */
       if (sp.kind === 'portal') {
@@ -2704,10 +3508,20 @@ var Sim = {
           if (this.t < (o.immuneT || 0)) continue;   // 圣盾/无敌不吃击退减速
           const dx = o.x - u.x, dy = o.y - u.y;
           const d = Math.hypot(dx, dy) || 1;
-          o.x = clamp(o.x + dx / d * (sp.knock || 48), 20, FIELD.w - 20);
-          o.y = clamp(o.y + dy / d * (sp.knock || 48), 20, FIELD.h - 20);
-          o.slowT = Math.max(o.slowT || 0, this.t + (sp.slow || 4));
+          const kn = this.ccDist(o, sp.knock || 48);
+          /* 雷霆风暴推人下台：起点在台地、沿 o-u 方向推到低处才摔 */
+          const offCliff = this.knockOff(u, o, kn);
+          const kdFromX = o.x, kdFromY = o.y;   // 记起点，落差用 3D 地形现算
+          o.x = clamp(o.x + dx / d * kn, 20, FIELD.w - 20);
+          o.y = clamp(o.y + dy / d * kn, 20, FIELD.h - 20);
+          o.h = heightAt(o.x, o.y); o.nav = null;
+          o.slowT = Math.max(o.slowT || 0, this.t + this.ccDur(o, sp.slow || 4));
           o.slowMul = Math.min(o.slowMul || 0.78, sp.slowMul || 0.50);
+          if (offCliff) {
+            const kdH = dropHeight(kdFromX, kdFromY, o.x, o.y);
+            this.dropDown(o, inRiver(o.x, o.y), kdH, u, 'knockDropT');
+            this.stat.knockoff = (this.stat.knockoff || 0) + 1;
+          }
           any = true;
         }
         if (any) {
@@ -2765,6 +3579,29 @@ var Sim = {
         this.fx.push({ kind: 'skill', x: u.x, y: u.y - 18, t: 0, text: sp.name, color: (CLASSES[u.cls] || {}).color });
         return true;
       }
+      /* 狂奔怒吼（守护德）：给附近友军群体加速，交战里顺手开。
+         和恢复德的 mobility 版同效果（+30%/4s），但占 support 功能槽：
+         要求附近至少还有 2 个队友在往这边赶，免得空放 18 秒 CD。 */
+      if (sp.kind === 'roar') {
+        let mates = 0;
+        for (const o of this.units) {
+          if (o.dead || o.side !== u.side || o === u) continue;
+          if (dist(u.x, u.y, o.x, o.y) <= (sp.range || HEAL_RANGE)) mates++;
+        }
+        if (mates < 2) return false;
+        const until = this.t + (sp.hasteT || 4);
+        for (const o of this.units) {
+          if (o.dead || o.side !== u.side) continue;
+          if (dist(u.x, u.y, o.x, o.y) > (sp.range || HEAL_RANGE)) continue;
+          o.hasteT = Math.max(o.hasteT || 0, until);
+          o.hasteMul = Math.max(o.hasteMul || 0, sp.groupHaste || 0.30);
+          this.fx.push({ kind: 'skill', x: o.x, y: o.y - 18, t: 0, text: sp.name, color: (CLASSES[u.cls] || {}).color });
+        }
+        u.suppCd = this.t + sp.cd;
+        u.lastFightT = this.t;
+        this.stat.skills = (this.stat.skills || 0) + 1;
+        return true;
+      }
       /* 猎人印记：给敌人挂易伤，全队跟着受益。没有队友濒死时才标，
          免得把保命槽的 CD 让给一个增伤。目标优先当前交手的人。 */
       if (sp.kind === 'mark') {
@@ -2816,36 +3653,32 @@ var Sim = {
           return true;
         }
       }
-      /* 迅捷治愈（swift）：优先给「身上有 HoT 且掉血」的队友。
-         没有 HoT 可消耗就跳过——这是「预铺投资回收」，不是普通群疗。 */
-      if (sp.kind === 'swift') {
-        let pick = null, worst = 2;
+      /* 激活（activate，恢复德功能槽）：点名一名队友，6 秒内 TA 的所有
+         技能瞬发。优先给「正在读条」的法系/治疗 —— 把爆发窗口接在一次
+         即将出手的大招上收益最高；没人读条就退而给法系/治疗；自己不吃。
+         附近完全没有队友就不放，别空扔 45 秒 CD。 */
+      if (sp.kind === 'activate') {
+        let pick = null, best = -1;
         for (const o of this.units) {
-          if (o.dead || o.side !== u.side) continue;
+          if (o.dead || o.side !== u.side || o.id === u.id) continue;
           if (dist(u.x, u.y, o.x, o.y) > (sp.range || HEAL_RANGE)) continue;
-          let hasHot = false;
-          for (const x of o.hots) if (x.until > this.t) { hasHot = true; break; }
-          if (!hasHot) continue;
-          const r = o.hp / o.maxHp;
-          if (r > (sp.allyAt || 0.80)) continue;
-          const score = r - (o.id === u.id ? 0.05 : 0);
-          if (score < worst) { worst = score; pick = o; }
+          const tg = this.classTags(o);
+          let sc = 0;
+          if (o.castKind) sc += 100;                  // 正在读条：窗口立刻兑现
+          if (tg.heal) sc += 30;                      // 治疗队友
+          if (tg.caster) sc += 20;                    // 法系队友
+          if (sc > best) { best = sc; pick = o; }
         }
         if (pick) {
-          const fuel = this.consumeHot(pick);
-          if (fuel) {
-            this.extendHots(pick, sp.extend || 4);
-            this.heal(pick, pick.maxHp * (sp.pct || 0.09), u);
-            this.fx.push({ kind: 'heal', x: pick.x, y: pick.y - 14, t: 0, side: u.side,
-                           fromX: u.x, fromY: u.y - 10, ally: pick.id !== u.id, pct: sp.pct || 0.09 });
-            u.suppCd = this.t + sp.cd;
-            u.cd = Math.max(u.cd, 0.55);
-            u.lastFightT = this.t;
-            this.stat.skills = (this.stat.skills || 0) + 1;
-            this.stat.heals++;
-            this.fx.push({ kind: 'skill', x: u.x, y: u.y - 18, t: 0, text: sp.name, color: (CLASSES[u.cls] || {}).color });
-            return true;
-          }
+          pick.instantT = this.t + (sp.dur || 6);
+          u.suppCd = this.t + sp.cd;
+          u.cd = Math.max(u.cd, 0.55);
+          u.lastFightT = this.t;
+          this.stat.skills = (this.stat.skills || 0) + 1;
+          this.fx.push({ kind: 'skill', x: u.x, y: u.y - 18, t: 0, text: sp.name, color: (CLASSES[u.cls] || {}).color });
+          this.fx.push({ kind: 'beam', pts: [{ x: u.x, y: u.y }, { x: pick.x, y: pick.y }], t: 0, color: '#7CFF6B' });
+          if (u.side === 'p') this.pushEvent((CLASSES[u.cls] || {}).name + '·激活 → ' + (CLASSES[pick.cls] || {}).name);
+          return true;
         }
       }
       let best = null, worst = 2;
@@ -2900,6 +3733,29 @@ var Sim = {
        把「摸到敌后一套」变成「正面开打」。等摸到目标出手（已现形）再补控。 */
     if (tc && this.t >= u.tacCd && !(tc.stealthHold && u.stealth)) {
       let tct = null;
+      /* 台风：前方锥形，圈里有人就吹（击退能把人推离旗圈/推下坡）。
+         锥角约 ±50°，和 channelHit 的锥形判定一致；没人挡在前方就别空放。 */
+      if (tc.kind === 'typhoon') {
+        /* 台风瞄准落差：在锥形内挑"能被推下台"的敌人优先，其次才按最近。
+           锥形方向 fx/fy 由当前目标 tgt 定，所以只有在锥内候选里择优，
+           不会为了追悬崖边的人而背对眼前的目标 —— 那是另一种送死。 */
+        const R = tc.range || u.range;
+        let pick = null, best = -1e9;
+        const fx = tgt ? tgt.x - u.x : (u.face || 1), fy = tgt ? tgt.y - u.y : 0;
+        const fl = Math.hypot(fx, fy) || 1;
+        const kn = tc.knock || 60;
+        for (const o of this.units) {
+          if (o.dead || o.side === u.side || this.isHidden(o, u)) continue;
+          if (this.t < (o.immuneT || 0)) continue;
+          const od = dist(u.x, u.y, o.x, o.y);
+          if (od > R || od < 1) continue;
+          if (((o.x - u.x) * fx + (o.y - u.y) * fy) / (od * fl) < 0.64) continue;
+          /* 打分：能推下台 +10000 压倒一切，其余按"越近越好"给负距离分 */
+          const score = this.knockOffScore(u, o, kn) * 10000 - od;
+          if (score > best) { best = score; pick = o; }
+        }
+        if (pick) tct = pick;
+      }
       /* 心灵尖啸（fear）走和 stun 相同的选人逻辑：aoe 圈里 ≥2 人就群恐，
          单体时也对旗手/残血生效。恐惧的 cc 时长走统一递减。 */
       if (tc.kind === 'stun' || tc.kind === 'fear') {
@@ -2981,6 +3837,21 @@ var Sim = {
         const pick = this.pickKickTarget(u, tc.range);
         if (pick) tct = pick;
       }
+      /* 旋风（恢复德）：单体硬控，读条者最优先（掐口）、开旗者其次（暂停
+         占领 4 秒），再次是射程内最近敌人 —— 控住一个输出换 4 秒也值。
+         已被吹上天的人 isHidden 自动排除，不会重复吹。 */
+      if (tc.kind === 'cyclone') {
+        const R = tc.range || u.range;
+        let pick = null, score = -1;
+        for (const o of this.units) {
+          if (o.dead || o.side === u.side || this.isHidden(o, u)) continue;
+          const od = Math.hypot(o.x - u.x, o.y - u.y);
+          if (od > R || this.t < (o.immuneT || 0) || this.t < (o.scaleT || 0)) continue;
+          const s2 = (o.castKind ? 2 : 0) + (this.capNodeOf(o) ? 1 : 0) - od / 500;
+          if (s2 > score) { score = s2; pick = o; }
+        }
+        if (pick) tct = pick;
+      }
       /* 恐惧（死亡缠绕 / 恐惧符文）：优先恐正在读条或开旗的人，
          其次是射程内离自己最近的敌人。 */
       if (tc.kind === 'fear') {
@@ -2992,6 +3863,23 @@ var Sim = {
           if (od > R || this.t < (o.immuneT || 0)) continue;
           const s = (o.castKind ? 2 : 0) + (this.capNodeOf(o) ? 1 : 0) - od / 500;
           if (s > score) { score = s; pick = o; }
+        }
+        if (pick) tct = pick;
+      }
+      /* 胁迫（兽王猎）：命令宠物扑上去眩晕 —— 抓单/断旗专用。
+         优先开旗手和落单目标（周围自己人少），找不到值得控的就别放。 */
+      if (tc.kind === 'intimidate') {
+        const petOK = u.pet && u.pet.state !== 'dead';
+        const R = tc.range || u.range;
+        let pick = null, score = -1e9;
+        if (petOK) for (const o of this.units) {
+          if (o.dead || o.side === u.side || this.isHidden(o, u)) continue;
+          const od = Math.hypot(o.x - u.x, o.y - u.y);
+          if (od > R || this.t < (o.immuneT || 0) || this.t < (o.frenzyT || 0)) continue;
+          let friends = 0;
+          for (const a of this.units) if (!a.dead && a.side === o.side && a !== o && dist(a.x, a.y, o.x, o.y) < 80) friends++;
+          const s2 = (this.capNodeOf(o) ? 3 : 0) + (o.castKind ? 1 : 0) - friends * 1.5 - od / 500;
+          if (s2 > score) { score = s2; pick = o; }
         }
         if (pick) tct = pick;
       }
@@ -3093,13 +3981,35 @@ var Sim = {
         for (const o of this.units) {
           if (o.dead || o.side === u.side || o === tgt) continue;
           if (dist(u.x, u.y, o.x, o.y) <= (mb.aoe || 70)) {
-            if (mb.slow) { o.slowT = this.t + mb.slow; o.slowMul = mb.slowMul || 0.50; }
+            if (mb.slow) { o.slowT = this.t + this.ccDur(o, mb.slow); o.slowMul = mb.slowMul || 0.50; }
             this.hurt(o, dmg * 0.6, u);
           }
         }
         this.fx.push({ kind: 'aoe', school: mb.fxSchool || mb.style || 'earth', x: u.x, y: u.y, t: 0, r: mb.aoe || 70, color: (CLASSES[u.cls] || {}).color });
         u.mobCd = this.t + mb.cd;
         u.cd = 0.35;
+        return true;
+      }
+    }
+    /* 群体缠绕（恢复德）：30 码群体定身 3 秒 —— 团战把冲进来的近战钉住，
+       锁走位不打断读条（rootT 机制，不占递减）。先数够 ≥2 人才统一挂，
+       不空放 24 秒 CD。旋风吹上天的人已被 isHidden 排除。 */
+    if (mb && mb.kind === 'rootaoe' && this.t >= u.mobCd && !u.castKind) {
+      const R = mb.range || 30 * YARD;
+      const picks = [];
+      for (const o of this.units) {
+        if (o.dead || o.side === u.side || this.isHidden(o, u)) continue;
+        if (dist(u.x, u.y, o.x, o.y) > R) continue;
+        if (this.t < (o.immuneT || 0) || this.t < (o.scaleT || 0)) continue;
+        picks.push(o);
+      }
+      if (picks.length >= 2) {
+        for (const o of picks) o.rootT = Math.max(o.rootT || 0, this.t + (mb.root || 3));
+        this.fx.push({ kind: 'aoe', x: u.x, y: u.y, t: 0, r: R, color: (CLASSES[u.cls] || {}).color });
+        this.fx.push({ kind: 'skill', x: u.x, y: u.y - 18, t: 0, text: mb.name, color: (CLASSES[u.cls] || {}).color });
+        if (u.side === 'p') this.pushEvent((CLASSES[u.cls] || {}).name + '·' + mb.name + ' · 定身 ' + picks.length + ' 人');
+        this.stat.skills = (this.stat.skills || 0) + 1;
+        u.mobCd = this.t + (mb.cd || 24);
         return true;
       }
     }
@@ -3124,7 +4034,7 @@ var Sim = {
         && d > (mb.at || 62) && d < 240) {
       const moved = this.chargeTo(u, tgt, mb.dash || 100);
       if (moved > 16) {
-        if (mb.slow) tgt.slowT = this.t + mb.slow;
+        if (mb.slow) tgt.slowT = this.t + this.ccDur(tgt, mb.slow);
         u.mobCd = this.t + mb.cd;
         u.cd = 0.35;
         u.face = tgt.x >= u.x ? 1 : -1;
@@ -3143,6 +4053,56 @@ var Sim = {
     // 战术技能也占一次出手间隔，但留一点余量，别把普攻完全堵死
     u.cd = Math.max(role.cd * (0.9 + Math.random() * 0.2), 0.6);
     u.swing = 1;
+    /* 台风（平衡德）：前方 15 码锥形群击退 20 码 + 6 秒 50% 减速。
+       和雷霆风暴不同，它是锥形不是自身一圈，且击退距离远得多 —— 能把
+       贴脸的近战直接吹离旗圈，给读条争取空窗。 */
+    if (s.kind === 'typhoon') {
+      const R = s.range || 45;
+      const fx = tgt ? tgt.x - u.x : (u.face || 1), fy = tgt ? tgt.y - u.y : 0;
+      const fl = Math.hypot(fx, fy) || 1;
+      let any = false;
+      for (const o of this.units) {
+        if (o.dead || o.side === u.side || this.isHidden(o, u)) continue;
+        if (this.t < (o.immuneT || 0)) continue;
+        const dx = o.x - u.x, dy = o.y - u.y;
+        const d = Math.hypot(dx, dy);
+        if (d > R || d < 1) continue;
+        if ((dx * fx + dy * fy) / (d * fl) < 0.64) continue;
+        const kn = this.ccDist(o, s.knock || 60);   // 月神铠甲：击退距离减半
+        /* 推人下台：在移动坐标前先判落差（用的是起点 o.x/o.y 与推力方向） */
+        const offCliff = this.knockOff(u, o, kn);
+        const kdFromX = o.x, kdFromY = o.y;   // 记起点，落差用 3D 地形现算
+        o.x = clamp(o.x + dx / d * kn, 20, FIELD.w - 20);
+        o.y = clamp(o.y + dy / d * kn, 20, FIELD.h - 20);
+        o.h = heightAt(o.x, o.y); o.nav = null;
+        o.slowT = Math.max(o.slowT || 0, this.t + this.ccDur(o, s.slow || 6));
+        o.slowMul = Math.min(o.slowMul || 0.78, s.slowMul || 0.50);
+        this.hurt(o, u.atk * (s.dmg || 0) * INSTANT_BALANCE * (0.9 + Math.random() * 0.2), u);
+        /* 落差摔伤：独立 knockDropT 戳，伤害记在击退者头上。水花由 dropDown 自己分流。 */
+        if (offCliff) {
+          const kdH = dropHeight(kdFromX, kdFromY, o.x, o.y);
+          this.dropDown(o, inRiver(o.x, o.y), kdH, u, 'knockDropT');
+          this.stat.knockoff = (this.stat.knockoff || 0) + 1;
+        }
+        any = true;
+      }
+      if (any) {
+        this.fx.push({ kind: 'aoe', x: u.x, y: u.y, t: 0, r: R, color: cls.color });
+        if (u.side === 'p') this.pushEvent(cls.name + '·台风 · 击退');
+        this.stat.skills = (this.stat.skills || 0) + 1;
+      }
+      this.fx.push({ kind: 'skill', x: u.x, y: u.y - 18, t: 0, text: s.name, color: cls.color });
+      return;
+    }
+    /* 日光术：目标位置留一片沉默区，进圈的敌人不能读新条（updateZones 每帧结算）。 */
+    if (s.kind === 'silencezone' && tgt) {
+      this.zones.push({ x: tgt.x, y: tgt.y, r: s.r || 24, until: this.t + (s.dur || 5),
+        side: u.side, nextFx: this.t });
+      this.fx.push({ kind: 'skill', x: u.x, y: u.y - 18, t: 0, text: s.name, color: cls.color });
+      this.fx.push({ kind: 'aura', x: tgt.x, y: tgt.y, t: 0.4, r: s.r || 24, color: '#FFE066' });
+      this.stat.skills = (this.stat.skills || 0) + 1;
+      return;
+    }
     if (s.dr) { u.drT = this.t + (s.drT || 5); u.dr = 1 - s.dr; }
     /* 消散：减伤期间完全不能行动（不是眩晕，不吃递减、不算被控）。
        updateUnit 在硬控判定后面单独拦 dissolveT。 */
@@ -3165,7 +4125,7 @@ var Sim = {
       u.hoverSlowT = this.t + (s.slowImmune || s.dur);
     }
     if (s.dodgeT) u.dodgeT = this.t + s.dodgeT;
-    if (s.fear && tgt && !tgt.dead && this.t >= (tgt.immuneT || 0)) {
+    if (s.fear && tgt && !tgt.dead && this.t >= (tgt.immuneT || 0) && this.t >= (tgt.frenzyT || 0)) {
       tgt.blindT = this.t + s.fear;
       if (s.selfHealPct) this.heal(u, u.maxHp * s.selfHealPct, u);
       this.fx.push({ kind: 'stun', x: tgt.x, y: tgt.y - 18, t: 0, color: '#8B4AE0' });
@@ -3209,7 +4169,7 @@ var Sim = {
       u.castKind = ''; u.castSkill = null; u.castTgt = null; u.castFriends = null;
     }
     if (s.immune) u.immuneT = this.t + (s.drT || 5);
-    if (s.blind && tgt && !tgt.dead && this.t >= (tgt.immuneT || 0)) {
+    if (s.blind && tgt && !tgt.dead && this.t >= (tgt.immuneT || 0) && this.t >= (tgt.frenzyT || 0)) {
       tgt.blindT = this.t + s.blind;
     }
     if (s.vanish && this.stealthOf(u)) {
@@ -3231,7 +4191,7 @@ var Sim = {
       u.h = heightAt(u.x, u.y);
       u.nav = null; u.lastRamp = null;
       if (s.slow && this.t >= (tgt.immuneT || 0)) {
-        tgt.slowT = this.t + s.slow;
+        tgt.slowT = this.t + this.ccDur(tgt, s.slow);
         tgt.slowMul = s.slowMul || 0.78;
       }
     }
@@ -3257,6 +4217,35 @@ var Sim = {
         this.fx.push({ kind: 'kick', x: tgt.x, y: tgt.y - 22, t: 0 });
         this.pushEvent((CLASSES[u.cls] || {}).name + '·' + (s.name || '打断') + ' · 打断读条');
       }
+    }
+    /* 旋风（恢复德，官方 Cyclone）：吹上天 dur 秒 ——
+       · 无法行动：updateUnit 硬控段拦 cycloneT（state='cyclone'）
+       · 免疫伤害：hurt() 开头拦；DoT tick 走 hurt 一并被拦
+       · 免疫治疗/增益：heal() 开头拦（HoT tick 一并被拦）
+       · 不可被锁定：isHidden 对所有人返回 true，索敌/选人全部跳过
+       · 正在读条的当场清空（打断的等价物）；开旗进度按「被控停住」处理。
+       官方同一时间只能吹一个 + 递减，AI 一场放不了几次（30 秒 CD），不模拟。 */
+    if (s.kind === 'cyclone' && tgt && !tgt.dead && this.t >= (tgt.immuneT || 0) && this.t >= (tgt.scaleT || 0)) {
+      const had = !!tgt.castKind;
+      tgt.castKind = ''; tgt.castSkill = null; tgt.castTgt = null; tgt.castFriends = null;
+      tgt.cycloneT = this.t + (s.dur || 4);
+      tgt.cd = Math.max(tgt.cd, 0.3);
+      if (had) this.fx.push({ kind: 'kick', x: tgt.x, y: tgt.y - 22, t: 0 });
+      this.fx.push({ kind: 'stun', x: tgt.x, y: tgt.y - 18, t: 0, color: '#BFE8FF' });
+      this.pushEvent((CLASSES[u.cls] || {}).name + '·' + s.name + ' → ' + ((CLASSES[tgt.cls] || {}).name || '?') + (had ? ' · 掐断读条' : ''));
+      this.stat.skills = (this.stat.skills || 0) + 1;
+      return;
+    }
+    /* 胁迫（兽王猎）：宠物扑向目标并眩晕 2 秒（走 stun 统一递减）。
+       宠物不进 units，这里只是把它的攻击目标钉到 tgt 上。 */
+    if (s.kind === 'intimidate' && tgt && !tgt.dead && u.pet && u.pet.state !== 'dead') {
+      const p = u.pet;
+      p.tgt = tgt.id; p.state = 'attack';
+      this.stun(tgt, s.cc || 2, u);
+      this.fx.push({ kind: 'stun', x: tgt.x, y: tgt.y - 18, t: 0, color: '#D2A679' });
+      this.pushEvent((CLASSES[u.cls] || {}).name + '·胁迫 · 宠物扑咬');
+      this.stat.skills = (this.stat.skills || 0) + 1;
+      return;
     }
     if (s.dmg && tgt && !tgt.dead) {
       u.face = tgt.x >= u.x ? 1 : -1;
@@ -3318,6 +4307,7 @@ var Sim = {
       return;
     }
     const opening = u.stealth && this.isHidden(u, t);   // 潜行中且没被察觉 = 真偷袭
+    const stealthed = !!u.stealth;                       // 出手前是否在潜行（野性德撕碎：潜行中释放 ×1.5）
     if (u.stealth) this.breakStealth(u, 'attack');   // 出手即现形
     const pick = this.chooseSkill(u, t);
     /* 灵魂燃烧不是一次伤害，而是把目标身上所有 DoT 提前结清 */
@@ -3356,8 +4346,11 @@ var Sim = {
     } else if (pick.formBroken) {
       u.formHits = 0; u.formBonus = 0;
     }
+    /* 撕碎潜行加成：潜行中释放的那一击 ×1.5（野性德）。
+       和 opening 首击被动（+10%）并存、各自结算：一个是「技能条件」，一个是「状态加成」。 */
+    const stealthMul = stealthed && pick.s && pick.s.stealthMul ? pick.s.stealthMul : 1;
     const dmg = u.atk * (this.t < u.dmgT ? CRATE_DMG : 1) * mul * bal * tax * pas
-      * (1 + wrath) * dance * aura * (1 + (u.formBonus || 0)) * formMul
+      * (1 + wrath) * dance * aura * (1 + (u.formBonus || 0)) * formMul * stealthMul
       * this.skillMul(u, t, pick.s) * this.rollProc(u) * (0.88 + Math.random() * 0.24);
     if (pick.s && pick.s.cast) {
       this.beginCast(u, 'attack', pick.s, pick.burst, t, null, dmg);
@@ -3367,8 +4360,14 @@ var Sim = {
     u.swing = 1;
     /* 资源结算与真正出手同步：攒的加、耗的扣。打空（目标已死）不走这里，
        所以「挥空」不会白拿怒气。 */
-    if (pick.s && pick.s.cost) u.rage = Math.max(0, u.rage - pick.s.cost);
-    if (pick.s && pick.s.gain) u.rage = Math.min(u.rageMax, u.rage + pick.s.gain);
+    /* 狂野怒火（兽王猎）：窗口内杀戮命令免消耗，其余技能照扣 */
+    if (pick.s && pick.s.cost && !(pick.s.petBite && this.t < (u.frenzyT || 0)))
+      u.rage = Math.max(0, u.rage - pick.s.cost);
+    if (pick.s && pick.s.gain) {
+      /* 野性德撕碎：猛虎之怒窗口内每击 +burstGain(3) 星，加速凶猛撕咬循环。 */
+      const g = (this.t < u.burstT && pick.s.burstGain) ? pick.s.burstGain : pick.s.gain;
+      u.rage = Math.min(u.rageMax, u.rage + g);
+    }
     if (pick.s && pick.s.cd) u.atkCd[pick.s.name] = this.t + pick.s.cd;
     this.applySkillHit(u, t, pick.s, dmg);
     /* 风怒武器（增强萨）：确定性计数触发 —— 每 3 次出手追加一发 0.6 倍。
@@ -3443,8 +4442,13 @@ var Sim = {
     }
     u.cd = role.cd * (0.92 + Math.random() * 0.16);
     /* 远程瞬发也要结算资源：闪电链（cost:5）走这条，不扣漩涡就能无限放。 */
-    if (pick.s && pick.s.cost) u.rage = Math.max(0, u.rage - pick.s.cost);
-    if (pick.s && pick.s.gain) u.rage = Math.min(u.rageMax, u.rage + pick.s.gain);
+    /* 狂野怒火（兽王猎）：窗口内杀戮命令免消耗，其余技能照扣 */
+    if (pick.s && pick.s.cost && !(pick.s.petBite && this.t < (u.frenzyT || 0)))
+      u.rage = Math.max(0, u.rage - pick.s.cost);
+    if (pick.s && pick.s.gain) {
+      const g = (this.t < u.burstT && pick.s.burstGain) ? pick.s.burstGain : pick.s.gain;
+      u.rage = Math.min(u.rageMax, u.rage + g);
+    }
     if (pick.s && pick.s.cd) u.atkCd[pick.s.name] = this.t + pick.s.cd;
     this.shots.push({
       x: u.x, y: u.y - 6, tgt: t, dmg,
@@ -3524,7 +4528,7 @@ var Sim = {
   },
 
   heal(t, amount, from) {
-    if (t.dead || amount <= 0) return 0;
+    if (t.dead || this.t < (t.cycloneT || 0) || amount <= 0) return 0;   // 旋风：免疫治疗
     /* 戒律牧的治疗（快速治疗 / 救赎外溢）顺手给目标续上救赎标记，
        这样「边打边奶」能自我维持；from===t 的自愈不挂，避免自己转给自己。 */
     if (from && from !== t && from.atonePct > 0 && from.side === t.side) {
@@ -3537,6 +4541,13 @@ var Sim = {
     }
     /* 恩护：生命缚誓者（目标血比自己低时治疗 +20%）、高地专精 */
     if (from && from.lifeBinder && t.hp / t.maxHp < from.hp / from.maxHp) amount *= 1 + from.lifeBinder;
+    /* 恢复德三被动：自然集中（全部治疗 +10%）、生命之树形态（治疗 +12%）、
+       自然之愈（只奶自己时 +30%）。相乘叠加，只作用于施法者自己。 */
+    if (from) {
+      if (from.healMul) amount *= 1 + from.healMul;
+      if (from.treeHealMul) amount *= 1 + from.treeHealMul;
+      if (from === t && from.selfHealMul) amount *= 1 + from.selfHealMul;
+    }
     if (from && from.highHealBonus && from.h === 'r') amount *= 1 + from.highHealBonus;
     amount *= 1 + (t.healTaken || 0);   // 亡者之韧：先放大再加减疗
     const cut = this.t < t.healCutT ? (t.healCutMul || 0.5) : 1;
@@ -3563,6 +4574,7 @@ var Sim = {
   hurt(t, dmg, from) {
     if (t.dead) return;
     if (this.t < (t.immuneT || 0)) return;   // 圣盾术：刀箭直接穿过
+    if (this.t < (t.cycloneT || 0)) return;  // 旋风：吹上天免疫一切伤害（DoT tick 也走这里被拦）
     // 武僧/恶魔猎手的闪避：留个飘字，没打中就不算进战
     if (this.t < t.dodgeT && Math.random() < 0.35) {
       this.fx.push({ kind: 'dodge', x: t.x, y: t.y - 12, t: 0 });
@@ -3581,6 +4593,14 @@ var Sim = {
     const pierce = !!(from && from.pierceNext);
     if (pierce && from) from.pierceNext = false;
     if (this.t < t.drT && !pierce) dmg *= t.dr;
+    /* 守护德铁鬃：每层独立计时的减伤，乘法叠加（0.92^N），上限 6 层≈39%。
+       和护甲一样可被混乱之箭 pierce 无视；每层各自到期，过期层清掉。 */
+    if (t.furStacks && t.furStacks.length && !pierce) {
+      const fur = ((CLASSES[t.cls] || {}).skills || {}).fur;
+      const live = t.furStacks.filter(exp => exp > this.t);
+      t.furStacks = live;   // 顺手清掉过期层
+      if (fur && live.length) dmg *= Math.pow(1 - (fur.dr || 0.08), live.length);
+    }
     if (this.t < (t.totemDrT || 0) && !pierce) dmg *= 1 - t.totemDr;   // 灵魂链接图腾减伤
     /* 业报之触（踏风）：6 秒窗口内受到的伤害一半存进池子，自己只承另一半。
        池子到期后由 updateUnit 一次性弹给周围敌人 —— 被围得越狠，还回去的越多。
@@ -3653,6 +4673,9 @@ var Sim = {
     const landed = Math.min(hpBefore, Math.max(0, hpBefore - t.hp)) + (raw - dmg);
     t.dmgTaken += landed;
     if (from && from !== t) from.dmgDone += landed;
+    /* 兽王猎：主人挨打时宠物跟着分一份伤害（45%），宠物会掉血、会阵亡，
+       但宠物不占索敌列表、不抢战场单位 —— 这是「附属战斗单元」的代价。 */
+    if (t.pet && t.pet.state !== 'dead' && landed > 0) this.hitPetByOwner(t, landed);
     /* 吸血鬼：按「实际打掉的血」回血，不是按名义伤害。
        from 必须在字段里填了 leech 才有值；反射/DoT 都不会凭空激活它，
        因为那两处的 from 要么是受害者自己、要么带 _reflecting 标记。 */
@@ -3688,34 +4711,9 @@ var Sim = {
       t.lastHitT = this.t;
     }
 
-    /* 开旗被打断：这是整个机制的关键。
-       但「顶着开」的性格不该被一发流弹逼着重来 —— 单发小伤害只扣一点进度
-       （0.18 秒），掉血过半或者单发超过最大生命 10% 才真断。
-       这样站在旗下一打三也能把旗开完，只是慢。 */
-    for (const n of this.nodes) {
-      if (n.capBy !== t.id) continue;
-      const ctr = TRAITS[t.trait] || TRAITS.steady;
-      /* 挨一下不是非得重来。按性格分三档：
-         hold   顶着开：小伤害只扣 0.18 秒进度；
-         drive  稳手开：远程点射、小伤害扣 0.26 秒，近战贴脸的那种大伤害照断；
-         chase  一碰就断：他本来就要出去打。
-         已经被打断两次以上的人，不管什么性格都按 hold 处理（兜底）。
-         否则「硬顶」这条立不住 —— 每挨一下回退一半，顶着也是白顶。 */
-      // 驱逐型扛得住一刀平砍（近战一刀约 15~20），只有重击才退
-      const stubborn = (t.capBreak || 0) >= 3;
-      const cap = (ctr.cap === 'drive' && !stubborn) ? 0.22 : 0.16;
-      const light = raw < t.maxHp * cap && t.hp > t.maxHp * 0.25;
-      const steadyHand = light && (ctr.cap === 'hold' || ctr.cap === 'drive' || stubborn);
-      if (steadyHand) {
-        /* 扣进度但不清零：刚开两下就挨打的话，capT 本来就只有零点几秒，
-           一扣就归零，等于「顶着开」从来没生效过 —— 之前的成功率和
-           没做这个改动时一模一样，就是卡在这儿。 */
-        n.capT = Math.max(0.05, n.capT - (ctr.cap === 'drive' && !stubborn ? 0.34 : 0.24));
-      } else {
-        this.breakCap(n);
-      }
-      break;
-    }
+    /* 开旗被打断：任意伤害都真断、自己的进度清零重来；
+       只断挨打的这一个人 —— 同一个圈里其他人照常读自己的条。 */
+    if (t.capNode) this.cancelUnitCap(t, true);
 
     t.lastFightT = this.t;
     if (t.hp <= 0) this.kill(t, from);
@@ -3723,9 +4721,12 @@ var Sim = {
 
   kill(u, by) {
     u.dead = true;
+    /* 死亡直接中断自己的开旗读条（不算「被打断」，不记 capBreak） */
+    if (u.capNode) this.cancelUnitCap(u, false);
     u.deadT = 0;
     u.deaths++;
     u.hp = 0;
+    u.deathX = u.x; u.deathY = u.y;   // 灵魂医者按阵亡处找最近的己方墓地
     u.respawnAt = this.nextRespawn;
     u.tgt = null;
     if (by) by.kills++;
@@ -3738,6 +4739,13 @@ var Sim = {
       if (o.owner !== u.id) continue;
       this.fx.push({ kind: 'totemDown', x: o.x, y: o.y, t: 0, color: o.color });
       this.totems.splice(i, 1);
+    }
+    /* 兽王猎一死，宠物随即阵亡等待召唤（复活后由 summonPet 重新挂）。 */
+    if (u.pet && u.pet.state !== 'dead') {
+      const p = u.pet;
+      p.hp = 0; p.state = 'dead'; p.tgt = null;
+      p.respawnAt = this.t + 15; u.petSummonCd = p.respawnAt;
+      this.fx.push({ kind: 'totemDown', x: p.x, y: p.y, t: 0, color: p.color });
     }
     /* 腐蚀之种：带腐蚀的目标死亡时爆开，给周围敌人挂上剩余腐蚀伤害。 */
     if (u.seedBy && this.t < (u.seedT || 0) && !u.seedBy.dead) {
@@ -3871,6 +4879,8 @@ var Sim = {
     for (const n of this.nodes) {
       // 潜行偷点：守方根本不知道旗在被人开，谈不上「急」
       if (n.owner === u.side && n.capBy && n.capSide !== u.side && !n.capStealth) return true;
+      // 确认期被突袭：旗已经在对方手里飘着，守不满这阵就真丢了
+      if (n.owner === u.side && n.assaultBy && n.assaultBy !== u.side) return true;
     }
     return false;
   },
@@ -4053,7 +5063,13 @@ var Sim = {
   /* 从台地边缘掉下去：落到硬地上摔伤，扑进水里不算。
      以前不管落哪儿都扣一半血，人从岛边往湖里跳也会「跳下高台 · 重伤」，
      水明明接住了他。这里按落点所在的地形分开处理。 */
-  dropDown(u, intoWater, height) {
+  /* 落差摔伤：合并 3D 精确落差 + bg 击退独立戳。
+     height  = 落差高度（3D 地形算出的精确值，自然掉落由 moveTo 传入；
+               击退时调用点用 dropHeight 现算后传入）；undefined 时退回固定摔伤
+     from    = 击退者（伤害记其名下，用于击退落差统计）
+     stampField = 防重复戳字段名，击退走 'knockDropT' 独立戳，
+                  避免和"追击放弃记忆"复用的 dropT 互相干扰。 */
+  dropDown(u, intoWater, height, from, stampField) {
     if (intoWater) {
       // 落水只是溅个水花，不扣血、不算跳崖重伤、也不占跳崖冷却
       if (this.t - (u.splashT || -99) < 0.45) return;
@@ -4063,11 +5079,17 @@ var Sim = {
       this.pushEvent('跃入湖中');
       return;
     }
-    if (height <= 12 || this.t - u.dropT < 1.6) return;
-    u.dropT = this.t;
+    /* 击退摔伤走独立的 knockDropT 戳：dropT 同时被"跳崖防重复"和
+       "追击放弃记忆(未来时刻)"复用，共用的话拿 dropT 判摔伤会被
+       未来值误判成"刚摔过"而拒绝结算，摔伤也会反过来破坏追击放弃。 */
+    const f = stampField || 'dropT';
+    if (height != null && height <= 12) return;   // 有精确落差时，12 以下不算摔
+    if (this.t - (u[f] == null ? -99 : u[f]) < 1.6) return;
+    u[f] = this.t;
     this.stat.drops++;
 
-    const pct = fallDamageAtHeight(u.cls, height);
+    // 有精确落差用 3D 分级摔伤，没有则退回固定摔伤（兼容旧调用）
+    const pct = height != null ? fallDamageAtHeight(u.cls, height) : fallDamageFor(u.cls);
     const cname = (CLASSES[u.cls] || CLASSES.warrior).name;
     let grade = 'full', label = '跳下高台 · 重伤';
     if (pct <= 0) {
@@ -4083,7 +5105,7 @@ var Sim = {
     }
     this.fx.push({ kind: 'drop', x: u.x, y: u.y, t: 0, grade: grade });
     this.pushEvent(label);
-    if (pct > 0) this.hurt(u, u.maxHp * pct, null);
+    if (pct > 0) this.hurt(u, u.maxHp * pct, from || null);
   },
 
   moveTo(u, tx, ty, dt, mul, noNav) {
@@ -4109,6 +5131,7 @@ var Sim = {
     if (h0 === 'r') { const r0 = onRampAt(u.x, u.y); if (r0) u.lastRamp = r0; }
     const sp = u.speed * (mul || 1) * (this.t < u.spdT ? CRATE_SPD : 1)
       * (this.t < (u.hasteT || 0) ? 1 + (u.hasteMul || 0) : 1)
+      * (this.isTraveling(u) ? 1 + u.travelMul : 1)                // 旅行形态：脱战 +40%
       * (this.t < u.slowT ? (u.slowMul || 0.78) : 1)
       * (u.stealth && this.stealthOf(u) ? this.stealthOf(u).speed : 1)
       * walkingSpeedFactor(u.x, u.y, dx, dy, h0);
@@ -4233,6 +5256,7 @@ var Sim = {
     const sp = u.speed * (0.80 + 0.18 * (kite == null ? KITE_DEFAULT : kite))
       * (this.t < u.spdT ? CRATE_SPD : 1)
       * (this.t < (u.hasteT || 0) ? 1 + (u.hasteMul || 0) : 1)
+      * (this.isTraveling(u) ? 1 + u.travelMul : 1)                // 旅行形态：脱战 +40%
       * (u.stealth && this.stealthOf(u) ? this.stealthOf(u).speed : 1)
       * (this.t < u.slowT ? (u.slowMul || 0.78) : 1);
     const h0 = heightAt(u.x, u.y);
@@ -4567,6 +5591,9 @@ var Sim = {
 
   /* u 对 o 是否隐身：潜行中且 o 没察觉到他 */
   isHidden(u, o) {
+    /* 旋风：吹上天的人对所有人「不可选」—— 不能被攻击/治疗/锁定/索敌，
+       正是官方 Cyclone「无法行动但也无法被攻击」的双向隔离。 */
+    if (this.t < (u.cycloneT || 0)) return true;
     return !!u.stealth && !(u.seenBy && u.seenBy[o.id] > this.t);
   },
 
@@ -4704,95 +5731,170 @@ var Sim = {
       if (n.failT > 0) n.failT -= dt;
       if (n.doneT > 0) n.doneT -= dt;
 
-      // 有没有人正在开
-      if (!n.capBy) {
-        if (n.lockT <= 0) {
-          let pick = null;
-          for (const u of this.units) {
-            if (u.dead || u.state !== 'capture' || u.task !== n.i) continue;
-            if (!pick || u.capSince < pick.capSince) pick = u;
-          }
-          if (pick) this.beginCap(n, pick);
-        }
+      // 占领确认期守满：完全占领，开始产出资源
+      if (n.assaultBy && this.t >= n.assaultUntil) {
+        const w = n.assaultBy;
+        n.owner = w;
+        n.assaultBy = null; n.assaultUntil = 0;
+        n.capAt = this.t;
+        this.pushEvent((w === 'p' ? '联盟' : '部落') + '完全占领 · ' + n.name);
+      }
+
+      /* 开旗竞速：每个人读自己的一条进度，同阵营/敌方同时在读、互不共享。
+         谁先读完谁拿旗，其余人的读条立刻清空。 */
+      if (n.assaultBy) {
+        /* 确认期（旗帜重置中）：谁都别开，把还挂在旗上的读条全部清掉 */
+        for (const u of this.units) if (u.capNode === n) this.cancelUnitCap(u, false);
       } else {
-        const u = this.unitById(n.capBy);
-        if (!u || u.dead || u.task !== n.i) {
-          this.cancelCap(n, false);
-        } else if (u.state !== 'capture') {
-          /* 被控不是「放弃开旗」，只是动不了：进度停住，不清零也不扣。
-             否则一个 22 秒 CD 的眩晕就变成开旗杀手，性格里「顶着开」
-             那套抗打断（小伤害只扣 0.24 秒）全白做。 */
-          if (!(this.t < (u.ccT || 0))) this.cancelCap(n, false);
-        } else {
-          /* 开旗本身就会破潜（beginCap 里处理），所以这里没有「潜行偷点加速」，
-             被发现与否都按正常读条速度推进。 */
-          n.capStealth = false;
-          n.capNeed = n.owner === null ? CAP_NEUTRAL : CAP_ENEMY;
-          // 混战里人多的那一方推得快，人少的推得慢，但都不会彻底卡死
-          const mul = u.side === 'p' ? this.capMul.p : this.capMul.e;
-          const my = u.side === 'p' ? n.pIn : n.eIn;
-          const foe = u.side === 'p' ? n.eIn : n.pIn;
-          const adv = foe > 0 ? clamp(1 + (my - foe) * 0.2, 0.45, 2.2) : 1;
-          n.capT += dt * mul * adv * (u.capBoost || 1);
-          if (n.capT >= n.capNeed) this.finishCap(n);
+        let lead = null, leadT = -1, cnt = 0, np = 0, ne = 0, finished = false;
+        for (const u of this.units) {
+          if (u.capNode !== n) continue;
+          if (u.dead) { this.cancelUnitCap(u, false); continue; }
+          const inRing = Math.hypot(u.x - n.x, (u.y - n.y) / 0.86) <= n.r;
+          const hardCC = this.t < (u.ccT || 0) || this.t < (u.cycloneT || 0)
+            || this.t < (u.blindT || 0);
+          /* 中断：离开旗圈 / 硬控 / 不再执行开旗 —— 只断自己这一条，
+             旁边的人继续读（敌人站在圈里本身不会打断谁）。 */
+          if (!inRing || hardCC || u.state !== 'capture' || u.task !== n.i) {
+            this.cancelUnitCap(u, false);
+            continue;
+          }
+          u.capT += dt * (u.capBoost || 1);
+          cnt++;
+          if (u.side === 'p') np++; else ne++;
+          if (u.capT > leadT) { leadT = u.capT; lead = u; }
+          if (u.capT >= u.capNeed) { this.finishCap(n, u); finished = true; break; }
+        }
+        if (!finished) {
+          n.capCount = cnt;
+          n.capP = np; n.capE = ne;
+          n.capBy = lead ? lead.id : null;
+          n.capSide = lead ? lead.side : null;
+          n.capT = lead ? lead.capT : 0;
+          n.capNeed = lead ? lead.capNeed : CAP_NEUTRAL;
+
+          /* 新的人随时可以加入竞速（不排他）：条件满足就起自己的一条 */
+          if (n.lockT <= 0) {
+            for (const u of this.units) {
+              if (u.dead || u.capNode || u.state !== 'capture' || u.task !== n.i) continue;
+              if (u.capLockT > this.t) continue;
+              if (Math.hypot(u.x - n.x, (u.y - n.y) / 0.86) > n.r * 0.95) continue;
+              if (this.t < (u.ccT || 0) || this.t < (u.cycloneT || 0) || this.t < (u.blindT || 0)) continue;
+              if (this.canCapture(u, n)) this.beginCap(n, u);
+            }
+          }
         }
       }
 
-      // 兼容旧的进度显示：v > 0 联盟在推，v < 0 部落在推
+      // 兼容旧的进度显示：v > 0 联盟在推，v < 0 部落在推（取领先者）
       const frac = n.capBy ? Math.min(1, n.capT / n.capNeed) : 0;
       n.v = n.capSide === 'p' ? frac : n.capSide === 'e' ? -frac : 0;
+    }
 
-      if (n.owner) this.score[n.owner] += 3.2 * n.w * dt;
+    /* 资源结算：真实阿拉希每 5 秒按「点数 × 5」跳一跳，点与点等价
+       （1 点 ≈ 33 分钟、3 点 ≈ 11 分钟能攒满 2000 —— 三点是生命线）。
+       本图时间尺度约 1:5，压缩成每秒一跳、每点每跳 5。
+       确认期内不产出：旗还没守稳，谁也别想从这儿挣钱。 */
+    this.resTick -= dt;
+    if (this.resTick <= 0) {
+      this.resTick += RES_TICK;
+      for (const n of this.nodes) {
+        if (n.owner && !n.assaultBy) this.score[n.owner] += RES_PER_NODE;
+      }
     }
   },
 
+  /* 起一条自己的开旗读条。固定时长（中立/敌方旗同样 3.6 秒），
+     不受同圈人数影响、也不和别人的进度共享；capBoost 是职业被动。 */
   beginCap(n, u) {
-    if (n.capSide !== u.side) n.capT = 0;     // 换了一方来开，进度作废
+    if (!u || u.dead || u.capNode) return;
+    if (n.assaultBy || n.lockT > 0) return;
+    if (n.owner === u.side) return;
     if (u.stealth) this.breakStealth(u, 'cap');   // 开旗当场现形
-    n.capSide = u.side;
-    n.capBy = u.id;
-    n.capStealth = false;
-    n.capNeed = n.owner === null ? CAP_NEUTRAL : CAP_ENEMY;
+    u.capNode = n;
+    u.capT = 0;
+    u.capNeed = n.owner === null ? CAP_NEUTRAL : CAP_ENEMY;
+    u.capSince = this.t;
+    /* 节点聚合先跟上，UI / AI 立刻能看到这条进度 */
+    if (!n.capBy) {
+      n.capBy = u.id; n.capSide = u.side; n.capT = 0; n.capNeed = u.capNeed;
+    }
+    n.capCount = Math.max(n.capCount || 0, 1);
   },
 
-  cancelCap(n, byHit) {
-    if (!n.capBy) return;
-    const frac = n.capT / n.capNeed;
-    const who = this.unitById(n.capBy);
+  /* 中断某个人的开旗：自己的进度清零、头顶条消失，其他人照常继续。 */
+  cancelUnitCap(u, byHit) {
+    const n = u && u.capNode;
+    if (!n) return;
+    const frac = u.capNeed ? u.capT / u.capNeed : 0;
     // 记一笔：同一个人被同一下打断第二次，就说明「先打完再开」这条路走不通了
-    if (byHit && who) { who.capBreak = (who.capBreak || 0) + 1; who.capBreakT = this.t; }
-    n.capBy = null;
-    /* 「主动松手」和「被人打中」罚得不一样：
-       回头去赶人的旗手只是暂时离开，进度留 72%；被真打断才掉一半多。
-       以前一律按被打断算，于是驱逐型每赶一次人就重来一遍，旗永远开不完。 */
-    n.capT *= byHit ? 0.45 : 0.62;
-    /* 专注（牧师）：被打断后保底保留一部分进度，不至于一次打回原点。
-       只保 byHit（真被人打断），主动松手不该被这个被动奖励。 */
-    if (byHit && who && who.focusKeep > 0) {
-      n.capT = Math.max(n.capT, n.capNeed * who.focusKeep);
-    }
-    n.lockT = byHit ? 0.45 : 0.22;
+    if (byHit) { u.capBreak = (u.capBreak || 0) + 1; u.capBreakT = this.t; }
+    u.capNode = null;
+    u.capT = 0;
+    u.capNeed = 0;
+    u.capLockT = this.t + (byHit ? 0.45 : 0.22);
+    this.refreshCapLead(n);
     if (byHit) {
-      n.failT = 0.9;
+      n.failT = 0.9;   // 2D 旗点红圈闪一下：这条被打断了
       this.fx.push({ kind: 'break', x: n.x, y: n.y - 30, t: 0 });
       if (frac > 0.28) this.pushEvent('开旗被打断 · ' + n.name);
     }
   },
 
-  breakCap(n) {
-    this.cancelCap(n, true);
+  /* 重算节点上的聚合值（领先者/人数）；真正的进度在每个人的 u.capT 上 */
+  refreshCapLead(n) {
+    let lead = null, best = -1, cnt = 0, np = 0, ne = 0;
+    for (const u of this.units) {
+      if (u.capNode !== n) continue;
+      cnt++;
+      if (u.side === 'p') np++; else ne++;
+      if (u.capT > best) { best = u.capT; lead = u; }
+    }
+    n.capCount = cnt;
+    n.capP = np; n.capE = ne;
+    n.capBy = lead ? lead.id : null;
+    n.capSide = lead ? lead.side : null;
+    n.capT = lead ? lead.capT : 0;
+    n.capNeed = lead ? lead.capNeed : CAP_NEUTRAL;
   },
 
-  finishCap(n) {
-    const side = n.capSide;
-    const who = n.capBy ? this.unitById(n.capBy) : null;
-    if (who) who.capBreak = 0;
-    n.owner = side;
+  /* 兼容旧接口：打断这面旗上的所有人（技能/旧调用仍可用） */
+  breakCap(n) {
+    for (const u of this.units) if (u.capNode === n) this.cancelUnitCap(u, true);
+  },
+
+  /* 兼容旧接口：取消这面旗上所有人的读条；byHit 决定是否算「被打断」 */
+  cancelCap(n, byHit) {
+    for (const u of this.units) if (u.capNode === n) this.cancelUnitCap(u, !!byHit);
+  },
+
+  /* 有人读完了：旗立刻归他的阵营，其他所有人的读条全部终止、头顶条清空。
+     仍保留占领确认期（旗帜重置）：期间谁都不能再开，守满才真正易主并产出。 */
+  finishCap(n, winner) {
+    const side = winner ? winner.side : n.capSide;
+    if (!side) return;
+    if (winner) winner.capBreak = 0;
+    for (const u of this.units) {
+      if (u.capNode !== n) continue;
+      u.capNode = null; u.capT = 0; u.capNeed = 0;
+    }
     n.capT = 0; n.capSide = null; n.capBy = null; n.capNeed = CAP_NEUTRAL;
-    n.capStealth = false;
+    n.capCount = 0; n.capP = 0; n.capE = 0; n.capStealth = false;
     n.lockT = 1.6; n.doneT = 1.6; n.capAt = this.t;
-    this.fx.push({ kind: 'cap', x: n.x, y: n.y, t: 0, side, r: n.r });
-    this.pushEvent((side === 'p' ? '联盟' : '部落') + '拿下' + n.name);
+    if (n.owner === side) {
+      /* 理论上 canCapture 已经拦住「开自己的旗」，这里只做兜底 */
+      n.assaultBy = null; n.assaultUntil = 0;
+      this.fx.push({ kind: 'cap', x: n.x, y: n.y, t: 0, side, r: n.r });
+      this.pushEvent((side === 'p' ? '联盟' : '部落') + '守住' + n.name);
+    } else {
+      /* 开旗成功 ≠ 完全占领：进入占领确认期，不出产资源。
+         确认期内双方都不能再开，守满 ASSAULT_WINDOW 才真正易主。 */
+      n.assaultBy = side;
+      n.assaultUntil = this.t + ASSAULT_WINDOW;
+      this.fx.push({ kind: 'cap', x: n.x, y: n.y, t: 0, side, r: n.r });
+      this.pushEvent((side === 'p' ? '联盟' : '部落') + '率先开旗 · ' + n.name
+        + '，' + ASSAULT_WINDOW + ' 秒内守住才算数');
+    }
   },
 
   updateShots(dt) {
@@ -4871,7 +5973,7 @@ var Sim = {
     const n = this.nodes[u.task] || this.nodes[NODE_BS];
     if (u.side !== 'p') return '';
 
-    if (n.capBy === u.id) return (n.capStealth ? '潜行偷点 ' : '开旗 ') + Math.round(100 * Math.min(1, n.capT / n.capNeed)) + '%';
+    if (u.capNode) return '开旗 ' + Math.round(100 * Math.min(1, u.capT / u.capNeed)) + '%';
     if (u.stealth) return '潜行 · ' + n.name;
     if (u.state === 'capture') return '就位 ' + n.name;
     if (u.kiting) return '风筝 · 边打边退';
