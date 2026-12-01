@@ -1,5 +1,5 @@
 import * as THREE from '../lib/three/three.module.min.js';
-import { drawMoonkin, drawQuadruped, drawTree, formHeight, unitForm } from './unit-forms.js';
+import { drawMoonkin, drawQuadruped, drawTree, drawDracthyr, formHeight, unitForm } from './unit-forms.js';
 import { meleeLoadout, strikeMotion } from './melee-loadouts.js';
 
 const HUNTERS = new Set(['hunter', 'markhunter', 'survhunter', 'bmhunter']);
@@ -69,6 +69,57 @@ function updateCapBar(bar, unit, floor, height) {
   ctx.fillStyle = side === 'p' ? '#5b9bd8' : '#c4553c';
   ctx.fillRect(1, 1, fill, 6);
   bar.texture.needsUpdate = true;
+}
+
+/* 专精资源条（怒气/集中值/真气/漩涡/符文…）：贴在血条下沿的细条。
+   2D 时代有，3D 迁移时漏了 —— 按 2D 的画法还原：攒过半亮色、
+   不足半暗色，颜色用各专精自己的资源色。 */
+function makeResBar() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 64;
+  canvas.height = 6;
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.minFilter = THREE.LinearFilter;
+  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture, depthTest: false }));
+  sprite.scale.set(36, 3.6, 1);
+  sprite.renderOrder = 10;
+  sprite.visible = false;
+  return { sprite, texture, context: canvas.getContext('2d'), lastFill: -1, lastColor: '' };
+}
+
+function updateResBar(bar, unit, floor, height) {
+  const res = CLASSES[unit.cls]?.skills?.resource;
+  const active = !unit.dead && res && unit.rageMax > 0;
+  bar.sprite.visible = !!active;
+  if (!active) return;
+  bar.sprite.position.set(unit.x, floor + height + 2.6, unit.y);
+  const fill = Math.round(62 * THREE.MathUtils.clamp(unit.rage / unit.rageMax, 0, 1));
+  const color = unit.rage / unit.rageMax >= 0.5 ? (res.color || '#ef5a42') : '#6d5a50';
+  if (fill === bar.lastFill && color === bar.lastColor) return;
+  bar.lastFill = fill;
+  bar.lastColor = color;
+  const ctx = bar.context;
+  ctx.clearRect(0, 0, 64, 6);
+  ctx.fillStyle = 'rgba(0,0,0,.62)';
+  ctx.fillRect(0, 0, 64, 6);
+  ctx.fillStyle = color;
+  ctx.fillRect(1, 1, fill, 4);
+  bar.texture.needsUpdate = true;
+}
+
+/* 范围圈：治疗职业的治疗射程圈（绿，读条治疗时加亮）+ 远程的攻击射程圈
+   （淡，常驻）。2D 的 drawHealRange 迁移时漏了，这里按同样的视觉语言还原。
+   几何按单位懒创建：半径恒定，建一次就够。 */
+function makeRangeRing(radius, color, opacity) {
+  const r = Math.max(10, radius);
+  const geometry = new THREE.RingGeometry(r - 1.6, r, 56).rotateX(-Math.PI / 2);
+  const material = new THREE.MeshBasicMaterial({
+    color, transparent: true, opacity, side: THREE.DoubleSide, depthWrite: false,
+  });
+  const mesh = new THREE.Mesh(geometry, material);
+  mesh.renderOrder = 12;
+  mesh.visible = false;
+  return { mesh, geometry, material, radius: r };
 }
 
 function poseState(unit, time) {
@@ -222,6 +273,9 @@ export class UnitFigures {
         drawMoonkin(this, batch, stride, casting, team, flare, time);
         break;
       }
+      case 'dracthyr':
+        drawDracthyr(this, batch, stride, casting, team);
+        break;
       case 'tree':
         drawTree(this, batch, stride, casting, team);
         break;
@@ -343,8 +397,35 @@ export class UnitFigures {
     this.append(this.rings, this.part.matrix, this.color);
   }
 
-  drawWolfPack(totem, time, elevationAt) {
-    this.hitFlash = 0;
+  /* 范围圈逐帧：治疗圈 + 远程攻击圈，懒创建、跟着单位贴地。 */
+  updateRangeRings(view, unit, floor, time) {
+    const cls = CLASSES[unit.cls] || CLASSES.warrior;
+    const heal = cls.skills && cls.skills.heal;
+    /* 治疗射程圈：官方 40 码；正在读条治疗时加亮闪烁 */
+    if (heal && !view.healRing) {
+      view.healRing = makeRangeRing(heal.range || HEAL_RANGE, 0x8fe4a6, 0.10);
+      this.scene.add(view.healRing.mesh);
+    }
+    if (view.healRing) {
+      const casting = !unit.dead && unit.castKind === 'heal';
+      view.healRing.mesh.visible = !unit.dead;
+      if (!unit.dead) {
+        view.healRing.mesh.position.set(unit.x, floor + 0.9, unit.y);
+        view.healRing.material.opacity = casting ? 0.30 + Math.sin(time / 200) * 0.08 : 0.10;
+      }
+    }
+    /* 远程攻击射程圈：淡白常驻，让「够不够得着」一眼可见 */
+    if (unit.role === 'ranged' && !view.atkRing) {
+      view.atkRing = makeRangeRing(unit.range, 0xf0e6c8, 0.085);
+      this.scene.add(view.atkRing.mesh);
+    }
+    if (view.atkRing) {
+      view.atkRing.mesh.visible = !unit.dead;
+      if (!unit.dead) view.atkRing.mesh.position.set(unit.x, floor + 0.9, unit.y);
+    }
+  }
+
+  drawWolfPack(totem, time, elevationAt) {    this.hitFlash = 0;
     this.shade = 1;
     for (const side of [-1, 1]) {
       const phase = time * 4.5 + side;
@@ -374,14 +455,28 @@ export class UnitFigures {
         view.capBar.texture.dispose();
         view.capBar.sprite.material.dispose();
       }
+      if (view.resBar) {
+        this.scene.remove(view.resBar.sprite);
+        view.resBar.texture.dispose();
+        view.resBar.sprite.material.dispose();
+      }
+      for (const key of ['healRing', 'atkRing']) {
+        const ring = view[key];
+        if (ring) {
+          this.scene.remove(ring.mesh);
+          ring.geometry.dispose();
+          ring.material.dispose();
+        }
+      }
       this.views.delete(unit);
     }
     for (const unit of units) {
       let view = this.views.get(unit);
       if (!view) {
-        view = { state: poseState(unit, time), bar: makeHealthBar(), capBar: makeCapBar() };
+        view = { state: poseState(unit, time), bar: makeHealthBar(), capBar: makeCapBar(), resBar: makeResBar() };
         this.scene.add(view.bar.sprite);
         this.scene.add(view.capBar.sprite);
+        this.scene.add(view.resBar.sprite);
         this.views.set(unit, view);
       }
       const floor = elevationAt(unit.x, unit.y);
@@ -390,6 +485,8 @@ export class UnitFigures {
       this.drawUnit(unit, view.state, time, floor, elevationAt);
       updateHealthBar(view.bar, unit, floor, formHeight(view.state.form));
       updateCapBar(view.capBar, unit, floor, formHeight(view.state.form));
+      updateResBar(view.resBar, unit, floor, formHeight(view.state.form));
+      this.updateRangeRings(view, unit, floor, time);
     }
     for (const pack of wolfPacks) this.drawWolfPack(pack, time, elevationAt);
     for (const mesh of this.meshes) {

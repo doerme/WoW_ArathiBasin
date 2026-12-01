@@ -1816,6 +1816,56 @@ var Cv = {
         g.textAlign = 'center';
         g.fillText(text, p.x, p.y - 16 - k * 12);
         g.restore();
+      } else if (p.kind === 'charge') {
+        /* 冲锋拖尾：从起点到落点一条渐隐的残影带 + 落点尘土 */
+        const k = p.t / 0.45;
+        if (k > 1) continue;
+        g.save();
+        g.globalAlpha = (1 - k) * 0.65;
+        g.strokeStyle = p.color || '#ffffff';
+        g.lineWidth = 7 * (1 - k * 0.6);
+        g.lineCap = 'round';
+        g.beginPath();
+        g.moveTo(p.x, p.y);
+        g.lineTo(p.x2, p.y2);
+        g.stroke();
+        g.globalAlpha = (1 - k) * 0.5;
+        g.fillStyle = 'rgba(196,176,132,.8)';
+        for (let i = 0; i < 5; i++) {
+          const a = i * Math.PI * 2 / 5 + k * 2;
+          const rr = 5 + k * 13;
+          g.beginPath();
+          g.arc(p.x2 + Math.cos(a) * rr, p.y2 + Math.sin(a) * rr * 0.5, Math.max(0.5, 2.2 - k * 2), 0, 7);
+          g.fill();
+        }
+        g.restore();
+      } else if (p.kind === 'wings') {
+        /* DH / 龙人 / 鸟德跳落差：两片翅膀展开再收拢，缓慢飘落的仪式感 */
+        const dur = p.dur || 1.2;
+        const k = p.t / dur;
+        if (k > 1) continue;
+        let spread, lift;
+        if (k < 0.3) { spread = k / 0.3; lift = 7 * spread; }
+        else if (k < 0.75) { spread = 1; lift = 7 + Math.sin((k - 0.3) * 14) * 2; }
+        else { spread = 1 - (k - 0.75) / 0.25; lift = 7 * spread; }
+        const col = p.cls === 'bdruid' ? '#c9a6ff'
+          : p.cls === 'devastation' || p.cls === 'preservation' ? '#67e8c8'
+          : '#c77dff';
+        g.save();
+        g.globalAlpha = 0.7 * spread;
+        g.strokeStyle = col;
+        g.fillStyle = col;
+        g.lineWidth = 1.4;
+        for (const side of [-1, 1]) {
+          const wx = p.x + side * (4 + 15 * spread);
+          const wy = p.y - 16 - lift;
+          g.beginPath();
+          g.moveTo(p.x + side * 3, p.y - 12 - lift);
+          g.quadraticCurveTo(p.x + side * (9 + 10 * spread), p.y - 22 - lift, wx, p.y - 15 - lift);
+          g.quadraticCurveTo(p.x + side * (8 + 8 * spread), p.y - 11 - lift, p.x + side * 3, p.y - 9 - lift);
+          g.stroke();
+        }
+        g.restore();
       } else if (p.kind === 'splash') {
         // 从高处扑进水里：只溅水花，不扣血
         const k = p.t / 0.55;
