@@ -1,0 +1,326 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>阿拉希 · 十五人对十五人</title>
+<style>
+  :root{
+    --bg:#0a0d09; --panel:#141813; --panel2:#1a2019;
+    --line:#2c352a; --line2:#43503d;
+    --ink:#e6e4d2; --dim:#8e957f; --gold:#dcbe6a;
+    --p:#5b9bd8; --e:#c4553c;
+  }
+  *{box-sizing:border-box; -webkit-tap-highlight-color:transparent}
+  html,body{margin:0; padding:0}
+  body{
+    background:
+      radial-gradient(900px 520px at 50% -12%, #1a2418 0%, rgba(12,16,11,0) 70%),
+      radial-gradient(700px 500px at 86% 104%, #151d13 0%, rgba(10,13,9,0) 72%),
+      var(--bg);
+    color:var(--ink);
+    font-family:"PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif;
+    min-height:100vh; padding:12px 14px 22px;
+  }
+  button{font-family:inherit; color:inherit}
+
+  .wrap{max-width:1300px; margin:0 auto}
+
+  /* ---------- 顶栏 ---------- */
+  .top{
+    display:flex; align-items:center; gap:14px; flex-wrap:wrap;
+    padding:0 2px 11px; border-bottom:1px solid var(--line); margin-bottom:12px;
+  }
+  .brand{display:flex; align-items:baseline; gap:9px}
+  .brand b{
+    font-size:20px; letter-spacing:.26em; font-weight:800;
+    color:var(--gold); text-shadow:0 0 22px rgba(220,190,106,.26);
+  }
+  .brand span{font-size:9px; letter-spacing:.2em; color:#6f775f}
+  .stat{
+    min-width:56px; padding:4px 9px; background:linear-gradient(180deg,#181e16,#131811);
+    border:1px solid var(--line); display:flex; flex-direction:column; gap:1px;
+  }
+  .stat i{font-style:normal; font-size:9px; letter-spacing:.12em; color:#727a63}
+  .stat b{font-size:15px; font-weight:800; font-variant-numeric:tabular-nums}
+
+  .scorebox{display:flex; align-items:center; gap:9px; margin-left:auto;
+    padding:5px 11px; background:rgba(8,11,7,.72); border:1px solid rgba(220,190,106,.22)}
+  .scorebox b{font:800 15px/1 "Segoe UI",system-ui,sans-serif; font-variant-numeric:tabular-nums;
+    min-width:26px; text-align:right}
+  .scorebox .sp{color:#8ec4ef}
+  .scorebox .se{color:#e39a80; text-align:left}
+  .obar{position:relative; width:104px; height:7px; background:rgba(255,255,255,.09);
+    box-shadow:inset 0 0 0 1px rgba(0,0,0,.6)}
+  .obar i{position:absolute; left:0; top:0; bottom:0; width:0; transition:width .16s linear}
+  .obar #bar-p{background:linear-gradient(90deg,#2f6b9e,#93c7ef)}
+  .obar #bar-e{background:linear-gradient(90deg,#8f3626,#e6a68e)}
+  .tgt{font:700 9.5px ui-monospace,monospace; color:#6f775f; letter-spacing:.04em}
+
+  #btn-restart, #btn-fair, #btn-lineup, #btn-mode{
+    background:transparent; border:1px solid var(--line2); color:#9aa287;
+    padding:6px 12px; font-size:11px; letter-spacing:.08em; cursor:pointer; transition:.15s;
+  }
+  #btn-restart:hover, #btn-fair:hover, #btn-lineup:hover, #btn-mode:hover{border-color:#6d7a5c; color:var(--gold)}
+  #btn-fair.on{color:#9fd4a8; border-color:#4d6a4a; background:rgba(110,170,120,.10)}
+  #btn-fair i, #btn-mode i{font-style:normal; opacity:.6; font-size:9.5px; letter-spacing:0; margin-left:4px}
+  #btn-mode.on{color:#d8b878; border-color:#6a5c3a; background:rgba(220,190,106,.10)}
+  #btn-restart.arm{border-color:var(--e); color:#f0a08e; background:rgba(196,85,60,.12)}
+
+  /* ---------- 主体 ---------- */
+  .main{
+    display:grid; grid-template-columns:minmax(0,1fr) 250px;
+    gap:12px; align-items:start;
+  }
+  .stagewrap{
+    position:relative; width:100%;
+    border:1px solid var(--line2); background:#080b07;
+    box-shadow:0 18px 46px rgba(0,0,0,.6), inset 0 0 0 1px rgba(220,190,106,.05);
+  }
+  #cv{display:block; width:100%; aspect-ratio:1520/1140}
+  .ov{
+    position:absolute; top:9px; display:flex; align-items:center; gap:5px;
+    font:800 12px/1 ui-monospace,monospace; letter-spacing:.04em;
+    padding:5px 9px; pointer-events:none; background:rgba(8,11,7,.66);
+  }
+  .ov-l{left:9px; color:#a6d0f2; border:1px solid rgba(91,155,216,.34)}
+  .ov-r{right:9px; color:#efb09c; border:1px solid rgba(196,85,60,.36)}
+  .ov::before{content:''; width:6px; height:6px; border-radius:50%; background:currentColor}
+
+  .side{display:flex; flex-direction:column; gap:10px}
+  .panel{background:linear-gradient(180deg,var(--panel2),var(--panel)); border:1px solid var(--line); padding:8px 9px 9px}
+  .ph{
+    display:flex; align-items:center; gap:6px; font-size:10.5px; letter-spacing:.16em;
+    color:var(--gold); font-weight:700; padding-bottom:6px; margin-bottom:7px;
+    border-bottom:1px dashed rgba(220,190,106,.18);
+  }
+  .ph::before{content:""; width:3px; height:10px; background:var(--gold); opacity:.8}
+  .ph .sub{font-size:9px; letter-spacing:0; color:#7c8469; font-weight:400; margin-left:auto}
+
+  /* 据点行 */
+  .nrow{display:flex; align-items:center; gap:7px; padding:4px 2px; border-bottom:1px solid rgba(255,255,255,.035)}
+  .nrow:last-child{border-bottom:0}
+  .ndot{width:8px; height:8px; border-radius:50%; border:1.5px solid #5d6552; flex:0 0 auto}
+  .ndot.p{background:var(--p); border-color:#a6d0f2; box-shadow:0 0 8px rgba(91,155,216,.7)}
+  .ndot.e{background:var(--e); border-color:#efb09c; box-shadow:0 0 8px rgba(196,85,60,.7)}
+  .nn{font-size:11px; color:#cfd0bd; flex:0 0 auto; width:56px; white-space:nowrap}
+  .nbar{position:relative; flex:1 1 auto; height:4px; background:rgba(255,255,255,.08); min-width:24px}
+  .nbar i{position:absolute; left:0; top:0; bottom:0; width:0; transition:width .14s linear}
+  .nc{font:700 9.5px ui-monospace,monospace; color:#7c8469; width:30px; text-align:right; flex:0 0 auto}
+  .nc.p{color:#8ec4ef}
+  .nc.e{color:#e39a80}
+
+  /* 名单行 */
+  .srow{display:flex; align-items:center; gap:6px; padding:2.5px 2px; font-size:10.5px}
+  .sdot{width:13px; height:13px; border-radius:50%; flex:0 0 auto; background:#5b9bd8;
+    background-size:84% 84%; background-repeat:no-repeat; background-position:center}
+  .sn{color:#b9bda8; width:31px; flex:0 0 auto}
+  .st{color:#8c7a4e; width:31px; flex:0 0 auto; font-size:9.5px}
+  .ss{margin-left:auto; font:600 9.5px ui-monospace,monospace; color:#6f775f;
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+  .ss.push{color:#e39a80}
+  .ss.back{color:#8ec4ef}
+  .ss.fight{color:#f0c96a}
+  .ss.flag{color:#ffe08a; font-weight:800}
+  .ss.dead{color:#4e5545}
+  .empty{font-size:10px; color:#5d6552; padding:5px 2px; line-height:1.5}
+
+  .meta{font-size:9.5px; color:#7c8469; margin-top:7px; line-height:1.6}
+  .meta b{color:#a9ae96; font-weight:600}
+
+  /* ---------- 底部 ---------- */
+  #bottom{margin-top:12px; border:1px solid var(--line); background:linear-gradient(180deg,#161c15,#11160f); padding:10px 12px 12px}
+  .fightbar{display:flex; align-items:center; gap:14px}
+  .fstat{display:flex; flex-direction:column; gap:2px}
+  .fstat span{font-size:11.5px; letter-spacing:.2em; color:var(--gold); font-weight:700}
+  .fstat em{font-style:normal; font:600 10px ui-monospace,monospace; color:#8e957f}
+  .feed{display:flex; gap:8px; flex-wrap:wrap; font-size:10px; color:#8e957f; flex:1 1 auto; min-width:0}
+  .feed span{padding:2px 7px; background:rgba(255,255,255,.04); border:1px solid rgba(255,255,255,.06);
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:170px}
+  .feed span:first-child{color:#e0d8b8; border-color:rgba(220,190,106,.24)}
+  .spd{display:flex; gap:3px; margin-left:auto; flex:0 0 auto}
+  .spd button{
+    background:transparent; border:1px solid #3a4535; color:#8e957f;
+    font:700 10.5px ui-monospace,monospace; padding:5px 8px; cursor:pointer;
+  }
+  .spd button.on{background:rgba(220,190,106,.16); color:var(--gold); border-color:#7d6a3c}
+
+  /* ---------- 结算 ---------- */
+  #result{
+    position:fixed; inset:0; z-index:60; display:flex; align-items:center; justify-content:center;
+    background:rgba(4,6,4,.78); backdrop-filter:blur(3px); padding:20px;
+  }
+  #result.hidden{display:none}
+  .rbox{
+    width:min(640px,100%); padding:22px 22px 20px;
+    background:linear-gradient(180deg,#1c2319,#12170f);
+    border:1px solid #4a553f;
+    box-shadow:0 30px 80px rgba(0,0,0,.8), inset 0 0 0 1px rgba(220,190,106,.08);
+    animation:rin .28s ease-out;
+  }
+  @keyframes rin{from{opacity:0; transform:translateY(12px) scale(.97)} to{opacity:1; transform:none}}
+  .rtitle{font-size:19px; letter-spacing:.16em; font-weight:800; margin-bottom:14px}
+  .rtitle.win{color:#9fd4a8}
+  .rtitle.lose{color:#e08a72}
+  .rtitle.draw{color:#dcc98a}
+  .rrow{display:flex; justify-content:space-between; padding:6px 0; border-bottom:1px solid rgba(255,255,255,.055); font-size:12px}
+  .rrow i{font-style:normal; color:#8e957f}
+  .rrow b{font-variant-numeric:tabular-nums; color:#e6e4d2}
+  /* 赛后逐人统计：两栏并排，栏内可滚动，不把结算框撑到屏幕外 */
+  #r-detail{margin-top:12px; border-top:1px solid rgba(220,190,106,.18); padding-top:10px}
+  .rd-cols{display:grid; grid-template-columns:1fr 1fr; gap:12px}
+  .rd-side h4{
+    margin:0 0 6px; font-size:11px; letter-spacing:.12em; font-weight:700;
+    display:flex; justify-content:space-between; align-items:center;
+  }
+  .rd-side.p h4{color:#7fb0e0}
+  .rd-side.e h4{color:#e08a72}
+  .rd-side h4 span{font-variant-numeric:tabular-nums; font-weight:400; color:#8e957f; letter-spacing:0}
+  .rd-scroll{max-height:min(300px,42vh); overflow:auto; border:1px solid rgba(255,255,255,.07)}
+  table.rdt{width:100%; border-collapse:collapse; font-size:10.5px; font-variant-numeric:tabular-nums}
+  table.rdt th{
+    position:sticky; top:0; background:#222a1d; color:#8e957f; font-weight:500;
+    text-align:right; padding:4px 5px; border-bottom:1px solid rgba(220,190,106,.16); white-space:nowrap;
+  }
+  table.rdt th:first-child{text-align:left}
+  table.rdt td{padding:3px 5px; text-align:right; border-bottom:1px solid rgba(255,255,255,.04); color:#d8d6c4; white-space:nowrap}
+  table.rdt td:first-child{text-align:left; color:#e6e4d2}
+  table.rdt tr.rd-top td:first-child{color:var(--gold)}
+  .rd-name{display:inline-flex; align-items:center; gap:4px}
+  .rd-dot{width:8px; height:8px; border-radius:50%; flex:0 0 auto; background-color:#888}
+  #r-note{font-size:11px; color:#8e957f; line-height:1.6; margin:13px 0 16px}
+  #r-btn{
+    width:100%; padding:11px; cursor:pointer;
+    background:linear-gradient(180deg,#3a4a30,#26301f); border:1px solid #6d7a52;
+    color:#f0e6c8; font-size:13px; letter-spacing:.14em; font-weight:700;
+  }
+  #r-btn:hover{border-color:var(--gold); background:linear-gradient(180deg,#4a5c3c,#2c3824)}
+
+  /* ---------- 职业配置 ---------- */
+  #lineup-modal{
+    position:fixed; inset:0; z-index:70; display:flex; align-items:center; justify-content:center;
+    background:rgba(4,6,4,.78); backdrop-filter:blur(3px); padding:20px;
+  }
+  #lineup-modal.hidden{display:none}
+  .lu-box{
+    width:min(560px,100%); max-height:86vh; overflow:auto;
+    background:linear-gradient(180deg,#1c2319,#12170f); border:1px solid #4a553f;
+    box-shadow:0 30px 80px rgba(0,0,0,.8), inset 0 0 0 1px rgba(220,190,106,.08);
+  }
+  .lu-head{
+    display:flex; align-items:baseline; gap:10px; padding:14px 14px 10px;
+    border-bottom:1px dashed rgba(220,190,106,.18); font-size:13px; letter-spacing:.12em; color:var(--gold);
+  }
+  .lu-head span{font-size:10px; letter-spacing:0; color:#7c8469}
+  .lu-grid{display:grid; grid-template-columns:repeat(3,1fr); gap:7px; padding:12px 14px}
+  .lu-row{display:flex; align-items:center; gap:6px; font-size:11px}
+  .lu-row b{width:14px; color:#7c8469; font-weight:400}
+  .lu-row i{width:17px; height:17px; border-radius:50%; flex:0 0 auto; border:1px solid rgba(0,0,0,.5);
+    background-size:84% 84%; background-repeat:no-repeat; background-position:center}
+  .lu-row select{
+    flex:1 1 auto; min-width:0; background:#10160f; color:var(--ink);
+    border:1px solid var(--line2); padding:4px 5px; font-size:11px;
+  }
+  .lu-foot{display:flex; flex-wrap:wrap; gap:8px; justify-content:flex-end; padding:10px 14px 14px}
+  .lu-foot button{
+    background:transparent; border:1px solid var(--line2); color:#9aa287;
+    padding:7px 12px; font-size:11px; letter-spacing:.06em; cursor:pointer;
+  }
+  .lu-foot #lu-apply{border-color:#7d6a3c; color:var(--gold); background:rgba(220,190,106,.10)}
+  .lu-foot button:hover{border-color:var(--gold); color:var(--gold)}
+
+  @media (max-width:860px){
+    body{padding:9px 8px 16px}
+    .main{grid-template-columns:minmax(0,1fr)}
+    .top{gap:7px; padding-bottom:9px; margin-bottom:9px}
+    .stat{min-width:46px; padding:3px 7px}
+    .stat b{font-size:13px}
+    .scorebox{margin-left:0; order:3; flex:1 1 100%; justify-content:center}
+    #btn-restart{order:2; margin-left:auto; padding:5px 9px; font-size:10px}
+    .ov{font-size:10px; padding:3px 6px}
+    .brand b{font-size:16px; letter-spacing:.2em}
+    .brand span{display:none}
+    .lu-grid{grid-template-columns:repeat(2,1fr)}
+    .feed{display:none}
+    .scorebox .obar{width:60px}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="top">
+    <div class="brand"><b>阿 拉 希</b><span>15 v 15 · 开旗战</span></div>
+    <div class="stat"><i>战 次</i><b id="wave">1</b></div>
+    <div class="scorebox">
+      <b class="sp" id="sc-p">0</b>
+      <span class="obar"><i id="bar-p"></i></span>
+      <span class="tgt">400</span>
+      <span class="obar"><i id="bar-e"></i></span>
+      <b class="se" id="sc-e">0</b>
+    </div>
+    <div class="stat"><i>剩余</i><b id="clock">150</b></div>
+    <button id="btn-lineup">配置职业</button>
+    <button id="btn-mode">阵容模式<i>评级</i></button>
+    <button id="btn-fair">公平模式<i>开</i></button>
+    <button id="btn-restart">重开一局</button>
+  </div>
+
+  <div class="main">
+    <div class="stagewrap">
+      <canvas id="cv" width="1520" height="1140"></canvas>
+      <div class="ov ov-l" id="hud-p">15</div>
+      <div class="ov ov-r" id="hud-e">15</div>
+    </div>
+
+    <div class="side">
+      <div class="panel">
+        <div class="ph">据 点<span class="sub">我方·敌方</span></div>
+        <div id="node-list"></div>
+      </div>
+      <div class="panel">
+        <div class="ph">我 方 十 五 人<span class="sub">性格 · 指令</span></div>
+        <div id="squad"></div>
+        <div class="meta">
+          <b>阵容</b> <span id="mine-comp">—</span><br>
+          <b>职业</b> <span id="mine-classes">—</span><br>
+          <b>加成</b> <span id="mine-buff">—</span><br>
+          <b>对手</b> <span id="foe-line">—</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="bottom"></div>
+</div>
+
+<div id="result" class="hidden">
+  <div class="rbox">
+    <div class="rtitle" id="r-title">—</div>
+    <div id="r-stats"></div>
+    <div id="r-detail"></div>
+    <div id="r-note"></div>
+    <button id="r-btn" data-act="next">继 续</button>
+  </div>
+</div>
+
+<div id="lineup-modal" class="hidden">
+  <div class="lu-box">
+    <div class="lu-head">配 置 职 业 <span>改动会在应用后重开当前战</span></div>
+    <div class="lu-grid" id="lineup-grid"></div>
+    <div class="lu-foot">
+      <button id="lu-default">恢复默认</button>
+      <button id="lu-gen">按阵容模式生成</button>
+      <button id="lu-cancel">取消</button>
+      <button id="lu-apply">应用并重开</button>
+    </div>
+  </div>
+</div>
+
+<script src="data.js"></script>
+<script src="sim.js"></script>
+<script src="icons.js"></script>
+<script src="draw.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
