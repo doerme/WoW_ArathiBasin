@@ -103,13 +103,14 @@ var V3 = {
     this.buildTerrain();
     this.buildStatics();
 
-    window.addEventListener('resize', () => this.resize());
+    this.resizeObserver = new ResizeObserver(() => this.resize());
+    this.resizeObserver.observe(container);
     this.resize();
   },
 
   resize() {
     const box = this.container.getBoundingClientRect();
-    const w = Math.max(320, box.width), h = Math.max(240, box.height);
+    const w = Math.max(1, box.width), h = Math.max(1, box.height);
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();

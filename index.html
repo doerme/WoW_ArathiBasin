@@ -73,7 +73,7 @@
     gap:12px; align-items:start;
   }
   .stagewrap{
-    position:relative; width:100%;
+    position:relative; width:100%; min-width:0; overflow:hidden;
     border:1px solid var(--line2); background:#080b07;
     box-shadow:0 18px 46px rgba(0,0,0,.6), inset 0 0 0 1px rgba(220,190,106,.05);
   }
@@ -81,12 +81,13 @@
   /* 3D 舞台：宽度定高会超出屏幕，限制为「不超过视口减去顶栏/底栏的高度」，
      窗口矮的时候按高度收缩，保证整局画面一屏看得全 */
   #stage3d{
-    width:100%;
+    position:relative; width:100%;
     aspect-ratio:1520/1140;
     max-height:calc(100vh - 150px);
-    min-height:420px;
+    min-height:min(420px, max(0px, calc(100vh - 150px)));
     cursor:grab;
   }
+  #stage3d > canvas{position:absolute; inset:0; display:block; width:100%; height:100%}
   .ov{
     position:absolute; top:9px; display:flex; align-items:center; gap:5px;
     font:800 12px/1 ui-monospace,monospace; letter-spacing:.04em;
