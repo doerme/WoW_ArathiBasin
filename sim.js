@@ -278,7 +278,7 @@ var Sim = {
       procT: 0, procMul: 1, procChance: 0, procBonus: 0, frostbite: 0,
       silenceT: 0,
       /* 爆发窗口：暗影之舞那种「开一轮限时增伤」，和 wrath 的一次性增伤不同 */
-      burstT: 0, burstMul: 1,
+      burstT: 0, burstMul: 1, burstName: '',
       openingMul: 0,   // 潜行首击加成（敏锐先手）
       dotBoost: 0,     // 毒药：流血/DoT 伤害放大
       /* ---- 护盾：吸收量 + 到期时刻。持续时间到了还没被打光就一起消失，
@@ -830,7 +830,7 @@ var Sim = {
     u.cloneT = 0; u.karmaT = 0; u.karmaPool = 0; u.disarmT = 0;
     u.mistT = 0; u.mistBy = 0; u.teaT = 0;
     if (u.castGuardCdVal) u.castGuardCd = 0;   // 星界沟通：复活后护读条可用
-    u.burstT = 0; u.burstMul = 1;
+    u.burstT = 0; u.burstMul = 1; u.burstName = '';
     u.totemDmgT = 0; u.totemDmg = 0; u.totemDrT = 0; u.totemDr = 0;   // 萨满图腾光环
     u.springCd = 0;   // 恢复萨：治疗之泉图腾的独立周期
     u.leechT = 0;     // 限时吸血（萨满之怒）：到期清掉 leech
@@ -2746,7 +2746,10 @@ var Sim = {
     if (s.pull && !immune) this.pullTo(u, t, s.pull);
     if (s.root && !immune) t.rootT = Math.max(t.rootT || 0, this.t + s.root);
     if (s.dodgeT) u.dodgeT = this.t + s.dodgeT;
-    if (s.burstT) { u.burstT = this.t + s.burstT; u.burstMul = s.burstMul || 1; }
+    if (s.burstT) {
+      u.burstT = this.t + s.burstT; u.burstMul = s.burstMul || 1;
+      u.burstName = s.name || '爆发';
+    }
     /* 狂野怒火：frenzy 字段把免硬控窗口也写上（与 burstT 同长），宠物增伤
        读同一个 burstT/burstMul，杀戮命令免消耗也读 frenzyT。 */
     if (s.frenzy) {
@@ -2981,6 +2984,7 @@ var Sim = {
       if (s.triggerBurst) {
         u.burstT = this.t + (s.burstT || 8);
         u.burstMul = s.burstMul || 1.30;
+        u.burstName = '恶魔变形';
         this.fx.push({ kind: 'skill', x: u.x, y: u.y - 22, t: 0, text: '恶魔变形', color: cls.color });
         this.pushEvent(cls.name + '·眼棱 · 恶魔变形');
       }
@@ -3662,6 +3666,7 @@ var Sim = {
       if (sp.kind === 'innerfire') {
         u.burstT = this.t + (sp.burstT || 8);
         u.burstMul = sp.burstMul || 1.10;
+        u.burstName = sp.name || '爆发';
         u.suppCd = this.t + sp.cd;
         u.lastFightT = this.t;
         this.stat.skills = (this.stat.skills || 0) + 1;
@@ -6052,7 +6057,7 @@ var Sim = {
     if (this.t < (u.silenceT || 0)) return '沉默 ' + Math.ceil(u.silenceT - this.t) + 's';
     if (this.t < (u.ccT || 0)) return '被控 ' + Math.ceil(u.ccT - this.t) + 's';
     if (this.t < (u.blindT || 0)) return '致盲 ' + Math.ceil(u.blindT - this.t) + 's';
-    if (this.t < (u.burstT || 0)) return '暗影之舞 ' + Math.ceil(u.burstT - this.t) + 's';
+    if (this.t < (u.burstT || 0)) return (u.burstName || '爆发') + ' ' + Math.ceil(u.burstT - this.t) + 's';
     if (this.t < (u.procT || 0)) return '杀戮机器 ' + Math.ceil(u.procT - this.t) + 's';
     if (this.t < (u.wrathT || 0)) return '复仇之怒 ' + Math.ceil(u.wrathT - this.t) + 's';
     if (u.castKind) return '读条·' + u.castName + ' ' + Math.max(0, u.castT - this.t).toFixed(1) + 's';
