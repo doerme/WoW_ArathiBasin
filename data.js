@@ -678,13 +678,14 @@ var HEAL_RANGE = HEAL_RANGE_YD * YARD;   // 120 个坐标单位 = 40 码
    萨满/德鲁伊虽然也会放闪电箭、月火术，但本作里是近战定位（凑 7 近战
    编制），所以它们的 30 码只在以后改成远程定位时才会生效。 */
 var RANGED_YD = {
-  hunter: 40,
+  hunter: 40, markhunter: 40, bmhunter: 40,
   mage: 35,
+  discpriest: 35, shadowpriest: 35,
   priest: 35,
   warlock: 35,
   shaman: 30,
   elsham: 35,   // 元素萨：远程定位，法系 35 码
-  druid: 30,
+  druid: 30, bdruid: 30,
   evoker: 25,
   firemage: 35, frostmage: 35,
   affwarlock: 35, deswarlock: 35,
@@ -708,6 +709,23 @@ var CLASS_ORDER = [
 /* 老存档里的旧模型 key → 现行专精。只为存档兼容，不参与游戏内抽取。 */
 var LEGACY_CLASS = { paladin: 'hpal', rogue: 'assassin', dk: 'fdk', druid: 'rdruid', hunter: 'markhunter', priest: 'discpriest', monk: 'mwmonk', shaman: 'rstsham', mage: 'firemage', warlock: 'affwarlock', dh: 'havoc', evoker: 'devastation' };
 function playableClass(k) { return CLASS_ORDER.indexOf(k) >= 0; }
+
+/* 配置名单的下拉按职业系分组（30 个专精平铺已经难找了） */
+var CLASS_FAMILY = {
+  warrior: '战士', pwar: '战士',
+  hpal: '圣骑士', retpal: '圣骑士',
+  markhunter: '猎人', survhunter: '猎人', bmhunter: '猎人',
+  assassin: '盗贼', subtlety: '盗贼',
+  discpriest: '牧师', shadowpriest: '牧师',
+  rstsham: '萨满', elsham: '萨满', ensham: '萨满',
+  firemage: '法师', frostmage: '法师',
+  affwarlock: '术士', deswarlock: '术士',
+  wwmonk: '武僧', mwmonk: '武僧',
+  gdruid: '德鲁伊', fdruid: '德鲁伊', rdruid: '德鲁伊', bdruid: '德鲁伊',
+  fdk: '死亡骑士', bdk: '死亡骑士',
+  havoc: '恶魔猎手', vengeance: '恶魔猎手',
+  devastation: '唤魔师', preservation: '唤魔师',
+};
 
 /* skills 是真正接进模拟的技能：
    attacks 无 CD，轮转替代普通攻击（仍受公共攻击间隔限制）；

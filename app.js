@@ -391,12 +391,23 @@ function buildLineupUI() {
   const grid = $('lineup-grid');
   grid.innerHTML = Array.from({ length: SQUAD_SIZE }, (_, i) => {
     const key = run.lineup[i] || DEFAULT_CLASS_LINEUP[i];
-    const opts = CLASS_ORDER.map(k => {
-      // 只有远程定位才真的按码数开火；萨满/德鲁伊等近战定位仍贴身输出
-      const yd = CLASSES[k].role === 'ranged' ? rangeYdOf(k) : 0;
-      return '<option value="' + k + '"' + (k === key ? ' selected' : '') + '>'
-        + CLASSES[k].name + (yd ? ' · ' + yd + '码' : ' · 近战') + '</option>';
-    }).join('');
+    // 按职业系分组：30 个专精平铺下拉已经翻不过来，optgroup 后按家族找
+    if (!buildLineupUI._groups) {
+      buildLineupUI._groups = [];
+      for (const k of CLASS_ORDER) {
+        const fam = CLASS_FAMILY[k] || '其他';
+        let g = buildLineupUI._groups.find(x => x.fam === fam);
+        if (!g) buildLineupUI._groups.push(g = { fam, keys: [] });
+        g.keys.push(k);
+      }
+    }
+    const opts = buildLineupUI._groups.map(g => '<optgroup label="' + g.fam + '">'
+      + g.keys.map(k => {
+        // 只有远程定位才真的按码数开火；萨满/德鲁伊等近战定位仍贴身输出
+        const yd = CLASSES[k].role === 'ranged' ? rangeYdOf(k) : 0;
+        return '<option value="' + k + '"' + (k === key ? ' selected' : '') + '>'
+          + CLASSES[k].name + (yd ? ' · ' + yd + '码' : ' · 近战') + '</option>';
+      }).join('') + '</optgroup>').join('');
     const kc = CLASSES[key].color;
     return '<label class="lu-row"><b>' + (i + 1) + '</b>' +
       '<i class="lu-ic" data-cls="' + key + '" style="background-color:' + kc +
