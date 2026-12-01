@@ -9,6 +9,7 @@
 
 import * as THREE from '../lib/three/three.module.min.js';
 import { OrbitControls } from '../lib/three/addons/controls/OrbitControls.js';
+import { LANDMARKS } from './landmarks.js';
 import { createFrame, clearFrame, createFx, composite } from '../lib/pixelfx/core/fx.js';
 import * as FX_CRIT from '../lib/pixelfx/fx/impacts/crit-hit.js';
 import * as FX_HIT from '../lib/pixelfx/fx/impacts/hit-spark.js';
@@ -173,8 +174,8 @@ var V3 = {
         const x = pos.getX(idx) + this.W / 2, z = pos.getZ(idx) + this.H / 2;
         let y = this.groundY(x, z);
         const wk = waterK(x, z);
-        const onBridge = this.onBridgeAt(x, z);
-        const river = inRiver(x, z) && !onBridge;
+        const onBridge = onBridgeAt(x, z);
+        const river = inRiver(x, z);
         if (river) y -= 7 + 12 * (1 - wk);
         pos.setY(idx, y);
 
@@ -234,43 +235,56 @@ var V3 = {
     this.scene.add(this.water);
   },
 
-  onBridgeAt(x, y) {
-    for (const b of BRIDGES) {
-      const dx = b.x2 - b.x1, dy = b.y2 - b.y1;
-      const len2 = dx * dx + dy * dy || 1;
-      let t = ((x - b.x1) * dx + (y - b.y1) * dy) / len2;
-      if (t < -0.05 || t > 1.05) continue;
-      t = Math.max(0, Math.min(1, t));
-      const px = b.x1 + dx * t, py = b.y1 + dy * t;
-      if (Math.hypot(x - px, y - py) <= (b.half || 18)) return b;
-    }
-    return null;
-  },
-
   buildBridges() {
-    const wood = new THREE.MeshLambertMaterial({ color: 0x6f5a39 });
-    const woodDark = new THREE.MeshLambertMaterial({ color: 0x4a3b25 });
+    const wood = new THREE.MeshLambertMaterial();
+    const woodDark = new THREE.MeshLambertMaterial({ color: 0x503b29 });
     for (const b of BRIDGES) {
       const len = Math.hypot(b.x2 - b.x1, b.y2 - b.y1);
-      const hw = b.half || 18;
-      const ang = Math.atan2(b.y2 - b.y1, b.x2 - b.x1);
-      const deck = new THREE.Mesh(new THREE.BoxGeometry(len, 4, hw * 2), wood);
-      deck.rotation.y = -ang;
-      deck.position.set((b.x1 + b.x2) / 2, 2, (b.y1 + b.y2) / 2);
+      const bridge = new THREE.Group();
+      bridge.name = 'timber-bridge';
+      bridge.position.set((b.x1 + b.x2) / 2, 0, (b.y1 + b.y2) / 2);
+      bridge.rotation.y = -Math.atan2(b.y2 - b.y1, b.x2 - b.x1);
+      const count = Math.ceil(len / 8);
+      const step = len / count;
+      const riseAt = distance => {
+        const t = distance / len;
+        return Math.max(0, this.groundY(b.x1 + (b.x2 - b.x1) * t, b.y1 + (b.y2 - b.y1) * t));
+      };
+      const deck = new THREE.InstancedMesh(new THREE.BoxGeometry(step - 0.35, 4, BRIDGE_HALF * 2), wood, count);
+      const plankMatrix = new THREE.Matrix4();
+      const plankColor = new THREE.Color();
+      const tones = [0x93764d, 0x80643f, 0x886c47, 0x9b7c52];
+      for (let i = 0; i < count; i++) {
+        const start = riseAt(i * step), end = riseAt((i + 1) * step);
+        plankMatrix.makeRotationZ(Math.atan2(end - start, step));
+        plankMatrix.setPosition((i + 0.5) * step - len / 2, 2 + (start + end) / 2, 0);
+        deck.setMatrixAt(i, plankMatrix);
+        deck.setColorAt(i, plankColor.setHex(tones[i % tones.length]));
+      }
       deck.castShadow = deck.receiveShadow = true;
-      this.scene.add(deck);
+      bridge.add(deck);
 
-      // 栏杆立柱
-      for (const s of [-1, 1]) {
-        for (let d = 6; d < len; d += 26) {
-          const px = b.x1 + (b.x2 - b.x1) * d / len + Math.cos(ang + Math.PI / 2) * s * (hw - 1);
-          const pz = b.y1 + (b.y2 - b.y1) * d / len + Math.sin(ang + Math.PI / 2) * s * (hw - 1);
-          const post = new THREE.Mesh(new THREE.BoxGeometry(2.4, 9, 2.4), woodDark);
-          post.position.set(px, 6, pz);
+      for (const side of [-1, 1]) {
+        const z = side * (BRIDGE_HALF - 2);
+        const bays = Math.ceil((len - 12) / 28);
+        const bayWidth = (len - 12) / bays;
+        for (let i = 0; i <= bays; i++) {
+          const distance = 6 + bayWidth * i;
+          const rise = riseAt(distance);
+          const post = new THREE.Mesh(new THREE.BoxGeometry(4, 17, 4), woodDark);
+          post.position.set(distance - len / 2, 7 + rise, z);
           post.castShadow = true;
-          this.scene.add(post);
+          bridge.add(post);
+          if (i === bays) continue;
+          const nextRise = riseAt(distance + bayWidth);
+          const rail = new THREE.Mesh(new THREE.BoxGeometry(Math.hypot(bayWidth, nextRise - rise), 3, 3), woodDark);
+          rail.position.set(distance + bayWidth / 2 - len / 2, 12 + (rise + nextRise) / 2, z);
+          rail.rotation.z = Math.atan2(nextRise - rise, bayWidth);
+          rail.castShadow = true;
+          bridge.add(rail);
         }
       }
+      this.scene.add(bridge);
     }
   },
 
@@ -356,6 +370,15 @@ var V3 = {
   },
 
   buildStatics() {
+    const landmarks = new THREE.Group();
+    const sampleGround = (x, z) => this.groundY(x, z);
+    for (const node of NODES) {
+      if (node.id === 'mine') this.buildMine(node);
+      else LANDMARKS[node.id](landmarks, node, sampleGround);
+    }
+    const buildingBounds = landmarks.children.map(group => new THREE.Box3().setFromObject(group).expandByScalar(12));
+    this.scene.add(landmarks);
+
     /* 树：2D 时代有 20 片林子，3D 里在空地上撒锥形树。随机但要避开
        据点 / 基地 / 河道 / 道路，否则把战场糊住。 */
     const trunkMat = new THREE.MeshLambertMaterial({ color: 0x4a3820 });
@@ -366,7 +389,8 @@ var V3 = {
       const x = 30 + Math.random() * (this.W - 60);
       const y = 30 + Math.random() * (this.H - 60);
       if (waterK(x, y) < 1.15) continue;
-      if (this.onBridgeAt(x, y)) continue;
+      if (onBridgeAt(x, y) || heightAt(x, y) !== 0) continue;
+      if (buildingBounds.some(bounds => x >= bounds.min.x && x <= bounds.max.x && y >= bounds.min.z && y <= bounds.max.z)) continue;
       let bad = false;
       for (const n of NODES) if (Math.hypot(x - n.x, y - n.y) < n.r + 42) { bad = true; break; }
       if (bad) continue;
@@ -374,9 +398,6 @@ var V3 = {
       if (bad) continue;
       for (const r of ROADS) if (segDistTo(x, y, r[0], r[1], r[2], r[3]) < 46) { bad = true; break; }
       if (bad) continue;
-      const hz = heightAt(x, y);
-      if (typeof hz === 'number' && hz !== 0) continue;   // 不上台地不下坑
-
       const s = 0.8 + Math.random() * 0.9;
       const g = new THREE.Group();
       const trunk = new THREE.Mesh(new THREE.CylinderGeometry(2.2 * s, 3 * s, 14 * s, 6), trunkMat);
@@ -390,35 +411,6 @@ var V3 = {
       g.position.set(x, 0, y);
       this.scene.add(g);
       placed++;
-    }
-
-    /* 五个据点的建筑剪影：简单几何体拼，能认出是哪类建筑就行 */
-    const wallMat = new THREE.MeshLambertMaterial({ color: 0x55503e });
-    const roofMat = new THREE.MeshLambertMaterial({ color: 0x7a3c28 });
-    const stoneMat = new THREE.MeshLambertMaterial({ color: 0x6a6a62 });
-    for (const n of NODES) {
-      if (n.id === 'mine') {
-        this.buildMine(n);
-        continue;
-      }
-      const g = new THREE.Group();
-      if (n.id === 'bs') {
-        // 铁匠铺：石屋 + 烟囱
-        const house = new THREE.Mesh(new THREE.BoxGeometry(46, 26, 34), stoneMat);
-        house.position.y = 13; g.add(house);
-        const chim = new THREE.Mesh(new THREE.BoxGeometry(8, 40, 8), stoneMat);
-        chim.position.set(14, 20, -8); g.add(chim);
-      } else {
-        // 其余：木屋 + 双坡顶
-        const house = new THREE.Mesh(new THREE.BoxGeometry(40, 20, 30), wallMat);
-        house.position.y = 10; g.add(house);
-        const roof = new THREE.Mesh(new THREE.ConeGeometry(28, 16, 4), roofMat);
-        roof.position.y = 28; roof.rotation.y = Math.PI / 4; g.add(roof);
-      }
-      g.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
-      const z = n.y + 6;
-      g.position.set(n.x, this.groundY(n.x, z), z);
-      this.scene.add(g);
     }
 
     /* 旗帜：每据点一根旗杆，旗面颜色随 owner 变 */

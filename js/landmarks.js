@@ -1,0 +1,166 @@
+import * as THREE from '../lib/three/three.module.min.js';
+
+const materials = {
+  timber: new THREE.MeshLambertMaterial({ color: 0x86603c }),
+  cutWood: new THREE.MeshLambertMaterial({ color: 0xc39a5d }),
+  darkWood: new THREE.MeshLambertMaterial({ color: 0x4d3526 }),
+  millRoof: new THREE.MeshLambertMaterial({ color: 0x79533a }),
+  stone: new THREE.MeshLambertMaterial({ color: 0x8a8274 }),
+  slate: new THREE.MeshLambertMaterial({ color: 0x4f6268 }),
+  iron: new THREE.MeshLambertMaterial({ color: 0x585450 }),
+  ember: new THREE.MeshBasicMaterial({ color: 0xff9a38 }),
+  clay: new THREE.MeshLambertMaterial({ color: 0x85503a }),
+  thatch: new THREE.MeshLambertMaterial({ color: 0xb59a5b }),
+  soil: new THREE.MeshLambertMaterial({ color: 0x544030 }),
+  crop: new THREE.MeshLambertMaterial({ color: 0x9d9a4c }),
+  chestnut: new THREE.MeshLambertMaterial({ color: 0x9c633f }),
+};
+
+function addMesh(group, geometry, material, x, y, z) {
+  const mesh = new THREE.Mesh(geometry, material);
+  mesh.position.set(x, y, z);
+  mesh.castShadow = !material.isMeshBasicMaterial;
+  mesh.receiveShadow = true;
+  group.add(mesh);
+  return mesh;
+}
+
+function box(group, material, w, h, d, x, y, z) {
+  return addMesh(group, new THREE.BoxGeometry(w, h, d), material, x, y, z);
+}
+
+function roof(group, material, w, d, rise, eaveY) {
+  // 屋脊沿 X 轴，正面是长边。屋顶略向外挑出，俯视时能看出屋檐。
+  const slope = new THREE.Shape();
+  slope.moveTo(-d / 2, 0);
+  slope.lineTo(0, rise);
+  slope.lineTo(d / 2, 0);
+  slope.closePath();
+  const geometry = new THREE.ExtrudeGeometry(slope, { depth: w, bevelEnabled: false });
+  geometry.rotateY(Math.PI / 2);
+  addMesh(group, geometry, material, -w / 2, eaveY, 0);
+}
+
+function place(scene, node, label, dx, dz, groundY) {
+  const group = new THREE.Group();
+  const x = node.x + dx, z = node.y + dz;
+  group.name = label;
+  group.position.set(x, groundY(x, z), z);
+  scene.add(group);
+  return group;
+}
+
+function fence(group, x1, z1, x2, z2) {
+  const w = Math.hypot(x2 - x1, z2 - z1);
+  const rail = box(group, materials.timber, w, 3, 3, (x1 + x2) / 2, 9, (z1 + z2) / 2);
+  rail.rotation.y = -Math.atan2(z2 - z1, x2 - x1);
+  const sections = Math.ceil(w / 24);
+  for (let i = 0; i < sections; i++) {
+    box(group, materials.darkWood, 4, 13, 4, x1 + (x2 - x1) * i / sections, 6.5, z1 + (z2 - z1) * i / sections);
+  }
+}
+
+function buildMill(scene, node, groundY) {
+  const { timber, darkWood, cutWood, millRoof, iron } = materials;
+  const mill = place(scene, node, 'lumber-mill', -82, -56, groundY);
+  box(mill, darkWood, 72, 3, 42, 0, 1.5, 0);
+  box(mill, timber, 66, 26, 4, 0, 15, -17);
+  for (const x of [-32, 0, 32]) box(mill, darkWood, 5, 32, 6, x, 17, 17);
+  for (const x of [-32, 32]) box(mill, timber, 5, 30, 29, x, 16, -5);
+  roof(mill, millRoof, 78, 45, 17, 32);
+
+  const yard = place(scene, node, 'lumber-yard', -86, 8, groundY);
+  box(yard, darkWood, 33, 8, 13, 1, 4, 7);
+  box(yard, timber, 35, 4, 15, 1, 9, 7);
+  const saw = addMesh(yard, new THREE.CylinderGeometry(8, 8, 2, 12), iron, 0, 14, 7);
+  saw.rotation.x = Math.PI / 2;
+  const bark = new THREE.CylinderGeometry(4.5, 5.2, 37, 8);
+  const end = new THREE.CircleGeometry(4.2, 8);
+  for (const [x, y, z] of [[-15, 5, -18], [-5, 5, -20], [-10, 13, -23]]) {
+    addMesh(yard, bark, darkWood, x, y, z).rotation.x = Math.PI / 2;
+    addMesh(yard, end, cutWood, x, y, z + 18.6);
+  }
+}
+
+function buildForge(scene, node, groundY) {
+  const { stone, slate, darkWood, iron, ember } = materials;
+  const forge = place(scene, node, 'blacksmith-forge', -67, -55, groundY);
+  box(forge, stone, 62, 25, 34, 0, 12.5, -4);
+  roof(forge, slate, 70, 43, 14, 25);
+  box(forge, stone, 14, 45, 14, -22, 22.5, -10);
+  box(forge, iron, 17, 3, 17, -22, 44, -10);
+  box(forge, iron, 12, 1, 12, -22, 45.6, -10);
+  box(forge, slate, 31, 3, 22, -8, 19, 20);
+  box(forge, darkWood, 4, 18, 4, -22, 9, 28);
+  box(forge, darkWood, 4, 18, 4, 6, 9, 28);
+  box(forge, stone, 19, 12, 10, -8, 6, 17);
+  box(forge, iron, 14, 8, 1, -8, 7, 22.1);
+  box(forge, ember, 9, 4.5, 1, -8, 6.5, 22.8);
+  box(forge, darkWood, 9, 8, 9, 18, 4, 27);
+  box(forge, iron, 15, 4, 6, 18, 10, 27);
+}
+
+function buildFarm(scene, node, groundY) {
+  const { clay, darkWood, cutWood, thatch, soil, crop } = materials;
+  const barn = place(scene, node, 'farm-barn', 90, -59, groundY);
+  box(barn, clay, 69, 28, 41, 0, 14, 0);
+  roof(barn, thatch, 77, 49, 22, 28);
+  box(barn, darkWood, 25, 24, 1.5, 0, 12, 21);
+  box(barn, cutWood, 26, 3, 2, 0, 25, 22);
+  for (const x of [-12, 12]) box(barn, cutWood, 3, 25, 2, x, 12.5, 22);
+  for (const angle of [-Math.PI / 4, Math.PI / 4]) {
+    box(barn, cutWood, 2.5, 28, 1.5, 0, 12, 22).rotation.z = angle;
+  }
+  for (const [x, z] of [[-42, 11], [-47, -3], [42, 18]]) {
+    box(barn, thatch, 13, 9, 15, x, 4.5, z);
+    box(barn, darkWood, 2, 9.3, 15.2, x + 3, 4.7, z);
+  }
+
+  const field = place(scene, node, 'farm-fields', 113, 49, groundY);
+  box(field, soil, 106, 0.8, 56, 0, 0, 0);
+  for (let x = -41; x <= 41; x += 12) {
+    box(field, clay, 8, 1.2, 49, x, 0.8, 0);
+    for (const z of [-13, 13]) box(field, crop, 5.5, 3, 22, x, 2, z);
+  }
+  fence(field, -53, -28, 53, -28);
+  fence(field, 53, -28, 53, 28);
+}
+
+function buildStables(scene, node, groundY) {
+  const { timber, darkWood, thatch, slate, chestnut } = materials;
+  const stable = place(scene, node, 'stables-bays', -89, 47, groundY);
+  box(stable, timber, 70, 26, 4, 0, 13, -18);
+  roof(stable, slate, 79, 46, 13, 27);
+  for (const x of [-33, -11, 11, 33]) {
+    box(stable, darkWood, 4, 27, 5, x, 13.5, 18);
+    box(stable, timber, 3, 10, 34, x, 5, 0);
+  }
+  for (const x of [-22, 0, 22]) box(stable, thatch, 14, 3.5, 13, x, 1.75, 6);
+
+  const paddock = place(scene, node, 'stables-paddock', -88, 98, groundY);
+  fence(paddock, -43, -17, -43, 21);
+  fence(paddock, -43, 21, 43, 21);
+  fence(paddock, 43, 21, 43, -17);
+  box(paddock, darkWood, 24, 7, 9, 21, 3.5, 5);
+  box(paddock, slate, 20, 1.5, 6, 21, 7, 5);
+
+  const horse = new THREE.Group();
+  horse.position.set(-15, 0, 5);
+  horse.rotation.y = -0.25;
+  paddock.add(horse);
+  const coatShape = new THREE.SphereGeometry(1, 8, 6);
+  addMesh(horse, coatShape, chestnut, 0, 12, 0).scale.set(11, 5.8, 4.8);
+  const neck = addMesh(horse, coatShape, chestnut, 8, 16, 0);
+  neck.scale.set(3.4, 7, 3.6);
+  neck.rotation.z = -0.4;
+  addMesh(horse, coatShape, chestnut, 13, 21, 0).scale.set(5.1, 3.5, 3);
+  addMesh(horse, coatShape, darkWood, 17, 20, 0).scale.set(2, 2.2, 2.6);
+  box(horse, darkWood, 2, 8, 2.5, -10.5, 9, 0).rotation.z = -0.55;
+  for (const z of [-2.8, 2.8]) {
+    box(horse, chestnut, 2.1, 10, 2.1, -7, 5, z);
+    box(horse, chestnut, 2.1, 10, 2.1, 7, 5, z);
+    box(horse, darkWood, 1.8, 3.8, 1.8, 11, 24, z * 0.61);
+  }
+}
+
+export const LANDMARKS = { mill: buildMill, bs: buildForge, farm: buildFarm, st: buildStables };
