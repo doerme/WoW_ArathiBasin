@@ -10,6 +10,8 @@
 import * as THREE from '../lib/three/three.module.min.js';
 import { OrbitControls } from '../lib/three/addons/controls/OrbitControls.js';
 import { LANDMARKS } from './landmarks.js';
+import { UnitFigures } from './unit-figures.js';
+import { CastHud } from './cast-hud.js';
 import { createFrame, clearFrame, createFx, composite } from '../lib/pixelfx/core/fx.js';
 import { pixelEffectFor, projectileColors, spellSchool } from './combat-fx.js';
 
@@ -30,6 +32,7 @@ var V3 = {
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     container.appendChild(this.renderer.domElement);
+    this.castHud = new CastHud(container);
 
     /* 场景：深色雾把远处压暗，和 2D 时代的暗角一个味道 */
     this.scene = new THREE.Scene();
@@ -67,13 +70,12 @@ var V3 = {
     this.scene.add(new THREE.HemisphereLight(0x9db8d8, 0x2a3320, 0.85));
 
     /* 运行时容器（buildStatics 里要往 flagMeshes 写，必须先建好） */
-    this.unitMeshes = new Map();      // unit.id → THREE.Group
+    this.figures = new UnitFigures(this.scene, SQUAD_SIZE * 2);
     this.fxSprites = [];              // pixelfx 活动 sprite
     this.fxSeed = 0;
     this.spellLinks = [];
     this.projectiles = new Map();
     this.projectileGeometry = new THREE.OctahedronGeometry(1);
-    this.textSprites = new Map();     // unit.id → 血条 sprite
     this.flagMeshes = new Map();      // node.id → 旗杆组
     this.baseMeshes = {};
     this.crateMeshes = new Map();
@@ -91,6 +93,7 @@ var V3 = {
     const box = this.container.getBoundingClientRect();
     const w = Math.max(1, box.width), h = Math.max(1, box.height);
     this.renderer.setSize(w, h, false);
+    this.castHud.resize(w, h, this.renderer.getPixelRatio());
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.fitCamera();
@@ -443,77 +446,6 @@ var V3 = {
     return terrainElevationAt(x, y);
   },
 
-  ensureUnit(u) {
-    const cls = CLASSES[u.cls] || CLASSES.warrior;
-    const role = ROLES[u.role];
-    const rr = role.rr;
-    const g = new THREE.Group();
-
-    // 影子：贴地的暗盘
-    const shadow = new THREE.Mesh(
-      new THREE.CircleGeometry(rr * 1.05, 20),
-      new THREE.MeshBasicMaterial({ color: 0x061006, transparent: true, opacity: 0.4 })
-    );
-    shadow.rotation.x = -Math.PI / 2;
-    shadow.position.y = 0.15;
-    g.add(shadow);
-
-    // 本体：职业色圆盘（billboard 球更省事，但 2D 语言的「圆点」用扁球最像）
-    const body = new THREE.Mesh(
-      new THREE.SphereGeometry(rr, 20, 14),
-      new THREE.MeshLambertMaterial({ color: new THREE.Color(cls.color) })
-    );
-    body.scale.y = 0.82;
-    body.position.y = rr * 0.95;
-    body.castShadow = true;
-    g.add(body);
-    g.userData.body = body;
-
-    // 阵营环：贴着本体的一道环
-    const ring = new THREE.Mesh(
-      new THREE.TorusGeometry(rr * 0.98, rr * 0.16, 8, 24),
-      new THREE.MeshBasicMaterial({ color: u.side === 'p' ? 0x5b9bd8 : 0xc4553c })
-    );
-    ring.rotation.x = Math.PI / 2;
-    ring.position.y = rr * 0.95;
-    g.add(ring);
-    g.userData.ring = ring;
-
-    // 血条 sprite：canvas 画，跟着单位走
-    const bar = this.makeBarSprite();
-    bar.position.y = rr * 2.6;
-    g.add(bar);
-    g.userData.bar = bar;
-
-    this.scene.add(g);
-    this.unitMeshes.set(u.id, g);
-    return g;
-  },
-
-  makeBarSprite() {
-    const c = document.createElement('canvas');
-    c.width = 64; c.height = 10;
-    const tex = new THREE.CanvasTexture(c);
-    tex.minFilter = THREE.LinearFilter;
-    c.tex = tex;   // drawBar 里靠它标脏
-    const spr = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false }));
-    spr.scale.set(44, 7, 1);
-    spr.renderOrder = 10;
-    return spr;
-  },
-
-  drawBar(cv, u) {
-    const g = cv.getContext('2d');
-    g.clearRect(0, 0, 64, 10);
-    if (u.dead) return;
-    const f = Math.max(0, u.hp / u.maxHp);
-    g.fillStyle = 'rgba(0,0,0,.62)';
-    g.fillRect(0, 0, 64, 10);
-    g.fillStyle = u.side === 'p' ? '#66b0e6' : '#d06a4c';
-    g.fillRect(1, 1, 62 * f, 8);
-    cv.tex.needsUpdate = true;
-  },
-
   /* ================= pixelfx 特效 ================= */
 
   spawnPixelFx(event) {
@@ -665,52 +597,9 @@ var V3 = {
 
   render(now, dt) {
     /* init 没跑完（或 WebGL 起不来）时不渲染，主循环照常推进 sim */
-    if (!this.renderer || !this.unitMeshes) return;
+    if (!this.renderer || !this.figures) return;
 
-    /* --- 单位同步 --- */
-    const seen = new Set();
-    for (const u of Sim.units) {
-      seen.add(u.id);
-      let g = this.unitMeshes.get(u.id);
-      if (!g) g = this.ensureUnit(u);
-
-      if (u.dead) {
-        // 死亡：压扁 + 沉暗，2D 时代的血泊语言
-        g.visible = u.deadT < 1.6;
-        const k = Math.min(1, u.deadT / 0.75);
-        g.userData.body.scale.setScalar(1 + k * 0.6);
-        g.userData.body.scale.y = 0.82 * (1 - k * 0.85);
-        g.userData.body.material.color.setRGB(0.16, 0.07, 0.06);
-        g.userData.ring.visible = false;
-        g.userData.bar.visible = false;
-      } else {
-        g.visible = u.stealth ? 0.35 : true;
-        if (u.stealth) {
-          g.traverse(o => { if (o.material && o.material.opacity !== undefined) { o.material.transparent = true; o.material.opacity = 0.4; } });
-        }
-        g.position.set(u.x, surfaceElevationAt(u.x, u.y), u.y);
-        const bob = Math.sin((u.walk || 0) * 1.5 + u.sway) * (u.moving ? 0.14 : 0.05);
-        g.userData.body.position.y = u.role && ROLES[u.role] ? ROLES[u.role].rr * 0.95 + bob : 9 + bob;
-
-        // 受击闪白
-        if (u.hitFlash > 0) {
-          g.userData.body.material.color.setRGB(1, 0.95, 0.9);
-        } else {
-          const cls = CLASSES[u.cls] || CLASSES.warrior;
-          g.userData.body.material.color.set(cls.color);
-        }
-        g.userData.bar.visible = u.hp < u.maxHp - 0.5;
-        if (g.userData.bar.visible) this.drawBar(g.userData.bar.userData.cv || (g.userData.bar.userData.cv = g.userData.bar.material.map.image), u);
-      }
-    }
-    // 清理已消失的单位（重开一局 Sim.reset 后 units 换了一批）
-    for (const [id, g] of this.unitMeshes) {
-      if (!seen.has(id)) {
-        this.scene.remove(g);
-        g.traverse(o => { if (o.geometry) o.geometry.dispose(); });
-        this.unitMeshes.delete(id);
-      }
-    }
+    this.figures.sync(Sim.units, Sim.t, surfaceElevationAt);
 
     /* --- 据点圈 + 旗帜颜色 --- */
     for (const n of Sim.nodes) {
@@ -743,6 +632,7 @@ var V3 = {
     this.scene.fog.near = Math.max(1600, distance - 250);
     this.scene.fog.far = Math.max(2600, distance + 1500);
     this.renderer.render(this.scene, this.camera);
+    this.castHud.render(Sim, this.camera, now, surfaceElevationAt);
   },
 
   // 一条模拟事件只派发一次，范围、弹射和治疗各走自己的表现。

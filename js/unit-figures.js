@@ -1,0 +1,257 @@
+import * as THREE from '../lib/three/three.module.min.js';
+
+const HUNTERS = new Set(['hunter', 'markhunter', 'survhunter']);
+const TEAM = { p: 0x73c3f5, e: 0xf08361 };
+const LEATHER = 0x514131, STEEL = 0xc8d5d5, FACE = 0xdab389, BELT = 0x76604a;
+const MAX_PARTS = { block: 18, head: 2, shield: 2, ring: 1 };
+
+function makeHealthBar() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 64;
+  canvas.height = 10;
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.minFilter = THREE.LinearFilter;
+  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture, depthTest: false }));
+  sprite.scale.set(40, 6, 1);
+  sprite.renderOrder = 10;
+  sprite.visible = false;
+  return { sprite, texture, context: canvas.getContext('2d'), lastFill: -1 };
+}
+
+function updateHealthBar(bar, unit, floor) {
+  bar.sprite.visible = !unit.dead && unit.hp < unit.maxHp - 0.5;
+  if (!bar.sprite.visible) return;
+  bar.sprite.position.set(unit.x, floor + 37, unit.y);
+  const fill = Math.round(62 * THREE.MathUtils.clamp(unit.hp / unit.maxHp, 0, 1));
+  if (fill === bar.lastFill) return;
+  bar.lastFill = fill;
+  const ctx = bar.context;
+  ctx.clearRect(0, 0, 64, 10);
+  ctx.fillStyle = 'rgba(0,0,0,.70)';
+  ctx.fillRect(0, 0, 64, 10);
+  ctx.fillStyle = unit.side === 'p' ? '#66b0e6' : '#d06a4c';
+  ctx.fillRect(1, 1, fill, 8);
+  bar.texture.needsUpdate = true;
+}
+
+function poseState(unit, time) {
+  return {
+    x: unit.x, z: unit.y, time, yaw: unit.side === 'p' ? 0.9 : 0.9 - Math.PI,
+    stride: 0, gait: 0, cooldown: unit.cd, swing: unit.swing,
+    strikeAt: -Infinity, revivedAt: -Infinity, wasDead: unit.dead,
+  };
+}
+
+export class UnitFigures {
+  constructor(scene, capacity) {
+    this.scene = scene;
+    this.views = new Map();
+    this.geometries = {
+      block: new THREE.BoxGeometry(1, 1, 1),
+      head: new THREE.IcosahedronGeometry(1, 0),
+      shield: new THREE.CylinderGeometry(1, 1, 1, 6),
+      ring: new THREE.RingGeometry(8.8, 10.1, 24).rotateX(-Math.PI / 2),
+    };
+    this.opaqueMaterial = new THREE.MeshLambertMaterial();
+    this.stealthMaterial = new THREE.MeshLambertMaterial({ transparent: true, opacity: 0.42, depthWrite: false });
+    this.ringMaterial = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.88, depthWrite: false });
+    this.root = new THREE.Object3D();
+    this.pivot = new THREE.Object3D();
+    this.part = new THREE.Object3D();
+    this.matrix = new THREE.Matrix4();
+    this.color = new THREE.Color();
+    this.white = new THREE.Color(0xffffff);
+    this.configureBatches(capacity);
+  }
+
+  configureBatches(capacity) {
+    for (const mesh of this.meshes || []) {
+      this.scene.remove(mesh);
+      mesh.dispose();
+    }
+    this.meshes = [];
+    this.capacity = capacity;
+    const add = (shape, material, label) => {
+      const mesh = new THREE.InstancedMesh(this.geometries[shape], material, capacity * MAX_PARTS[shape]);
+      mesh.name = `unit-figure-${label}-${shape}`;
+      mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      mesh.count = 0;
+      mesh.frustumCulled = false;
+      mesh.castShadow = material === this.opaqueMaterial;
+      mesh.receiveShadow = shape !== 'ring';
+      this.meshes.push(mesh);
+      this.scene.add(mesh);
+      return mesh;
+    };
+    const solid = {}, stealth = {};
+    for (const shape of ['block', 'head', 'shield']) {
+      solid[shape] = add(shape, this.opaqueMaterial, 'solid');
+      stealth[shape] = add(shape, this.stealthMaterial, 'stealth');
+    }
+    this.solid = solid;
+    this.stealth = stealth;
+    this.rings = add('ring', this.ringMaterial, 'team');
+  }
+
+  append(mesh, matrix, color) {
+    const index = mesh.count++;
+    mesh.setMatrixAt(index, matrix);
+    mesh.setColorAt(index, color);
+  }
+
+  drawPart(batch, parent, shape, tint, x, y, z, w, h, d, rx = 0, rz = 0) {
+    this.part.position.set(x, y, z);
+    this.part.scale.set(w, h, d);
+    this.part.rotation.set(rx, 0, rz);
+    this.part.updateMatrix();
+    this.matrix.multiplyMatrices(parent, this.part.matrix);
+    this.color.set(tint).lerp(this.white, this.hitFlash).multiplyScalar(this.shade);
+    this.append(batch[shape], this.matrix, this.color);
+  }
+
+  setPivot(x, y, z, swing, spread = 0) {
+    this.pivot.position.set(x, y, z);
+    this.pivot.rotation.set(swing, 0, spread);
+    this.pivot.updateMatrix();
+    this.pivot.matrixWorld.multiplyMatrices(this.root.matrix, this.pivot.matrix);
+    return this.pivot.matrixWorld;
+  }
+
+  updatePose(unit, state, time) {
+    const elapsed = Math.max(0, time - state.time);
+    const dx = unit.x - state.x, dz = unit.y - state.z;
+    const distance = Math.hypot(dx, dz);
+    const reviving = state.wasDead && !unit.dead;
+    if (reviving) {
+      state.revivedAt = time;
+      state.strikeAt = -Infinity;
+      state.gait = state.stride = 0;
+    }
+    const target = unit.castTgt || unit.castFriends?.find(friend => friend !== unit && !friend.dead) || unit.tgt;
+    const aim = target && !target.dead && (unit.kiting || unit.castKind || unit.state === 'fight');
+    const move = !unit.dead && !reviving && distance >= 0.12 && distance < 40;
+    if (!unit.dead) {
+      const tx = aim ? target.x - unit.x : dx, tz = aim ? target.y - unit.y : dz;
+      if ((aim || move) && tx * tx + tz * tz > 0.01) {
+        const difference = Math.atan2(tx, tz) - state.yaw;
+        state.yaw += Math.atan2(Math.sin(difference), Math.cos(difference)) * Math.min(1, elapsed * 18);
+      }
+      if (move) {
+        const forward = dx * Math.sin(state.yaw) + dz * Math.cos(state.yaw);
+        state.stride += distance * (forward < 0 ? -0.27 : 0.27);
+      }
+      state.gait = THREE.MathUtils.lerp(state.gait, move ? 1 : 0, Math.min(1, elapsed * 16));
+      // swing 是最后一次近战动作的标记，冷却重新开始时也是一次新的挥击。
+      if (!reviving && unit.swing && (unit.swing !== state.swing ||
+          (unit.state === 'fight' && unit.cd > state.cooldown + 0.15))) state.strikeAt = time;
+    }
+    Object.assign(state, {
+      x: unit.x, z: unit.y, time, cooldown: unit.cd, swing: unit.swing, wasDead: unit.dead,
+    });
+  }
+
+  drawUnit(unit, state, time, floor, elevationAt) {
+    if (unit.dead && unit.deadT >= 1.6) return;
+    const role = unit.role;
+    const width = role === 'melee' ? 10.8 : role === 'scout' ? 7.8 : 9.2;
+    const team = TEAM[unit.side];
+    const armor = CLASSES[unit.cls]?.color ?? CLASSES.warrior.color;
+    const batch = unit.stealth && !unit.dead ? this.stealth : this.solid;
+    const fall = unit.dead ? THREE.MathUtils.smoothstep(unit.deadT, 0, 0.38) : 0;
+    const revive = THREE.MathUtils.smoothstep(time - state.revivedAt, 0, 0.22);
+    const stride = unit.dead ? 0 : Math.sin(state.stride) * state.gait;
+    this.hitFlash = !unit.dead && unit.hitFlash > 0 ? 0.63 : 0;
+    this.shade = unit.dead ? 1 - fall * 0.52 : 1;
+    this.root.position.set(unit.x, floor + fall * 3.6, unit.y);
+    this.root.rotation.set(-fall * Math.PI / 2, state.yaw, 0, 'YXZ');
+    this.root.scale.set(1, 0.72 + 0.28 * revive, 1);
+    this.root.updateMatrix();
+    const body = this.root.matrix;
+
+    this.drawPart(batch, body, 'block', armor, 0, 18.4, 0, width, 10.6, 6.6);
+    this.drawPart(batch, body, 'block', BELT, 0, 12.6, 0, width * 0.88, 2.4, 6.4);
+    this.drawPart(batch, body, 'head', FACE, 0, 26.4, 0.2, 3.7, 4.1, 3.7);
+    this.drawPart(batch, body, 'block', LEATHER, 0, 27.1, 3.32, 4.2, 1.15, 0.55);
+
+    const attack = unit.dead ? 0 : Math.max(0, 1 - (time - state.strikeAt) / 0.23);
+    const casting = !unit.dead && unit.castKind;
+    for (const side of [-1, 1]) {
+      const leg = this.setPivot(side * 2.9, 11.8, 0, side * stride * 0.47);
+      this.drawPart(batch, leg, 'block', armor, 0, -4.2, 0, 4, 8.8, 4.1);
+      this.drawPart(batch, leg, 'block', LEATHER, 0, -10.25, 1.0, 4.2, 2.9, 5.5);
+
+      const armPitch = casting ? -1.02 : -side * stride * 0.38 - (side === 1 ? attack * 1.4 : 0);
+      const arm = this.setPivot(side * (width / 2 + 0.72), 22, 0, armPitch, side * 0.12);
+      const shoulder = role === 'melee' ? 4.6 : 3.7;
+      this.drawPart(batch, arm, 'block', team, 0, -0.1, 0, shoulder, 3.25, 5.1);
+      this.drawPart(batch, arm, 'block', LEATHER, 0, -4.25, 0, 3.1, 6.25, 3.55);
+      this.drawPart(batch, arm, 'block', FACE, 0, -8.15, 0, 2.6, 2.15, 2.6);
+      this.drawEquipment(unit, batch, arm, side, team);
+    }
+    if (!unit.dead) this.drawTeamRing(unit, floor, team, elevationAt);
+  }
+
+  drawEquipment(unit, batch, arm, side, team) {
+    if (unit.role === 'ranged') {
+      if (side === 1 && HUNTERS.has(unit.cls)) {
+        this.drawPart(batch, arm, 'block', 0xb57b46, 1.9, -7.5, 1.9, 1.25, 6.3, 1.55);
+        this.drawPart(batch, arm, 'block', 0xb57b46, 0.8, -3, 1.9, 1.20, 5.2, 1.55, 0, 0.46);
+        this.drawPart(batch, arm, 'block', 0xb57b46, 0.8, -12, 1.9, 1.20, 5.2, 1.55, 0, -0.46);
+        this.drawPart(batch, arm, 'block', 0xdac497, -0.25, -7.5, 1.9, 0.50, 13, 0.55);
+      } else if (side === 1) {
+        this.drawPart(batch, arm, 'block', 0x916a40, 1.35, -6.0, 1.5, 1.25, 19, 1.25, -0.19);
+        this.drawPart(batch, arm, 'head', 0xb7e2e4, 1.35, 3.65, -0.25, 2.05, 2.5, 2.05);
+      }
+    } else if (unit.role === 'melee' && side === -1) {
+      this.drawPart(batch, arm, 'shield', STEEL, -0.8, -5.3, 2.9, 5.0, 1.6, 6.4, Math.PI / 2);
+      this.drawPart(batch, arm, 'shield', team, -0.8, -5.3, 3.8, 3.85, 0.55, 5.15, Math.PI / 2);
+    } else {
+      const short = unit.role === 'scout';
+      const length = short ? 5.8 : 8.2;
+      this.drawPart(batch, arm, 'block', STEEL, side * 0.7, -9.55 - length / 2, 1.4, short ? 1.35 : 1.85, length, 0.95);
+      this.drawPart(batch, arm, 'block', BELT, side * 0.7, -9.7, 1.4, 3.25, 1.05, 1.75);
+    }
+  }
+
+  drawTeamRing(unit, floor, team, elevationAt) {
+    const xSlope = (elevationAt(unit.x + 4, unit.y) - elevationAt(unit.x - 4, unit.y)) / 8;
+    const zSlope = (elevationAt(unit.x, unit.y + 4) - elevationAt(unit.x, unit.y - 4)) / 8;
+    this.part.position.set(unit.x, floor + 0.8, unit.y);
+    this.part.scale.set(1, 1, 1);
+    this.part.rotation.set(Math.atan(THREE.MathUtils.clamp(-zSlope, -0.65, 0.65)), 0,
+      Math.atan(THREE.MathUtils.clamp(xSlope, -0.65, 0.65)));
+    this.part.updateMatrix();
+    this.color.set(team).multiplyScalar(unit.stealth ? 0.5 : 1);
+    this.append(this.rings, this.part.matrix, this.color);
+  }
+
+  sync(units, time, elevationAt) {
+    if (units.length > this.capacity) this.configureBatches(units.length);
+    for (const mesh of this.meshes) mesh.count = 0;
+    const active = new Set(units);
+    for (const [unit, view] of this.views) {
+      if (active.has(unit)) continue;
+      this.scene.remove(view.bar.sprite);
+      view.bar.texture.dispose();
+      view.bar.sprite.material.dispose();
+      this.views.delete(unit);
+    }
+    for (const unit of units) {
+      let view = this.views.get(unit);
+      if (!view) {
+        view = { state: poseState(unit, time), bar: makeHealthBar() };
+        this.scene.add(view.bar.sprite);
+        this.views.set(unit, view);
+      }
+      const floor = elevationAt(unit.x, unit.y);
+      this.updatePose(unit, view.state, time);
+      this.drawUnit(unit, view.state, time, floor, elevationAt);
+      updateHealthBar(view.bar, unit, floor);
+    }
+    for (const mesh of this.meshes) {
+      if (mesh.count === 0) continue;
+      mesh.instanceMatrix.needsUpdate = true;
+      mesh.instanceColor.needsUpdate = true;
+    }
+  }
+}
