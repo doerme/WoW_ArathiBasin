@@ -973,56 +973,60 @@ var Sim = {
       alarmN: n.alarmN[side],
     }));
 
-    /* 钉岗：正在开旗的人不动；已经占下的铁匠铺，派去守岛的人也先钉住。
-       湖心岛来回一趟二十多秒，指挥官两秒一重排的话，守军永远在半路上
-       被改派去别的点，旗子插在那儿却没人看着。 */
+    /* 钉岗：正在开旗的人不动；还在往湖心岛路上的进攻承诺也先钉住
+       （湖心岛来回二十多秒，两秒一重排的话人永远在半路上）。
+       但点一旦打下来，承诺当场失效 —— 这就是「开完旗瞬间分流」：
+       只按守点表留人，其余全部转机动，绝不原地蹲到变色。 */
     const urgent = st.some(s => s.own === side && (s.foeIn > 0 || s.foeCapping || s.alarm));
     const bsMine = st[NODE_BS].own === side;
     const locked = [];
     const list = [];
     for (const u of all) {
-      const committed = bsMine && (u.garrisonT > this.t
-        || (!urgent && u.commitTask === NODE_BS && this.t < u.commitT));
+      const committed = !bsMine && !urgent
+        && u.commitTask === NODE_BS && this.t < u.commitT;
       (u.state === 'capture' || committed ? locked : list).push(u);
     }
 
     const quota = this.nodes.map(() => 0);
     for (const u of locked) quota[u.task] += 1;
 
-    // 1) 己方点被敌人开旗 —— 最急，必须马上回去打断
-    for (const s of st) {
-      if (s.own === side && s.foeCapping) {
-        quota[s.i] = Math.max(quota[s.i], Math.min(6, 3 + s.foeIn));
-      }
+    /* ---- 守点表：每个点只留固定人数，其余全部是机动部队 ----
+       铁匠铺 1–2 人（中枢，治疗/控场优先）、伐木场/金矿/农场各 1 人、
+       兽栏 0 人（开完就走）。点一开下来就按这张表分流，多的人立刻转
+       进攻 —— 这是修「全员死蹲到变色」的根。 */
+    const defBase = this.nodes.map((n, i) => {
+      const d = NODE_DEF[n.id];
+      if (!d || st[i].own !== side || d.max <= 0) return 0;
+      let need = d.min;
+      // 铁匠铺是全图枢纽：中盘以后（或人手够、已经打起来）常驻 2 人
+      if (n.id === 'bs' && (this.t > 30 || all.length >= 12 || st[i].foeIn > 0)) need = d.max;
+      return Math.min(d.max, need);
+    });
+    /* 增援只允许三种情况，每种最多 +1，合计上限 2：
+       敌方持续强行开旗 / 敌方 2 人以上集火 / 守军已经不在圈里。
+       敌情一消失这里就归零，多出来的人下一轮立刻回机动位。
+       单纯有 1 个敌人站在圈里不算 —— 那是常驻守军自己的活。 */
+    const defTotal = this.nodes.map((n, i) => {
+      const d = NODE_DEF[n.id];
+      if (!d || st[i].own !== side) return 0;
+      let add = 0;
+      if (st[i].foeCapping) add += 1;
+      if (st[i].foeIn >= 2) add += 1;
+      if (st[i].foeIn > 0 && st[i].myIn === 0) add += 1;
+      add = Math.min(DEF_REINFORCE_MAX, add);
+      // 兽栏没有常驻位：只有真打起来才回防 1–2 人
+      return defBase[i] > 0 ? defBase[i] + add : Math.min(2, add);
+    });
+    for (let i = 0; i < this.nodes.length; i++) {
+      if (defTotal[i] > quota[i]) quota[i] = defTotal[i];
     }
-    // 2) 己方点里有敌人 —— 回防
+
+    /* 4) 我方正在开的点（敌方点 / 确认期）—— 至少两个人护旗。
+       不只看 capBy：旗手一被打断 capBy 就清空，但进度还留着，
+       这时候正是最需要护旗、一口气按完的时候。
+       自家点不在这里堆人 —— 那里归守点表管。 */
     for (const s of st) {
-      if (s.own === side && s.foeIn > 0) {
-        quota[s.i] = Math.max(quota[s.i], Math.min(5, 2 + s.foeIn));
-      }
-    }
-    /* 2b) 守点人拉响的警报 —— 敌人还在圈外就先派人回去，
-         免得等对方站进旗圈才开始调人，那样永远慢半拍。 */
-    for (const s of st) {
-      if (s.own === side && s.alarm && s.foeIn === 0) {
-        quota[s.i] = Math.max(quota[s.i], Math.min(5, 2 + Math.ceil(s.alarmN / 2)));
-      }
-    }
-    /* 3) 己方太平点 —— 留人看着
-       开局那阵子每个点只留一个：第一个点刚开完就该赶紧往下一个点压，
-       一堆人杵在刚拿下的旗下不动，看着就不像在打仗。
-       打到中盘再恢复两个人守一个点 —— 那会儿拼的是谁的点掉得慢。 */
-    const early = this.t < 26;
-    for (const s of st) {
-      if (s.own === side && quota[s.i] === 0) {
-        quota[s.i] = Math.max(quota[s.i], early ? 1 : (all.length >= 11 ? 2 : 1));
-      }
-    }
-    /* 4) 我方正在开的点 —— 至少再派一个人护旗。
-       不只看 capBy：旗手一被打断 capBy 就清空，但进度还留着 45%，
-       这时候正是最需要护旗、一口气按完的时候，不能立刻撤兵。
-       确认期同理：旗开完了但还没守满确认期，人走了旗就被还原。 */
-    for (const s of st) {
+      if (s.own === side) continue;
       const opening = s.capping || (s.n.capSide === side && s.n.capT > 0.4)
         || s.n.assaultBy === side;
       if (opening) quota[s.i] = Math.max(quota[s.i], 2);
@@ -1048,15 +1052,20 @@ var Sim = {
       open[order[4].i] = 1;
       // 已经在开旗的人别被抽走，再把这个阵型对齐到在编人数
       for (let i = 0; i < open.length; i++) open[i] = Math.max(open[i], quota[i]);
+      /* 开局阵型同样服从守点表：已经开下来的点只留固定守军，
+         其余人立刻去压下一个点，不许蹲在旗下等人来。 */
+      for (let i = 0; i < open.length; i++) {
+        if (st[i].own === side) open[i] = Math.min(open[i], defTotal[i]);
+      }
       let sum = open.reduce((a, b) => a + b, 0);
       if (sum > all.length) {
         for (const i of [order[4].i, order[3].i, order[1].i, order[0].i, NODE_BS]) {
           while (sum > all.length && open[i] > 1) { open[i]--; sum--; }
           if (sum <= all.length) break;
         }
-      } else if (sum < all.length) {
-        open[NODE_BS] += all.length - sum;
       }
+      /* 剩下的人不塞回湖心岛（那是老版死蹲的来源），交给第 5 步
+         当机动部队去抢下一个点。 */
       for (let i = 0; i < quota.length; i++) quota[i] = open[i];
     }
 
@@ -1090,19 +1099,38 @@ var Sim = {
         return { s, sc };
       }).sort((a, b) => b.sc - a.sc);
 
-      const mainI = cand[0].s.i;
-      const toMain = clamp(Math.round(rest * 0.55), Math.min(4, rest), rest);
-      quota[mainI] += toMain;
-      rest -= toMain;
-      if (rest > 0) {
-        const secI = cand[1] ? cand[1].s.i : mainI;
-        const toSec = Math.ceil(rest * 0.62);
-        quota[secI] += toSec;
-        rest -= toSec;
-      }
-      if (rest > 0) {
-        const thirdI = cand[2] ? cand[2].s.i : (cand[1] ? cand[1].s.i : mainI);
-        quota[thirdI] += rest;
+      if (!cand.length) {
+        /* 五个点全是我方的：剩下的人是机动预备队，不是新的守军 ——
+           压在离敌方基地最近的两个点（那是敌人反扑必经之路），
+           每个点最多再放 4 个，多的往第三个点摊。守点表本身不变：
+           常驻还是 1–2 人，不会退化成全员死蹲。 */
+        const eb = BASES[foe];
+        const order = st.slice().sort((a, b) =>
+          Math.hypot(a.n.x - eb.x, a.n.y - eb.y) - Math.hypot(b.n.x - eb.x, b.n.y - eb.y));
+        for (const s2 of order) {
+          if (rest <= 0) break;
+          const room = Math.max(0, 4 - quota[s2.i]);
+          const take = Math.min(room, rest);
+          quota[s2.i] += take;
+          rest -= take;
+        }
+        if (rest > 0) quota[order[0].i] += rest;
+        rest = 0;
+      } else {
+        const mainI = cand[0].s.i;
+        const toMain = clamp(Math.round(rest * 0.55), Math.min(4, rest), rest);
+        quota[mainI] += toMain;
+        rest -= toMain;
+        if (rest > 0) {
+          const secI = cand[1] ? cand[1].s.i : mainI;
+          const toSec = Math.ceil(rest * 0.62);
+          quota[secI] += toSec;
+          rest -= toSec;
+        }
+        if (rest > 0) {
+          const thirdI = cand[2] ? cand[2].s.i : (cand[1] ? cand[1].s.i : mainI);
+          quota[thirdI] += rest;
+        }
       }
     } else if (quota.reduce((a, b) => a + b, 0) <= 0) {
       // 五个点全是我方的，多余的人摊到最肥的点
@@ -1189,7 +1217,7 @@ var Sim = {
       if (u.crate && (u.crate.taken || this.crates.indexOf(u.crate) < 0)) u.crate = null;
       if (u.crate && this.t >= u.crateT) u.crate = null;
       if (u.crate) continue;                        // 已经在路上了，别重复派
-      if (u.garrisonT > this.t || u.state === 'capture') continue;
+      if (this.isDefender(u, this.nodes[u.task]) || u.state === 'capture') continue;
       /* 站在一面还没拿下的旗圈里，就别去捡箱子了 ——
          旗的收益是每分钟的分数，木箱只是 15 秒的增益。 */
       const cn = this.nodes[u.task];
@@ -1240,6 +1268,14 @@ var Sim = {
     return (u._classTags = t);
   },
 
+  /* 是不是这个点的常驻守军：点归我方、任务点就是它，且守点表里要留人。
+     兽栏（st）min = 0，永远不算常驻 —— 开完就走，有敌情再回防。 */
+  isDefender(u, n) {
+    if (!u || !n || u.dead || n.owner !== u.side || u.task !== n.i) return false;
+    const d = NODE_DEF[n.id];
+    return !!d && d.min > 0;
+  },
+
   /* 这个职业去这个岗位的适配分。和性格分叠加，不改性格权重。 */
   postFit(u, s) {
     const t = this.classTags(u);
@@ -1263,6 +1299,30 @@ var Sim = {
       if (t.stealth) sc -= 34;
       if (t.mobile && !t.stealth) sc -= 8;
       if (t.dot) sc -= 8;
+      /* 阿拉希正宗守点分工：点位不同，要的守军类型也不同。
+         铁匠铺靠续航+控制拉扯，伐木场靠打断/减速消耗，农场靠近战牵制，
+         金矿靠机动风筝拖时间 —— 纯输出脆皮单独守点等于白送一个点。 */
+      const nid = s.n.id;
+      if (nid === 'bs') {
+        if (t.heal) sc += 14;                       // 治疗第一优先
+        else if (t.aoe || t.caster) sc += 10;       // 控场远程
+        else if (t.duel) sc += 6;                   // 功能近战
+        else sc -= 10;                              // 纯输出 / 脆皮
+      } else if (nid === 'mill') {
+        if (t.scout || t.caster) sc += 14;          // 猎/法/鸟德：打断+消耗
+        if (t.mobile && !t.tank) sc += 8;
+        if (t.tank) sc -= 10;
+        if (t.heal) sc -= 8;
+      } else if (nid === 'farm') {
+        if (t.duel && !t.tank) sc += 14;            // 近战牵制、能脱战
+        if (t.caster) sc -= 6;
+        if (t.heal) sc -= 6;
+      } else if (nid === 'mine') {
+        if (t.mobile) sc += 16;                     // 高机动风筝，只求拖
+        if (t.tank) sc -= 16;
+        if (t.heal) sc -= 18;
+        if (t.caster && !t.mobile) sc -= 8;
+      }
       // 真打起来了就别再挑职业，能扛能奶的立刻回防最值钱
       if (underAttack) {
         if (t.tank) sc += 18;
@@ -1332,6 +1392,16 @@ var Sim = {
       if (s.foeCapping) sc += (34 + s.frac * 40) * tr.recall;   // 旗快被开掉了，拼了
       if (s.alarm && s.foeIn === 0) sc += (16 + s.alarmN * 3) * tr.recall;  // 守点人求援
       if (s.foeIn > 0 && s.myIn === 0) sc += 12;
+      /* 性格 ↔ 点位硬绑定（用户规则）：
+         死守/稳重 → 金矿、伐木场；死忠 → 铁匠铺；游击/猎手 → 农场；
+         勇猛 → 绝不守点，全程机动进攻。 */
+      const pref = DEF_TRAITS[u.trait] || [];
+      if (pref.indexOf(s.n.id) >= 0) sc += 24;
+      if (u.trait === 'brave') sc -= 70;
+      /* 守军钉岗：没敌情时不要两秒一换人 —— 守点表认的是「常驻」。
+         只钉表里点名的性格，勇猛照样被赶去冲点。 */
+      if (u.task === s.i && !s.foeIn && !s.foeCapping
+          && pref.indexOf(s.n.id) >= 0) sc += 40;
       // 单走型潜行别留在自家旗下看旗，那是浪费（刺杀贼不在此列）
       if (this.classTags(u).lone) sc -= 16 * (tr.sneak || 0);
     } else {
@@ -1603,11 +1673,9 @@ var Sim = {
     const n = this.nodes[u.task] || this.nodes[NODE_BS];
     const dc = dist(u.x, u.y, n.x, n.y);
 
-    // 站进已占领的铁匠铺旗圈就算到位，接下来一段时间钉在岛上守着。
-    // 湖心岛来回二十多秒，放任两秒一次的重排把人抽走，旗永远没人看。
-    if (n.i === NODE_BS && n.owner === u.side && dc <= n.r * 0.85 && this.t - n.capAt < 20) {
-      u.garrisonT = this.t + 18;
-    }
+    /* 铁匠铺不再「站在岛上就一律钉 18 秒」：刚打下来那一下会同时钉住
+       七八个人，整批蹲在岛上直到变色。现在守军由守点表点名（bs 1–2 人），
+       其余人开完旗就被分流转走。 */
 
     // 在水里泡了半天却几乎没挪窝：顶着崖壁、或者被人挤在浅水里打转，先爬上岸
     // 阈值放宽一点：在水里原地打架、或贴着崖壁磨的人也要赶上岸，
@@ -1899,6 +1967,13 @@ var Sim = {
   /* 追人：贴身就直着上，隔着水或者隔着层就老实绕 */
   chase(u, tgt, d, dt) {
     const n = this.nodes[u.task];
+    /* 守军缰绳：常驻守军不为一个人跑出旗圈太远，追丢了点等于白送。
+       出了 n.r*2.4 就松手回旗，把人交给机动部队。 */
+    if (n && n.owner === u.side && u.task === n.i && NODE_DEF[n.id]
+        && dist(tgt.x, tgt.y, n.x, n.y) > n.r * 2.4) {
+      this.moveTo(u, n.x, n.y, dt, 1);
+      return;
+    }
     // 守着已占领的湖心岛时，不要被岸上的人钓出去：
     // 追到岛边（桥口/沙滩口）为止，再远就回旗守着。
     if (n && u.task === NODE_BS && n.owner === u.side
@@ -2139,6 +2214,20 @@ var Sim = {
     if ((tr.cap || 'drive') !== 'chase' && n.owner !== u.side
         && Math.hypot(u.x - n.x, u.y - n.y) <= n.r * 0.95 && this.canCapture(u, n)) {
       ringR = n.r + 14;
+    }
+
+    /* 守点铁律：敌人进旗圈，第一优先级是冲脸打断开旗，不是追着人打。
+       守军被引走一次，旗就没了 —— 所以这里不看能不能打到、也不看距离
+       （追出去的上限由 chase 里的缰绳管），只认「谁在开我的旗」。 */
+    if (n.owner === u.side && u.task === n.i && NODE_DEF[n.id]) {
+      let ic = null, icd = 1e9;
+      for (const o of this.units) {
+        if (o.dead || o.side === u.side) continue;
+        if (o.capNode !== n || this.isHidden(o, u)) continue;
+        const d = Math.hypot(o.x - u.x, o.y - u.y);
+        if (d < icd) { icd = d; ic = o; }
+      }
+      if (ic) return ic;
     }
 
     // 我要守的点正被人开旗 —— 放下手里的事也得冲过去打断。
@@ -5737,6 +5826,7 @@ var Sim = {
         n.owner = w;
         n.assaultBy = null; n.assaultUntil = 0;
         n.capAt = this.t;
+        this.allocTimer = 0;   // 新点到手：按守点表留人，其余转机动
         this.pushEvent((w === 'p' ? '联盟' : '部落') + '完全占领 · ' + n.name);
       }
 
@@ -5881,6 +5971,7 @@ var Sim = {
     n.capT = 0; n.capSide = null; n.capBy = null; n.capNeed = CAP_NEUTRAL;
     n.capCount = 0; n.capP = 0; n.capE = 0; n.capStealth = false;
     n.lockT = 1.6; n.doneT = 1.6; n.capAt = this.t;
+    this.allocTimer = 0;    // 开完旗当帧重排：只留守点表的人，其余立刻转机动
     if (n.owner === side) {
       /* 理论上 canCapture 已经拦住「开自己的旗」，这里只做兜底 */
       n.assaultBy = null; n.assaultUntil = 0;
