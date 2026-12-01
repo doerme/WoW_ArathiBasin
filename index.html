@@ -121,12 +121,13 @@
   .nc.e{color:#e39a80}
 
   /* 名单行 */
-  .srow{display:flex; align-items:center; gap:6px; padding:2.5px 2px; font-size:10.5px}
-  .sdot{width:13px; height:13px; border-radius:50%; flex:0 0 auto; background:#5b9bd8;
+  .srow{display:grid; grid-template-columns:13px 4.25em 2.4em minmax(0,1fr);
+    align-items:center; gap:6px; padding:2.5px 2px; font-size:10.5px}
+  .sdot{width:13px; height:13px; border-radius:50%; background:#5b9bd8;
     background-size:84% 84%; background-repeat:no-repeat; background-position:center}
-  .sn{color:#b9bda8; width:31px; flex:0 0 auto}
-  .st{color:#8c7a4e; width:31px; flex:0 0 auto; font-size:9.5px}
-  .ss{margin-left:auto; font:600 9.5px ui-monospace,monospace; color:#6f775f;
+  .sn{color:#b9bda8; white-space:nowrap}
+  .st{color:#8c7a4e; font-size:9.5px; white-space:nowrap}
+  .ss{text-align:right; font:600 9.5px ui-monospace,monospace; color:#6f775f;
     white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
   .ss.push{color:#e39a80}
   .ss.back{color:#8ec4ef}

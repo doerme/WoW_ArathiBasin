@@ -65,9 +65,9 @@ export class CastHud {
         ctx.lineTo(point.x, point.y);
         ctx.stroke();
       }
-      ctx.fillStyle = 'rgba(9,12,9,.90)';
+      ctx.fillStyle = 'rgba(9,12,9,.48)';
       ctx.fillRect(x, y, w, 19);
-      ctx.fillStyle = '#48473a';
+      ctx.fillStyle = 'rgba(72,71,58,.6)';
       ctx.fillRect(x + 3, y + 15, w - 6, 2);
       ctx.fillStyle = color;
       ctx.fillRect(x + 3, y + 15, (w - 6) * Math.max(0, Math.min(1, progress)), 2);
@@ -84,7 +84,7 @@ export class CastHud {
       if (!bounds) continue;
       const { x, y, w } = bounds;
       ctx.globalAlpha = Math.min(1, (until - now) / 180);
-      ctx.fillStyle = 'rgba(10,13,10,.82)';
+      ctx.fillStyle = 'rgba(10,13,10,.38)';
       ctx.fillRect(x, y, w, 15);
       ctx.fillStyle = '#e8dfbc';
       ctx.fillText(event.text, x + w / 2, y + 7.5);

@@ -285,6 +285,7 @@ function refreshSquad() {
     const u = r.u;
     const txt = Sim.taskText(u);
     el.textContent = txt;
+    el.title = txt;
     el.className = 'ss' +
       (u.dead ? ' dead' :
         txt.indexOf('开旗') === 0 ? ' flag' :
