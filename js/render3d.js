@@ -81,6 +81,9 @@ var V3 = {
     this.crateMeshes = new Map();
     this.totemMeshes = new Map();
     this.petMeshes = new Map();       // 兽王猎宠物：猎人的附属战斗单元
+    this.zoneMeshes = new Map();      // 日光术 / 冰冻陷阱：Sim.zones → 贴地圈
+    this.starfalls = [];              // 星辰坠落：下落中的星光
+    this.starRipples = [];            // 星辰坠落：落地的扩散环
 
     this.buildTerrain();
     this.buildStatics();
@@ -636,6 +639,11 @@ var V3 = {
     /* --- 兽王猎宠物 --- */
     this.syncPets(now);
 
+    /* --- three.js 原生技能表现：日光术沉默圈 / 星辰坠落星落 --- */
+    this.syncGroundZones(now);
+    this.syncStarfall();
+    this.updateStarRipples();
+
     /* --- 派发 sim 的 fx 事件 → pixelfx --- */
     this.dispatchFx();
     this.syncProjectiles();
@@ -665,8 +673,142 @@ var V3 = {
     }
   },
 
-  /* --- 据点占领圈：透明环 + 占领进度 --- */
-  placeGroundRing(ring, x, z) {
+  /* ================= three.js 原生技能表现 =================
+     这两个持续型技能不适合 pixelfx 的单帧贴图：
+     · 星辰坠落：10 秒内天上持续掉星光，要的是「下落 + 落地涟漪」的立体感
+     · 日光术 / 冰冻陷阱：贴地功能圈（能看清范围），光柱表达光束落点
+     都是真 3D 几何，不占 pixelfx 的 sprite 上限。 */
+
+  /* --- 日光术沉默圈 / 冰冻陷阱圈（Sim.zones，跟随到 until）--- */
+  syncGroundZones(now) {
+    const live = new Set();
+    for (const z of Sim.zones) {
+      live.add(z);
+      let rec = this.zoneMeshes.get(z);
+      if (!rec) {
+        const freeze = z.kind === 'freeze';
+        const color = freeze ? 0x9fd8ff : 0x9dff8a;
+        const grp = new THREE.Group();
+        const disk = new THREE.Mesh(
+          new THREE.CircleGeometry(z.r, 48),
+          new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.15, side: THREE.DoubleSide, depthWrite: false })
+        );
+        const rim = new THREE.Mesh(
+          new THREE.RingGeometry(z.r * 0.93, z.r, 64, 1),
+          new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.55, side: THREE.DoubleSide, depthWrite: false })
+        );
+        grp.add(disk, rim);
+        if (!freeze) {
+          /* 日光术本体是光束：一根略宽的光柱立在圈心，呼吸明暗 */
+          const beam = new THREE.Mesh(
+            new THREE.CylinderGeometry(z.r * 0.14, z.r * 0.30, 110, 20, 1, true),
+            new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.12, depthWrite: false, side: THREE.DoubleSide })
+          );
+          beam.position.y = 55;
+          grp.add(beam);
+          rec = { grp, disk, rim, beam };
+        } else {
+          rec = { grp, disk, rim, beam: null };
+        }
+        this.placeGroundRing(disk, z.x, z.y);
+        this.placeGroundRing(rim, z.x, z.y);
+        grp.position.set(z.x, 0, z.y);
+        grp.renderOrder = 15;
+        this.scene.add(grp);
+        this.zoneMeshes.set(z, rec);
+      }
+      rec.grp.position.set(z.x, 0, z.y);
+      /* 到期前 0.8 秒整体渐隐；光柱轻微呼吸 */
+      const fade = Math.min(1, Math.max(0, (z.until - Sim.t) / 0.8));
+      rec.disk.material.opacity = 0.15 * fade;
+      rec.rim.material.opacity = 0.55 * fade;
+      if (rec.beam) rec.beam.material.opacity = 0.12 * fade * (0.75 + 0.25 * Math.sin(now / 110));
+    }
+    for (const [z, rec] of this.zoneMeshes) {
+      if (!live.has(z)) {
+        this.scene.remove(rec.grp);
+        rec.disk.geometry.dispose(); rec.rim.geometry.dispose();
+        rec.disk.material.dispose(); rec.rim.material.dispose();
+        if (rec.beam) { rec.beam.geometry.dispose(); rec.beam.material.dispose(); }
+        this.zoneMeshes.delete(z);
+      }
+    }
+  },
+
+  /* --- 星辰坠落：平衡德 aura 激活期间，随机星光从天而降 --- */
+  syncStarfall() {
+    for (const u of Sim.units) {
+      if (u.dead || u.cls !== 'bdruid' || !u.auraT || Sim.t >= u.auraT) continue;
+      if (Sim.t < (u._starNext || 0)) continue;
+      u._starNext = Sim.t + 0.16 + Math.random() * 0.12;
+      if (this.starfalls.length >= 36) continue;
+      const ang = Math.random() * Math.PI * 2;
+      const d = Math.sqrt(Math.random()) * (u.auraR || 90);
+      const x = u.x + Math.cos(ang) * d;
+      const z = u.y + Math.sin(ang) * d;
+      const star = new THREE.Mesh(
+        new THREE.SphereGeometry(1.7, 8, 8),
+        new THREE.MeshBasicMaterial({ color: Math.random() < 0.7 ? 0xffe9a8 : 0xc9a6ff, transparent: true, depthWrite: false })
+      );
+      /* 光尾：拖在星体上方，坠势更明显 */
+      const tail = new THREE.Mesh(
+        new THREE.ConeGeometry(1.0, 14, 6, 1, true),
+        new THREE.MeshBasicMaterial({ color: 0xc9a6ff, transparent: true, opacity: 0.3, depthWrite: false })
+      );
+      tail.position.y = 10;
+      star.add(tail);
+      star.renderOrder = 18;
+      this.scene.add(star);
+      this.starfalls.push({ star, x, z, gy: surfaceElevationAt(x, z), t0: Sim.t, drop: 0.5 + Math.random() * 0.25 });
+    }
+
+    for (let i = this.starfalls.length - 1; i >= 0; i--) {
+      const s = this.starfalls[i];
+      const p = (Sim.t - s.t0) / s.drop;
+      if (!(p > 0) || p >= 1) {
+        /* p<=0 多半是比赛重置，直接收走；p>=1 落地开花 */
+        this.scene.remove(s.star);
+        this.starfalls.splice(i, 1);
+        if (p >= 1) this.starSplash(s.x, s.z, s.gy);
+        continue;
+      }
+      const e = 0.3 * p + 0.7 * p * p;   // 先慢后快，坠感
+      s.star.position.set(s.x, s.gy + 72 - 70.5 * e, s.z);
+      s.star.material.opacity = Math.min(1, p * 5) * 0.95;
+    }
+  },
+
+  /* --- 星光落地：一圈金色涟漪扩散后消失 --- */
+  starSplash(x, z, gy) {
+    const ring = new THREE.Mesh(
+      new THREE.RingGeometry(1.4, 2.6, 32),
+      new THREE.MeshBasicMaterial({ color: 0xffe9a8, transparent: true, opacity: 0.65, side: THREE.DoubleSide, depthWrite: false })
+    );
+    this.placeGroundRing(ring, x, z);
+    ring.position.set(x, 0, z);
+    ring.renderOrder = 16;
+    this.scene.add(ring);
+    this.starRipples.push({ ring, t0: Sim.t });
+  },
+
+  updateStarRipples() {
+    for (let i = this.starRipples.length - 1; i >= 0; i--) {
+      const r = this.starRipples[i];
+      const p = (Sim.t - r.t0) / 0.45;
+      if (!(p > 0) || p >= 1) {
+        this.scene.remove(r.ring);
+        r.ring.geometry.dispose();
+        r.ring.material.dispose();
+        this.starRipples.splice(i, 1);
+        continue;
+      }
+      const k = 1 + 5.5 * p;
+      r.ring.scale.set(k, k, k);
+      r.ring.material.opacity = 0.65 * (1 - p);
+    }
+  },
+
+
     const geometry = ring.geometry;
     geometry.rotateX(-Math.PI / 2);
     const points = geometry.attributes.position;
