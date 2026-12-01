@@ -700,7 +700,7 @@ function rangeYdOf(clsKey) {
    也不会出现在配置名单里。存档读到旧 key 时由 app.js 映射到对应专精。
    role 决定复用哪套寻路与射程。 */
 var CLASS_ORDER = [
-  'warrior', 'pwar', 'hpal', 'retpal', 'markhunter', 'survhunter', 'assassin', 'subtlety', 'discpriest', 'shadowpriest',
+  'warrior', 'pwar', 'hpal', 'retpal', 'markhunter', 'survhunter', 'bmhunter', 'assassin', 'subtlety', 'discpriest', 'shadowpriest',
   'rstsham', 'elsham', 'ensham', 'firemage', 'frostmage', 'affwarlock', 'deswarlock', 'wwmonk', 'mwmonk', 'gdruid', 'fdruid', 'rdruid', 'bdruid',
   'fdk', 'bdk', 'havoc', 'vengeance', 'devastation', 'preservation',
 ];
