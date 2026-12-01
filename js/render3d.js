@@ -11,36 +11,10 @@ import * as THREE from '../lib/three/three.module.min.js';
 import { OrbitControls } from '../lib/three/addons/controls/OrbitControls.js';
 import { LANDMARKS } from './landmarks.js';
 import { createFrame, clearFrame, createFx, composite } from '../lib/pixelfx/core/fx.js';
-import * as FX_CRIT from '../lib/pixelfx/fx/impacts/crit-hit.js';
-import * as FX_HIT from '../lib/pixelfx/fx/impacts/hit-spark.js';
-import * as FX_POOF from '../lib/pixelfx/fx/spawn/poof.js';
-import * as FX_EXPLOSION from '../lib/pixelfx/fx/explosions/small-explosion.js';
-import * as FX_HEAL from '../lib/pixelfx/fx/holy/heal.js';
-import * as FX_HEAL_RING from '../lib/pixelfx/fx/holy/heal-aoe.js';
-import * as FX_CHAIN from '../lib/pixelfx/fx/lightning/chain-lightning.js';
-import * as FX_SHOCK from '../lib/pixelfx/fx/lightning/lightning-strike.js';
-import * as FX_NOVA from '../lib/pixelfx/fx/ice/frost-nova.js';
+import { pixelEffectFor, projectileColors, spellSchool } from './combat-fx.js';
 
-/* ---------- 职业技能 → pixelfx 特效映射 ----------
-   sim.js 的 fx 事件 kind：hit / dmg / aoe / cast / cap / down / rise /
-   slash / mortal / break / chain / healchain / heal / dodge / stun ...
-   挑其中「打中了 / 炸开了 / 奶上了」三类最出效果的接 pixelfx，
-   其余保留 canvas 时代的淡出圈逻辑（下面 drawSimpleFx）。 */
-const PIXELFX_MAP = {
-  hit:   { mod: FX_HIT,  scale: 0.42 },   // 每次普攻命中的火花
-  crit:  { mod: FX_CRIT, scale: 0.5 },    // 大数字伤害
-  aoe:   { mod: FX_EXPLOSION, scale: 0.55 },  // AOE 炸裂
-  heal:  { mod: FX_HEAL, scale: 0.4 },    // 单体治疗
-  chain: { mod: FX_CHAIN, scale: 0.5 },   // 闪电链
-  down:  { mod: FX_POOF, scale: 0.45 },   // 倒地
-  rise:  { mod: FX_HEAL_RING, scale: 0.5 },   // 复活波：治疗光环滚一圈
-};
-
-/* pixelfx 特效在战场上的实际半径（世界单位）。
-   原始 sprite 尺寸从 meta.size 拿，按 scale 折算。 */
-function fxFootprint(meta, scale) {
-  return Math.max(meta.size[0], meta.size[1]) * scale * 0.5;
-}
+const MAX_PIXEL_EFFECTS = 40;
+const PROJECTILE_UP = new THREE.Vector3(0, 1, 0);
 
 var V3 = {
 
@@ -95,6 +69,10 @@ var V3 = {
     /* 运行时容器（buildStatics 里要往 flagMeshes 写，必须先建好） */
     this.unitMeshes = new Map();      // unit.id → THREE.Group
     this.fxSprites = [];              // pixelfx 活动 sprite
+    this.fxSeed = 0;
+    this.spellLinks = [];
+    this.projectiles = new Map();
+    this.projectileGeometry = new THREE.OctahedronGeometry(1);
     this.textSprites = new Map();     // unit.id → 血条 sprite
     this.flagMeshes = new Map();      // node.id → 旗杆组
     this.baseMeshes = {};
@@ -538,57 +516,148 @@ var V3 = {
 
   /* ================= pixelfx 特效 ================= */
 
-  /* 每个 Sim.fx 事件按 kind 派一个 pixelfx 实例，渲染到离屏 canvas，
-     每帧 composite 出 RGBA 喂给 CanvasTexture，贴在 Sprite 上。 */
-  spawnPixelFx(kind, x, y, opts) {
-    const def = PIXELFX_MAP[kind];
-    if (!def) return;
-    const meta = def.mod.meta;
-    const w = meta.size[0], h = meta.size[1];
+  spawnPixelFx(event) {
+    const definition = pixelEffectFor(event);
+    if (!definition || !Number.isFinite(event.x) || !Number.isFinite(event.y)) return;
+    if (this.fxSprites.length >= MAX_PIXEL_EFFECTS) this.removePixelFx(0);
+    const [mod, baseScale, speed, options, life = mod.meta.duration / speed] = definition;
+    const { size: [w, h], origin: [ox, oy] } = mod.meta;
     const cv = document.createElement('canvas');
-    cv.width = w; cv.height = h;
+    cv.width = w;
+    cv.height = h;
     const tex = new THREE.CanvasTexture(cv);
-    tex.magFilter = THREE.NearestFilter;   // 像素风的关键：不放糊
+    tex.magFilter = THREE.NearestFilter;
     tex.minFilter = THREE.LinearFilter;
     tex.colorSpace = THREE.SRGBColorSpace;
 
-    const fx = createFx(def.mod, {
-      x: meta.origin[0], y: meta.origin[1],
-      seed: (Math.random() * 9999) | 0,
-      ...opts,
+    const fx = createFx(mod, {
+      x: ox, y: oy, flip: Boolean(event.flip), seed: ++this.fxSeed, ...options,
     });
-    const frame = createFrame(w, h);
-    const img = new ImageData(w, h);
-
-    const spr = new THREE.Sprite(new THREE.SpriteMaterial({
-      map: tex, transparent: true, depthWrite: false,
+    const sprite = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: tex, transparent: true, depthWrite: false, fog: false,
     }));
-    const fp = fxFootprint(meta, def.scale);
-    spr.scale.set(fp * 2, fp * 2 * (h / w), 1);
-    spr.position.set(x, surfaceElevationAt(x, y) + fp * 0.62, y);
-    spr.renderOrder = 20;
-    this.scene.add(spr);
+    const rangeScale = event.kind === 'aoe' && event.r ? Math.min(1.25, Math.max(0.65, event.r / 70)) : 1;
+    const scale = baseScale * rangeScale;
+    sprite.scale.set(w * scale, h * scale, 1);
+    sprite.center.set(ox / w, 1 - oy / h);
+    const z = event.worldY ?? event.y;
+    const lift = event.kind === 'hit' ? 10 : event.kind === 'splash' ? 2 : 7;
+    sprite.position.set(event.x, surfaceElevationAt(event.x, z) + lift, z);
+    sprite.renderOrder = 20;
+    this.scene.add(sprite);
 
-    this.fxSprites.push({ fx, frame, img, cv, tex, spr, life: meta.duration + 0.35, t: 0 });
+    this.fxSprites.push({
+      fx, frame: createFrame(w, h), img: new ImageData(w, h), ctx: cv.getContext('2d'),
+      tex, sprite, life, speed, elapsed: 0, nextFrame: 0,
+    });
+  },
+
+  removePixelFx(index) {
+    const [effect] = this.fxSprites.splice(index, 1);
+    this.scene.remove(effect.sprite);
+    effect.sprite.material.dispose();
+    effect.tex.dispose();
   },
 
   updatePixelFx(dt) {
     for (let i = this.fxSprites.length - 1; i >= 0; i--) {
-      const f = this.fxSprites[i];
-      f.t += dt;
-      f.fx.update(dt);
-      if (f.t >= f.life) {
-        this.scene.remove(f.spr);
-        f.tex.dispose();
-        this.fxSprites.splice(i, 1);
+      const effect = this.fxSprites[i];
+      effect.elapsed += dt;
+      if (effect.elapsed >= effect.life) {
+        this.removePixelFx(i);
         continue;
       }
-      clearFrame(f.frame);
-      f.fx.draw(f.frame, 'back');
-      f.fx.draw(f.frame, 'front');
-      composite(f.frame, f.img.data, null);
-      f.cv.getContext('2d').putImageData(f.img, 0, 0);
-      f.tex.needsUpdate = true;
+      effect.fx.update(dt * effect.speed);
+      effect.sprite.material.opacity = Math.min(1, (effect.life - effect.elapsed) / 0.18);
+      if (effect.elapsed < effect.nextFrame) continue;
+      effect.nextFrame = effect.elapsed + 1 / 30;
+      clearFrame(effect.frame);
+      effect.fx.draw(effect.frame);
+      composite(effect.frame, effect.img.data, null);
+      effect.ctx.putImageData(effect.img, 0, 0);
+      effect.tex.needsUpdate = true;
+    }
+  },
+
+  spawnSpellLink(event) {
+    if (!event.pts || event.pts.length < 2) return;
+    const lightning = event.kind === 'chain';
+    const school = lightning ? 'lightning' : event.school || 'holy';
+    const endpoints = event.pts.map(point => {
+      const z = point.worldY ?? point.y;
+      return new THREE.Vector3(point.x, surfaceElevationAt(point.x, z) + 14, z);
+    });
+    const points = [endpoints[0]];
+    for (let i = 1; i < endpoints.length; i++) {
+      const from = endpoints[i - 1], to = endpoints[i];
+      if (lightning && from.distanceToSquared(to) >= 16) {
+        const tangent = new THREE.Vector3().subVectors(to, from);
+        const sideways = new THREE.Vector3(tangent.z, 0, -tangent.x).normalize();
+        for (let j = 1; j < 5; j++) {
+          const bend = new THREE.Vector3().lerpVectors(from, to, j / 5);
+          bend.addScaledVector(sideways, j % 2 ? 3.4 : -3.4);
+          bend.y += j % 2 ? 4 : -2;
+          points.push(bend);
+        }
+        if (i <= 4) this.spawnPixelFx({ kind: 'hit', school, x: to.x, y: to.z });
+      }
+      points.push(to);
+    }
+    const geometry = new THREE.BufferGeometry().setFromPoints(points);
+    const material = new THREE.LineBasicMaterial({
+      color: projectileColors[school] ?? projectileColors.holy,
+      transparent: true, opacity: 1, depthWrite: false, blending: THREE.AdditiveBlending,
+    });
+    const line = new THREE.Line(geometry, material);
+    line.renderOrder = 19;
+    this.scene.add(line);
+    this.spellLinks.push({ line, remaining: lightning ? 0.25 : 0.34 });
+  },
+
+  updateSpellLinks(dt) {
+    for (let i = this.spellLinks.length - 1; i >= 0; i--) {
+      const link = this.spellLinks[i];
+      link.remaining -= dt;
+      if (link.remaining > 0) {
+        link.line.material.opacity = Math.min(1, link.remaining * 5);
+        continue;
+      }
+      this.scene.remove(link.line);
+      link.line.geometry.dispose();
+      link.line.material.dispose();
+      this.spellLinks.splice(i, 1);
+    }
+  },
+
+  syncProjectiles() {
+    const shots = new Set();
+    for (const shot of Sim.shots) {
+      if (shot.done || !shot.tgt || shot.tgt.dead) continue;
+      shots.add(shot);
+      let marker = this.projectiles.get(shot);
+      if (!marker) {
+        const school = spellSchool(shot);
+        const material = new THREE.MeshBasicMaterial({ color: projectileColors[school] ?? projectileColors.physical });
+        marker = new THREE.Mesh(this.projectileGeometry, material);
+        marker.scale.set(1.7, school === 'physical' ? 6 : 5, 1.7);
+        this.scene.add(marker);
+        this.projectiles.set(shot, marker);
+      }
+      // 模拟中的弹道 x/y 沿用 2D 坐标；高度由实际出手点和目标脚下高度插值。
+      const z = shot.y + 6;
+      const traveled = Math.hypot(shot.x - shot.originX, z - shot.originY);
+      const left = Math.hypot(shot.tgt.x - shot.x, shot.tgt.y - z);
+      const progress = traveled / Math.max(1, traveled + left);
+      const targetY = surfaceElevationAt(shot.tgt.x, shot.tgt.y) + 12;
+      marker.position.set(shot.x, THREE.MathUtils.lerp(shot.originHeight, targetY, progress), z);
+      const direction = new THREE.Vector3(shot.tgt.x - shot.x, targetY - marker.position.y, shot.tgt.y - z);
+      if (direction.lengthSq() > 0) marker.quaternion.setFromUnitVectors(PROJECTILE_UP, direction.normalize());
+    }
+    for (const [shot, marker] of this.projectiles) {
+      if (shots.has(shot)) continue;
+      this.scene.remove(marker);
+      marker.material.dispose();
+      this.projectiles.delete(shot);
     }
   },
 
@@ -663,9 +732,11 @@ var V3 = {
 
     /* --- 派发 sim 的 fx 事件 → pixelfx --- */
     this.dispatchFx();
+    this.syncProjectiles();
 
     /* --- 推进 pixelfx --- */
     this.updatePixelFx(dt);
+    this.updateSpellLinks(dt);
 
     this.controls.update();
     const distance = this.camera.position.distanceTo(this.controls.target);
@@ -674,60 +745,17 @@ var V3 = {
     this.renderer.render(this.scene, this.camera);
   },
 
-  /* Sim.fx 是「事件帧列表」，且会被 updateFx 按寿命 filter 裁剪 ——
-     索引游标会随数组收缩错位，所以给每条事件打 _v3 标记，
-     只派发没标记过的新事件。Sim.reset 换了新数组自然全无标记。 */
+  // 一条模拟事件只派发一次，范围、弹射和治疗各走自己的表现。
   dispatchFx() {
-    for (const p of Sim.fx) {
-      if (p._v3) continue;
-      p._v3 = true;
-      switch (p.kind) {
-        case 'hit':
-          this.spawnPixelFx('hit', p.x, p.y);
-          break;
-        case 'dmg':
-          // 大伤害（≥60）升级成暴击星爆，其余已有飘字 sprite
-          if (p.big || (parseInt(p.text) >= 60)) this.spawnPixelFx('crit', p.x, p.y);
-          break;
-        case 'aoe':
-          this.spawnPixelFx('aoe', p.x, p.y, { palette: this.paletteOf(p.color) });
-          break;
-        case 'heal':
-          this.spawnPixelFx('heal', p.x, p.y);
-          break;
-        case 'chain':
-          // 闪电链在最后一个落点炸
-          if (p.pts && p.pts.length) {
-            const last = p.pts[p.pts.length - 1];
-            this.spawnPixelFx('chain', last.x, last.y);
-          }
-          break;
-        case 'rise':
-          this.spawnPixelFx('rise', p.x, p.y);
-          break;
-        case 'down':
-          this.spawnPixelFx('down', p.x, p.y);
-          break;
-        case 'cap':
-          this.spawnPixelFx('aoe', p.x, p.y, {
-            palette: p.side === 'p'
-              ? ['#0a1a2e', '#12365c', '#2f6b9e', '#5b9bd8', '#93c7ef', '#d8ecff']
-              : ['#2e0d06', '#5c1d10', '#8e3626', '#c4553c', '#e6a68e', '#ffe4d8'],
-          });
-          break;
+    for (const event of Sim.fx) {
+      if (event._v3) continue;
+      event._v3 = true;
+      if (event.kind === 'chain' || event.kind === 'healchain' || event.kind === 'beam') {
+        this.spawnSpellLink(event);
+      } else {
+        this.spawnPixelFx(event);
       }
     }
-  },
-
-  /* 2D 时代 fx 带的 css 颜色 → pixelfx 的暗到亮色阶 */
-  paletteOf(css) {
-    const MAP = {
-      '#FF7A29': ['#2e0d06', '#5c1d10', '#a3431c', '#e06a28', '#ffb35c', '#ffe9b8'],
-      '#8B4AE0': ['#17082e', '#2e1454', '#5c2a99', '#8B4AE0', '#b98df0', '#eadcff'],
-      '#00FF98': ['#062e1c', '#0a5c38', '#14a860', '#00FF98', '#8fffcf', '#eafff4'],
-    };
-    if (css && MAP[css]) return MAP[css];
-    return ['#2e0d06', '#5c1d10', '#a3431c', '#e06a28', '#ffb35c', '#ffe9b8'];
   },
 
   /* --- 据点占领圈：透明环 + 占领进度 --- */

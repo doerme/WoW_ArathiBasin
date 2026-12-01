@@ -361,7 +361,7 @@ var Sim = {
         const sum = allies.reduce((s, a) => s + a.hp, 0);
         const avg = sum / allies.length;
         for (const a of allies) a.hp = Math.min(a.maxHp, avg);
-        this.fx.push({ kind: 'aoe', x: totem.x, y: totem.y, t: 0, r: totem.r, color: totem.color });
+        this.fx.push({ kind: 'aoe', school: 'water', x: totem.x, y: totem.y, t: 0, r: totem.r, color: totem.color });
       }
     }
     return totem;
@@ -405,7 +405,7 @@ var Sim = {
           }
           if (best && worst < 0.98) {
             this.heal(best, best.maxHp * o.val, owner || best);
-            this.fx.push({ kind: 'heal', x: best.x, y: best.y - 14, t: 0, side: o.side, pct: o.val });
+            this.fx.push({ kind: 'heal', school: 'water', x: best.x, y: best.y - 14, worldY: best.y, t: 0, side: o.side, pct: o.val });
           }
           o.nextTick += o.tick;
         }
@@ -422,7 +422,7 @@ var Sim = {
           if (best) {
             const src = owner || o;
             this.hurt(best, (src.atk || 1) * o.val * INSTANT_BALANCE, src);
-            this.fx.push({ kind: 'hit', x: best.x, y: best.y - 8, t: 0, style: o.kind === 'wolves' ? 'slash' : 'fire' });
+            this.fx.push({ kind: 'hit', x: best.x, y: best.y - 8, worldY: best.y, t: 0, style: o.kind === 'wolves' ? 'slash' : 'fire' });
           }
           o.nextTick += o.tick;
         }
@@ -516,7 +516,7 @@ var Sim = {
     const pool = t.ignitePool;
     const from = t.igniteBy;
     t.igniteT = 0; t.ignitePool = 0; t.igniteBy = 0;
-    this.fx.push({ kind: 'aoe', x: t.x, y: t.y, t: 0, r: 50, color: '#FF7A29' });
+    this.fx.push({ kind: 'aoe', school: 'fire', x: t.x, y: t.y, t: 0, r: 50, color: '#FF7A29' });
     this.hurt(t, pool, from || t);
     if (from) {
       for (const o of this.units) {
@@ -549,7 +549,7 @@ var Sim = {
     }
     if (pay > 0) {
       this.hurt(t, pay, from);
-      this.fx.push({ kind: 'aoe', x: t.x, y: t.y, t: 0, r: 60, color: '#8B4AE0' });
+      this.fx.push({ kind: 'aoe', school: 'shadow', x: t.x, y: t.y, t: 0, r: 60, color: '#8B4AE0' });
     }
   },
 
@@ -1046,7 +1046,7 @@ var Sim = {
     if (u.karmaT && this.t >= u.karmaT && u.karmaPool > 0) {
       const pay = u.karmaPool * (u.karmaBack || 0.8);
       u.karmaT = 0; u.karmaPool = 0;
-      this.fx.push({ kind: 'aoe', x: u.x, y: u.y, t: 0, r: u.karmaRange || 80, color: '#00FF98' });
+      this.fx.push({ kind: 'aoe', school: 'nature', x: u.x, y: u.y, t: 0, r: u.karmaRange || 80, color: '#00FF98' });
       this._reflecting = true;
       try {
         for (const o of this.units) {
@@ -1073,7 +1073,7 @@ var Sim = {
           }
         }
         if (hit) {
-          this.fx.push({ kind: 'aoe', x: u.x, y: u.y, t: 0, r: u.auraR || 30, color: '#FF7A29' });
+          this.fx.push({ kind: 'aoe', school: 'fire', x: u.x, y: u.y, t: 0, r: u.auraR || 30, color: '#FF7A29' });
           u.rage = Math.min(u.rageMax, u.rage + (u.auraTickGain || 0));
         }
         u.auraNext += 1;
@@ -1854,6 +1854,8 @@ var Sim = {
 
   /* 技能命中效果：DoT、减疗、减速、范围、嘲讽、震退、闪避、自我治疗、冲刺 */
   applySkillHit(u, t, s, dmg) {
+    const school = s?.fxSchool || s?.style || (u.role === 'ranged' ? 'physical' : 'slash');
+    if (!s?.aoe) this.fx.push({ kind: 'hit', school, x: t.x, y: t.y, t: 0, flip: u.x > t.x });
     if (!s) { this.hitTotems(t, dmg, u); this.hurt(t, dmg, u); return; }
     const cls = CLASSES[u.cls] || CLASSES.warrior;
     const immune = this.t < (t.immuneT || 0);   // 圣盾术期间负面效果一律不挂
@@ -1875,7 +1877,7 @@ var Sim = {
       if (u.hotStreakHits >= (u.hotStreakNeed || 2)) {
         u.hotStreakT = this.t + (u.hotStreakDur || 6);
         u.hotStreakHits = 0;
-        this.fx.push({ kind: 'cast', x: u.x, y: u.y - 20, t: 0, color: '#FF7A29' });
+        this.fx.push({ kind: 'cast', school: 'fire', x: u.x, y: u.y - 20, worldY: u.y, t: 0, color: '#FF7A29' });
       }
     }
     /* 寒冰指：每 N 次寒冰箭命中后，下一发冰枪拿到确定性强化窗口。 */
@@ -2033,11 +2035,11 @@ var Sim = {
     if (s.aoe) {
       /* 闪电链：主目标 + 溅射目标串成一条弹射路径，绘制层画成锯齿电弧。
          和治疗链的 green 链环区分开——这个是伤害弹射，蓝白色。 */
-      const chainPts = s.chain ? [{ x: u.x, y: u.y - 10 }, { x: t.x, y: t.y - 12 }] : null;
+      const chainPts = s.chain ? [{ x: u.x, y: u.y - 10, worldY: u.y }, { x: t.x, y: t.y - 12, worldY: t.y }] : null;
       for (const o of this.units) {
         if (o.dead || o.side === u.side || o === t) continue;
         if (dist(o.x, o.y, t.x, t.y) <= s.aoe) {
-          if (chainPts) chainPts.push({ x: o.x, y: o.y - 12 });
+          if (chainPts) chainPts.push({ x: o.x, y: o.y - 12, worldY: o.y });
           /* 范围控制要跟着溅射走：以前 aoe 只结算伤害，
              震荡波/冰霜新星这类就变成「只晕主目标」，名不副实。 */
           if (s.cc) this.stun(o, s.cc, u);
@@ -2049,7 +2051,7 @@ var Sim = {
           this.hurt(o, dmg * 0.6, u);
         }
       }
-      this.fx.push({ kind: 'aoe', x: t.x, y: t.y, t: 0, r: s.aoe, color: cls.color });
+      if (!chainPts) this.fx.push({ kind: 'aoe', school, x: t.x, y: t.y, t: 0, r: s.aoe, color: cls.color });
       /* 即使旁边没有第二个人，也要画「施法者 → 主目标」这一节电弧。
          以前必须 chainPts.length > 2 才出特效，单目标时闪电链看起来
          和普通闪电箭一模一样，玩家会以为这招没放出来。 */
@@ -2178,7 +2180,7 @@ var Sim = {
     const picked = hits.slice(0, s.targets || 5);
     const tip = picked.length ? picked[0].o : t;
     this.fx.push({
-      kind: 'beam', pts: [{ x: u.x, y: u.y - 12 }, { x: tip.x, y: tip.y - 12 }],
+      kind: 'beam', school: s.fxSchool || s.style, pts: [{ x: u.x, y: u.y - 12, worldY: u.y }, { x: tip.x, y: tip.y - 12, worldY: tip.y }],
       t: 0, color: (CLASSES[u.cls] || {}).color || '#A330C9',
     });
     for (const h of picked) this.hurt(h.o, u.castDmg, u);
@@ -2235,12 +2237,12 @@ var Sim = {
         if (s.hot) this.addHot(o, Object.assign({ key: 'regrow' }, s.hot), u);
         chainHit.push(o);
         this.fx.push({
-          kind: 'heal', x: o.x, y: o.y - 14, t: 0, side: u.side,
+          kind: 'heal', school: s.fxSchool, x: o.x, y: o.y - 14, worldY: o.y, t: 0, side: u.side,
           fromX: u.x, fromY: u.y - 10, ally: o.id !== u.id,
           chain: (s.targets || 1) > 1 ? i : null, pct,
         });
       }
-      if ((s.targets || 1) > 1 && chainHit.length > 1) this.pushChainFx(u, chainHit);
+      if ((s.targets || 1) > 1 && chainHit.length > 1) this.pushChainFx(u, chainHit, s.fxSchool);
       this.stat.heals++;
     } else {
       if (!t || t.dead || !this.canHit(u, t)) return;
@@ -2258,7 +2260,7 @@ var Sim = {
           x: u.x, y: u.y - 6, tgt: t, dmg,
           originX: u.x, originY: u.y, originHeight: surfaceElevationAt(u.x, u.y) + 12,
           side: u.side, sp: 320, kind: 'spell', from: u,
-          skill: s, style: s.style || 'arrow',
+          skill: s, school: s.fxSchool, style: s.style || 'arrow',
         });
         // 读满条这一刻给一圈发射闪光，明确告诉玩家「这一发放出去了」
         this.fx.push({ kind: 'cast', x: u.x, y: u.y - 10, t: 0, color: cls.color });
@@ -2273,10 +2275,10 @@ var Sim = {
 
   /* 治疗链的视觉：把「施法者 → 第一个 → 第二个 → 第三个」串成一条路径，
      绘制层按段依次点亮，配上头顶序号，一眼看出这一链奶到了谁。 */
-  pushChainFx(u, list) {
-    const pts = [{ x: u.x, y: u.y - 10 }];
-    for (const o of list) pts.push({ x: o.x, y: o.y - 12 });
-    this.fx.push({ kind: 'healchain', pts, t: 0, side: u.side, color: (CLASSES[u.cls] || CLASSES.warrior).color });
+  pushChainFx(u, list, school) {
+    const pts = [{ x: u.x, y: u.y - 10, worldY: u.y }];
+    for (const o of list) pts.push({ x: o.x, y: o.y - 12, worldY: o.y });
+    this.fx.push({ kind: 'healchain', school, pts, t: 0, side: u.side, color: (CLASSES[u.cls] || CLASSES.warrior).color });
   },
 
   /* 治疗链选人：ordered 已按「该奶谁」排好序，从这个顺序里按跳距贪心取人。
@@ -2404,12 +2406,12 @@ var Sim = {
       if (h.hot) this.addHot(o, Object.assign({ key: 'regrow' }, h.hot), u);
       chainHit.push(o);
       this.fx.push({
-        kind: 'heal', x: o.x, y: o.y - 14, t: 0, side: u.side,
+        kind: 'heal', school: h.fxSchool, x: o.x, y: o.y - 14, worldY: o.y, t: 0, side: u.side,
         fromX: u.x, fromY: u.y - 10, ally: o.id !== u.id,
         chain: (h.targets || 1) > 1 ? i : null, pct,
       });
     }
-    if ((h.targets || 1) > 1 && chainHit.length > 1) this.pushChainFx(u, chainHit);
+    if ((h.targets || 1) > 1 && chainHit.length > 1) this.pushChainFx(u, chainHit, h.fxSchool);
     // 瞬发治疗的出手间隔：技能自带 cd 就按它，否则跟普攻间隔一致
     u.cd = Math.max(ROLES[u.role].cd * (0.9 + Math.random() * 0.2), h.cd || 0);
     this.stat.heals++;
@@ -2678,7 +2680,7 @@ var Sim = {
           if (sp.hot) this.addHot(pick, sp.hot, u);
           u.suppCd = this.t + sp.cd;
           u.lastFightT = this.t;
-          this.fx.push({ kind: 'heal', x: pick.x, y: pick.y - 14, t: 0, side: u.side,
+          this.fx.push({ kind: 'heal', school: sp.fxSchool, x: pick.x, y: pick.y - 14, worldY: pick.y, t: 0, side: u.side,
                          fromX: u.x, fromY: u.y - 10, ally: pick.id !== u.id, pct: sp.pct || 0.10 });
           this.fx.push({ kind: 'skill', x: u.x, y: u.y - 18, t: 0, text: sp.name, color: (CLASSES[u.cls] || {}).color });
           this.stat.heals = (this.stat.heals || 0) + 1;
@@ -2706,7 +2708,7 @@ var Sim = {
         if (any) {
           u.suppCd = this.t + sp.cd;
           u.lastFightT = this.t;
-          this.fx.push({ kind: 'aoe', x: u.x, y: u.y, t: 0, r: R, color: (CLASSES[u.cls] || {}).color });
+          this.fx.push({ kind: 'aoe', school: sp.fxSchool || sp.style, x: u.x, y: u.y, t: 0, r: R, color: (CLASSES[u.cls] || {}).color });
           this.fx.push({ kind: 'skill', x: u.x, y: u.y - 18, t: 0, text: sp.name, color: (CLASSES[u.cls] || {}).color });
           if (u.side === 'p') this.pushEvent((CLASSES[u.cls] || {}).name + '·雷霆风暴 · 击退减速');
           this.stat.skills = (this.stat.skills || 0) + 1;
@@ -3090,7 +3092,7 @@ var Sim = {
             this.hurt(o, dmg * 0.6, u);
           }
         }
-        this.fx.push({ kind: 'aoe', x: u.x, y: u.y, t: 0, r: mb.aoe || 70, color: (CLASSES[u.cls] || {}).color });
+        this.fx.push({ kind: 'aoe', school: mb.fxSchool || mb.style || 'earth', x: u.x, y: u.y, t: 0, r: mb.aoe || 70, color: (CLASSES[u.cls] || {}).color });
         u.mobCd = this.t + mb.cd;
         u.cd = 0.35;
         return true;
@@ -3442,7 +3444,7 @@ var Sim = {
       x: u.x, y: u.y - 6, tgt: t, dmg,
       originX: u.x, originY: u.y, originHeight: surfaceElevationAt(u.x, u.y) + 12,
       side: u.side, sp: 420, kind: 'arrow', from: u,
-      skill: pick.s, style: pick.s ? (pick.s.style || 'arrow') : 'arrow',
+      skill: pick.s, school: pick.s?.fxSchool, style: pick.s?.style || 'arrow',
     });
     /* 闪电链是耗 5 点漩涡的爆发键，技能名不做淡显；普通填充招仍然淡显。 */
     if (pick.s) this.fx.push({ kind: 'skill', soft: !pick.burst && !pick.s.chain, x: u.x, y: u.y - 18, t: 0, text: pick.s.name, color: cls.color });
@@ -3735,7 +3737,7 @@ var Sim = {
     if (u.seedBy && this.t < (u.seedT || 0) && !u.seedBy.dead) {
       const src = u.seedBy;
       const pay = src.seedVal || 0.5;
-      this.fx.push({ kind: 'aoe', x: u.x, y: u.y, t: 0, r: src.seedR || 50, color: '#8B4AE0' });
+      this.fx.push({ kind: 'aoe', school: 'shadow', x: u.x, y: u.y, t: 0, r: src.seedR || 50, color: '#8B4AE0' });
       for (const o of this.units) {
         if (o.dead || o.side === src.side) continue;
         if (dist(o.x, o.y, u.x, u.y) > (src.seedR || 50)) continue;
@@ -4801,9 +4803,12 @@ var Sim = {
       if (d <= step) {
         const beforeHp = t.hp;
         if (s.skill && s.from) this.applySkillHit(s.from, t, s.skill, s.dmg);
-        else { this.hitTotems(t, s.dmg, s.from || null); this.hurt(t, s.dmg, s.from || null); }
+        else {
+          this.hitTotems(t, s.dmg, s.from || null);
+          this.hurt(t, s.dmg, s.from || null);
+          this.fx.push({ kind: 'hit', school: s.school || s.style, x: t.x, y: t.y, t: 0 });
+        }
         s.done = true;
-        this.fx.push({ kind: 'hit', x: t.x, y: t.y - 8, t: 0 });
         // 命中飘出实际掉血数字：以前只有个 2~6px 的小圆点，敌人血条
         // 掉 13% 也只缩 2.5px，看着就像这一发根本没打中。
         const real = Math.max(0, beforeHp - t.hp);
