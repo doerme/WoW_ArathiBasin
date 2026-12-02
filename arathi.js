@@ -953,8 +953,10 @@ var ArathiRules = {
   chase(u, tgt, d, dt) {
     const n = this.nodes[u.task];
     /* 指挥命令缰绳：受令单位（且已过 2 秒生存反射）不许被风筝拉出任务区，
-       追击目标一旦跑离命令目标点太远，直接归队继续执行任务。 */
-    if (this.orderBusy(u) && n) {
+       追击目标一旦跑离命令目标点太远，直接归队继续执行任务。
+       生存反射窗口（orderReflexT 内 orderBusy=false）也算受令：
+       就地还手可以，追着远程攻击者走进敌团旗圈不行。 */
+    if (this.orderActive(u) && n) {
       const st = this.playerStyle(u);
       const lim = n.r * (st ? st.leash : 1.9);
       if (dist(tgt.x, tgt.y, n.x, n.y) > lim
@@ -1108,7 +1110,49 @@ var ArathiRules = {
 
   /* 大团绕行：大团大致挡在「我 → 目标点」的连线上时，把临时路点
      横向挪到人少的另一侧；没挡路就照常直达。给赶路分支用。 */
+  /* 绕行规划（ march 用）：
+     1) 大团规避（被动）：视野里已经有敌方大团 → 从团心切线外 140px 绕。
+     2) 据点规避（主动）：直线会穿过「敌方/争夺中/正遭袭」的据点旗圈 →
+        提前从圈外 55px 的切点绕过去，不等进了视野挨打才反应。
+        矿洞→伐木场直线正好压着铁匠铺，敌我大团在那儿绞肉，就是这条命案现场。 */
   detourTo(u, tx, ty) {
+    const foe = u.side === 'p' ? 'e' : 'p';
+    /* 主动：敌占/争夺/遭袭据点挡路就绕。目标据点本身不绕（那是要去的地方）；
+       已经贴在旗圈里的也不绕（绕行点会把人带离岗位）。
+       滞回：一旦开始绕某个据点，绕到「据点已甩在身后」或远离 2 倍保护圈
+       才松手 —— 逐帧重判会在绕行边界上反复进出，螺旋着往圈里磨。 */
+    for (const n of this.nodes) {
+      if (n.i === u.task) continue;
+      const hostile = (n.owner && n.owner !== u.side)
+        || (n.assaultBy && n.assaultBy !== u.side)
+        || (n.capSide && n.capSide !== u.side)
+        || (n.alarmN[foe] >= 3 && this.t < n.alarmAt[foe] + 6);
+      if (!hostile) continue;
+      const keep = n.r + 55;
+      if (Math.hypot(u.x - n.x, u.y - n.y) < n.r + 20) continue;
+      const dx = tx - u.x, dy = ty - u.y;
+      const L = Math.hypot(dx, dy) || 1;
+      const ux = dx / L, uy = dy / L;
+      const t = clamp((n.x - u.x) * ux + (n.y - u.y) * uy, 0, L);
+      const px = u.x + ux * t, py = u.y + uy * t;
+      const gap = Math.hypot(n.x - px, n.y - py);
+      const sticky = u.detN === n.i && this.t < (u.detUntil || 0);
+      /* 据点在身后（垂足参数 < -r）说明已经绕过去了 */
+      if (sticky && ((n.x - u.x) * ux + (n.y - u.y) * uy < -n.r || gap > keep * 2.2)) {
+        u.detN = null;
+        continue;
+      }
+      if (gap > keep && !sticky) continue;
+      /* 绕点：垂足沿「圆心→垂足」方向推到保护圈外；垂足贴圆心时用路径法线 */
+      let ox = (px - n.x) / (gap || 1), oy = (py - n.y) / (gap || 1);
+      if (gap < 1) {
+        ox = -uy; oy = ux;
+        if ((n.x - u.x) * ox + (n.y - u.y) * oy < 0) { ox = -ox; oy = -oy; }
+      }
+      u.detN = n.i;
+      u.detUntil = this.t + 2;
+      return { x: px + ox * keep, y: py + oy * keep };
+    }
     if (u.blob && this.t < u.blob.t) {
       const b = u.blob;
       if (segDist(b.x, b.y, u.x, u.y, tx, ty) < 110) {
@@ -1277,7 +1321,15 @@ var ArathiRules = {
             if (d < nd) { nd = d; near = o; }
           }
           if (near && nd <= engageR && !(this.t < (u.dropT || 0) && u.dropId === near.id)) {
-            return near;   // 落单敌人在接敌距离内：交战，禁止无视
+            /* 受令赶路不接战：正在执行玩家/指挥官命令、人还没到目标圈时，
+               视野里的零散敌人不当回事 —— 命令优先级高于顺手收割
+               （矿洞奉命去伐木场，半路在铁匠铺跟人缠上，就是典型死法）。
+               被打了有生存反射兜底；挡在目标圈附近的敌人不算路过（那是任务本身）。 */
+            const od = u.order;
+            const on = od && od.status === 'active' && this.t < (od.until || 0)
+              ? this.nodes[od.node] : null;
+            const marching = on && dist(u.x, u.y, on.x, on.y) > on.r + 40;
+            if (!marching) return near;   // 落单敌人在接敌距离内：交战，禁止无视
           }
         }
       }
@@ -1483,6 +1535,21 @@ var ArathiRules = {
        反复想上岸。沙滩缺口只留给已经在水里的人（上面 inRiver 分支朝 BAYS 游
        那段），不作为默认进军路线。 */
     const tgtIsland = inIsland(tx, ty) || blobIdAt(tx, ty) === 'bs';
+    /* 桥路必经铁匠铺岛：岛是敌方/争夺中/正遭袭时，改走「绕岛泳道」，
+       绝不穿过敌旗圈 —— mine→mill 的直线正好压着岛心，走桥就是从
+       敌方大团中间穿过去（指挥命令半路暴毙的头号现场）。绕岛多花
+       的水路时间，远比送进旗圈里便宜。目标就是岛、或刚出水必须走桥的除外。 */
+    const foeSide = u.side === 'p' ? 'e' : 'p';
+    const bsNode = this.nodes && this.nodes[NODE_BS];
+    const hostileIsland = bsNode && !tgtIsland && !mustBridge
+      && ((bsNode.owner && bsNode.owner !== u.side)
+        || (bsNode.assaultBy && bsNode.assaultBy !== u.side)
+        || (bsNode.capSide && bsNode.capSide !== u.side)
+        || (bsNode.alarmN[foeSide] >= 3 && this.t < bsNode.alarmAt[foeSide] + 6));
+    if (hostileIsland) {
+      const side = u.y < WATER.cy ? -1 : 1;
+      return { x: WATER.cx, y: WATER.cy + side * (WATER.ib + 34), water: true };
+    }
     if (!mustBridge && !tgtIsland && r && r.cost > swimPenalty
         && !segCrossIsland(u.x, u.y, tx, ty)) {
       return { x: tx, y: ty, water: true };

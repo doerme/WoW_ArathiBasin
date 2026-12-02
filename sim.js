@@ -1206,10 +1206,21 @@ var Simulation = {
         { source: 'player', ok: false, text: String(text || '') });
       return p;
     }
+    /* 命令寿命 = 基础寿命 + 行军时间：矿洞→伐木场这种长途（~25s），
+       18s 基础寿命会在半路到期，人变成无令状态，路过敌方据点立刻被
+       接战逻辑拖进绞肉机。按最远受令人的路程补偿（按 70px/s 慢速估算）。 */
+    let travel = 0;
+    const tgtPos = this.commandTargetOf(p.node);
+    if (tgtPos) {
+      for (const id of p.units) {
+        const u = this.unitById(id);
+        if (u && !u.dead) travel = Math.max(travel, Math.hypot(u.x - tgtPos.x, u.y - tgtPos.y) / 45);
+      }
+    }
     const o = this.enqueueOrder({
       source: 'player', side, verb: p.verb, node: p.node, units: p.units,
       delay: opts.delay != null ? opts.delay : 0.8,
-      life: opts.life != null ? opts.life : PC_LIFE,
+      life: opts.life != null ? opts.life : Math.min(90, PC_LIFE + travel),
       reason: p.reason, text: p.text, stagger: true,
     });
     if (!o) {
