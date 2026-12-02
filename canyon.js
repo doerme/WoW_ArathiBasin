@@ -263,7 +263,7 @@ const Canyon = {
        劣势收缩防守（突击组压回中场，不强行进攻）；优势全军压上冲旗。 */
     const alive = s => sim.units.filter(u => !u.dead && u.side === s).length;
     const ours = alive(side), theirs = alive(this.other(side));
-    const outnumbered = ours + 2 <= theirs;
+    const outnumbered = ours + 3 <= theirs;
     const advantage = theirs + 2 <= ours;
     if (enemyFlag.carrier === unit) {
       const base = this.bases[side];
