@@ -79,26 +79,28 @@ function playThrough(sim, maxTime, onSnapshot) {
   return events;
 }
 
-function walkTo(sim, unit, goal) {
+function walkTo(sim, unit, goal, seconds = 30) {
   const heights = [];
-  for (let i = 0; i < 600; i++) {
+  for (let i = 0; i < seconds * 30; i++) {
     if ((unit.floor || null) === (goal.floor || null) && !unit.ramp
         && Math.hypot(unit.x - goal.x, unit.y - goal.y) < 1) return heights;
     sim.t += 1 / 30;
     sim.goTo(unit, goal, 1 / 30);
     if (unit.ramp) heights.push(elevationAt(unit.x, unit.y, unit));
   }
-  assert.fail('单位未抵达目标楼层和坐标');
+  assert.fail('单位未抵达目标楼层和坐标 ' + (goal.name ?? JSON.stringify(goal)));
 }
 
-test('霜狼山谷和建筑尺寸翻倍，南营行军使用新边界和步行速度', () => {
-  const previousWidth = layout.frostpassBounds.w * previousScale;
-  const previousHeight = layout.frostpassBounds.h * previousScale;
-  assert.deepEqual(frostpassBounds, { w: 2 * previousWidth, h: 2 * previousHeight });
+test('霜狼山谷南北扩展，堡垒和两类哨塔按各自尺寸生成', () => {
+  const previousHeight = 2320 * previousScale;
   const scale = 2 * previousScale;
+  assert.deepEqual(frostpassBounds, { w: 1520 * scale, h: 2600 * scale });
+  const fortDimensions = { p: [250, 245, 130], e: [260, 235, 105] };
   for (const side of Frostpass.sides) {
     const { gate, hall } = forts[side];
     const authored = layout.forts[side];
+    assert.deepEqual([authored.width, authored.depth, authored.base], fortDimensions[side]);
+    assert.equal(groundAt(forts[side].x, forts[side].y), authored.base * scale);
     assert.equal(gate.width, authored.gate.width * scale);
     assert.ok(Math.abs(hall.maxX - hall.minX - (authored.hall.maxX - authored.hall.minX) * scale) < 1e-9);
     assert.ok(Math.abs(hall.maxY - hall.minY - (authored.hall.maxY - authored.hall.minY) * scale) < 1e-9);
@@ -106,13 +108,16 @@ test('霜狼山谷和建筑尺寸翻倍，南营行军使用新边界和步行�
   for (const flag of objectives.filter(node => node.kind === 'tower')) {
     const authored = layout.towerBuildings[flag.id];
     const { approach, stair } = towerBuildings[flag.id];
+    const { bounds, door, rise } = authored;
+    assert.deepEqual([bounds.maxX - bounds.minX, bounds.maxY - bounds.minY, rise],
+      flag.supplyTower ? [72, 68, 34] : [92, 88, 46]);
     assert.ok(Math.abs(pathLength([stair.a, stair.b]) - pathLength([authored.stair.a, authored.stair.b]) * scale) < 1e-9);
     assert.equal(elevationAt(flag.x, flag.y, flag), (authored.base + authored.rise) * scale);
     assert.ok(Math.abs(groundAt(flag.x, flag.y) - layout.groundAt(authored.flag.x, authored.flag.y) * scale) < 1e-9);
     const crossesDoor = offset => canWalk({ x: approach.x + offset * scale, y: approach.y },
       { x: approach.x + offset * scale, y: authored.entry.y * scale });
-    assert.equal(crossesDoor(10), true, flag.name);
-    assert.equal(crossesDoor(17), false, flag.name);
+    assert.equal(crossesDoor(door.width / 2 - 6), true, flag.name);
+    assert.equal(crossesDoor(door.width / 2 - 2), false, flag.name);
   }
   const sim = start();
   assert.equal(sim.timeLimit, 900);
@@ -129,6 +134,36 @@ test('霜狼山谷和建筑尺寸翻倍，南营行军使用新边界和步行�
   for (let i = 0; i < (sim.mountCastTime + 1) * 20; i++) sim.step(1 / 20);
   assert.ok(unit.y > previousHeight);
   assert.ok(Math.abs(unit.y - from.y) > 1);
+});
+
+test('双方从出生区沿实际寻路到谷心的开局耗时差不超过 15%', () => {
+  const sim = start();
+  const unit = add(sim, 'p');
+  const center = sim.graveyards.find(node => node.id === 'bridge-camp');
+  assert.equal(groundAt(center.x, center.y), 25 * 2 * previousScale);
+  const times = Object.values(forts).map(({ spawn }) => {
+    place(unit, spawn);
+    const startAt = sim.t;
+    walkTo(sim, unit, center, 150);
+    return sim.t - startAt;
+  });
+  assert.ok(Math.max(...times) <= Math.min(...times) * 1.15, `双方行军耗时为 ${times.join(' 和 ')} 秒`);
+});
+
+test('七处复活营地和两端出生区的落点均为可通行平地', () => {
+  const graveyards = objectives.filter(node => node.kind === 'graveyard');
+  assert.equal(graveyards.length, 7);
+  const spawns = [...graveyards.map(node => ({ ...node, spread: 15 })), forts.p.spawn, forts.e.spawn];
+  const gates = { p: false, e: false };
+  for (const spawn of spawns) {
+    const floor = groundAt(spawn.x, spawn.y);
+    for (let i = 0; i < 32; i++) {
+      const angle = i * Math.PI / 16, radius = 12 + spawn.spread;
+      const spot = { x: spawn.x + Math.cos(angle) * radius, y: spawn.y + Math.sin(angle) * radius };
+      assert.ok(canWalk(spawn, spot, gates) && canWalk(spot, spawn, gates), spawn.name);
+      assert.ok(Math.abs(groundAt(spot.x, spot.y) - floor) < 0.2, spawn.name);
+    }
+  }
 });
 
 test('两翼通道能绕过谷心，双向连接各自河岸的战术据点', () => {

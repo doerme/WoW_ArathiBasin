@@ -3,11 +3,11 @@ import { MathUtils, Vector3 } from '../lib/three/three.module.min.js';
 const MOVEMENT_KEYS = new Set([
   'KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowLeft', 'ArrowDown', 'ArrowRight',
 ]);
-const MAP_DIRECTIONS = {
-  north: new Vector3(0, 0, -1),
-  south: new Vector3(0, 0, 1),
-  west: new Vector3(-1, 0, 0),
-  east: new Vector3(1, 0, 0),
+const VIEW_DIRECTIONS = {
+  forward: new Vector3(0, 0, -1),
+  backward: new Vector3(0, 0, 1),
+  left: new Vector3(-1, 0, 0),
+  right: new Vector3(1, 0, 0),
 };
 const PAN_STEP_SECONDS = 0.15;
 const PAN_HOLD_DELAY = 180;
@@ -76,7 +76,7 @@ export class BattleCamera {
     pad.addEventListener('contextmenu', event => event.preventDefault());
 
     for (const button of pad.querySelectorAll('[data-camera-pan]')) {
-      const direction = MAP_DIRECTIONS[button.dataset.cameraPan];
+      const direction = VIEW_DIRECTIONS[button.dataset.cameraPan];
       button.addEventListener('pointerdown', event => {
         if (event.button !== 0 || !event.isPrimary || this.panPress || !this.inputAvailable()) return;
         button.setPointerCapture(event.pointerId);
@@ -120,19 +120,23 @@ export class BattleCamera {
         press.holding = true;
         this.delta.addScaledVector(press.direction, Math.min(dt, elapsed));
       }
-      return;
+    } else if (!this.delta.lengthSq() && this.keys.size) {
+      const forward = Number(this.keys.has('KeyW') || this.keys.has('ArrowUp'))
+        - Number(this.keys.has('KeyS') || this.keys.has('ArrowDown'));
+      const right = Number(this.keys.has('KeyD') || this.keys.has('ArrowRight'))
+        - Number(this.keys.has('KeyA') || this.keys.has('ArrowLeft'));
+      this.delta.set(right, 0, -forward).setLength(dt);
     }
-    if (this.delta.lengthSq() || !this.keys.size) return;
+    if (!this.delta.lengthSq()) return;
 
-    const forward = Number(this.keys.has('KeyW') || this.keys.has('ArrowUp'))
-      - Number(this.keys.has('KeyS') || this.keys.has('ArrowDown'));
-    const right = Number(this.keys.has('KeyD') || this.keys.has('ArrowRight'))
-      - Number(this.keys.has('KeyA') || this.keys.has('ArrowLeft'));
+    // Resolve camera-local input against the ground-plane heading on this frame.
     const heading = this.desired.copy(this.controls.target).sub(this.camera.position).setY(0).normalize();
     if (!heading.lengthSq()) heading.set(0, 0, -1);
+    const forward = -this.delta.z;
+    const right = this.delta.x;
     const dx = heading.x * forward - heading.z * right;
     const dz = heading.z * forward + heading.x * right;
-    this.delta.set(dx, 0, dz).setLength(dt);
+    this.delta.set(dx, 0, dz);
   }
 
   rememberPose() {
