@@ -24,7 +24,7 @@ function walkTo(side, from, target, radius) {
   Sim.reset();
   const unit = Sim.add(side, 'melee', 'steady', null, 'warrior');
   Object.assign(unit, { x: from.x, y: from.y });
-  for (let tick = 1; tick <= 1200; tick++) {
+  for (let tick = 1; tick <= 2400; tick++) {
     Sim.t = tick * dt;
     Sim.moveTo(unit, target.x, target.y, dt);
     if (Math.hypot(unit.x - target.x, unit.y - target.y) <= radius &&

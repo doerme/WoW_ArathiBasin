@@ -719,6 +719,7 @@ var ArathiRules = {
     // 阈值放宽一点：在水里原地打架、或贴着崖壁磨的人也要赶上岸，
     // 但「正在朝沙滩游」的人净位移一直在涨，不会被误伤
     if (u.wetT > 2.6 && u.wetNet < 34 && u.state !== 'capture') {
+      this.dismount(u);
       const sh = this.shorePoint(u);
       // 上岸之后给几秒「只走桥」的承诺，否则目标还在对岸，
       // 下一帧又照原路线一脚蹚回水里，来回横跳
@@ -733,6 +734,7 @@ var ArathiRules = {
     // 旧版把开旗排在最前，开旗的人被弓手点着也站着读条。
     const tgt = this.pickEnemy(u);
     u.tgt = tgt;
+    if (tgt) this.dismount(u);
     // 守护德铁鬃：交战中怒气够就叠一层，不打断正常战斗/开旗流程
     this.tryFur(u);
     /* 站在待开的旗圈里被骚扰时怎么办，由性格决定（TRAITS.cap）：
@@ -826,6 +828,7 @@ var ArathiRules = {
 
     if (!danger && this.t >= (u.fightHoldT || 0)
         && dc <= n.r * 0.85 && needCap && this.canCapture(u, n) && this.isCapper(u, n)) {
+      this.dismount(u);
       if (u.state !== 'capture') u.capSince = this.t;
       u.state = 'capture';
       u.tgt = null;
@@ -846,6 +849,7 @@ var ArathiRules = {
       } else {
         u.state = 'loot';
         u.tgt = null;
+        if (!tgt && this.prepareMount(u, dist(u.x, u.y, c.x, c.y) - CRATE_PICK_R)) return;
         this.moveTo(u, c.x, c.y, dt, 1);
         return;
       }
@@ -891,6 +895,7 @@ var ArathiRules = {
         return;
       }
       if (u.stealth) this.breakStealth(u, 'food');   // 周围确实没人，坐下才现形
+      this.dismount(u);
       u.foodT = this.t + FOOD_TIME;
       u.foodCd = this.t + FOOD_TIME + FOOD_CD;
       u.state = 'food';
@@ -905,6 +910,7 @@ var ArathiRules = {
       /* 修改点（硬安全规则·大团规避）：敌方大团挡在去任务点的路上时
          不强行穿团接战，横向绕到人少的另一侧；没挡路就照常直达。 */
       const det = this.detourTo(u, n.x, n.y);
+      if (!tgt && this.prepareMount(u, dc - n.r * 0.85)) return;
       this.moveTo(u, det.x, det.y, dt, 1);
       u.wx = det.x; u.wy = det.y;
     } else {
@@ -1611,6 +1617,7 @@ var ArathiRules = {
      stampField = 防重复戳字段名，击退走 'knockDropT' 独立戳，
                   避免和"追击放弃记忆"复用的 dropT 互相干扰。 */
   dropDown(u, intoWater, height, from, stampField) {
+    if (u.mounted || u.mountCastUntil) this.dismount(u);
     if (intoWater) {
       // 落水只是溅个水花，不扣血、不算跳崖重伤、也不占跳崖冷却
       if (this.t - (u.splashT || -99) < 0.45) return;
@@ -1675,12 +1682,7 @@ var ArathiRules = {
     // 高度层：低处爬不上去，高处掉下去要摔
     const h0 = heightAt(u.x, u.y);
     if (h0 === 'r') { const r0 = onRampAt(u.x, u.y); if (r0) u.lastRamp = r0; }
-    const sp = u.speed * (mul || 1) * (this.t < u.spdT ? CRATE_SPD : 1)
-      * (this.t < (u.hasteT || 0) ? 1 + (u.hasteMul || 0) : 1)
-      * (this.isTraveling(u) ? 1 + u.travelMul : 1)                // 旅行形态：脱战 +40%
-      * (this.t < u.slowT ? (u.slowMul || 0.78) : 1)
-      * (u.stealth && this.stealthOf(u) ? this.stealthOf(u).speed : 1)
-      * walkingSpeedFactor(u.x, u.y, dx, dy, h0);
+    const sp = this.movementSpeed(u) * (mul || 1) * walkingSpeedFactor(u.x, u.y, dx, dy, h0);
     const k = Math.min(1, (sp * dt) / d);
 
     const nx = u.x + dx * k, ny = u.y + dy * k;
@@ -1776,6 +1778,7 @@ var ArathiRules = {
 
     u.x = nx;
     u.y = ny;
+    if (u.mounted && inRiver(nx, ny)) this.dismount(u);
     u.moving = true;
     u.face = dx >= 0 ? 1 : -1;
     u.walk = (u.walk || 0) + (dt * sp) / 24;
@@ -1799,12 +1802,7 @@ var ArathiRules = {
     const wet = inRiver(u.x, u.y);
     const hpR = u.hp / u.maxHp;
     u.tryMove = true;
-    const sp = u.speed * (0.80 + 0.18 * (kite == null ? KITE_DEFAULT : kite))
-      * (this.t < u.spdT ? CRATE_SPD : 1)
-      * (this.t < (u.hasteT || 0) ? 1 + (u.hasteMul || 0) : 1)
-      * (this.isTraveling(u) ? 1 + u.travelMul : 1)                // 旅行形态：脱战 +40%
-      * (u.stealth && this.stealthOf(u) ? this.stealthOf(u).speed : 1)
-      * (this.t < u.slowT ? (u.slowMul || 0.78) : 1);
+    const sp = this.movementSpeed(u) * (0.80 + 0.18 * (kite == null ? KITE_DEFAULT : kite));
     const h0 = heightAt(u.x, u.y);
     const ux = -dx / d, uy = -dy / d;    // 「远离敌人」的单位向量
     const go = (vx, vy, a) => {
@@ -2092,6 +2090,7 @@ var ArathiRules = {
         if (c.kind === 'heal' && u.hp > u.maxHp * 0.92) continue;
         if (!this.sameLevel(u.x, u.y, c.x, c.y)) continue;
         if (dist(u.x, u.y, c.x, c.y) > CRATE_PICK_R) continue;
+        if (u.mounted || u.mountCastUntil) this.dismount(u);
         c.taken = true;
         c.respawnAt = this.t + CRATE_RESPAWN;
         const ty = crateTypeOf(c.kind);
@@ -2249,6 +2248,7 @@ var ArathiRules = {
     if (!u || u.dead || u.capNode) return;
     if (n.assaultBy || n.lockT > 0) return;
     if (n.owner === u.side) return;
+    this.dismount(u);
     if (u.stealth) this.breakStealth(u, 'cap');   // 开旗当场现形
     u.capNode = n;
     u.capT = 0;

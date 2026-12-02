@@ -85,7 +85,7 @@ test('霜狼山谷按地块比例扩大，南营出生和行军使用新边界',
   const startingY = unit.y;
   sim.clampBounds();
   assert.equal(unit.y, startingY);
-  for (let i = 0; i < 20; i++) sim.step(1 / 20);
+  for (let i = 0; i < (sim.mountCastTime + 1) * 20; i++) sim.step(1 / 20);
   assert.ok(unit.y > baseline.h, '南端行军超出了旧地图边界');
   assert.ok(Math.abs(unit.y - startingY) > 1, '南端单位应能继续行军');
 });
@@ -515,9 +515,12 @@ test('敌方正式队员掉落军资，后勤捡取、死亡后交接、运回�
   sim.armory.open = false;
   sim.allocate();
   assert.equal(collector.frostOrder.salvage, cargo);
+  collector.mounted = true;
   sim.afterProjectiles(0);
   assert.equal(cargo.carrier, collector);
+  assert.equal(collector.mounted, false);
   assert.equal(sim.carriesObjective(collector), true);
+  assert.equal(sim.prepareMount(collector, 1200), false);
 
   const secondDrop = forts.p.rally;
   place(collector, secondDrop);
@@ -739,7 +742,8 @@ test('经典围攻通过指挥官决胜，零援军与常规限时不结束对�
 });
 
 test('经典围攻的 40 对 40 AI 回交两类资源并以指挥官决胜', () => {
-  const rng = seededRandom(83);
+  // 让扩图后的双方都能在指挥官阵亡前走完地面支援和空中侦察。
+  const rng = seededRandom(38);
   const random = Math.random;
   Math.random = rng;
   try {

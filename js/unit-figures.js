@@ -1,5 +1,5 @@
 import * as THREE from '../lib/three/three.module.min.js';
-import { drawMoonkin, drawQuadruped, drawTree, drawDracthyr, formHeight, modelScale, unitForm } from './unit-forms.js';
+import { drawMoonkin, drawQuadruped, drawTree, drawDracthyr, modelScale, riderLift, unitForm, unitModelHeight } from './unit-forms.js';
 import { meleeLoadout, strikeMotion } from './melee-loadouts.js';
 
 import { modelOverride } from './visual-config.js';
@@ -8,7 +8,11 @@ const HUNTERS = new Set(['hunter', 'markhunter', 'survhunter', 'bmhunter']);
 const RANGED_HANDHELD = new Set(['crossbow', 'gun']);
 const TEAM = { p: 0x73c3f5, e: 0xf08361 };
 const LEATHER = 0x514131, STEEL = 0xc8d5d5, FACE = 0xdab389, BELT = 0x76604a;
-const MAX_PARTS = { block: 36, head: 16, shield: 2, taper: 12, ring: 1 };
+const MAX_PARTS = { block: 48, head: 24, shield: 2, taper: 12, ring: 1 };
+const STEED_COATS = {
+  p: { coat: 0x926749, mane: 0x4a3028, muzzle: 0xc69a70, metal: 0xe9b54d },
+  e: { coat: 0x60535b, mane: 0x30282e, muzzle: 0x997d7c, metal: 0xd49e83 },
+};
 const ARM_DOWN = new THREE.Vector3(0, -1, 0);
 const EMPTY_OUTFIT = {};
 
@@ -267,11 +271,12 @@ export class UnitFigures {
     const fall = unit.dead ? THREE.MathUtils.smoothstep(unit.deadT, 0, 0.38) : 0;
     const revive = THREE.MathUtils.smoothstep(time - state.revivedAt, 0, 0.22);
     const stride = unit.dead ? 0 : Math.sin(state.stride) * state.gait;
+    const mounted = unit.mounted && !unit.dead;
     const casting = !unit.dead && unit.castKind;
     const humanoid = form === 'humanoid' || form === 'robe';
     const loadout = (humanoid && (outfit?.weaponLoadout || appearance?.equipment)) || defaultEquipment(unit, form);
     const color = form === 'wolf' ? undefined : appearance?.color;
-    const strike = unit.dead || casting ? null : unit.weaponStrike;
+    const strike = unit.dead || casting || mounted ? null : unit.weaponStrike;
     const motion = strikeMotion(strike, time, loadout.grip);
     this.hitFlash = !unit.dead && unit.hitFlash > 0 ? 0.63 : 0;
     this.shade = unit.dead ? 1 - fall * 0.52 : 1;
@@ -279,6 +284,14 @@ export class UnitFigures {
     const yaw = motion.force > 0 ? strike.yaw : state.yaw;
     this.root.rotation.set(-fall * Math.PI / 2, yaw, -0.15 * motion.sweep, 'YXZ');
     const scale = modelScale(form, appearance);
+    if (mounted) {
+      const bounce = Math.cos(state.stride * 2) * state.gait * 1.15;
+      this.root.position.y += bounce;
+      this.root.scale.setScalar(1);
+      this.root.updateMatrix();
+      this.drawMount(batch, unit.side, team, state.stride, state.gait);
+      this.root.position.y += riderLift(form, appearance);
+    }
     this.root.scale.set(scale, scale * (0.72 + 0.28 * revive), scale);
     this.root.updateMatrix();
     switch (form) {
@@ -300,12 +313,40 @@ export class UnitFigures {
         drawTree(this, batch, stride, casting, team, color);
         break;
       default:
-        this.drawHumanoid(unit, batch, stride, casting, loadout, motion, team, form === 'robe', color, outfit);
+        this.drawHumanoid(unit, batch, mounted ? 0 : stride, casting, loadout, motion, team, form === 'robe', color, outfit, mounted);
     }
     if (this.showIndicators && !unit.dead) this.drawTeamRing(unit, floor, team, elevationAt);
   }
 
-  drawHumanoid(unit, batch, stride, casting, loadout, motion, team, robe, color, outfit = EMPTY_OUTFIT) {
+  drawMount(batch, side, team, phase, gait) {
+    const { coat, mane, muzzle, metal } = STEED_COATS[side];
+    const body = this.root.matrix;
+    this.drawPart(batch, body, 'head', coat, 0, 15.2, -1, 6.8, 6.2, 14.5);
+    this.drawPart(batch, body, 'head', coat, 0, 17.8, 8.7, 5.0, 6.6, 6.2);
+    this.drawPart(batch, body, 'head', coat, 0, 22.0, 11.4, 3.65, 7.25, 4.45, 0.43);
+    this.drawPart(batch, body, 'head', mane, 0, 23, 8.9, 2.65, 7.1, 3.25, 0.54);
+    this.drawPart(batch, body, 'head', coat, 0, 27, 15.2, 3.65, 4.1, 5.4, -0.55);
+    this.drawPart(batch, body, 'head', muzzle, 0, 24.5, 19.1, 3.0, 2.45, 3.4);
+    this.drawPart(batch, body, 'block', team, 0, 20.1, -3, 11.1, 1.5, 11);
+    this.drawPart(batch, body, 'block', mane, 0, 21.8, -3, 7.8, 2, 8.2);
+    this.drawPart(batch, body, 'head', mane, 0, 13.3, -15.4, 1.9, 6.0, 2.35, 0.66, Math.sin(phase) * gait * 0.32);
+    for (const flank of [-1, 1]) {
+      this.drawPart(batch, body, 'taper', mane, flank * 1.95, 31, 13.2, 1.12, 4.1, 1.45, -0.18, -flank * 0.24);
+      this.drawPart(batch, body, 'block', 0x241a18, flank * 3.3, 27.9, 17.2, 0.58, 0.95, 1.25);
+      this.drawPart(batch, body, 'block', mane, flank * 3.1, 25.7, 17.1, 0.55, 0.85, 7.2, -0.54);
+      this.drawPart(batch, body, 'block', team, flank * 5.6, 16.7, -3.7, 0.8, 5.8, 10.3, 0, flank * 0.18);
+      this.drawPart(batch, body, 'head', metal, flank * 5.95, 17.2, -3.65, 0.6, 1.3, 1.3);
+      for (const end of [-1, 1]) {
+        const swing = Math.sin(phase * 0.84 + flank * 1.2 + end * 1.9) * gait;
+        const leg = this.setPivot(flank * 4.05, 13.4, end * 8.5, swing * 0.67);
+        this.drawPart(batch, leg, 'taper', coat, 0, -3.3, 0, 3.5, 7, 3.3, 0, Math.PI);
+        this.drawPart(batch, leg, 'block', mane, 0, -9.2, -0.35 + swing * 0.7, 1.9, 6.0, 2.1, -swing * 0.24);
+        this.drawPart(batch, leg, 'block', 0x28232a, 0, -12.2, 0.45, 2.9, 2.1, 3.4);
+      }
+    }
+  }
+
+  drawHumanoid(unit, batch, stride, casting, loadout, motion, team, robe, color, outfit = EMPTY_OUTFIT, mounted = false) {
     const role = unit.role;
     const width = robe ? 8.6 : role === 'melee' ? 10.8 : role === 'scout' ? 7.8 : 9.2;
     const armor = color ?? CLASSES[unit.cls]?.color ?? CLASSES.warrior.color;
@@ -325,12 +366,12 @@ export class UnitFigures {
       this.drawPart(batch, body, 'taper', back.color, 0, 14.0, -4.3, width * 0.58, 17.0, 1.35, -0.09 - stride * 0.12);
       this.drawPart(batch, body, 'taper', back.trim, 0, 6.25, -4.95 - stride, width * 0.56, 1.35, 1.39, -0.09 - stride * 0.12);
     }
-    if (robe) {
+    if (robe && !mounted) {
       this.drawPart(batch, body, 'taper', legs?.color ?? armor, 0, 7.4, 0, 7.2, 13.7, 5.9, stride * 0.06);
       this.drawPart(batch, body, 'taper', legs?.trim ?? team, 0, 1.45, 0, 7.35, 1.65, 6.05);
     }
 
-    const twoHanded = loadout.grip === 'twoHanded';
+    const twoHanded = !mounted && loadout.grip === 'twoHanded';
     const rangedWeapon = RANGED_HANDHELD.has(loadout.weapon);
     if (twoHanded) {
       if (rangedWeapon) {
@@ -345,8 +386,9 @@ export class UnitFigures {
       this.drawWeapon(batch, this.weapon.matrixWorld, loadout.weapon, true, loadout.main);
     }
     for (const side of [-1, 1]) {
-      const leg = this.setPivot(side * 2.9, 11.8, 0, side * stride * 0.47);
-      if (!robe) {
+      const leg = mounted ? this.setPivot(side * 5.3, 11.8, 0, -0.49, side * 0.24)
+        : this.setPivot(side * 2.9, 11.8, 0, side * stride * 0.47);
+      if (!robe || mounted) {
         this.drawPart(batch, leg, 'block', legs?.color ?? armor, 0, -4.2, 0, 4, 8.8, 4.1);
         if (legs) this.drawPart(batch, leg, 'taper', legs.trim, 0, -4.85, 2.08, 1.75, 2.25, 0.6);
       }
@@ -355,7 +397,7 @@ export class UnitFigures {
       const shoulderX = side * (width / 2 + 0.72);
       const leadHand = loadout.grip === 'single' || loadout.grip === 'shield' ? 1 : motion.hand;
       const attack = side === leadHand ? motion.force : motion.force * (loadout.grip === 'shield' ? 0.45 : 0.23);
-      const armPitch = casting ? -1.02 : -side * stride * 0.38 - attack * 1.42;
+      const armPitch = mounted ? -1.12 : casting ? -1.02 : -side * stride * 0.38 - attack * 1.42;
       const arm = twoHanded ? this.setGripArm(shoulderX, side, rangedWeapon) :
         this.setPivot(shoulderX, 22, attack * 1.6, armPitch, side * (0.12 - attack * 0.41), side * motion.sweep * 0.36);
       const pad = !robe && role === 'melee' ? 4.6 : 3.7;
@@ -369,7 +411,7 @@ export class UnitFigures {
       else this.drawPart(batch, arm, 'block', LEATHER, 0, -4.25, 0, 3.1, 6.25, 3.55);
       this.drawPart(batch, arm, 'block', hands?.color ?? FACE, 0, -8.15, 0, 2.6, 2.15, 2.6);
       if (hands) this.drawPart(batch, arm, 'block', hands.trim, 0, -8.4, 1.35, 1.75, 0.7, 0.45);
-      if (!twoHanded) this.drawEquipment(batch, arm, side, team, loadout);
+      if (!mounted && !twoHanded) this.drawEquipment(batch, arm, side, team, loadout);
     }
   }
 
@@ -579,7 +621,7 @@ export class UnitFigures {
       if (!unit.dead || !view.state.form) view.state.form = unitForm(unit, time, appearance);
       this.drawUnit(unit, view.state, time, floor, elevationAt, appearance, this.equipmentFor?.(unit));
       if (!this.showIndicators) continue;
-      const height = formHeight(view.state.form, appearance);
+      const height = unitModelHeight(unit, time, appearance, view.state.form);
       updateHealthBar(view.bar, unit, floor, height);
       updateCapBar(view.capBar, unit, floor, height);
       updateResBar(view.resBar, unit, floor, height);

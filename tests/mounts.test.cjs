@@ -1,0 +1,199 @@
+const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const { join } = require('node:path');
+const { test } = require('node:test');
+const { Canyon, createCanyonRules } = require('../canyon.js');
+const { headquarters } = require('../js/canyon-map.js');
+const { createFrostpassRules } = require('../frostpass.js');
+const { forts } = require('../js/frostpass-map.js');
+
+const source = ['data.js', 'arathi-terrain.js', 'sim.js', 'arathi.js']
+  .map(file => readFileSync(join(__dirname, '..', file), 'utf8')).join('\n');
+const { createSimulation, ArathiRules, NODES, BASES, inRiver } = new Function(source + `
+  return { createSimulation, ArathiRules, NODES, BASES, inRiver };
+`)();
+const step = 1 / 60;
+
+function start(rules) {
+  const sim = createSimulation(rules);
+  sim.reset();
+  return sim;
+}
+
+function soldier(sim, { x, y }, cls = 'warrior') {
+  return Object.assign(sim.add('p', cls === 'subtlety' ? 'scout' : 'melee', 'steady', null, cls), { x, y });
+}
+
+function mount(sim, unit) {
+  assert.equal(sim.prepareMount(unit, 1200), true);
+  sim.t = unit.mountCastUntil;
+  assert.equal(sim.prepareMount(unit, 1200), false);
+  assert.equal(unit.mounted, true);
+}
+
+test('三张图的平地步行减半，史诗骑乘恢复原速，减速与技能移速仍可叠加', () => {
+  const maps = [
+    [ArathiRules, BASES.p, (sim, u, goal) => sim.moveTo(u, goal.x, goal.y, step, 1, true)],
+    [createCanyonRules(), { x: 750, y: 570 }, (sim, u, goal) => sim.advance(u, goal, step, 1)],
+    [createFrostpassRules(), forts.p.spawn, (sim, u, goal) => sim.advance(u, goal, step, 1)],
+  ];
+  for (const [rules, point, walk] of maps) {
+    const sim = start(rules);
+    const u = soldier(sim, { x: point.x, y: point.y });
+    const goal = { x: point.x + 45, y: point.y };
+    assert.equal(sim.movementSpeed(u), u.speed / 2, sim.battlefield);
+    walk(sim, u, goal);
+    const footDistance = Math.hypot(u.x - point.x, u.y - point.y);
+    assert.ok(footDistance > 0);
+    Object.assign(u, { x: point.x, y: point.y });
+    mount(sim, u);
+    assert.equal(sim.movementSpeed(u), u.speed, sim.battlefield);
+    walk(sim, u, goal);
+    assert.ok(Math.abs(Math.hypot(u.x - point.x, u.y - point.y) - 2 * footDistance) < 1e-8, sim.battlefield);
+    Object.assign(u, { hasteT: sim.t + 1, hasteMul: 0.25, slowT: sim.t + 1, slowMul: 0.6 });
+    assert.equal(sim.movementSpeed(u), u.speed * 1.25 * 0.6);
+  }
+});
+
+test('短途不停步，长途召唤时原地等三秒，改派近处任务取消读条', () => {
+  const sim = start(ArathiRules);
+  const unit = soldier(sim, BASES.p);
+  const nearby = NODES.findIndex(n => n.id === 'st');
+  sim.t = 1;
+  unit.task = nearby;
+  sim.updateUnit(unit, step);
+  assert.equal(unit.mountCastUntil, 0);
+  assert.equal(unit.moving, true);
+
+  unit.task = NODES.findIndex(n => n.id === 'bs');
+  const before = [unit.x, unit.y];
+  sim.updateUnit(unit, step);
+  assert.equal(unit.mountCastUntil, 4);
+  assert.match(sim.taskText(unit), /召唤坐骑 3\.0s/);
+  sim.t = 3.99;
+  sim.updateUnit(unit, step);
+  assert.deepEqual([unit.x, unit.y], before);
+  assert.equal(unit.moving, false);
+  unit.task = nearby;
+  sim.updateUnit(unit, step);
+  assert.equal(unit.mountCastUntil, 0);
+  assert.equal(unit.moving, true);
+
+  unit.task = NODES.findIndex(n => n.id === 'bs');
+  sim.updateUnit(unit, step);
+  sim.t = unit.mountCastUntil;
+  sim.updateUnit(unit, step);
+  assert.equal(unit.mounted, true);
+  assert.equal(sim.taskText(unit), '骑乘');
+  assert.equal(unit.moving, true);
+});
+
+test('盾吸收的命中也打断召唤，交战三秒后才能重读，硬控与复活清除坐骑', () => {
+  const sim = start(ArathiRules);
+  const unit = soldier(sim, BASES.p);
+  sim.t = 1;
+  assert.equal(sim.prepareMount(unit, 1200), true);
+  unit.shieldHp = 20;
+  unit.shieldT = 10;
+  sim.hurt(unit, 1, null);
+  assert.equal(unit.hp, unit.maxHp);
+  assert.equal(unit.mountCastUntil, 0);
+  sim.t = 3.99;
+  assert.equal(sim.prepareMount(unit, 1200), false);
+  sim.t = 4;
+  mount(sim, unit);
+
+  assert.ok(sim.stun(unit, 1, null) > 0);
+  assert.equal(unit.mounted, false);
+  sim.t += 3;
+  mount(sim, unit);
+  sim.kill(unit, null);
+  assert.equal(unit.mounted, false);
+  sim.spawn(unit);
+  assert.equal(unit.mountCastUntil, 0);
+  assert.equal(unit.mountCombatUntil, 0);
+});
+
+test('潜行、游泳、NPC 与旅行形态采用各自的移动规则', () => {
+  const sim = start(ArathiRules);
+  const rogue = soldier(sim, BASES.p, 'subtlety');
+  rogue.stealth = true;
+  assert.equal(sim.prepareMount(rogue, 1200), false);
+  assert.equal(sim.movementSpeed(rogue), rogue.speed * 0.5 * sim.stealthOf(rogue).speed);
+  const guardian = soldier(sim, BASES.p, 'gdruid');
+  sim.t = 1;
+  assert.equal(sim.prepareMount(guardian, guardian.speed * 4), false);
+  sim.t = 4;
+  assert.equal(sim.movementSpeed(guardian), guardian.speed * 0.5 * 1.4);
+  mount(sim, guardian);
+  assert.equal(sim.movementSpeed(guardian), guardian.speed);
+  Object.assign(guardian, { x: 932, y: 490 });
+  assert.equal(inRiver(guardian.x, guardian.y), false);
+  sim.moveTo(guardian, 947, 490, 0.065, 1, true);
+  assert.ok(inRiver(guardian.x, guardian.y));
+  assert.equal(guardian.mounted, false);
+  assert.equal(sim.prepareMount(guardian, 1200), false);
+  assert.equal(sim.movementSpeed(guardian), guardian.speed * 1.4);
+
+  const snow = start(createFrostpassRules());
+  const npc = snow.guards.p[0];
+  assert.equal(snow.prepareMount(npc, 1200), false);
+  assert.equal(snow.movementSpeed(npc), npc.speed);
+});
+
+test('战斗中追击与风筝都使用步行速度', () => {
+  const sim = start(createCanyonRules());
+  const melee = soldier(sim, { x: 750, y: 570 });
+  const ranged = Object.assign(sim.add('p', 'ranged', 'steady', null, 'markhunter'), { x: 750, y: 570 });
+  mount(sim, melee);
+  mount(sim, ranged);
+  const foe = Object.assign(sim.add('e', 'melee', 'steady', null, 'warrior'), { x: 790, y: 570 });
+  for (const unit of [melee, ranged]) {
+    unit.cd = 1;
+    sim.fightUnit(unit, foe, step);
+    assert.equal(unit.mounted, false);
+    assert.equal(sim.movementSpeed(unit), unit.speed / 2);
+  }
+  assert.ok(melee.x > 750);
+  assert.equal(ranged.kiting, true);
+  assert.ok(ranged.x < 750);
+});
+
+test('峡谷按剩余路点判断长途，骑手进隧道立即下马', () => {
+  const sim = start(createCanyonRules());
+  const u = soldier(sim, { x: 405, y: 570 });
+  assert.equal(sim.canMountAt(u), true);
+  assert.equal(sim.canMountAt(headquarters.p.flag), false);
+  const next = Canyon.routePoint(u, false, 0);
+  assert.ok(Canyon.remainingDistance(u, next) > 800);
+  mount(sim, u);
+  sim.advance(u, { x: 383, y: 570 }, 0.12, 1);
+  assert.equal(sim.canMountAt(u), false);
+  assert.equal(u.mounted, false);
+  assert.equal(sim.prepareMount(u, 1200), false);
+});
+
+test('开旗、拾旗和归还己旗的结算会先取消坐骑', () => {
+  const arathi = start(ArathiRules);
+  const node = arathi.nodes.find(n => n.id === 'st');
+  const capper = soldier(arathi, node);
+  capper.mounted = true;
+  arathi.beginCap(node, capper);
+  assert.equal(capper.capNode, node);
+  assert.equal(capper.mounted, false);
+
+  const canyon = start(createCanyonRules());
+  const carrier = soldier(canyon, Canyon.bases.e);
+  carrier.mounted = true;
+  Canyon.updateFlags(canyon);
+  assert.equal(canyon.flags.e.carrier, carrier);
+  assert.equal(carrier.mounted, false);
+  assert.equal(canyon.prepareMount(carrier, 1200), false);
+  Object.assign(carrier, { x: 750, y: 570 });
+  Canyon.drop(canyon, carrier);
+  const defender = Object.assign(canyon.add('e', 'melee', 'steady', null, 'warrior'), { x: 750, y: 570 });
+  defender.mountCastUntil = 3;
+  Canyon.updateFlags(canyon);
+  assert.equal(canyon.flags.e.status, 'home');
+  assert.equal(defender.mountCastUntil, 0);
+});
