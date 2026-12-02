@@ -1,4 +1,5 @@
 import { createFrame, clearFrame, createFx, composite } from '../lib/pixelfx/core/fx.js';
+import * as THREE from '../lib/three/three.module.min.js';
 
 export function pixelWorldScale(definition, event) {
   const range = event.kind === 'aoe' && event.r ? Math.min(1.25, Math.max(0.65, event.r / 70)) : 1;
@@ -34,4 +35,21 @@ export function createPixelAnimation(definition, { seed, flip = false } = {}) {
       return true;
     },
   };
+}
+
+export function createPixelSprite(definition, event, seed) {
+  const animation = createPixelAnimation(definition, { seed, flip: Boolean(event.flip) });
+  const { canvas, origin: [x, y] } = animation;
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.magFilter = THREE.NearestFilter;
+  texture.minFilter = THREE.LinearFilter;
+  texture.colorSpace = THREE.SRGBColorSpace;
+  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: texture, transparent: true, depthWrite: false, fog: false,
+  }));
+  const scale = pixelWorldScale(definition, event);
+  sprite.scale.set(canvas.width * scale, canvas.height * scale, 1);
+  sprite.center.set(x / canvas.width, 1 - y / canvas.height);
+  sprite.renderOrder = 20;
+  return { animation, texture, sprite };
 }

@@ -1,9 +1,9 @@
 import * as THREE from '../lib/three/three.module.min.js';
 import {
-  crossings, forts, fortWalls, frostpassBounds, groundAt, iceAt, objectives, passes,
-  playableBounds, riverCenterAt, riverHalfWidthAt, roadSegments, valleyCenterAt, valleyHalfWidthAt,
+  contains, crossings, elevationAt, forts, frostpassBounds, groundAt, iceAt, objectives, passes,
+  playableBounds, riverCenterAt, riverHalfWidthAt, roadSegments, towerBuildings, valleyCenterAt, valleyHalfWidthAt,
 } from './frostpass-layout.js';
-import { frostpassScale, groundAt as worldGroundAt } from './frostpass-map.js';
+import { elevationAt as worldElevationAt, frostpassExpansion, frostpassScale, groundAt as worldGroundAt } from './frostpass-map.js';
 import { unitModelHeight } from './unit-forms.js';
 
 const sideColor = { p: 0x58b8ed, e: 0xe56542, neutral: 0xa2a8a7 };
@@ -241,10 +241,12 @@ function buildAlpineScenery(subject) {
   const pale = [0xa6bccd, 0xd2e1e9, 0xe2edf2];
   const fern = [0x294b50, 0x365c62, 0x45696e];
   const rock = [0x637482, 0x798a95, 0x4e6278];
+  const towers = Object.values(towerBuildings);
   function onOpenGround(x, z) {
     return x >= minX - 60 && x <= maxX + 60 && z >= minY - 70 && z <= maxY + 70
       && !iceAt(x, z) && onRoad(x, z, 30) < 0.16
       && !objectives.some(node => Math.hypot(x - node.x, z - node.y) < node.radius + 25)
+      && !towers.some(tower => contains(tower.bounds, { x, y: z }, -14))
       && !Object.values(forts).some(fort => Math.abs(x - fort.x) < fort.width / 2 + 65
         && Math.abs(z - fort.y) < fort.depth / 2 + 36);
   }
@@ -306,6 +308,11 @@ function buildOutcrops(root) {
   stone.mount(root, false);
 }
 
+function roomBounds(rect, base, height) {
+  return [rect.minX, rect.maxX].flatMap(x => [rect.minY, rect.maxY].flatMap(z =>
+    [base, base + height].map(y => new THREE.Vector3(x, y, z))));
+}
+
 function viewBounds() {
   const { minY, maxY } = playableBounds;
   const bounds = [];
@@ -318,15 +325,10 @@ function viewBounds() {
       bounds.push(new THREE.Vector3(x, groundAt(x, z), z));
     }
   }
-  for (const fort of Object.values(forts)) {
-    const x = fort.x - fort.direction * (fort.width / 2 + 48);
-    for (const y of [fort.y - fort.depth / 2, fort.y + fort.depth / 2]) {
-      bounds.push(new THREE.Vector3(x, groundAt(x, y) + 105, y));
-    }
-  }
+  for (const fort of Object.values(forts)) bounds.push(...roomBounds(fort.bounds, fort.base, 116));
+  for (const tower of Object.values(towerBuildings)) bounds.push(...roomBounds(tower.bounds, tower.base, 115));
   for (const site of objectives) {
-    const height = site.kind === 'tower' ? 105 : 64;
-    bounds.push(new THREE.Vector3(site.x, groundAt(site.x, site.y) + height, site.y));
+    if (!site.floor) bounds.push(new THREE.Vector3(site.x, groundAt(site.x, site.y) + 64, site.y));
   }
   for (const { x, y } of passes) bounds.push(new THREE.Vector3(x, groundAt(x, y) + 45, y));
   return { bounds, center: new THREE.Vector3(centerX, groundAt(centerX, centerZ) + 18, centerZ) };
@@ -395,122 +397,96 @@ function roof(batch, color, x, y, z, width, depth, rise, yaw = 0) {
   batch.add('gable', snow, x, y + rise * 0.59, z, width * 0.91, rise * 0.86, depth * 1.015, yaw);
 }
 
+function floorSlab(batch, bounds, y, color, thickness = 2) {
+  const { minX, minY, maxX, maxY } = bounds;
+  batch.add('box', color, (minX + maxX) / 2, y - thickness / 2, (minY + maxY) / 2,
+    maxX - minX, thickness, maxY - minY);
+}
+
+function wallMesh(batch, wall, y, color, height = wall.height) {
+  const dx = wall.b.x - wall.a.x, dz = wall.b.y - wall.a.y;
+  batch.add('box', color, (wall.a.x + wall.b.x) / 2, y + height / 2, (wall.a.y + wall.b.y) / 2,
+    Math.hypot(dx, dz) + wall.thickness, height, wall.thickness, -Math.atan2(dz, dx));
+}
+
+function cutawayWalls(base, upper, walls, y, paint) {
+  const sill = 8;
+  for (const wall of walls) {
+    wallMesh(base, wall, y, paint.dark, sill);
+    wallMesh(upper, wall, y + sill, paint.wall, wall.height - sill);
+    wallMesh(upper, wall, y + wall.height, paint.trim, 2);
+  }
+}
+
 function buildFort(batch, root, fort) {
-  const { x, y: z, side, direction, width, depth } = fort;
+  const { side, x, y: z, base, bounds, hall, gallery, direction } = fort;
   const paint = shades[side];
-  const gateBatch = newBatch();
   const gate = new THREE.Group();
-  root.add(gate);
-  for (const wall of fortWalls(fort)) {
-    const { a, b, height, thickness } = wall;
-    if (wall.gate) {
-      structureBeam(gateBatch, a, b, height, thickness, paint.dark);
-      for (let t = 0.08; t < 1; t += 0.12) {
-        const px = lerp(a.x, b.x, t), pz = lerp(a.y, b.y, t);
-        gateBatch.add('box', paint.trim, px + direction * thickness * 0.48,
-          groundAt(px, pz) + height / 2, pz, 2.2, height, 1.7);
+  const hallWalls = new THREE.Group();
+  const roofs = new THREE.Group();
+  root.add(gate, hallWalls, roofs);
+  const movingGate = newBatch(), walls = newBatch(), covers = newBatch();
+
+  floorSlab(batch, bounds, base + 0.5, paint.trim);
+  for (const wall of fort.walls) {
+    if (wall.gateSide) {
+      wallMesh(movingGate, wall, base, paint.dark);
+      const length = wall.b.y - wall.a.y;
+      for (const lift of [7, 19]) {
+        batch.add('box', paint.trim, wall.a.x, base + 32 + lift, z - length / 2, 14, 8, 15);
+        batch.add('box', paint.trim, wall.a.x, base + 32 + lift, z + length / 2, 14, 8, 15);
+        movingGate.add('box', paint.trim, wall.a.x, base + lift, z, wall.thickness + 2, 3.5, length);
       }
-      for (const lift of [7, 18]) structureBeam(gateBatch, a, b, 2.5, thickness + 2, paint.wall, lift);
-      continue;
-    }
-    structureBeam(batch, a, b, height, thickness, paint.wall);
-    structureBeam(batch, a, b, 2.5, thickness + 4, snow, height);
-    if (side === 'p') {
-      for (const lift of [8, 18]) structureBeam(batch, a, b, 1.7, thickness + 1.3, paint.trim, lift);
+      batch.add('box', paint.dark, wall.a.x, base + 45, z, 14, 8, length + 16);
     } else {
-      for (const lift of [6, 21]) structureBeam(batch, a, b, 3, thickness + 2.5, paint.dark, lift);
-    }
-    const pieces = Math.ceil(Math.hypot(a.x - b.x, a.y - b.y) / (side === 'p' ? 15 : 9));
-    for (let i = 0; i < pieces; i++) {
-      const t = (i + 0.5) / pieces, px = lerp(a.x, b.x, t), pz = lerp(a.y, b.y, t);
-      const elevation = groundAt(px, pz) + height;
-      const stoneFort = side === 'p';
-      batch.add(stoneFort ? 'box' : 'fir', stoneFort ? paint.trim : paint.dark, px, elevation + 4, pz,
-        stoneFort ? 8 : 7, stoneFort ? 8 : 13, stoneFort ? 8 : 7);
-      if (stoneFort) {
-        batch.add('box', snow, px, elevation + 8.1, pz, 8.5, 2, 8.5);
-        const across = i % 2 ? 0.21 : 0.68;
-        const ax = lerp(a.x, b.x, (i + across) / pieces), az = lerp(a.y, b.y, (i + across) / pieces);
-        batch.add('box', paint.trim, ax, groundAt(ax, az) + 12.5 + (i % 2) * 10, az,
-          a.x === b.x ? thickness + 1.4 : 1.6, 6.8, a.y === b.y ? thickness + 1.4 : 1.6);
-      } else {
-        batch.add('box', i % 4 ? paint.wall : paint.trim, px, elevation - 15, pz,
-          a.x === b.x ? thickness + 1.6 : 2.4, 30, a.y === b.y ? thickness + 1.6 : 2.4);
+      wallMesh(batch, wall, base, paint.wall);
+      wallMesh(batch, wall, base + wall.height, paint.trim, 3);
+      const dx = wall.b.x - wall.a.x, dz = wall.b.y - wall.a.y;
+      const count = Math.floor(Math.hypot(dx, dz) / 15);
+      const yaw = -Math.atan2(dz, dx);
+      for (let i = 1; i < count; i++) {
+        batch.add('box', snow, wall.a.x + dx * i / count, base + 35, wall.a.y + dz * i / count,
+          7, 5, 9, yaw);
       }
     }
   }
-  gateBatch.mount(gate);
-  const backX = x - direction * (width / 2 + 22);
-  const grade = groundAt(backX, z);
-  if (side === 'p') {
-    batch.add('box', paint.dark, backX, grade + 15, z, 72, 39, depth * 0.67);
-    batch.add('box', paint.wall, backX - 9, grade + 34, z, 60, 52, depth * 0.57);
-    batch.add('box', paint.trim, backX - 13, grade + 59, z, 61, 7, depth * 0.60);
-    roof(batch, paint.roof, backX - 13, grade + 63, z, 63, depth * 0.61, 26);
-    batch.add('box', paint.dark, backX - 25, grade + 80, z, 22, 28, 23);
-    batch.add('box', paint.trim, backX - 25, grade + 94, z, 27, 7, 27);
-    roof(batch, paint.roof, backX - 25, grade + 98, z, 27, 29, 15);
-    for (const offset of [-1, 1]) {
-      const cornerZ = z + offset * (depth / 2 - 5);
-      const wingX = backX + 15, wingY = groundAt(wingX, cornerZ);
-      batch.add('pillar', paint.dark, wingX, wingY + 24, cornerZ, 33, 52, 33);
-      batch.add('pillar', paint.wall, wingX, wingY + 49, cornerZ, 39, 12, 39);
-      batch.add('pillar', snow, wingX, wingY + 56, cornerZ, 40, 4, 40);
-      batch.add('box', sideColor[side], wingX + 16, wingY + 37, cornerZ, 1.4, 16, 8);
-      const gableZ = z + offset * 55;
-      batch.add('box', paint.wall, backX - 19, grade + 18, gableZ, 34, 38, 25);
-      roof(batch, paint.roof, backX - 19, grade + 36, gableZ, 39, 30, 15, Math.PI / 2);
-    }
-  } else {
-    batch.add('box', paint.dark, backX, grade + 16, z, 66, 36, depth * 0.69);
-    batch.add('box', paint.wall, backX + 3, grade + 26, z, 57, 43, depth * 0.67);
-    roof(batch, paint.roof, backX + 6, grade + 45, z, 72, depth * 0.73, 28);
-    for (const offset of [-1, 1]) {
-      const cornerZ = z + offset * depth * 0.43;
-      for (const dx of [-10, 10]) {
-        batch.add('box', paint.dark, backX + 34 + dx, grade + 24, cornerZ, 9, 57, 8, 0, offset * 0.13);
-      }
-      batch.add('box', paint.wall, backX + 34, grade + 46, cornerZ, 30, 8, 35);
-      roof(batch, paint.roof, backX + 34, grade + 50, cornerZ, 34, 41, 17);
-      const shedX = backX + 39, shedZ = z + offset * 31;
-      const shedY = groundAt(shedX, shedZ);
-      batch.add('box', paint.wall, shedX, shedY + 8.5, shedZ, 42, 18, 27);
-      roof(batch, paint.roof, shedX, shedY + 18, shedZ, 49, 34, 17, Math.PI / 2);
-      batch.add('box', paint.dark, shedX - 22, shedY + 7, shedZ, 4, 13, 9);
+
+  cutawayWalls(batch, walls, fort.hallWalls, base, paint);
+  wallMesh(batch, fort.galleryWall, base, paint.dark);
+  floorSlab(batch, gallery, base + 0.9, paint.wall);
+  floorSlab(batch, hall, base + 1.3, side === 'p' ? 0x7e6f62 : 0x886e55);
+  const hallX = (hall.minX + hall.maxX) / 2;
+  const hallWidth = hall.maxX - hall.minX;
+  const hallDepth = hall.maxY - hall.minY;
+  for (let plank = hall.minY + 8; plank < hall.maxY - 5; plank += 10) {
+    batch.add('box', 0x5b5048, hallX, base + 1.4, plank, hallWidth - 7, 0.3, 0.8);
+  }
+  batch.add('box', paint.roof, fort.commander.x, base + 1.9, z, 25, 1.2, 40);
+  for (const offset of [-1, 1]) {
+    const edge = z + offset * (hallDepth / 2 - 5);
+    batch.add('box', sideColor[side], hallX - direction * 19, base + 11, edge, 12, 20, 1.4);
+  }
+  floorSlab(covers, hall, base + fort.hallHeight, paint.trim, 2);
+  roof(covers, paint.roof, hallX, base + fort.hallHeight + 2, z, hallWidth + 9, hallDepth + 9, 19);
+  floorSlab(covers, gallery, base + fort.galleryHeight, paint.roof, 4);
+  for (const px of [bounds.minX, bounds.maxX]) {
+    for (const pz of [bounds.minY, bounds.maxY]) {
+      batch.add('box', paint.dark, px, base + 20, pz, 13, 40, 13);
+      batch.add('box', snow, px, base + 41, pz, 15, 3, 15);
     }
   }
-  const gateStart = { x: fort.gate.x, y: fort.gate.y - fort.gate.width / 2 - 10 };
-  const gateEnd = { x: fort.gate.x, y: fort.gate.y + fort.gate.width / 2 + 10 };
-  structureBeam(batch, gateStart, gateEnd, 5, 16, paint.dark, 36);
-  structureBeam(batch, gateStart, gateEnd, 1.8, 17, snow, 41);
-  for (const offset of [-1, 1]) {
-    const bz = fort.gate.y + offset * (fort.gate.width / 2 + 8);
-    const bx = fort.gate.x, by = groundAt(bx, bz);
-    const column = side === 'p' ? 'pillar' : 'box';
-    batch.add(column, paint.dark, bx, by + 20, bz, 18, 40, 18);
-    batch.add(column, paint.trim, bx, by + 40, bz, 20, 5, 20);
-    batch.add(column, snow, bx, by + 44, bz, 21, 3, 21);
-    batch.add('box', sideColor[side], bx + direction * 9, by + 23, bz, 1.8, 22, 11);
-  }
-  const facadeX = backX + direction * (side === 'p' ? 36 : 33);
-  const facadeY = groundAt(facadeX, z);
-  batch.add('box', paint.dark, facadeX, facadeY + 9, z, 2, 20, 18);
-  for (const offset of [-1, 1]) {
-    batch.add('box', paint.trim, facadeX + direction, facadeY + 10, z + offset * 10, 2.4, 21, 3.2);
-    batch.add('box', paint.dark, facadeX + direction, facadeY + 20, z + offset * 33, 2.7, 11, 9);
-    batch.add('box', sideColor[side], facadeX + direction * 2, facadeY + 20, z + offset * 33, 1.5, 6, 4);
-  }
-  batch.add('box', paint.trim, facadeX, facadeY + 20, z, 2.7, 4.5, 23);
-  const { x: keepX, y: keepZ } = fort.commander;
-  batch.add('pillar', paint.trim, keepX, groundAt(keepX, keepZ) + 0.35, keepZ, 28, 1.4, 28);
-  const spawn = fort.spawn;
-  const sy = groundAt(spawn.x, spawn.y);
-  const stone = 0x829598;
-  for (const offset of [-1, 1]) {
-    batch.add('stone', stone, spawn.x, sy + 5, spawn.y + offset * 22, 11, 16, 12);
-    batch.add('pillar', sideColor[side], spawn.x, sy + 15, spawn.y + offset * 22, 9, 2.5, 9);
-  }
-  return gate;
+  const { spawn } = fort;
+  const spawnY = groundAt(spawn.x, spawn.y);
+  batch.add('pillar', paint.dark, spawn.x + direction * 24, spawnY + 11, spawn.y - 13, 2.6, 23, 2.6);
+  batch.add('box', sideColor[side], spawn.x + direction * 30, spawnY + 19, spawn.y - 13, 13, 8, 1.3);
+
+  movingGate.mount(gate);
+  walls.mount(hallWalls);
+  covers.mount(roofs);
+  return {
+    gate,
+    show(level) { roofs.visible = hallWalls.visible = level === 0; },
+  };
 }
 
 function buildSupplyDepot(batch, fort) {
@@ -559,70 +535,100 @@ function structureSite(site, offset) {
   return best || { x: site.x + offset, z: site.y, elevation: groundAt(site.x + offset, site.y), angle: Math.PI / 2 };
 }
 
-function buildTower(root, node) {
-  const side = node.owner;
-  const tint = shades[side];
-  const { x, z, angle } = structureSite(node, node.radius + 13);
-  const anchor = groupAt(root, x, z);
-  anchor.rotation.y = angle;
-  const intact = new THREE.Group(), rubble = new THREE.Group();
-  anchor.add(intact, rubble);
-  const full = newBatch(), ruined = newBatch();
-  full.add('box', tint.dark, 0, 4, 0, 34, 13, 36);
-  if (node.supplyTower) {
-    full.add('box', tint.wall, 0, 17, 0, 31, 28, 30);
-    full.add('box', tint.trim, 0, 32, 0, 37, 6, 38);
-    for (const dx of [-15, 15]) for (const dz of [-15, 15]) {
-      full.add('box', tint.dark, dx, 44, dz, 4, 21, 4);
-    }
-    roof(full, tint.roof, 0, 54, 0, 41, 40, 11);
-    full.add('box', 0xd59d64, 0, 44, 0, 11, 13, 11);
-  } else if (side === 'p') {
-    full.add('box', tint.wall, 0, 24, 0, 28, 46, 30);
-    full.add('box', tint.trim, 0, 46, 0, 34, 6, 36);
-    for (const dx of [-13, 13]) {
-      for (const dz of [-14, 14]) full.add('box', tint.trim, dx, 53, dz, 8, 9, 9);
-    }
-    roof(full, tint.roof, 0, 50, 0, 33, 32, 13);
-  } else {
-    full.add('box', tint.wall, 0, 19, 0, 23, 31, 24);
-    for (const dx of [-12, 12]) {
-      for (const dz of [-12, 12]) full.add('box', tint.dark, dx, 20, dz, 4, 43, 4, 0, dx * 0.009);
-    }
-    full.add('box', tint.trim, 0, 38, 0, 33, 6, 35);
-    full.add('box', tint.dark, 0, 47, 0, 30, 14, 32);
-    roof(full, tint.roof, 0, 53, 0, 37, 38, 15);
-  }
-  ruined.add('box', 0x3f4447, 0, 3, 0, 33, 7, 36);
-  for (let i = 0; i < 8; i++) {
-    const angle = Math.PI * 2 * i / 8;
-    ruined.add('stone', i % 2 ? tint.dark : tint.wall, Math.cos(angle) * 14, 3, Math.sin(angle) * 15,
-      13 + i % 4, 11, 10, angle, 0.32);
-  }
-  ruined.add('box', 0x403e3c, -4, 9, 5, 9, 24, 10, 0.3, 0.29);
-  full.mount(intact);
-  ruined.mount(rubble);
-  rubble.visible = false;
+function buildTower(root, tower) {
+  const { x, y: z, base, rise, bounds, platform, opening, stair, side } = tower;
+  const paint = shades[side];
+  const deckY = base + rise;
+  const lowerWalls = new THREE.Group(), upperDeck = new THREE.Group();
+  const upperWalls = new THREE.Group(), cap = new THREE.Group();
+  const towerGroup = new THREE.Group();
+  root.add(towerGroup);
+  towerGroup.add(lowerWalls, upperDeck, cap);
+  upperDeck.add(upperWalls);
+  const ground = newBatch(), lower = newBatch(), deck = newBatch(), upper = newBatch(), cover = newBatch();
 
-  const flameGeometry = new THREE.ConeGeometry(0.5, 1, 5);
-  const flameMaterials = [0xffa32f, 0xffe29b, 0xf8712e].map(color => new THREE.MeshBasicMaterial({ color }));
+  floorSlab(ground, bounds, base + 0.7, paint.trim);
+  cutawayWalls(ground, lower, tower.walls, base, paint);
+  cutawayWalls(deck, upper, tower.upperWalls, deckY, paint);
+  floorSlab(deck, { ...platform, minX: opening.maxX }, deckY, 0x89745d, 3.4);
+  floorSlab(deck, { ...opening, minY: platform.minY, maxY: opening.minY }, deckY, 0x89745d, 3.4);
+  floorSlab(deck, { ...opening, minY: opening.maxY, maxY: platform.maxY }, deckY, 0x89745d, 3.4);
+  for (let pz = platform.minY + 4; pz < platform.maxY; pz += 6) {
+    const left = pz >= opening.minY && pz <= opening.maxY ? opening.maxX : platform.minX;
+    deck.add('box', 0x615748, (left + platform.maxX) / 2, deckY + 0.2, pz,
+      platform.maxX - left, 0.4, 0.6);
+  }
+
+  const steps = 13;
+  const run = stair.b.y - stair.a.y;
+  for (let i = 0; i < steps; i++) {
+    const fraction = (i + 0.5) / steps;
+    const pz = stair.a.y + run * fraction;
+    const top = base + rise * fraction;
+    ground.add('box', i % 2 ? 0x816e56 : 0x927d64, stair.a.x, top - 1.6, pz,
+      stair.width, 3.2, Math.abs(run) / steps + 0.3);
+    if (i % 3 === 0) {
+      for (const edge of [-1, 1]) {
+        ground.add('box', 0x4a4241, stair.a.x + edge * (stair.width / 2 - 1), top + 5, pz, 2.2, 11, 2.2);
+      }
+    }
+  }
+  for (const edge of [-1, 1]) {
+    ground.add('box', 0x635547, stair.a.x + edge * (stair.width / 2 - 1), base + rise / 2 + 10,
+      (stair.a.y + stair.b.y) / 2, 2.4, 2.4, Math.hypot(run, rise), 0, 0, Math.atan2(rise, -run));
+  }
+
+  const roofHeight = tower.upperWalls[0].height;
+  roof(cover, paint.roof, x, deckY + roofHeight + 2, z, bounds.maxX - bounds.minX + 10,
+    bounds.maxY - bounds.minY + 10, tower.supplyTower ? 13 : 18);
+  upper.add('box', sideColor[side], x, deckY + 25, z + (side === 'p' ? -41 : 41), 15, 17, 1.7);
+  if (tower.supplyTower) {
+    upper.add('box', 0xd59d64, x - 31, deckY + 23, z + (side === 'p' ? -42 : 42), 5, 7, 4);
+    upper.add('box', 0xd59d64, x + 31, deckY + 23, z + (side === 'p' ? -42 : 42), 5, 7, 4);
+  }
+
+  ground.mount(towerGroup);
+  lower.mount(lowerWalls);
+  deck.mount(upperDeck);
+  upper.mount(upperWalls);
+  cover.mount(cap);
+  const structure = [towerGroup, lowerWalls, upperDeck, upperWalls].flatMap(group =>
+    group.children.filter(object => object.isInstancedMesh)).map(object => object.material);
+  const marker = objectiveMarker(upperDeck, tower.flag);
+  const caption = label(towerGroup, tower.name, x, deckY + roofHeight + 35, z, 1.12);
+
   const fire = new THREE.Group();
-  const flames = [[-9, 37, -5, 10], [6, 43, 4, 14], [-3, 48, -9, 12], [12, 35, -11, 7]]
-    .map(([fx, fy, fz, height], index) => {
-      const flame = mesh(fire, flameGeometry, flameMaterials[index % 3], fx, fy, fz);
-      return { flame, height };
-    });
-  anchor.add(fire);
+  towerGroup.add(fire);
+  const flameShape = new THREE.ConeGeometry(0.5, 1, 5);
+  const flames = [[-26, -17, 18], [7, 12, 19], [23, -18, 15], [18, 24, 12]].map(([dx, dz, height], i) => ({
+    flame: mesh(fire, flameShape, new THREE.MeshBasicMaterial({ color: [0xffa32f, 0xffe29b, 0xf8712e][i % 3] }),
+      x + dx, deckY + 6 + height / 2, z + dz),
+    height,
+  }));
   fire.visible = false;
+  let level = 0, burnt = false;
+  function show(next) {
+    level = next;
+    lowerWalls.visible = next !== 1;
+    upperDeck.visible = next !== 1;
+    upperWalls.visible = next === 0 && !burnt;
+    cap.visible = next === 0 && !burnt;
+    caption.visible = next === 0;
+  }
   return {
+    show,
     update(node, time, now) {
-      intact.visible = !node.destroyed;
-      rubble.visible = Boolean(node.destroyed);
-      fire.visible = !node.destroyed && node.burningUntil > time;
+      if (burnt !== node.destroyed) {
+        burnt = node.destroyed;
+        for (const material of structure) material.color.setHex(burnt ? 0x766362 : 0xffffff);
+        show(level);
+      }
+      marker.update(node, now);
+      fire.visible = !node.destroyed && node.burningUntil > time && level !== 1;
       if (!fire.visible) return;
       for (const [i, { flame, height }] of flames.entries()) {
         const wave = Math.sin(now / 86 + i * 1.9);
-        flame.scale.set(height * 0.52, height * (1.05 + wave * 0.21), height * (0.63 + wave * 0.11));
+        flame.scale.set(height * 0.52, height * (1.05 + wave * 0.21), height * 0.63);
         flame.rotation.z = wave * 0.19;
       }
     },
@@ -721,7 +727,7 @@ function terrainRing(root, node) {
     const angle = i * Math.PI * 2 / divisions;
     for (const radius of [outerRadius - 2.7, outerRadius]) {
       const x = node.x + Math.cos(angle) * radius, z = node.y + Math.sin(angle) * radius;
-      vertices.push(x, groundAt(x, z) + 1.1, z);
+      vertices.push(x, elevationAt(x, z, node) + 1.1, z);
     }
     if (i < divisions) {
       const index = i * 2;
@@ -779,14 +785,16 @@ function label(root, title, x, y, z, scale = 1) {
 
 function objectiveMarker(root, site) {
   const anchor = groupAt(root, site.x, site.y);
-  const pole = mesh(anchor, new THREE.CylinderGeometry(1.5, 2.1, 37, 7),
-    new THREE.MeshLambertMaterial({ color: 0x4b5254 }), 0, 18.5, 0);
+  anchor.position.y = elevationAt(site.x, site.y, site);
+  const mast = site.floor ? 21 : 37;
+  const pole = mesh(anchor, new THREE.CylinderGeometry(1.5, 2.1, mast, 7),
+    new THREE.MeshLambertMaterial({ color: 0x4b5254 }), 0, mast / 2, 0);
   pole.castShadow = true;
   const geometry = new THREE.PlaneGeometry(19, 13);
-  const fabric = mesh(anchor, geometry, new THREE.MeshLambertMaterial({ side: THREE.DoubleSide }), 9.5, 29, 0);
-  const gem = mesh(anchor, new THREE.OctahedronGeometry(3.5), new THREE.MeshBasicMaterial(), 0, 39, 0);
+  const fabric = mesh(anchor, geometry, new THREE.MeshLambertMaterial({ side: THREE.DoubleSide }), 9.5, mast - 8, 0);
+  const gem = mesh(anchor, new THREE.OctahedronGeometry(3.5), new THREE.MeshBasicMaterial(), 0, mast + 2, 0);
   const { base, progress, divisions } = terrainRing(root, site);
-  const caption = label(root, site.name, site.x, groundAt(site.x, site.y) + 53, site.y);
+  const caption = label(root, site.name, site.x, anchor.position.y + mast + 16, site.y);
   return {
     update(node, now) {
       const tint = sideColor[node.owner] || sideColor.neutral;
@@ -813,6 +821,7 @@ function objectiveMarker(root, site) {
 
 function wagonModel(root) {
   const anchor = new THREE.Group();
+  anchor.scale.setScalar(frostpassExpansion);
   root.add(anchor);
   const batch = newBatch();
   batch.add('box', 0x715441, 0, 6, 0, 16, 5, 24);
@@ -876,16 +885,17 @@ function salvageModels(root) {
       boxes.count = gems.count = salvage.length;
       for (const [i, piece] of salvage.entries()) {
         const unit = piece.carrier;
-        const height = worldGroundAt(piece.x, piece.y);
+        const height = worldElevationAt(piece.x, piece.y, unit || piece);
         const lift = unit ? unitModelHeight(unit, time) + 6 : 0;
+        const scale = unit ? 1 : frostpassExpansion;
         const size = Math.min(1.5, 0.9 + piece.amount * 0.095);
-        stamp.position.set(piece.x, height + lift + 3, piece.y);
+        stamp.position.set(piece.x, height + lift + 3 * scale, piece.y);
         stamp.rotation.set(0, (now / 1450 + i * 0.77) % (Math.PI * 2), 0);
-        stamp.scale.set(7.5 * size, 5.1 * size, 6.3 * size);
+        stamp.scale.set(7.5, 5.1, 6.3).multiplyScalar(size * scale);
         stamp.updateMatrix();
         boxes.setMatrixAt(i, stamp.matrix);
-        stamp.position.y += 6 + size;
-        stamp.scale.setScalar(2.4 * size);
+        stamp.position.y += (6 + size) * scale;
+        stamp.scale.setScalar(2.4 * size * scale);
         stamp.updateMatrix();
         gems.setMatrixAt(i, stamp.matrix);
         gems.setColorAt(i, tint.setHex(sideColor[piece.side]));
@@ -898,6 +908,7 @@ function salvageModels(root) {
 
 function reconModel(root, side) {
   const plane = new THREE.Group();
+  plane.scale.setScalar(frostpassExpansion);
   root.add(plane);
   const skin = new THREE.BufferGeometry();
   const vertices = [
@@ -920,7 +931,7 @@ function reconModel(root, side) {
   frame.mount(plane, false);
   const shadow = mesh(root, new THREE.CircleGeometry(0.5, 16).rotateX(-Math.PI / 2),
     new THREE.MeshBasicMaterial({ color: 0x2e4d60, transparent: true, opacity: 0.18, depthWrite: false }), 0, 0, 0);
-  shadow.scale.set(46, 1, 37);
+  shadow.scale.set(46, 1, 37).multiplyScalar(frostpassExpansion);
 
   return {
     update(flight, now) {
@@ -929,9 +940,10 @@ function reconModel(root, side) {
       const terrain = worldGroundAt(flight.x, flight.y);
       const axis = Math.PI / 2 - flight.heading;
       const beat = Math.sin(now / 350);
-      plane.position.set(flight.x, Math.max(terrain + 45, flight.altitude) + beat * 1.4, flight.y);
+      const altitude = Math.max(terrain + 45 * frostpassExpansion, flight.altitude) + beat * 1.4 * frostpassExpansion;
+      plane.position.set(flight.x, altitude, flight.y);
       plane.rotation.set(0.1 * beat, axis, 0.18 * Math.sin(now / 490), 'YXZ');
-      shadow.position.set(flight.x, terrain + 1.65, flight.y);
+      shadow.position.set(flight.x, terrain + 1.65 * frostpassExpansion, flight.y);
       shadow.rotation.y = axis;
     },
   };
@@ -946,6 +958,95 @@ function readinessLamps(root, fort) {
     update(value) {
       for (const [index, lamp] of lamps.entries()) lamp.material.color.setHex(value > index ? 0xffbf58 : 0x3c4247);
     },
+  };
+}
+
+function observeBuildings(view, buildings) {
+  const controls = document.createElement('div');
+  controls.className = 'frost-build-view';
+  controls.setAttribute('role', 'group');
+  controls.setAttribute('aria-label', '建筑剖面');
+  controls.hidden = true;
+  controls.innerHTML = '<span></span><button type="button" data-level="0">外观</button>' +
+    '<button type="button" data-level="1">一楼</button><button type="button" data-level="2">二楼</button>';
+  view.container.appendChild(controls);
+  const buttons = [...controls.querySelectorAll('button')];
+  const caption = controls.querySelector('span');
+  let selected = null, level = 0, automatic = false;
+
+  function show(building, next) {
+    if (selected === building && level === next) return;
+    if (selected && selected !== building) selected.model.show(0);
+    selected = building;
+    level = next;
+    controls.hidden = !selected;
+    if (!selected) return;
+    selected.model.show(level);
+    caption.textContent = selected.layout.name;
+    buttons[1].textContent = selected.layout.stair ? '一楼' : '大厅';
+    buttons[2].hidden = !selected.layout.stair;
+    for (const button of buttons) button.setAttribute('aria-pressed', String(Number(button.dataset.level) === level));
+  }
+
+  function focus(building, next) {
+    automatic = false;
+    show(building, next);
+    const { bounds, hall, base, rise } = building.layout;
+    const elevation = next === 2 ? base + rise : base;
+    const rect = next && hall ? hall : bounds;
+    const size = next ? 32 : hall ? 68 : 103;
+    view.focusBounds(roomBounds(rect, elevation, size).map(point => point.multiplyScalar(frostpassScale)));
+  }
+
+  function clearCutaway() {
+    automatic = false;
+    show(null, 0);
+  }
+
+  controls.addEventListener('click', event => {
+    const button = event.target.closest('button');
+    if (selected && button) focus(selected, Number(button.dataset.level));
+  });
+
+  return {
+    focusBuilding(id) {
+      const building = buildings.get(id);
+      if (!building) return false;
+      focus(building, building.layout.stair ? 2 : 1);
+      return true;
+    },
+    clearCutaway,
+    track(sim) {
+      const unit = view.followedUnitId === null ? null : sim.unitById(view.followedUnitId);
+      if (!unit) {
+        if (automatic) clearCutaway();
+        return;
+      }
+      automatic = true;
+      if (unit.floor || unit.ramp) {
+        show(buildings.get(unit.ramp || unit.floor) || null, unit.floor ? 2 : 1);
+        return;
+      }
+      const location = { x: unit.x / frostpassScale, y: unit.y / frostpassScale };
+      for (const building of buildings.values()) {
+        const { layout } = building;
+        if (contains(layout.hall || layout.bounds, location)
+            || (layout.gallery && contains(layout.gallery, location))) {
+          show(building, 1);
+          return;
+        }
+      }
+      show(null, 0);
+    },
+    visible(entity) {
+      if (!level || !selected?.layout.stair) return true;
+      const { id, bounds } = selected.layout;
+      if (entity.ramp === id) return true;
+      const location = { x: entity.x / frostpassScale, y: (entity.worldY ?? entity.y) / frostpassScale };
+      if (entity.floor === id || contains(bounds, location)) return level === 2 ? entity.floor === id : entity.floor !== id;
+      return true;
+    },
+    unmount() { controls.remove(); },
   };
 }
 
@@ -964,31 +1065,41 @@ export function mountFrostpassScene(view, root) {
   for (const pass of passes) buildPass(landscape, batch, pass);
   const sides = ['p', 'e'];
   const gates = {}, lamps = {}, recon = {}, posts = {};
+  const buildings = new Map();
   const wagons = new Map(), markers = new Map(), towers = new Map();
   const cargo = salvageModels(root);
   const { bounds, center } = viewBounds();
   for (const side of sides) {
     const fort = forts[side];
-    gates[side] = buildFort(batch, landscape, fort);
+    const model = buildFort(batch, landscape, fort);
+    gates[side] = model.gate;
+    buildings.set(fort.id, { layout: fort, model });
     lamps[side] = readinessLamps(landscape, fort);
     recon[side] = reconModel(root, side);
     posts[side] = fort.guardPosts.map(post => guardPostMarker(landscape, post, side));
     buildSupplyDepot(batch, fort);
     const height = groundAt(fort.x, fort.y);
     label(landscape, fort.name, fort.x, height + 116, fort.y, 1.30);
-    bounds.push(new THREE.Vector3(fort.x, height + 115, fort.y));
   }
   for (const site of objectives) {
-    markers.set(site.id, objectiveMarker(landscape, site));
-    if (site.kind === 'tower') towers.set(site.id, buildTower(landscape, site));
-    else buildSite(batch, site);
+    if (site.kind === 'tower') {
+      const tower = towerBuildings[site.id];
+      const model = buildTower(landscape, tower);
+      towers.set(site.id, model);
+      buildings.set(site.id, { layout: tower, model });
+    } else {
+      markers.set(site.id, objectiveMarker(landscape, site));
+      buildSite(batch, site);
+    }
     if (site.kind === 'mine') wagons.set(site.id, wagonModel(root));
   }
   batch.mount(landscape);
   for (const point of bounds) point.multiplyScalar(frostpassScale);
   center.multiplyScalar(frostpassScale);
+  const observer = observeBuildings(view, buildings);
 
   function update(sim, now) {
+    observer.track(sim);
     for (const node of sim.nodes) {
       markers.get(node.id)?.update(node, now);
       towers.get(node.id)?.update(node, sim.t, now);
@@ -1004,17 +1115,22 @@ export function mountFrostpassScene(view, root) {
     }
     for (const [id, wagon] of wagons) wagon.update(sim.wagons.find(active => active.mineId === id));
 
-    cargo.update(sim.salvage || [], sim.t, now);
+    cargo.update((sim.salvage || []).filter(observer.visible), sim.t, now);
   }
 
   return {
     bounds,
     overviewBounds: bounds,
     overviewCenter: center,
+    overviewScale: frostpassExpansion,
     focusScale: frostpassScale,
+    focusBuilding: observer.focusBuilding,
+    visible: observer.visible,
+    clearCutaway: observer.clearCutaway,
     update,
-    reset: sim => update(sim, 0),
+    reset(sim) { update(sim, 0); },
     unmount() {
+      observer.unmount();
       root.traverse(object => {
         if (object.isInstancedMesh) object.dispose();
       });

@@ -1,7 +1,8 @@
 import * as layout from './frostpass-layout.js';
 
-// The terrain-tile survey counts 17 built tiles for Alterac Valley and 7 for Arathi Basin.
-export const frostpassScale = Math.sqrt(17 / 7);
+// Apply the expansion on top of the previous terrain-tile and approach scales.
+export const frostpassExpansion = 2;
+export const frostpassScale = Math.sqrt(17 / 7) * 1.12 * frostpassExpansion;
 
 export const frostpassBounds = {
   w: layout.frostpassBounds.w * frostpassScale,
@@ -23,13 +24,24 @@ function worldPoint(point, dimensions) {
 }
 
 function layoutPoint(point) {
-  return authoredPoints.get(point) ?? { x: point.x / frostpassScale, y: point.y / frostpassScale };
+  return authoredPoints.get(point) ?? {
+    x: point.x / frostpassScale, y: point.y / frostpassScale, floor: point.floor, ramp: point.ramp,
+  };
+}
+
+function worldBounds(bounds) {
+  return {
+    minX: bounds.minX * frostpassScale, maxX: bounds.maxX * frostpassScale,
+    minY: bounds.minY * frostpassScale, maxY: bounds.maxY * frostpassScale,
+  };
 }
 
 export const forts = Object.fromEntries(Object.entries(layout.forts).map(([side, fort]) => [
   side, worldPoint(fort, {
     width: fort.width * frostpassScale,
     depth: fort.depth * frostpassScale,
+    bounds: worldBounds(fort.bounds),
+    hall: worldBounds(fort.hall),
     gate: worldPoint(fort.gate, { width: fort.gate.width * frostpassScale }),
     commander: worldPoint(fort.commander),
     spawn: worldPoint(fort.spawn, { spread: fort.spawn.spread * frostpassScale }),
@@ -37,6 +49,15 @@ export const forts = Object.fromEntries(Object.entries(layout.forts).map(([side,
     supply: worldPoint(fort.supply, { radius: fort.supply.radius * frostpassScale }),
     guardPosts: fort.guardPosts.map(post => worldPoint(post, { range: post.range * frostpassScale })),
   }),
+]));
+
+export const towerBuildings = Object.fromEntries(Object.entries(layout.towerBuildings).map(([id, tower]) => [
+  id, {
+    bounds: worldBounds(tower.bounds),
+    approach: worldPoint(tower.approach),
+    stair: { id, a: worldPoint(tower.stair.a), b: worldPoint(tower.stair.b) },
+    sentry: worldPoint(tower.sentry, { range: tower.sentry.range * frostpassScale }),
+  },
 ]));
 
 export const objectives = layout.objectives.map(node => worldPoint(node, { radius: node.radius * frostpassScale }));
@@ -56,6 +77,22 @@ export const riverCenterAt = y => layout.riverCenterAt(y / frostpassScale) * fro
 export const riverHalfWidthAt = y => layout.riverHalfWidthAt(y / frostpassScale) * frostpassScale;
 export const iceAt = (x, y) => layout.iceAt(x / frostpassScale, y / frostpassScale);
 export const groundAt = (x, y) => layout.groundAt(x / frostpassScale, y / frostpassScale) * frostpassScale;
+export const elevationAt = (x, y, entity) =>
+  layout.elevationAt(x / frostpassScale, y / frostpassScale, entity) * frostpassScale;
+export const contains = layout.contains;
+
+export function sameLevel(a, b) {
+  return a?.ramp || b?.ramp ? a?.ramp === b?.ramp : (a?.floor || null) === (b?.floor || null);
+}
+
+export function stairBetween(a, b) {
+  const stair = towerBuildings[a.floor || b.floor]?.stair;
+  if (!stair || sameLevel(a, b) || a.ramp || b.ramp) return null;
+  const from = a.floor ? stair.b : stair.a;
+  const to = a.floor ? stair.a : stair.b;
+  if ((a.floor || null) !== (from.floor || null) || (b.floor || null) !== (to.floor || null)) return null;
+  return Math.hypot(a.x - from.x, a.y - from.y) <= 1 && Math.hypot(b.x - to.x, b.y - to.y) <= 1 ? stair : null;
+}
 
 export function canWalk(a, b, gates) {
   return layout.canWalk(layoutPoint(a), layoutPoint(b), gates);

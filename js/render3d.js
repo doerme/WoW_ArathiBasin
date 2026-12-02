@@ -13,8 +13,9 @@ import { BattleCamera } from './battle-camera.js';
 import { UnitFigures } from './unit-figures.js';
 import { assignEquipment } from './visual-config.js';
 import { CastHud } from './cast-hud.js';
-import { createPixelAnimation, pixelWorldScale } from './pixel-animation.js';
-import { pixelEffectFor, projectileColors, spellSchool } from './combat-fx.js';
+import { createPixelSprite } from './pixel-animation.js';
+import { pixelEffectFor, projectileColors, sceneEffectFor, spellSchool } from './combat-fx.js';
+import { FREEZE_ZONE, SceneSpellEffects, TYPHOON_DURATION } from './scene-spell-fx.js';
 
 function disposeObjects(root, retainedGeometry) {
   const resources = new Set();
@@ -33,23 +34,30 @@ function disposeObjects(root, retainedGeometry) {
 const MAX_PIXEL_EFFECTS = 40;
 const PROJECTILE_UP = new THREE.Vector3(0, 1, 0);
 
-function fitDistance(camera, target, direction, samples, near, far, margin) {
+function fitView(camera, target, direction, samples, near, far, margin, bottomInset = 0) {
   const probe = camera.clone();
   const projection = new THREE.Vector3();
+  const fittedTarget = target.clone();
+  // Pan along the ground to leave room below the overview for its controls.
+  const shift = direction.clone().setY(0).normalize()
+    .multiplyScalar(bottomInset * Math.tan(THREE.MathUtils.degToRad(camera.getEffectiveFOV()) / 2));
+  const limit = 1 - margin;
+  const bottom = -limit + 2 * bottomInset;
   for (let i = 0; i < 13; i++) {
     const distance = (near + far) / 2;
-    probe.position.copy(target).addScaledVector(direction, distance);
-    probe.lookAt(target);
+    fittedTarget.copy(target).addScaledVector(shift, distance);
+    probe.position.copy(fittedTarget).addScaledVector(direction, distance);
+    probe.lookAt(fittedTarget);
     probe.updateMatrixWorld(true);
     const fits = samples.every(point => {
       projection.copy(point).project(probe);
-      return Math.abs(projection.x) <= 1 - margin &&
-        Math.abs(projection.y) <= 1 - margin && Math.abs(projection.z) <= 1;
+      return Math.abs(projection.x) <= limit && projection.y >= bottom && projection.y <= limit
+        && Math.abs(projection.z) <= 1;
     });
     if (fits) far = distance;
     else near = distance;
   }
-  return far;
+  return { distance: far, target: fittedTarget.copy(target).addScaledVector(shift, far) };
 }
 
 var V3 = {
@@ -123,6 +131,7 @@ var V3 = {
   resetDynamic() {
     if (this.dynamicRoot) {
       while (this.fxSprites.length) this.removePixelFx(this.fxSprites.length - 1);
+      this.sceneSpells.clear();
       disposeObjects(this.dynamicRoot, this.projectileGeometry);
       this.dynamicRoot.removeFromParent();
       this.figures.sync([], 0, () => 0);
@@ -130,15 +139,14 @@ var V3 = {
     }
     this.dynamicRoot = new THREE.Group();
     this.scene.add(this.dynamicRoot);
+    this.sceneSpells = new SceneSpellEffects(this.dynamicRoot,
+      (x, y, point) => this.sim.elevationAt(x, y, point), point => this.canSee(point));
+    this.sceneCasts = [];
     this.crateMeshes = new Map();
     this.totemMeshes = new Map();
     this.petMeshes = new Map();
     this.projectiles.clear();
-    this.zoneMeshes = new Map();
     this.spellLinks.length = 0;
-    this.starfalls = [];
-    this.starRipples = [];
-    this.gusts = [];
     this.charges = [];
     this.wingsFx = [];
   },
@@ -198,14 +206,21 @@ var V3 = {
     return new THREE.Vector3(...(this.mode?.overviewOffset || [0, 900, this.H / 2 + 380]));
   },
 
+  overviewBottomInset() {
+    if (!(this.map?.overviewScale > 1) || this.container.clientWidth > 500) return 0;
+    const frame = this.container.getBoundingClientRect();
+    const controls = this.container.parentElement.querySelector('.camera-controls').getBoundingClientRect();
+    return THREE.MathUtils.clamp((frame.bottom - controls.top + 6) / Math.max(1, frame.height), 0, 0.6);
+  },
+
   updateOverviewZoomLimit() {
     const factor = this.mode?.overviewZoomLimit;
     const samples = this.map?.overviewBounds;
     if (!factor || !samples?.length) return;
 
     // Fit the full map independently of the current camera and the old viewport's limit.
-    const distance = fitDistance(this.camera, this.overviewTarget(), this.overviewOffset().normalize(),
-      samples, this.controls.minDistance, this.fieldZoomLimit, 0.05);
+    const { distance } = fitView(this.camera, this.overviewTarget(), this.overviewOffset().normalize(),
+      samples, this.controls.minDistance, this.fieldZoomLimit, 0.05, this.overviewBottomInset());
     this.controls.maxDistance = distance * factor;
   },
 
@@ -246,6 +261,8 @@ var V3 = {
     bounds.push(new THREE.Vector3(x, y + 68 * scale, z));
     this.focusBounds(bounds);
   },
+
+  focusBuilding(id) { return this.map?.focusBuilding?.(id) ?? false; },
 
   overview() {
     this.map?.clearCutaway?.();
@@ -292,9 +309,11 @@ var V3 = {
       ...(this.map?.bounds || []),
     ];
 
-    const distance = fitDistance(this.camera, target, dir, samples,
-      this.controls.minDistance, this.controls.maxDistance, margin);
-    this.camera.position.copy(target).addScaledVector(dir, distance);
+    const overview = !this.cameraBounds && this.map?.overviewScale > 1;
+    const fit = fitView(this.camera, overview ? this.overviewTarget() : target, dir, samples,
+      this.controls.minDistance, this.controls.maxDistance, margin, overview ? this.overviewBottomInset() : 0);
+    target.copy(fit.target);
+    this.camera.position.copy(target).addScaledVector(dir, fit.distance);
   },
 
   /* ================= pixelfx 特效 ================= */
@@ -304,34 +323,19 @@ var V3 = {
     const definition = pixelEffectFor(event);
     if (!definition || !Number.isFinite(event.x) || !Number.isFinite(event.y)) return;
     if (this.fxSprites.length >= MAX_PIXEL_EFFECTS) this.removePixelFx(0);
-    const animation = createPixelAnimation(definition, { flip: Boolean(event.flip), seed: ++this.fxSeed });
-    const { canvas, origin: [ox, oy] } = animation;
-    const { width: w, height: h } = canvas;
-    const tex = new THREE.CanvasTexture(canvas);
-    tex.magFilter = THREE.NearestFilter;
-    tex.minFilter = THREE.LinearFilter;
-    tex.colorSpace = THREE.SRGBColorSpace;
-
-    const sprite = new THREE.Sprite(new THREE.SpriteMaterial({
-      map: tex, transparent: true, depthWrite: false, fog: false,
-    }));
-    const scale = pixelWorldScale(definition, event);
-    sprite.scale.set(w * scale, h * scale, 1);
-    sprite.center.set(ox / w, 1 - oy / h);
+    const effect = createPixelSprite(definition, event, ++this.fxSeed);
     const z = event.worldY ?? event.y;
     const lift = event.kind === 'hit' ? 10 : event.kind === 'splash' ? 2 : 7;
-    sprite.position.set(event.x, this.sim.elevationAt(event.x, z, event) + lift, z);
-    sprite.renderOrder = 20;
-    this.dynamicRoot.add(sprite);
-
-    this.fxSprites.push({ animation, tex, sprite, event });
+    effect.sprite.position.set(event.x, this.sim.elevationAt(event.x, z, event) + lift, z);
+    this.dynamicRoot.add(effect.sprite);
+    this.fxSprites.push({ ...effect, event });
   },
 
   removePixelFx(index) {
     const [effect] = this.fxSprites.splice(index, 1);
     this.dynamicRoot.remove(effect.sprite);
     effect.sprite.material.dispose();
-    effect.tex.dispose();
+    effect.texture.dispose();
   },
 
   updatePixelFx(dt) {
@@ -345,7 +349,7 @@ var V3 = {
       }
       effect.sprite.visible = this.canSee(effect.event);
       effect.sprite.material.opacity = animation.opacity;
-      if (changed) effect.tex.needsUpdate = true;
+      if (changed) effect.texture.needsUpdate = true;
     }
   },
 
@@ -437,11 +441,10 @@ var V3 = {
   render(now, dt, sim, mode) {
     if (!this.renderer || !this.figures) return;
     this.showBattle(mode, sim);
+    this.map.update?.(sim, now);
     const units = sim.units.filter(unit => this.canSee(unit));
     const totems = sim.totems.filter(totem => this.canSee(totem));
     this.figures.sync(units, sim.t, sim.elevationAt, totems);
-
-    this.map.update?.(sim, now);
 
     /* --- 物资箱 --- */
     this.syncCrates(now);
@@ -452,30 +455,26 @@ var V3 = {
     /* --- 兽王猎宠物 --- */
     this.syncPets(now);
 
-    /* --- three.js 原生技能表现：日光术沉默圈 / 星辰坠落星落 --- */
-    this.syncGroundZones(now);
-    this.syncStarfall();
-    this.updateStarRipples();
-    this.updateGusts();
     this.updateCharges();
     this.updateWingsFx();
 
-    /* --- 派发 sim 的 fx 事件 → pixelfx --- */
     this.dispatchFx();
+    this.syncSceneSpells();
     this.syncProjectiles();
 
     /* --- 推进 pixelfx --- */
     this.updatePixelFx(dt);
     this.updateSpellLinks(dt);
 
-    const followed = this.battleCamera.update(dt, sim, this.W, this.H);
+    const overviewScale = this.map.overviewScale ?? 1;
+    const followed = this.battleCamera.update(dt, sim, this.W, this.H, overviewScale);
     this.followRing.visible = Boolean(followed && !followed.dead && this.canSee(followed));
     if (this.followRing.visible) {
       this.followRing.position.set(followed.x, sim.elevationAt(followed.x, followed.y, followed) + 1.5, followed.y);
     }
     const distance = this.camera.position.distanceTo(this.controls.target);
-    this.scene.fog.near = Math.max(1600, distance - 250);
-    this.scene.fog.far = Math.max(2600, distance + 1500);
+    this.scene.fog.near = Math.max(1600, distance - 250 * overviewScale);
+    this.scene.fog.far = Math.max(2600, distance + 1500 * overviewScale);
     this.renderer.render(this.scene, this.camera);
     const showCastLabels = distance <= (mode.castLabelDistance ?? Infinity);
     if (showCastLabels) this.castHud.render(sim, this.camera, now, sim.elevationAt, entity => this.canSee(entity));
@@ -492,7 +491,11 @@ var V3 = {
       if (event.kind === 'chain' || event.kind === 'healchain' || event.kind === 'beam') {
         this.spawnSpellLink(event);
       } else if (event.kind === 'typhoon') {
-        this.spawnTyphoonFx(event);
+        const effect = sceneEffectFor(event);
+        if (effect) this.sceneCasts.push({
+          key: event, point: event, effect, r: event.r, dx: event.dx, dy: event.dy, knock: event.kn,
+          start: this.sim.t, until: this.sim.t + TYPHOON_DURATION, short: true,
+        });
       } else if (event.kind === 'charge') {
         this.spawnChargeFx(event);
       } else if (event.kind === 'wings') {
@@ -503,192 +506,26 @@ var V3 = {
     }
   },
 
-  /* ================= three.js 原生技能表现 =================
-     这两个持续型技能不适合 pixelfx 的单帧贴图：
-     · 星辰坠落：10 秒内天上持续掉星光，要的是「下落 + 落地涟漪」的立体感
-     · 日光术 / 冰冻陷阱：贴地功能圈（能看清范围），光柱表达光束落点
-     都是真 3D 几何，不占 pixelfx 的 sprite 上限。 */
-
-  /* --- 日光术沉默圈 / 冰冻陷阱圈（this.sim.zones，跟随到 until）--- */
-  syncGroundZones(now) {
-    const live = new Set();
-    for (const z of this.sim.zones) {
-      if (!this.canSee(z)) continue;
-      live.add(z);
-      let rec = this.zoneMeshes.get(z);
-      if (!rec) {
-        const freeze = z.kind === 'freeze';
-        const color = freeze ? 0x9fd8ff : 0x9dff8a;
-        const grp = new THREE.Group();
-        const disk = new THREE.Mesh(
-          new THREE.CircleGeometry(z.r, 48),
-          new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.15, side: THREE.DoubleSide, depthWrite: false })
-        );
-        const rim = new THREE.Mesh(
-          new THREE.RingGeometry(z.r * 0.93, z.r, 64, 1),
-          new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.55, side: THREE.DoubleSide, depthWrite: false })
-        );
-        grp.add(disk, rim);
-        if (!freeze) {
-          /* 日光术本体是光束：一根略宽的光柱立在圈心，呼吸明暗 */
-          const beam = new THREE.Mesh(
-            new THREE.CylinderGeometry(z.r * 0.14, z.r * 0.30, 110, 20, 1, true),
-            new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.12, depthWrite: false, side: THREE.DoubleSide })
-          );
-          beam.position.y = this.sim.elevationAt(z.x, z.y, z) + 55;
-          grp.add(beam);
-          rec = { grp, disk, rim, beam };
-        } else {
-          rec = { grp, disk, rim, beam: null };
-        }
-        this.placeGroundRing(disk, z.x, z.y, z);
-        this.placeGroundRing(rim, z.x, z.y, z);
-        disk.position.set(0, 0, 0);
-        rim.position.set(0, 0, 0);
-        grp.renderOrder = 15;
-        this.dynamicRoot.add(grp);
-        this.zoneMeshes.set(z, rec);
-      }
-      rec.grp.position.set(z.x, 0, z.y);
-      /* 到期前 0.8 秒整体渐隐；光柱轻微呼吸 */
-      const fade = Math.min(1, Math.max(0, (z.until - this.sim.t) / 0.8));
-      rec.disk.material.opacity = 0.15 * fade;
-      rec.rim.material.opacity = 0.55 * fade;
-      if (rec.beam) rec.beam.material.opacity = 0.12 * fade * (0.75 + 0.25 * Math.sin(now / 110));
+  syncSceneSpells() {
+    const { sim } = this;
+    this.sceneCasts = this.sceneCasts.filter(cast => sim.t < cast.until);
+    const sources = [...this.sceneCasts];
+    for (const zone of sim.zones) {
+      if (sim.t >= zone.until) continue;
+      const effect = zone.kind === 'freeze' ? FREEZE_ZONE : sceneEffectFor(zone);
+      if (effect) sources.push({
+        key: zone, point: zone, effect, r: zone.r, until: zone.until, dx: zone.dx, dy: zone.dy,
+      });
     }
-    for (const [z, rec] of this.zoneMeshes) {
-      if (!live.has(z)) {
-        this.dynamicRoot.remove(rec.grp);
-        rec.disk.geometry.dispose(); rec.rim.geometry.dispose();
-        rec.disk.material.dispose(); rec.rim.material.dispose();
-        if (rec.beam) { rec.beam.geometry.dispose(); rec.beam.material.dispose(); }
-        this.zoneMeshes.delete(z);
-      }
+    for (const unit of sim.units) {
+      if (unit.dead || sim.t >= unit.auraT || !unit.auraVisual?.fxScene) continue;
+      const effect = sceneEffectFor(unit.auraVisual);
+      if (effect) sources.push({
+        key: unit.auraVisual, point: unit, effect, r: unit.auraR || 90, until: unit.auraT,
+        dx: unit.face || 1, dy: 0,
+      });
     }
-  },
-
-  /* --- 星辰坠落：平衡德 aura 激活期间，随机星光从天而降 --- */
-  syncStarfall() {
-    for (const u of this.sim.units) {
-      if (u.dead || !this.canSee(u) || u.cls !== 'bdruid' || !u.auraT || this.sim.t >= u.auraT) continue;
-      if (this.sim.t < (u._starNext || 0)) continue;
-      u._starNext = this.sim.t + 0.16 + Math.random() * 0.12;
-      if (this.starfalls.length >= 36) continue;
-      const ang = Math.random() * Math.PI * 2;
-      const d = Math.sqrt(Math.random()) * (u.auraR || 90);
-      const x = u.x + Math.cos(ang) * d;
-      const z = u.y + Math.sin(ang) * d;
-      const star = new THREE.Mesh(
-        new THREE.SphereGeometry(3.2, 10, 10),
-        new THREE.MeshBasicMaterial({ color: Math.random() < 0.7 ? 0xffe9a8 : 0xc9a6ff, transparent: true, depthWrite: false })
-      );
-      /* 光尾：拖在星体上方，坠势更明显 */
-      const tail = new THREE.Mesh(
-        new THREE.ConeGeometry(1.8, 24, 6, 1, true),
-        new THREE.MeshBasicMaterial({ color: 0xc9a6ff, transparent: true, opacity: 0.45, depthWrite: false })
-      );
-      tail.position.y = 15;
-      star.add(tail);
-      star.renderOrder = 18;
-      this.dynamicRoot.add(star);
-      this.starfalls.push({ star, x, z, point: { x, y: z, ...this.sim.mapPosition(u) }, gy: this.sim.elevationAt(x, z, u), t0: this.sim.t, drop: 0.6 + Math.random() * 0.3 });
-    }
-
-    for (let i = this.starfalls.length - 1; i >= 0; i--) {
-      const s = this.starfalls[i];
-      const p = (this.sim.t - s.t0) / s.drop;
-      if (!(p >= 0) || p >= 1) {
-        /* p<=0 多半是比赛重置，直接收走；p>=1 落地开花 */
-        this.dynamicRoot.remove(s.star);
-        s.star.geometry.dispose();
-        s.star.material.dispose();
-        this.starfalls.splice(i, 1);
-        if (p >= 1) this.starSplash(s.point);
-        continue;
-      }
-      const e = 0.3 * p + 0.7 * p * p;   // 先慢后快，坠感
-      s.star.visible = this.canSee(s.point);
-      s.star.position.set(s.x, s.gy + 72 - 70.5 * e, s.z);
-      s.star.material.opacity = Math.min(1, p * 5) * 0.95;
-    }
-  },
-
-  /* --- 星光落地：一圈金色涟漪扩散后消失 --- */
-  starSplash(point) {
-    const { x, y: z } = point;
-    const ring = new THREE.Mesh(
-      new THREE.RingGeometry(1.4, 2.6, 32),
-      new THREE.MeshBasicMaterial({ color: 0xffe9a8, transparent: true, opacity: 0.65, side: THREE.DoubleSide, depthWrite: false })
-    );
-    this.placeGroundRing(ring, x, z, point);
-    ring.position.set(x, 0, z);
-    ring.renderOrder = 16;
-    this.dynamicRoot.add(ring);
-    this.starRipples.push({ ring, point, t0: this.sim.t });
-  },
-
-  updateStarRipples() {
-    for (let i = this.starRipples.length - 1; i >= 0; i--) {
-      const r = this.starRipples[i];
-      const p = (this.sim.t - r.t0) / 0.45;
-      if (!(p >= 0) || p >= 1) {
-        this.dynamicRoot.remove(r.ring);
-        r.ring.geometry.dispose();
-        r.ring.material.dispose();
-        this.starRipples.splice(i, 1);
-        continue;
-      }
-      r.ring.visible = this.canSee(r.point);
-      const k = 1 + 5.5 * p;
-      r.ring.scale.set(k, k, k);
-      r.ring.material.opacity = 0.65 * (1 - p);
-    }
-  },
-
-  /* --- 台风：3D 原生风扇，45° 扇形铺地、从施法者朝吹击方向展开，空放也可见 --- */
-  spawnTyphoonFx(event) {
-    const len = event.r + (event.kn || 60);
-    const theta = Math.PI / 4;                     // 45° 扇形开口
-    const thetaStart = -Math.PI / 2 - theta / 2;   // 扇形中心对准本地 +Z
-    const grp = new THREE.Group();
-    const mk = (geo, color, opacity) => {
-      const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({
-        color, transparent: true, opacity, depthWrite: false, side: THREE.DoubleSide }));
-      mesh.renderOrder = 17;
-      grp.add(mesh);
-      return mesh;
-    };
-    /* CircleGeometry 在 XY 平面，placeGroundRing 里 rotateX(-90°) 后
-       θ=-90° 的方向正好映射到本地 +Z —— 扇形居中朝前、贴地形 */
-    const disk = mk(new THREE.CircleGeometry(len, 24, thetaStart, theta), 0xbfe6ff, 0.20);
-    const rim  = mk(new THREE.RingGeometry(len * 0.9, len, 24, 1, thetaStart, theta), 0xe6f6ff, 0.55);
-    const heading = Math.atan2(event.dx, event.dy);
-    this.placeGroundRing(disk, event.x, event.y, event, heading);
-    this.placeGroundRing(rim, event.x, event.y, event, heading);
-    disk.position.set(0, 0, 0);
-    rim.position.set(0, 0, 0);
-    grp.position.set(event.x, 0, event.y);
-    this.dynamicRoot.add(grp);
-    this.gusts.push({ grp, point: event, meshes: [disk, rim], x: event.x, z: event.y, t0: this.sim.t, dur: 0.7 });
-  },
-
-  updateGusts() {
-    for (let i = this.gusts.length - 1; i >= 0; i--) {
-      const g = this.gusts[i];
-      g.grp.visible = this.canSee(g.point);
-      const p = (this.sim.t - g.t0) / g.dur;
-      if (!(p >= 0) || p >= 1) {
-        for (const m of g.meshes) { m.geometry.dispose(); m.material.dispose(); }
-        this.dynamicRoot.remove(g.grp);
-        this.gusts.splice(i, 1);
-        continue;
-      }
-      /* 扇形从脚边长到全范围，逐渐变淡 */
-      const k = 0.4 + 0.6 * p;
-      for (const m of g.meshes) m.scale.set(k, 1, k);
-      g.meshes[0].material.opacity = 0.20 * (1 - p);
-      g.meshes[1].material.opacity = 0.55 * (1 - p);
-    }
+    this.sceneSpells.sync(sim.t, sources);
   },
 
   /* --- 冲锋残影：从起点到落点拉一条渐隐的残影带 + 落点小尘土 ---

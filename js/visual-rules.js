@@ -9,6 +9,9 @@ const VISUAL_RULES = (() => {
     'holy/smite', 'holy/heal', 'holy/heal-aoe', 'shadow/dark-explosion', 'nature/quake',
     'nature/root-snare', 'nature/healing-bloom', 'spawn/poof',
   ];
+  const sceneModels = {
+    'model/starfall': '落星', 'model/solar-beam': '日光柱', 'model/typhoon': '风锥',
+  };
   const forms = ['humanoid', 'robe', 'dracthyr', 'bear', 'cat', 'moonkin', 'tree'];
   const grips = ['fists', 'staff', 'bow', 'dual', 'twoHanded', 'shield'];
   const weapons = ['sword', 'axe', 'mace', 'dagger', 'glaive'];
@@ -39,6 +42,7 @@ const VISUAL_RULES = (() => {
     if (skill.totem?.effect === 'damage' && !stages.includes('hit')) stages.push('hit');
     if (slot === 'heal' || skill.groupHeal || skill.groupHot || skill.extendMist || skill.totem?.effect === 'heal' ||
         ['healpet', 'revival', 'riptide'].includes(skill.kind) || (slot === 'support' && skill.hot && !skill.kind)) stages.push('heal');
+    if (Object.hasOwn(sceneModels, skill.visualScene)) stages.push('scene');
     return stages;
   }
 
@@ -115,10 +119,12 @@ const VISUAL_RULES = (() => {
         for (const [stage, fx] of Object.entries(settings)) {
           const key = path + '.' + stage;
           if (fx === null) continue;
-          fields(fx, ['effect', 'scale', 'speed', 'palette'], key);
-          requireValue(effects.includes(fx.effect), key + '.effect', '素材无效');
+          const model = stage === 'scene' && typeof fx?.effect === 'string' && Object.hasOwn(sceneModels, fx.effect);
+          fields(fx, ['effect', 'scale', 'speed', model ? 'color' : 'palette'], key);
+          requireValue(model || effects.includes(fx.effect), key + '.effect', '素材无效');
           if ('scale' in fx) requireValue(within(fx.scale, limits.fxScale), key + '.scale', '超出范围');
           if ('speed' in fx) requireValue(within(fx.speed, limits.speed), key + '.speed', '超出范围');
+          if ('color' in fx) requireValue(color(fx.color), key + '.color', '应为 #RRGGBB');
           if ('palette' in fx) requireValue(Array.isArray(fx.palette) && fx.palette.length >= 2 &&
             fx.palette.length <= 12 && fx.palette.every(color), key + '.palette', '需要 2–12 个 #RRGGBB 颜色');
         }
@@ -127,6 +133,6 @@ const VISUAL_RULES = (() => {
     return data;
   }
 
-  return { effects, forms, grips, weapons, equipment, limits, files, catalog, validate, own };
+  return { effects, sceneModels, forms, grips, weapons, equipment, limits, files, catalog, validate, own };
 })();
 if (typeof module === 'object' && module.exports) module.exports = VISUAL_RULES;

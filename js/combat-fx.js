@@ -94,19 +94,32 @@ function defaultPixelEffect(event) {
   if (event.kind === 'down') return [Poof, 0.39, 2.2];
 }
 
-export function pixelEffectFor(event, settings) {
-  const base = defaultPixelEffect(event);
-  const override = effectOverride(event, settings);
-  if (override === undefined) return base;
-  if (override === null) return undefined;
+function pixelOverride(override, base) {
+  if (!Object.hasOwn(pixelEffects, override.effect)) return base;
   const effect = pixelEffects[override.effect];
-  if (!effect) return base;
   const sameEffect = base?.[0] === effect;
   const scale = override.scale ?? base?.[1] ?? 0.4;
   const speed = override.speed ?? base?.[2] ?? 2;
   const options = sameEffect ? base[3] : undefined;
   const life = sameEffect && override.speed === undefined ? base[4] : undefined;
   return [effect, scale, speed, override.palette ? { ...options, palette: override.palette } : options, life];
+}
+
+export function pixelEffectFor(event, settings) {
+  if (event.kind === 'aoe' && event.fxScene && effectOverride(event, settings, 'scene') !== undefined) return;
+  const override = effectOverride(event, settings);
+  if (override === null) return;
+  const base = defaultPixelEffect(event);
+  return override === undefined ? base : pixelOverride(override, base);
+}
+
+export function sceneEffectFor(event, settings) {
+  if (!event.fxScene) return;
+  const override = effectOverride(event, settings, 'scene');
+  if (override === null) return;
+  if (override === undefined) return { effect: event.fxScene, original: true };
+  const pixel = pixelOverride(override);
+  return pixel ? { effect: override.effect, pixel } : override;
 }
 
 export const projectileColors = {

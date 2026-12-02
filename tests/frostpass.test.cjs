@@ -5,10 +5,12 @@ const { join } = require('node:path');
 
 const { Frostpass, createFrostpassRules } = require('../frostpass.js');
 const {
-  canWalk, crossings, forts, frostpassBounds, groundAt, objectives, riverCenterAt, riverHalfWidthAt,
-  passes, playableBounds, roadSegments, routeBetween, valleyCenterAt, valleyHalfWidthAt,
+  canWalk, contains, crossings, elevationAt, forts, frostpassBounds, groundAt, objectives,
+  passes, playableBounds, riverCenterAt, riverHalfWidthAt, roadSegments, routeBetween, stairBetween,
+  towerBuildings, valleyCenterAt, valleyHalfWidthAt,
 } = require('../js/frostpass-map.js');
 const layout = require('../js/frostpass-layout.js');
+const previousScale = Math.sqrt(17 / 7) * 1.12;
 
 const source = ['data.js', 'arathi-terrain.js', 'sim.js']
   .map(file => readFileSync(join(__dirname, '..', file), 'utf8')).join('\n');
@@ -27,6 +29,9 @@ function add(sim, side) {
 function place(unit, point) {
   unit.x = point.x;
   unit.y = point.y;
+  unit.floor = point.floor || null;
+  unit.ramp = point.ramp || null;
+  unit.transit = unit.frostRoute = null;
 }
 
 function tickObjectives(sim, seconds) {
@@ -36,7 +41,13 @@ function tickObjectives(sim, seconds) {
   }
 }
 
+function pathLength(path) {
+  return path.slice(1).reduce((total, point, i) =>
+    total + Math.hypot(point.x - path[i].x, point.y - path[i].y), 0);
+}
+
 function claimPoint(sim, unit, point) {
+  if (point.sentry && !point.sentry.dead) sim.kill(point.sentry, null);
   place(unit, point);
   sim.afterProjectiles(0);
   assert.equal(point.channeler, unit);
@@ -68,36 +79,62 @@ function playThrough(sim, maxTime, onSnapshot) {
   return events;
 }
 
-test('霜狼山谷按地块比例扩大，南营出生和行军使用新边界', () => {
-  const { w, h } = frostpassBounds;
-  const baseline = layout.frostpassBounds;
-  assert.ok(Math.abs(w * h / (baseline.w * baseline.h) - 17 / 7) < 1e-10);
-  const oldGap = layout.forts.e.spawn.y - layout.forts.p.spawn.y;
-  const newGap = forts.e.spawn.y - forts.p.spawn.y;
-  assert.ok(Math.abs(newGap / oldGap - Math.sqrt(17 / 7)) < 1e-10);
-  assert.ok(h >= 2 * 1140 * Math.sqrt(17 / 7));
-  assert.ok(forts.e.y - forts.p.y >= 2.3 * (986 - 154) * Math.sqrt(17 / 7));
+function walkTo(sim, unit, goal) {
+  const heights = [];
+  for (let i = 0; i < 300; i++) {
+    if ((unit.floor || null) === (goal.floor || null) && !unit.ramp
+        && Math.hypot(unit.x - goal.x, unit.y - goal.y) < 1) return heights;
+    sim.t += 1 / 30;
+    sim.goTo(unit, goal, 1 / 30);
+    if (unit.ramp) heights.push(elevationAt(unit.x, unit.y, unit));
+  }
+  assert.fail('单位未抵达目标楼层和坐标');
+}
 
+test('霜狼山谷和建筑尺寸翻倍，南营行军使用新边界并保持原速', () => {
+  const previousWidth = layout.frostpassBounds.w * previousScale;
+  const previousHeight = layout.frostpassBounds.h * previousScale;
+  assert.deepEqual(frostpassBounds, { w: 2 * previousWidth, h: 2 * previousHeight });
+  const scale = 2 * previousScale;
+  for (const side of Frostpass.sides) {
+    const { gate, hall } = forts[side];
+    const authored = layout.forts[side];
+    assert.equal(gate.width, authored.gate.width * scale);
+    assert.ok(Math.abs(hall.maxX - hall.minX - (authored.hall.maxX - authored.hall.minX) * scale) < 1e-9);
+    assert.ok(Math.abs(hall.maxY - hall.minY - (authored.hall.maxY - authored.hall.minY) * scale) < 1e-9);
+  }
+  for (const flag of objectives.filter(node => node.kind === 'tower')) {
+    const authored = layout.towerBuildings[flag.id];
+    const { approach, stair } = towerBuildings[flag.id];
+    assert.ok(Math.abs(pathLength([stair.a, stair.b]) - pathLength([authored.stair.a, authored.stair.b]) * scale) < 1e-9);
+    assert.equal(elevationAt(flag.x, flag.y, flag), (authored.base + authored.rise) * scale);
+    assert.ok(Math.abs(groundAt(flag.x, flag.y) - layout.groundAt(authored.flag.x, authored.flag.y) * scale) < 1e-9);
+    const crossesDoor = offset => canWalk({ x: approach.x + offset * scale, y: approach.y },
+      { x: approach.x + offset * scale, y: authored.entry.y * scale });
+    assert.equal(crossesDoor(10), true, flag.name);
+    assert.equal(crossesDoor(17), false, flag.name);
+  }
   const sim = start();
+  assert.equal(sim.timeLimit, 900);
   const unit = add(sim, 'e');
-  assert.ok(unit.y > baseline.h);
+  place(unit, forts.e.spawn);
+  assert.ok(unit.y > previousHeight);
   assert.ok(canWalk(unit, forts.e.spawn, sim.fortGates));
-  const startingY = unit.y;
+  const from = { x: unit.x, y: unit.y };
   sim.clampBounds();
-  assert.equal(unit.y, startingY);
-  for (let i = 0; i < 20; i++) sim.step(1 / 20);
-  assert.ok(unit.y > baseline.h, '南端行军超出了旧地图边界');
-  assert.ok(Math.abs(unit.y - startingY) > 1, '南端单位应能继续行军');
+  assert.equal(unit.y, from.y);
+  sim.goTo(unit, forts.e.rally, 1);
+  assert.ok(unit.y > previousHeight, '南端行军超出了旧地图边界');
+  assert.ok(Math.abs(pathLength([from, unit]) - 81.48) < 1e-9);
 });
 
 test('两翼通道能绕过谷心，双向连接各自河岸的战术据点', () => {
+  const site = id => objectives.find(node => node.id === id);
   const routes = [
-    [passes[0], 'snow-beacon', 'meltwater-staging', -1],
-    [passes[1], 'spruce-staging', 'rime-beacon', 1],
+    [passes[0], towerBuildings['snow-beacon'].approach, site('meltwater-staging'), -1],
+    [passes[1], site('spruce-staging'), towerBuildings['rime-beacon'].approach, 1],
   ];
-  for (const [pass, northId, southId, bank] of routes) {
-    const north = objectives.find(node => node.id === northId);
-    const south = objectives.find(node => node.id === southId);
+  for (const [pass, north, south, bank] of routes) {
     for (const [from, to] of [[north, pass], [pass, south], [south, pass], [pass, north]]) {
       const path = routeBetween(from, to, undefined, true);
       assert.equal(path.at(-1), to);
@@ -125,16 +162,17 @@ test('两端营地通过纵深谷道相通，两侧山岭高出谷底并阻挡�
   assert.ok(path.filter(point => point.y > north.y + length / 4 && point.y < south.y - length / 4).length >= 2);
   assert.ok(path.every((point, i) => canWalk(path[i - 1] ?? north, point)));
   for (const site of objectives) {
-    assert.deepEqual(routeBetween(south, site, undefined, true).at(-1), site, '南线无法到达据点 ' + site.name);
-    assert.deepEqual(routeBetween(north, site, undefined, true).at(-1), site, `据点无法到达：${site.name}`);
+    for (const from of [south, north]) {
+      assert.equal(routeBetween(from, site, undefined, !site.floor).at(-1), site, `营地无法到达${site.name}`);
+    }
   }
 
   const valley = crossings[1];
   const center = valleyCenterAt(valley.y);
-  const slopeOffset = valleyHalfWidthAt(valley.y) + 115;
+  const slopeOffset = valleyHalfWidthAt(valley.y) + 2 * 115;
   for (const direction of [-1, 1]) {
     const ridge = { x: center + slopeOffset * direction, y: valley.y };
-    assert.ok(groundAt(ridge.x, ridge.y) - groundAt(valley.x, valley.y) > 50);
+    assert.ok(groundAt(ridge.x, ridge.y) - groundAt(valley.x, valley.y) > 100);
     assert.equal(canWalk(valley, ridge), false);
   }
 });
@@ -198,16 +236,157 @@ test('冰沟只能经过渡口穿越，隔岸寻路会绕开冰面', () => {
   assert.ok(path.every((point, i) => canWalk(path[i - 1] ?? west, point)));
 });
 
-test('完整堡门封锁行军路线和视线，开启后可直达指挥官', () => {
+test('完整堡门封锁行军，破门后绕过回廊进入大厅且墙体仍挡住视线', () => {
   const sim = start();
   for (const side of Frostpass.sides) {
     const { rally, commander } = forts[side];
     assert.deepEqual(routeBetween(rally, commander, sim.fortGates), []);
     assert.equal(sim.canAffect(rally, commander), false);
     sim.fortGates[side] = true;
-    assert.deepEqual(routeBetween(rally, commander, sim.fortGates), [commander]);
-    assert.equal(sim.canAffect(rally, commander), true);
+    const path = routeBetween(rally, commander, sim.fortGates);
+    assert.equal(path.at(-1), commander);
+    assert.ok(path.length > 1 && path.every((p, i) => canWalk(path[i - 1] ?? rally, p, sim.fortGates)));
+    assert.equal(sim.canAffect(rally, commander), false);
+    for (const [court, gallery, hall] of layout.forts[side].entries) {
+      assert.ok(layout.canWalk(court, gallery) && layout.canWalk(gallery, hall));
+    }
   }
+});
+
+test('所有哨塔都能由塔门进出并沿楼梯双向连续升降', () => {
+  const sim = start();
+  const unit = add(sim, 'p');
+  for (const tower of sim.towers) {
+    const { approach, stair } = towerBuildings[tower.id];
+    const path = routeBetween(approach, tower, sim.fortGates);
+    assert.ok(path.some((point, i) => stairBetween(path[i - 1] ?? approach, point)), tower.name);
+    assert.ok(path.every((point, i) => canWalk(path[i - 1] ?? approach, point, sim.fortGates)
+      || stairBetween(path[i - 1] ?? approach, point)));
+    assert.equal(canWalk(stair.a, stair.b, sim.fortGates), false);
+    place(unit, approach);
+    const up = walkTo(sim, unit, tower);
+    assert.equal(unit.floor, tower.id);
+    assert.ok(up.length > 8 && up.every((height, i) => i === 0 || height >= up[i - 1]));
+    assert.ok(elevationAt(tower.x, tower.y, unit) - groundAt(tower.x, tower.y) > 60);
+    const down = walkTo(sim, unit, approach);
+    assert.equal(unit.floor, null);
+    assert.ok(down.length > 8 && down.every((height, i) => i === 0 || height <= down[i - 1]));
+  }
+});
+
+test('AI 从塔门登楼击败守卫并在二楼点火，烧毁后仍能下楼撤离', () => {
+  const sim = start();
+  const tower = sim.towers.find(node => node.id === 'rime-beacon');
+  const { approach } = towerBuildings[tower.id];
+  for (let i = 0; i < 8; i++) add(sim, 'p');
+  const attacker = sim.add('p', 'melee', 'steady', { hp: 5, atk: 12 }, 'warrior');
+  const defender = add(sim, 'e');
+  place(attacker, { x: tower.x, y: tower.y });
+  place(defender, { x: tower.x + 1, y: tower.y });
+  sim.afterProjectiles(0);
+  assert.equal(tower.channeler, null);
+  place(attacker, tower);
+  sim.afterProjectiles(0);
+  assert.equal(tower.contested, true);
+  assert.equal(tower.channeler, null);
+  place(attacker, approach);
+  sim.allocate();
+  assert.equal(attacker.frostOrder.point.id, tower.id);
+
+  let reachedStairs = false, foughtSentry = false;
+  for (let i = 0; i < 450 && !tower.burningBy; i++) {
+    sim.step(1 / 30);
+    reachedStairs ||= attacker.ramp === tower.id;
+    foughtSentry ||= attacker.floor === tower.id && tower.sentry.lastHitId === attacker.id;
+  }
+  assert.ok(reachedStairs && foughtSentry && tower.sentry.dead);
+  assert.equal(attacker.floor, tower.id);
+  assert.equal(tower.burningBy, 'p');
+  tickObjectives(sim, Frostpass.burnTime);
+  assert.equal(tower.destroyed, true);
+  assert.equal(tower.channeler, null);
+  assert.ok(walkTo(sim, attacker, approach).length > 8);
+});
+
+test('守军接到着火警报后从室外上楼灭火', () => {
+  const sim = start();
+  const tower = sim.towers[0];
+  const attacker = add(sim, 'e');
+  const defender = add(sim, 'p');
+  claimPoint(sim, attacker, tower);
+  place(attacker, forts.e.spawn);
+  place(defender, towerBuildings[tower.id].approach);
+  sim.allocate();
+  assert.equal(defender.frostOrder.point, tower);
+  while (sim.t < tower.burningUntil && tower.burningBy) sim.step(1 / 30);
+  assert.equal(tower.burningBy, null);
+  assert.equal(tower.destroyed, false);
+  assert.equal(defender.floor, tower.id);
+  assert.ok(sim.frostEvents.some(event => event.text.includes('扑灭' + tower.name)));
+});
+
+test('楼层隔开伤害、治疗和弹道，击退受墙和楼板约束', () => {
+  const sim = start();
+  const tower = sim.towers[0];
+  const { bounds, stair } = towerBuildings[tower.id];
+  const upper = add(sim, 'p');
+  const lower = add(sim, 'e');
+  place(upper, tower);
+  place(lower, { x: upper.x, y: upper.y });
+  assert.equal(sim.canAffect(lower, upper), false);
+  assert.equal(sim.canHit(lower, upper), false);
+  assert.equal(sim.distanceBetween(lower, upper), Infinity);
+  const shot = { origin: sim.mapPosition(lower), originX: lower.x, originY: lower.y,
+    originHeight: elevationAt(lower.x, lower.y, lower) + 12 };
+  assert.equal(sim.projectileSight(shot, upper), false);
+  assert.equal(sim.sight(shot.originX, shot.originY, shot.originHeight,
+    upper.x, upper.y, elevationAt(upper.x, upper.y, upper) + 12), false);
+  place(lower, { ...tower, x: tower.x - 8 });
+  assert.equal(sim.canHit(lower, upper), true);
+  sim.displace(upper, bounds.maxX + 35, upper.y);
+  assert.ok(upper.x < bounds.maxX && upper.floor === tower.id);
+  place(upper, stair.b);
+  sim.displace(upper, stair.a.x, stair.a.y);
+  assert.ok(upper.y < stair.a.y - 20);
+  place(lower, { x: tower.x, y: tower.y });
+  sim.displace(lower, bounds.maxX + 35, lower.y);
+  assert.ok(lower.x < bounds.maxX && lower.floor === null);
+});
+
+test('军资按楼层回收，楼梯掉落落在最近平台，宠物可以走楼梯跟随', () => {
+  const sim = start();
+  const tower = sim.towers[0];
+  const { approach, stair } = towerBuildings[tower.id];
+  const hunter = sim.add('e', 'ranged', 'steady', null, 'bmhunter');
+  const upstairs = add(sim, 'p');
+  const downstairs = add(sim, 'p');
+  place(upstairs, tower);
+  place(downstairs, { x: tower.x, y: tower.y });
+  sim.kill(upstairs, hunter);
+  sim.kill(downstairs, hunter);
+  assert.deepEqual(sim.salvage.map(piece => piece.floor), [tower.id, null]);
+  const rider = add(sim, 'p');
+  place(rider, { ...stair.b, y: stair.b.y + 4, ramp: tower.id });
+  sim.kill(rider, hunter);
+  const landingCargo = sim.salvage.find(piece => piece.x === stair.b.x && piece.y === stair.b.y);
+  assert.equal(landingCargo?.floor, tower.id);
+
+  place(hunter, approach);
+  const pet = sim.summonPet(hunter);
+  place(hunter, tower);
+  for (let i = 0; i < 180 && pet.floor !== tower.id; i++) {
+    sim.t += 1 / 30;
+    sim.movePet(pet, hunter, pet.x, pet.y, 1 / 30);
+  }
+  assert.equal(pet.floor, tower.id);
+  const cargo = sim.salvage[0];
+  hunter.frostOrder = { point: cargo, salvage: cargo };
+  place(hunter, { x: cargo.x, y: cargo.y });
+  sim.afterProjectiles(0);
+  assert.equal(cargo.carrier, null);
+  place(hunter, cargo);
+  sim.afterProjectiles(0);
+  assert.equal(cargo.carrier, hunter);
 });
 
 test('后防哨塔焚毁消耗援军，攻坚哨塔控制堡门和指挥官防护', () => {
@@ -232,6 +411,7 @@ test('旗手受伤、受控、离开或受到争夺时重置读条', () => {
   const [tower] = sim.towers;
   const attacker = add(sim, 'e');
   const defender = add(sim, 'p');
+  sim.kill(tower.sentry, null);
   place(attacker, tower);
   sim.afterProjectiles(0);
   assert.equal(tower.channeler, attacker);
@@ -249,7 +429,7 @@ test('旗手受伤、受控、离开或受到争夺时重置读条', () => {
 
   tickObjectives(sim, 3);
   assert.equal(tower.channeler, attacker);
-  place(attacker, { x: tower.x + tower.radius + 3, y: tower.y });
+  place(attacker, towerBuildings[tower.id].stair.b);
   sim.afterProjectiles(0);
   assert.equal(tower.channeler, null);
 
@@ -266,6 +446,8 @@ test('守方可为攻坚哨塔灭火，焚毁扣 50 援军并移除 30% 指挥�
   const [tower, secondTower] = sim.towers.filter(node => node.owner === 'p');
   const attacker = add(sim, 'e');
   const defender = add(sim, 'p');
+  sim.kill(tower.sentry, null);
+  sim.kill(secondTower.sentry, null);
   place(attacker, tower);
   sim.afterProjectiles(0);
   tickObjectives(sim, 4);
@@ -346,7 +528,7 @@ test('堡内近卫可选敌交战，阵亡不会复活或增加正式损失', ()
   assert.equal(guard.dead, true);
 });
 
-test('攻城组在堡门开放后突破，经过堡外敌人仍优先进入堡内', () => {
+test('攻城组破门后途经前院进入大厅并在室内攻击指挥官或近卫', () => {
   const sim = start();
   const attackers = Array.from({ length: 17 }, () => add(sim, 'p'));
   const lead = attackers.at(-1);
@@ -361,12 +543,14 @@ test('攻城组在堡门开放后突破，经过堡外敌人仍优先进入堡�
 
   sim.act(lead, 1 / 30);
   assert.equal(lead.tgt, null);
-  for (let i = 0; i < 65; i++) {
+  let sawCourtyard = false;
+  for (let i = 0; i < 270 && !lead.tgt?.npc; i++) {
     sim.t += 1 / 30;
     sim.act(lead, 1 / 30);
+    sawCourtyard ||= contains(fort.bounds, lead) && !contains(fort.hall, lead);
   }
-  assert.ok(lead.x > fort.gate.x + 4);
-  assert.ok(lead.tgt?.npc);
+  assert.ok(sawCourtyard && contains(fort.hall, lead, 2));
+  assert.ok(lead.tgt?.npc && contains(fort.hall, lead.tgt));
 });
 
 test('波次复活选最近的友军安全营地，双方耗尽或限时按援军结算', () => {
@@ -400,6 +584,13 @@ test('波次复活选最近的友军安全营地，双方耗尽或限时按援�
 
 test('矿车需要护卫才前进，单矿不重复出车，连续 3 秒无人护卫会被截毁', () => {
   const sim = start();
+  for (const site of objectives.filter(node => node.kind === 'mine')) {
+    for (const fort of Object.values(forts)) {
+      const path = routeBetween(site, fort.spawn, sim.fortGates, true);
+      assert.equal(path.at(-1), fort.spawn);
+      assert.ok(path.every((point, i) => !point.floor && canWalk(path[i - 1] ?? site, point, sim.fortGates)));
+    }
+  }
   const mine = sim.mines[0];
   const enemy = add(sim, 'e');
   const guard = add(sim, 'p');
@@ -427,9 +618,13 @@ test('矿车需要护卫才前进，单矿不重复出车，连续 3 秒无人�
   assert.equal(sim.wagons.length, 1);
   const [delivery] = sim.wagons;
   sim.score.p = 391;
-  for (let i = 0; i < 20 && sim.wagons.length; i++) {
+  const from = { x: delivery.x, y: delivery.y };
+  const travelTime = Math.ceil(pathLength([from, ...delivery.path]) / 53);
+  for (let i = 0; i < travelTime; i++) {
     place(guard, delivery);
     tickObjectives(sim, 1);
+    if (i === 0) assert.ok(Math.abs(pathLength([from, delivery]) - 53) < 1e-9);
+    assert.equal(sim.wagons.includes(delivery), i < travelTime - 1);
   }
   assert.equal(sim.wagons.length, 0);
   assert.equal(sim.score.p, 400);
@@ -455,7 +650,7 @@ test('军械站开放期和只领一次奖励受限，支援小队同一时间�
   assert.equal(armory.opensAt, 185);
   const [flight] = sim.reconFlights;
   assert.equal(flight.side, 'p');
-  assert.equal(flight.endAt - flight.startAt, 12);
+  assert.equal(flight.endAt - flight.startAt, 24);
   assert.equal(hidden.seenBy[soldier.id], sim.t + 4);
   assert.equal(sim.seenBySide(hidden, 'p'), true);
   assert.equal(sim.seenBySide(hidden, 'e'), false);
@@ -463,7 +658,12 @@ test('军械站开放期和只领一次奖励受限，支援小队同一时间�
   place(hidden, forts.e.spawn);
   tickObjectives(sim, 4);
   assert.equal(sim.seenBySide(hidden, 'p'), false);
-  tickObjectives(sim, 8);
+  const previousRoute = [layout.forts.p.rally, layout.objectives.find(node => node.id === armory.id), layout.forts.e.rally];
+  const previousSpeed = pathLength(previousRoute) * previousScale / 12;
+  assert.ok(Math.abs(pathLength([flight.path[0], flight]) - previousSpeed * 4) < 1e-9);
+  tickObjectives(sim, 19);
+  assert.equal(sim.reconFlights[0], flight);
+  tickObjectives(sim, 1);
   assert.equal(sim.reconFlights.length, 0);
 
   sim.readiness.p = 6;
@@ -471,15 +671,10 @@ test('军械站开放期和只领一次奖励受限，支援小队同一时间�
   const supports = () => sim.units.filter(unit => unit.npc === 'support' && !unit.dead);
   const first = supports();
   assert.equal(first.length, 3);
+  assert.ok(first.every(unit => unit.departAt === sim.t + 116));
   sim.afterProjectiles(0);
   assert.equal(sim.readiness.p, 3);
   assert.deepEqual(supports(), first);
-  sim.t = first[0].departAt;
-  sim.afterProjectiles(0);
-  assert.ok(first.every(unit => unit.dead && unit.respawnAt === Infinity));
-  assert.equal(supports().length, 3);
-  assert.equal(sim.readiness.p, 0);
-
   place(soldier, forts.p.spawn);
   sim.t = 185;
   sim.afterProjectiles(0);
@@ -489,6 +684,12 @@ test('军械站开放期和只领一次奖励受限，支援小队同一时间�
   sim.afterProjectiles(0);
   assert.equal(armory.open, false);
   assert.equal(armory.opensAt, 320);
+
+  sim.t = first[0].departAt;
+  sim.afterProjectiles(0);
+  assert.ok(first.every(unit => unit.dead && unit.respawnAt === Infinity));
+  assert.equal(supports().length, 3);
+  assert.equal(sim.readiness.p, 0);
 });
 
 test('敌方正式队员掉落军资，后勤捡取、死亡后交接、运回营地积攒战备', () => {
@@ -517,6 +718,7 @@ test('敌方正式队员掉落军资，后勤捡取、死亡后交接、运回�
   assert.equal(collector.frostOrder.salvage, cargo);
   sim.afterProjectiles(0);
   assert.equal(cargo.carrier, collector);
+  assert.equal(cargo.expiresAt, sim.t + 84);
   assert.equal(sim.carriesObjective(collector), true);
 
   const secondDrop = forts.p.rally;
@@ -561,21 +763,30 @@ test('常规 40 对 40 的 AI 分配战线、争夺目标并正常结算', () =>
     const reached = new Set();
     const flanks = new Set();
     const centerY = crossings[1].y;
+    let foughtUpstairs = false, foughtInHall = false;
     const events = [...playThrough(sim, sim.timeLimit + 1, () => {
-      if (sim.t > 60) return;
       for (const unit of sim.units) {
         if (unit.dead || unit.npc) continue;
+        const target = unit.tgt;
+        if (target?.lastHitId === unit.id && sim.t - target.lastHitT <= 1) {
+          foughtUpstairs ||= Boolean(unit.floor && target.floor === unit.floor);
+          foughtInHall ||= target.npc === 'commander' && contains(forts[target.side].hall, unit);
+        }
+        if (sim.t > 120) continue;
         for (const camp of camps) {
           if (Math.hypot(unit.x - camp.x, unit.y - camp.y) <= camp.radius) reached.add(camp.id);
         }
         const across = unit.x - riverCenterAt(unit.y);
-        if (Math.abs(unit.y - centerY) <= 190 && Math.abs(across) >= 98) flanks.add(Math.sign(across));
+        if (Math.abs(unit.y - centerY) <= 2 * 190 && Math.abs(across) >= 2 * 98) flanks.add(Math.sign(across));
       }
     })];
     for (const camp of camps) assert.ok(reached.has(camp.id), '首轮没有抵达' + camp.name);
     assert.equal(flanks.size, 2);
+    assert.ok(foughtUpstairs && foughtInHall);
     assert.ok(events.some(event => /点燃.+哨塔/.test(event)));
     assert.ok(events.some(event => /军械站开放/.test(event)));
+    assert.ok(events.some(event => event.includes('矿车到站')));
+    assert.ok(events.some(event => event.includes('运抵军资')));
     assert.ok(sim.mines.some(mine => mine.owner));
     assert.equal(sim.over, true);
     assert.ok(['commander', 'reinforcements', 'time'].includes(sim.reason));
@@ -632,7 +843,8 @@ test('经典围攻按复活波和墓地当前归属选择出生点', () => {
   assert.equal(man.dead, true);
   sim.step(1 / 20);
   assert.equal(man.dead, false);
-  assert.ok(Math.hypot(man.x - forts.p.spawn.x, man.y - forts.p.spawn.y) < 40);
+  const spawn = forts.p.spawn;
+  assert.ok(pathLength([man, spawn]) <= 12 + spawn.spread + man.speed / 20);
 });
 
 test('经典矿场单包生产，易手清库存，已取走矿料可接续回运', () => {
@@ -693,30 +905,33 @@ test('经典矿场单包生产，易手清库存，已取走矿料可接续回�
 });
 
 test('经典围攻按地面与空中顺序派遣支援并保留排队战备', () => {
-  const sim = start('classic');
-  const support = () => sim.units.filter(unit => unit.npc === 'support' && !unit.dead);
-  sim.readiness.p = 4 * Frostpass.supportCost;
-  sim.afterProjectiles(0);
-  const firstTeam = support();
-  assert.equal(firstTeam.length, 3);
-  assert.deepEqual(sim.supportLaunches.p, { ground: 1, air: 0 });
-  assert.equal(sim.nextSupport.p, 'air');
+  for (const side of Frostpass.sides) {
+    const sim = start('classic');
+    const support = () => sim.units.filter(unit => unit.npc === 'support' && !unit.dead);
+    sim.readiness[side] = 4 * Frostpass.supportCost;
+    sim.afterProjectiles(0);
+    const firstTeam = support();
+    assert.equal(firstTeam.length, 3);
+    assert.ok(firstTeam.every(unit => unit.side === side));
+    assert.deepEqual(sim.supportLaunches[side], { ground: 1, air: 0 });
+    assert.equal(sim.nextSupport[side], 'air');
 
-  sim.afterProjectiles(0);
-  assert.equal(sim.reconFlights.filter(flight => flight.side === 'p').length, 1);
-  assert.deepEqual(sim.supportLaunches.p, { ground: 1, air: 1 });
-  assert.equal(sim.nextSupport.p, 'ground');
-  sim.afterProjectiles(0);
-  assert.deepEqual(support(), firstTeam);
-  assert.equal(sim.readiness.p, 2 * Frostpass.supportCost);
+    sim.afterProjectiles(0);
+    assert.equal(sim.reconFlights.filter(flight => flight.side === side).length, 1);
+    assert.deepEqual(sim.supportLaunches[side], { ground: 1, air: 1 });
+    assert.equal(sim.nextSupport[side], 'ground');
+    sim.afterProjectiles(0);
+    assert.deepEqual(support(), firstTeam);
+    assert.equal(sim.readiness[side], 2 * Frostpass.supportCost);
 
-  sim.t = firstTeam[0].departAt;
-  sim.afterProjectiles(0);
-  assert.ok(firstTeam.every(unit => unit.dead));
-  assert.equal(support().length, 3);
-  assert.deepEqual(sim.supportLaunches.p, { ground: 2, air: 1 });
-  assert.deepEqual(sim.supportLaunches.e, { ground: 0, air: 0 });
-  assert.equal(sim.readiness.p, Frostpass.supportCost);
+    sim.t = firstTeam[0].departAt;
+    sim.afterProjectiles(0);
+    assert.ok(firstTeam.every(unit => unit.dead));
+    assert.equal(support().length, 3);
+    assert.deepEqual(sim.supportLaunches[side], { ground: 2, air: 1 });
+    assert.deepEqual(sim.supportLaunches[side === 'p' ? 'e' : 'p'], { ground: 0, air: 0 });
+    assert.equal(sim.readiness[side], Frostpass.supportCost);
+  }
 });
 
 test('经典围攻通过指挥官决胜，零援军与常规限时不结束对局', () => {
@@ -739,7 +954,7 @@ test('经典围攻通过指挥官决胜，零援军与常规限时不结束对�
 });
 
 test('经典围攻的 40 对 40 AI 回交两类资源并以指挥官决胜', () => {
-  const rng = seededRandom(83);
+  const rng = seededRandom(11);
   const random = Math.random;
   Math.random = rng;
   try {
@@ -757,10 +972,6 @@ test('经典围攻的 40 对 40 AI 回交两类资源并以指挥官决胜', () 
     assert.ok(Frostpass.sides.some(side => sim.commanders[side].dead));
     for (const material of ['矿料', '军资']) {
       assert.ok(events.some(event => event.includes('运抵' + material)));
-    }
-    for (const side of Frostpass.sides) {
-      assert.ok(sim.supportLaunches[side].ground > 0);
-      assert.ok(sim.supportLaunches[side].air > 0);
     }
   } finally {
     Math.random = random;

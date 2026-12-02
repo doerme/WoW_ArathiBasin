@@ -41,18 +41,22 @@
           <label class="field" id="spec-field">职业专精<select id="spec"></select></label>
           <div id="effect-fields">
             <label class="field">技能<select id="skill"></select></label>
-            <p id="no-stage" class="help" hidden>该技能没有可配置的像素特效阶段。</p>
+            <p id="no-stage" class="help" hidden>该技能没有可配置的特效阶段。</p>
             <fieldset id="stage-fields">
-              <legend>像素特效</legend>
+              <legend id="effect-legend">像素特效</legend>
               <label class="field">阶段<select id="stage"></select></label>
               <label class="field">表现<select id="effect"></select></label>
+              <p id="legacy-range" class="help" hidden>默认表现沿用已保存的像素范围设置。恢复默认可清除该设置。</p>
               <div id="effect-options" hidden>
                 <div class="paired">
                   <label class="field">大小<input id="fx-scale" type="number" step="0.01" inputmode="decimal"></label>
                   <label class="field">播放速度<input id="fx-speed" type="number" step="0.01" inputmode="decimal"></label>
                 </div>
-                <label class="field">配色<input id="palette" type="text" spellcheck="false" autocomplete="off" aria-describedby="palette-help"></label>
-                <p class="help" id="palette-help">用逗号分隔 2–12 个 #RRGGBB 色值，留空时使用默认配色。</p>
+                <div id="fx-palette-fields">
+                  <label class="field">配色<input id="palette" type="text" spellcheck="false" autocomplete="off" aria-describedby="palette-help"></label>
+                  <p class="help" id="palette-help">用逗号分隔 2–12 个 #RRGGBB 色值，留空时使用默认配色。</p>
+                </div>
+                <label class="field" id="fx-color-field" hidden>颜色<input id="fx-color" type="text" spellcheck="false" autocomplete="off" placeholder="#RRGGBB"></label>
               </div>
             </fieldset>
           </div>
@@ -110,6 +114,9 @@
         <div id="pixel-view" class="canvas-panel">
           <canvas id="pixel-canvas" aria-label="像素特效预览"></canvas>
           <p id="pixel-empty" class="preview-note" hidden></p>
+        </div>
+        <div id="spell-scene-view" class="canvas-panel" hidden>
+          <p id="spell-scene-empty" class="preview-note" hidden></p>
         </div>
         <div id="model-stage" hidden>
           <div id="model-view" class="canvas-panel">

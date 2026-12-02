@@ -181,7 +181,7 @@ export class BattleCamera {
     this.selectUnit(unit.id);
   }
 
-  update(dt, sim, width, depth) {
+  update(dt, sim, width, depth, overviewScale = 1) {
     this.controls.update(dt);
     const doc = this.container.ownerDocument;
     if (doc.defaultView.FXDEMO) {
@@ -198,7 +198,7 @@ export class BattleCamera {
     if (this.delta.lengthSq()) {
       this.stopFollowing();
       this.fitOnResize = false;
-      const speed = MathUtils.clamp(position.distanceTo(target) * 0.65, 210, 950);
+      const speed = MathUtils.clamp(position.distanceTo(target) * 0.65, 210, 950 * overviewScale);
       this.delta.multiplyScalar(speed);
       target.add(this.delta);
       position.add(this.delta);

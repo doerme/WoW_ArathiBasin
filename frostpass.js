@@ -1,4 +1,7 @@
-import { canWalk, forts, frostpassBounds, groundAt, objectives, routeBetween, sight } from './js/frostpass-map.js';
+import {
+  canWalk, contains, elevationAt, forts, frostpassBounds, frostpassExpansion, groundAt, objectives,
+  routeBetween, sameLevel, sight, stairBetween, towerBuildings,
+} from './js/frostpass-map.js';
 import { startRecon, updateRecon } from './js/frostpass-recon.js';
 
 export const Frostpass = {
@@ -17,10 +20,10 @@ export const Frostpass = {
   armoryInterval: 90,
   armoryWindow: 45,
   supportCost: 3,
-  supportDuration: 58,
+  supportDuration: 58 * frostpassExpansion,
   salvageCost: 4,
   salvageLifetime: 26,
-  salvageCarryTime: 42,
+  salvageCarryTime: 42 * frostpassExpansion,
   sides: ['p', 'e'],
   teamNames: { p: '霜石守军', e: '黑松战团' },
 };
@@ -44,8 +47,8 @@ function record(sim, text) {
   if (sim.frostEvents.length > 36) sim.frostEvents.shift();
 }
 
-function canContest(sim, unit) {
-  return !unit.npc && !unit.dead && sim.t >= (unit.cycloneT || 0)
+function canContest(sim, unit, objective) {
+  return (!unit.npc || objective?.sentry === unit) && !unit.dead && sim.t >= (unit.cycloneT || 0)
     && sim.t >= (unit.feignT || 0) && (!unit.stealth || sim.seenBySide(unit, other(unit.side)));
 }
 
@@ -110,7 +113,7 @@ function finishCapture(sim, node, side) {
     }
     record(sim, nameOf(side) + '夺取' + node.name);
   }
-  sim.fx.push({ kind: 'cap', x: node.x, y: node.y, t: 0, side, r: node.radius });
+  sim.fx.push({ kind: 'cap', x: node.x, y: node.y, ...sim.mapPosition(node), t: 0, side, r: node.radius });
 }
 
 function updateCapture(sim, node, dt) {
@@ -123,8 +126,9 @@ function updateCapture(sim, node, dt) {
   const pressure = { p: 0, e: 0 };
   const candidates = { p: [], e: [] };
   for (const unit of sim.units) {
-    if (!inObjective(sim, unit, node)) continue;
-    if (canContest(sim, unit)) pressure[unit.side]++;
+    const sentry = unit === node.sentry;
+    if (sentry ? !sameLevel(unit, node) : !inObjective(sim, unit, node)) continue;
+    if (canContest(sim, unit, node)) pressure[unit.side]++;
     if (!unit.capNode && canTake(node, unit.side) && canChannel(sim, unit)) {
       candidates[unit.side].push(unit);
     }
@@ -164,6 +168,7 @@ function updateTower(sim, node) {
   node.burningBy = null;
   node.burningUntil = 0;
   clearCapture(node);
+  if (node.sentry && !node.sentry.dead) retireNpc(node.sentry);
   if (!node.supplyTower) sim.commanders[side].pDr -= Frostpass.towerProtection;
   if (opensGate) {
     sim.fortGates[side] = true;
@@ -273,12 +278,19 @@ function updateMineStock(sim) {
   }
 }
 
+function nearestPlatform(unit) {
+  const stair = towerBuildings[unit.ramp]?.stair;
+  if (!stair) return unit;
+  return distance(unit, stair.a) < distance(unit, stair.b) ? stair.a : stair.b;
+}
+
 function dropSalvage(sim, unit, killer) {
+  const landing = nearestPlatform(unit);
+  const position = { x: landing.x, y: landing.y, ...sim.mapPosition(landing) };
   if (unit.salvageCargo) {
     const cargo = unit.salvageCargo;
     cargo.carrier = null;
-    cargo.x = unit.x;
-    cargo.y = unit.y;
+    Object.assign(cargo, position);
     cargo.expiresAt = Math.min(cargo.expiresAt, sim.t + 16);
     unit.salvageCargo = null;
   }
@@ -286,12 +298,12 @@ function dropSalvage(sim, unit, killer) {
 
   const side = killer.side;
   const nearby = sim.salvage.find(cargo => cargo.kind !== 'ore' && cargo.side === side && !cargo.carrier
-    && cargo.expiresAt > sim.t && distance(unit, cargo) <= 28);
+    && cargo.expiresAt > sim.t && distance(position, cargo) <= 28 && canWalk(position, cargo, sim.fortGates));
   if (nearby) {
     nearby.amount++;
     nearby.expiresAt = sim.t + Frostpass.salvageLifetime;
   } else {
-    sim.salvage.push({ id: sim.salvageId++, side, x: unit.x, y: unit.y, amount: 1,
+    sim.salvage.push({ id: sim.salvageId++, side, ...position, amount: 1,
       expiresAt: sim.t + Frostpass.salvageLifetime, carrier: null });
   }
 }
@@ -306,6 +318,7 @@ function updateSalvage(sim) {
     if (!unit) return true;
     cargo.x = unit.x;
     cargo.y = unit.y;
+    Object.assign(cargo, sim.mapPosition(unit));
     const depot = forts[cargo.side].supply;
     if (distance(unit, depot) > depot.radius || !canWalk(unit, depot, sim.fortGates)) return true;
 
@@ -380,6 +393,7 @@ function addNpc(sim, side, role, cls, label, kind, position, buffs) {
   unit.npcName = label;
   unit.x = unit.wx = position.x;
   unit.y = unit.wy = position.y;
+  Object.assign(unit, sim.mapPosition(position));
   return unit;
 }
 
@@ -477,7 +491,7 @@ function teamOrders(sim, side) {
   return {
     groups: [
       defend ? order('驻守 · ' + defend.name, defend)
-        : sim.fortGates[side] ? order('死守 · ' + fort.name, fort.rally)
+        : sim.fortGates[side] ? order('死守 · ' + fort.name, { ...fort.commander, radius: 24 })
           : front ? order('驻守 · ' + front.name, front) : order('死守 · ' + fort.name, fort.rally),
       siege(targets[0]), breach ? entry : advance,
       logistics[0] || (mine ? attack(mine) : armory || aid),
@@ -491,16 +505,11 @@ function formation(point, slot) {
   if (!point.radius) return point;
   const angle = slot * 2.39996;
   const radius = 10 + slot % 4 * 5;
-  return { x: point.x + Math.cos(angle) * radius, y: point.y + Math.sin(angle) * radius };
-}
-
-function insideFort(point, fort) {
-  return Math.abs(point.x - fort.x) < fort.width / 2 - 4 && Math.abs(point.y - fort.y) < fort.depth / 2 - 4;
+  return { x: point.x + Math.cos(angle) * radius, y: point.y + Math.sin(angle) * radius, floor: point.floor };
 }
 
 function actGuard(sim, unit, dt) {
   const post = unit.guardPost;
-  const fort = forts[unit.side];
   const target = pickEnemy(sim, unit, post.range, post);
   unit.tgt = target;
   if (target && distance(unit, target) <= unit.range) {
@@ -511,22 +520,22 @@ function actGuard(sim, unit, dt) {
     else sim.melee(unit, target);
     return;
   }
-  const destination = target && insideFort(target, fort) ? target : post;
+  const destination = target && contains(unit.guardRoom, target, 2) ? target : post;
   unit.state = distance(unit, destination) <= 1 ? 'hold' : 'move';
   sim.goTo(unit, destination, dt);
 }
 
-function pickEnemy(sim, unit, sightRange, defensePoint, assaultFort) {
+function pickEnemy(sim, unit, sightRange, defensePoint, assaultHall) {
   const taunter = sim.canControl(unit) && unit.tauntT > sim.t ? sim.unitById(unit.tauntBy) : null;
-  if (taunter && !taunter.dead && (!assaultFort || insideFort(taunter, assaultFort))
+  if (taunter && !taunter.dead && (!assaultHall || contains(assaultHall, taunter, 2))
       && distance(taunter, unit) <= sightRange && sim.canHit(unit, taunter)) return taunter;
   let best = null, bestScore = Infinity;
   for (const target of sim.units) {
-    if (target.side === unit.side || target.dead || (assaultFort && !insideFort(target, assaultFort))) continue;
+    if (target.side === unit.side || target.dead || (assaultHall && !contains(assaultHall, target, 2))) continue;
     const gap = distance(target, unit);
     if (gap > sightRange || (defensePoint && distance(defensePoint, target) > sightRange)
         || sim.isHidden(target, unit)) continue;
-    const score = gap - (target.capNode ? 35 : 0) - (target.npc === 'commander' ? (assaultFort ? 48 : 24) : 0)
+    const score = gap - (target.capNode ? 35 : 0) - (target.npc === 'commander' ? (assaultHall ? 48 : 24) : 0)
       - (target.hp < target.maxHp * 0.3 ? 17 : 0);
     if (score < bestScore && sim.canHit(unit, target)) {
       best = target;
@@ -548,7 +557,8 @@ export function createFrostpassRules(profile = 'standard') {
     firstRespawn: Frostpass.respawn,
     startingTask: null,
     groundAt,
-    elevationAt: groundAt,
+    elevationAt,
+    mapPosition(point) { return { floor: point.floor || null, ramp: point.ramp || null }; },
 
     startingScore() { return isClassic ? 0 : Frostpass.reinforcements; },
     home(side) { return forts[side].spawn; },
@@ -607,6 +617,8 @@ export function createFrostpassRules(profile = 'standard') {
           const [role, cls] = guardRoster[i];
           const guard = addNpc(this, side, role, cls, post.name, 'guard', post, { hp: 1.85, atk: 1.15 });
           guard.guardPost = post;
+          guard.guardRoom = post.hall ? forts[side].hall : forts[side].bounds;
+          guard.garrison = forts[side].name;
           return guard;
         });
         if (isClassic) {
@@ -614,9 +626,17 @@ export function createFrostpassRules(profile = 'standard') {
           for (const [i, tower] of towers.entries()) tower.guard = this.guards[side][i];
         }
       }
+      for (const tower of this.towers) {
+        const { bounds, sentry } = towerBuildings[tower.id];
+        tower.sentry = addNpc(this, tower.owner, 'melee', 'pwar', '巡塔卫士', 'guard',
+          sentry, { hp: 1.45, atk: 1.08 });
+        Object.assign(tower.sentry, { guardPost: sentry, guardRoom: bounds, garrison: tower.name });
+      }
     },
 
     onSpawn(unit, point) {
+      unit.floor = point.floor || null;
+      unit.ramp = unit.transit = null;
       if (!canWalk(point, unit, this.fortGates)) {
         unit.x = point.x;
         unit.y = point.y;
@@ -632,9 +652,8 @@ export function createFrostpassRules(profile = 'standard') {
       if (unit.npc === 'commander') {
         record(this, unit.npcName + '阵亡');
       } else if (unit.npc === 'guard') {
-        const fort = forts[unit.side];
         record(this, killer?.side === other(unit.side)
-          ? nameOf(killer.side) + '击败' + fort.name + '的' + unit.npcName : fort.name + '的' + unit.npcName + '阵亡');
+          ? nameOf(killer.side) + '击败' + unit.garrison + '的' + unit.npcName : unit.garrison + '的' + unit.npcName + '阵亡');
       } else if (!unit.npc && !isClassic) {
         this.score[unit.side] = Math.max(0, this.score[unit.side] - 1);
       }
@@ -648,7 +667,7 @@ export function createFrostpassRules(profile = 'standard') {
       if (!unit.capNode) return;
       const node = unit.capNode;
       clearCapture(node, this.t + (byHit ? 1.2 : 0.4));
-      if (byHit) this.fx.push({ kind: 'break', x: node.x, y: node.y, t: 0 });
+      if (byHit) this.fx.push({ kind: 'break', x: node.x, y: node.y, ...this.mapPosition(node), t: 0 });
     },
 
     afterProjectiles(dt) {
@@ -681,8 +700,22 @@ export function createFrostpassRules(profile = 'standard') {
     },
 
     sight(x, y, height, tx, ty, targetHeight) { return sight(x, y, height, tx, ty, targetHeight, this.fortGates); },
-    canAffect(a, b) { return this.sight(a.x, a.y, groundAt(a.x, a.y) + 12, b.x, b.y, groundAt(b.x, b.y) + 12); },
+    canAffect(a, b) {
+      return sameLevel(a, b) && this.sight(a.x, a.y, elevationAt(a.x, a.y, a) + 12,
+        b.x, b.y, elevationAt(b.x, b.y, b) + 12);
+    },
+    canHit(a, b) {
+      if (!sameLevel(a, b)) return false;
+      const from = elevationAt(a.x, a.y, a), to = elevationAt(b.x, b.y, b);
+      if (a.role && a.role !== 'ranged' && Math.abs(from - to) > 14) return false;
+      return this.sight(a.x, a.y, from + 12, b.x, b.y, to + 12);
+    },
+    projectileSight(shot, target) {
+      return sameLevel(shot.origin, target) && this.sight(shot.originX, shot.originY, shot.originHeight,
+        target.x, target.y, elevationAt(target.x, target.y, target) + 12);
+    },
     distanceBetween(a, b) {
+      if (!sameLevel(a, b)) return Infinity;
       const gap = distance(a, b);
       return gap <= 260 && !this.canAffect(a, b) ? Infinity : gap;
     },
@@ -729,6 +762,7 @@ export function createFrostpassRules(profile = 'standard') {
     },
 
     act(unit, dt) {
+      if (unit.transit) return this.goTo(unit, unit.transit, dt);
       if (unit.npc === 'guard') return actGuard(this, unit, dt);
       if (unit.npc === 'commander') {
         const target = pickEnemy(this, unit, unit.range, forts[unit.side].commander);
@@ -746,8 +780,10 @@ export function createFrostpassRules(profile = 'standard') {
       const job = unit.salvageCargo ? order('回运 · 军资', forts[unit.side].supply) : unit.frostOrder;
       const goal = job?.point || this.home(unit.side);
       const gap = distance(unit, goal);
-      const siegeFort = job?.siegeFort;
-      if ((siegeFort && !insideFort(unit, siegeFort)) || (isClassic && unit.salvageCargo)) {
+      const assaultHall = job?.siegeFort?.hall;
+      const entering = (assaultHall && !contains(assaultHall, unit, 2))
+        || (goal.kind === 'tower' && !sameLevel(unit, goal));
+      if (entering || (isClassic && unit.salvageCargo)) {
         unit.tgt = null;
         if (unit.cd <= 0 && unit.hp < unit.maxHp * 0.38) {
           const threat = this.foeNearby(unit, unit.range + 20);
@@ -759,29 +795,32 @@ export function createFrostpassRules(profile = 'standard') {
       }
       const onDefense = job?.label.startsWith('驻守') || job?.label.startsWith('死守');
       const reach = gap > 225 ? unit.range + 18 : unit.range + 54;
-      const target = pickEnemy(this, unit, reach, onDefense && gap < 195 ? goal : null, siegeFort);
+      const target = pickEnemy(this, unit, reach, onDefense && gap < 195 ? goal : null, assaultHall);
       unit.tgt = target;
       if (unit.cd <= 0) {
         if (target && this.trySurvival(unit, target, distance(unit, target))) return;
         if (this.castHeal(unit)) return;
       }
       if (target) return this.fightUnit(unit, target, dt);
-      const destination = formation(goal, unit.frostSlot || 0);
-      unit.state = distance(unit, destination) <= 1 ? 'hold' : 'move';
+      const spot = formation(goal, unit.frostSlot || 0);
+      const destination = goal.floor && !canWalk(goal, spot, this.fortGates) ? goal : spot;
+      unit.state = sameLevel(unit, destination) && distance(unit, destination) <= 1 ? 'hold' : 'move';
       this.goTo(unit, destination, dt);
     },
 
     chase(unit, target, gap, dt) { this.goTo(unit, target, dt); },
-    moveTo(unit, x, y, dt, multiplier, noNav, goal) { this.goTo(unit, goal || { x, y }, dt, multiplier); },
+    moveTo(unit, x, y, dt, multiplier, noNav, goal) {
+      this.goTo(unit, goal || { x, y, floor: unit.floor }, dt, multiplier);
+    },
 
     moveAway(unit, dx, dy, dt, kite) {
       const length = Math.hypot(dx, dy) || 1;
-      const siegeFort = unit.frostOrder?.siegeFort;
+      const hall = unit.frostOrder?.siegeFort?.hall;
       for (const turn of [0, 0.8, -0.8, 1.5, -1.5]) {
         const x = unit.x + (-dx * Math.cos(turn) + dy * Math.sin(turn)) * 34 / length;
         const y = unit.y + (-dy * Math.cos(turn) - dx * Math.sin(turn)) * 34 / length;
-        const point = { x: clamp(x, 26, frostpassBounds.w - 26), y: clamp(y, 84, frostpassBounds.h - 84) };
-        if (siegeFort && insideFort(unit, siegeFort) && !insideFort(point, siegeFort)) continue;
+        const point = { x: clamp(x, 26, frostpassBounds.w - 26), y: clamp(y, 84, frostpassBounds.h - 84), floor: unit.floor };
+        if (hall && contains(hall, unit, 2) && !contains(hall, point, 2)) continue;
         if (!canWalk(unit, point, this.fortGates)) continue;
         this.advance(unit, point, dt, 0.8 + 0.18 * kite);
         unit.face = dx >= 0 ? 1 : -1;
@@ -790,20 +829,40 @@ export function createFrostpassRules(profile = 'standard') {
     },
 
     goTo(unit, goal, dt, multiplier = 1) {
-      if (this.t < (unit.rootT || 0) || distance(unit, goal) <= 0.65) return;
+      if (this.t < (unit.rootT || 0)) return;
+      if (unit.transit) return this.advance(unit, unit.transit, dt, multiplier);
+      if (goal.ramp) {
+        const stair = towerBuildings[goal.ramp].stair;
+        goal = unit.floor === stair.b.floor ? stair.b : stair.a;
+      }
+      if (sameLevel(unit, goal) && distance(unit, goal) <= 0.65) return;
       let route = unit.frostRoute;
       if (!route || route.version !== this.fortVersion
+          || (goal.floor || null) !== route.floor
           || (this.t >= route.retryAt && (distance(route.goal, goal) > 25 || !route.points[route.next]))) {
         route = {
-          version: this.fortVersion, goal: { x: goal.x, y: goal.y }, next: 0,
+          version: this.fortVersion, goal: { x: goal.x, y: goal.y }, floor: goal.floor || null, next: 0,
           retryAt: this.t + 0.46 + (unit.id % 13) * 0.024,
           points: routeBetween(unit, goal, this.fortGates),
         };
         unit.frostRoute = route;
       }
-      while (route.points[route.next] && distance(unit, route.points[route.next]) <= 0.65) route.next++;
+      while (route.points[route.next] && sameLevel(unit, route.points[route.next])
+          && distance(unit, route.points[route.next]) <= 0.65) route.next++;
       const next = route.points[route.next];
       if (!next) return;
+      if (!sameLevel(unit, next)) {
+        const stair = stairBetween(unit, next);
+        if (!stair) {
+          unit.frostRoute = null;
+          return;
+        }
+        const from = unit.floor ? stair.b : stair.a;
+        unit.x = from.x;
+        unit.y = from.y;
+        unit.ramp = stair.id;
+        unit.transit = next;
+      }
       this.advance(unit, next, dt, multiplier);
     },
 
@@ -811,6 +870,11 @@ export function createFrostpassRules(profile = 'standard') {
       if (unit.npc === 'commander') return;
       const dx = goal.x - unit.x, dy = goal.y - unit.y;
       const length = Math.hypot(dx, dy);
+      const onStairs = unit.transit === goal;
+      if (onStairs && length < 0.01) {
+        unit.floor = goal.floor || null;
+        unit.ramp = unit.transit = null;
+      }
       if (length < 0.01 || dt <= 0) return;
       const speed = (unit.speed || 84) * multiplier
         * (this.t < unit.spdT ? 2 : 1)
@@ -819,13 +883,17 @@ export function createFrostpassRules(profile = 'standard') {
         * (unit.stealth ? this.stealthOf(unit).speed : 1)
         * (this.t < unit.slowT ? unit.slowMul || 0.78 : 1);
       const fraction = Math.min(1, speed * dt / length);
-      const next = { x: unit.x + dx * fraction, y: unit.y + dy * fraction };
-      if (!canWalk(unit, next, this.fortGates)) {
+      const next = { x: unit.x + dx * fraction, y: unit.y + dy * fraction, floor: unit.floor };
+      if (!onStairs && !canWalk(unit, next, this.fortGates)) {
         if (unit.frostRoute) unit.frostRoute.points.length = 0;
         return;
       }
       unit.x = next.x;
       unit.y = next.y;
+      if (onStairs && fraction === 1) {
+        unit.floor = goal.floor || null;
+        unit.ramp = unit.transit = null;
+      }
       unit.face = dx >= 0 ? 1 : -1;
       unit.tryMove = unit.moving = true;
       unit.walk = (unit.walk || 0) + dt * speed / 24;
@@ -833,12 +901,18 @@ export function createFrostpassRules(profile = 'standard') {
 
     displace(unit, x, y) {
       if (unit.npc === 'commander') return;
+      if (unit.ramp) {
+        const { a, b } = towerBuildings[unit.ramp].stair;
+        unit.x = a.x;
+        unit.y = clamp(y, b.y, a.y);
+        return;
+      }
       const dx = x - unit.x, dy = y - unit.y;
       const steps = Math.ceil(Math.hypot(dx, dy) / 5);
       const origin = { x: unit.x, y: unit.y };
       for (let i = 1; i <= steps; i++) {
-        const next = { x: origin.x + dx * i / steps, y: origin.y + dy * i / steps };
-        if (unit.npc === 'guard' && !insideFort(next, forts[unit.side])) break;
+        const next = { x: origin.x + dx * i / steps, y: origin.y + dy * i / steps, floor: unit.floor };
+        if (unit.guardRoom && !contains(unit.guardRoom, next, 2)) break;
         if (!canWalk(unit, next, this.fortGates)) break;
         unit.x = next.x;
         unit.y = next.y;
@@ -846,12 +920,20 @@ export function createFrostpassRules(profile = 'standard') {
       unit.frostRoute = null;
     },
 
+    petSpawnPoint(unit) {
+      const landing = nearestPlatform(unit);
+      const state = this.mapPosition(landing);
+      const spot = { x: landing.x + (unit.side === 'p' ? -18 : 18), y: landing.y + 10, ...state };
+      return canWalk(landing, spot, this.fortGates) ? spot : { x: landing.x, y: landing.y, ...state };
+    },
+
     movePet(pet, anchor, x, y, dt) {
-      if (canWalk(pet, { x, y }, this.fortGates)) {
+      const step = { x, y, floor: pet.floor };
+      if (sameLevel(pet, anchor) && canWalk(pet, step, this.fortGates)) {
         pet.x = x;
         pet.y = y;
       } else {
-        this.goTo(pet, anchor, dt);
+        this.goTo(pet, anchor, dt, 260 / 84);
       }
     },
   };

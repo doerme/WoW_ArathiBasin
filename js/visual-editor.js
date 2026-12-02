@@ -1,11 +1,13 @@
-import { pixelEffectFor, pixelEffects } from './combat-fx.js';
+import { pixelEffectFor, pixelEffects, sceneEffectFor } from './combat-fx.js';
 import { createPixelAnimation, pixelWorldScale } from './pixel-animation.js';
 import { createModelPreview } from './model-preview.js';
+import { createSceneSpellPreview } from './scene-spell-preview.js';
+import { TYPHOON_DURATION } from './scene-spell-fx.js';
 import { defaultEquipment } from './unit-figures.js';
 import { unitForm } from './unit-forms.js';
 
 const $ = id => document.getElementById(id);
-const { catalog, files, forms, grips, weapons, equipment, limits, own, validate } = VISUAL_RULES;
+const { catalog, files, forms, grips, weapons, equipment, limits, own, sceneModels, validate } = VISUAL_RULES;
 const skills = catalog(CLASS_ORDER, CLASSES);
 const endpoint = 'api/visual-config';
 const tabs = [...document.querySelectorAll('[data-type]')];
@@ -13,7 +15,7 @@ const states = Object.fromEntries(Object.keys(files).map(key => [key, {
   draft: {}, saved: '{}', etag: null, status: '正在读取配置', error: false, busy: true, loading: true, recovery: null,
 }]));
 const outdatedService = '已从文件读取配置。本地服务需要重启，重启后可保留草稿并重试。';
-const stageNames = { castStart: '读条开始', hit: '命中', aoe: '范围', heal: '治疗' };
+const stageNames = { castStart: '读条开始', hit: '命中', aoe: '范围', heal: '治疗', scene: '范围表现' };
 const formNames = { humanoid: '人形', robe: '法袍', dracthyr: '龙人', bear: '熊', cat: '豹', moonkin: '枭兽', tree: '生命之树' };
 const gripNames = { fists: '徒手', staff: '法杖', bow: '弓', dual: '双持', twoHanded: '双手', shield: '单手与盾' };
 const weaponNames = { sword: '剑', axe: '斧', mace: '锤', dagger: '匕首', glaive: '战刃' };
@@ -32,6 +34,7 @@ let type = 'skill-effects';
 let cls = CLASS_ORDER[0], skillId, stage, gearSlot = 'head';
 let canWrite = false;
 let modelPreview, modelPreviewFailed = false;
+let spellPreview, spellPreviewFailed = false;
 let pixelRequest = 0;
 const pixelCanvas = $('pixel-canvas');
 const ctx = pixelCanvas.getContext('2d');
@@ -42,6 +45,7 @@ const usesModel = () => isModel() || isEquipment();
 const current = () => states[type];
 const bucket = () => own(current().draft, cls);
 const entry = () => skills.get(cls).get(skillId);
+const hasLegacyRange = () => stage === 'scene' && own(own(bucket(), skillId), 'aoe') !== undefined;
 const presetIds = new Map();
 const presets = () => bucket() || [];
 const currentPreset = () => presets().find(preset => preset.id === presetIds.get(cls)) ?? presets()[0];
@@ -205,25 +209,26 @@ for (const key of CLASS_ORDER) {
   families.get(family).append(new Option(CLASSES[key].name, key));
 }
 
-function previewEvent() {
+function previewEvent(kind = stage) {
   const { skill } = entry();
   let school = skill.fxSchool || skill.style;
-  if (stage === 'hit' && skill.chain) school = 'lightning';
-  if (stage === 'hit' && skill.totem?.effect === 'damage') school = skill.totem.kind === 'wolves' ? 'slash' : 'fire';
-  if (stage === 'hit' && !school && !skill.totem && CLASSES[cls].role !== 'ranged') school = 'slash';
-  if (stage === 'aoe' && (skill.aura || skill.ignite)) school = 'fire';
-  if (stage === 'aoe' && skill.totem?.link) school = 'water';
-  if (stage === 'aoe' && skill.kind === 'karma') school = 'nature';
-  if (stage === 'aoe' && skill.kind === 'leapstrike' && !school) school = 'earth';
-  if (stage === 'heal' && skill.totem?.effect === 'heal') school = 'water';
-  return { kind: stage, fxClass: cls, fxSkill: skillId, school, r: skill.aoe || skill.r };
+  if (kind === 'hit' && skill.chain) school = 'lightning';
+  if (kind === 'hit' && skill.totem?.effect === 'damage') school = skill.totem.kind === 'wolves' ? 'slash' : 'fire';
+  if (kind === 'hit' && !school && !skill.totem && CLASSES[cls].role !== 'ranged') school = 'slash';
+  if (kind === 'aoe' && (skill.aura || skill.ignite)) school = 'fire';
+  if (kind === 'aoe' && skill.totem?.link) school = 'water';
+  if (kind === 'aoe' && skill.kind === 'karma') school = 'nature';
+  if (kind === 'aoe' && skill.kind === 'leapstrike' && !school) school = 'earth';
+  if (kind === 'heal' && skill.totem?.effect === 'heal') school = 'water';
+  return { kind, fxClass: cls, fxSkill: skillId, fxScene: skill.visualScene, school,
+    r: skill.aoe || skill.r || (skill.visualScene ? skill.range : undefined) };
 }
 
 function renderFields() {
   $('effect-fields').hidden = usesModel();
   $('model-fields').hidden = !isModel();
   $('equipment-fields').hidden = !isEquipment();
-  $('pixel-view').hidden = $('pixel-controls').hidden = usesModel();
+  $('pixel-controls').hidden = usesModel();
   $('model-stage').hidden = $('model-view').hidden = $('model-controls').hidden = !usesModel();
   $('model-stage').classList.toggle('gear-stage', isEquipment());
   $('gear-spec').hidden = !isEquipment();
@@ -265,24 +270,34 @@ function renderFields() {
     });
     skillId = options($('skill'), skillItems, skillId);
     const currentSkill = entry();
-    const stages = currentSkill?.stages || [];
+    const allStages = currentSkill?.stages || [];
+    const stages = allStages.includes('scene') ? ['scene', ...allStages.filter(key => key !== 'aoe' && key !== 'scene')] : allStages;
     stage = options($('stage'), stages.map(key => [key, stageNames[key]]), stage);
     $('no-stage').hidden = Boolean(stage);
     $('stage-fields').hidden = !stage;
     if (stage) {
       const event = previewEvent();
-      const base = pixelEffectFor(event, {});
+      const scene = stage === 'scene';
+      const base = scene ? undefined : pixelEffectFor(event, {});
       const fx = settings();
+      const model = Object.hasOwn(sceneModels, fx?.effect);
+      const defaultName = scene ? sceneModels[event.fxScene] : base?.[0].meta.name ?? '无特效';
+      $('effect-legend').textContent = scene ? '范围特效' : '像素特效';
       options($('effect'), [
-        ['', base ? '默认 · ' + base[0].meta.name : '默认 · 无特效'],
-        ['off', '关闭像素特效'],
+        ['', '默认 · ' + defaultName],
+        ['off', scene ? '关闭范围表现' : '关闭像素特效'],
+        ...(scene ? Object.entries(sceneModels).map(([key, name]) => [key, '3D · ' + name]) : []),
         ...VISUAL_RULES.effects.map(key => [key, pixelEffects[key].meta.name + ' · ' + key]),
       ], fx === null ? 'off' : fx?.effect);
+      $('legacy-range').hidden = fx !== undefined || !hasLegacyRange();
       $('effect-options').hidden = !fx;
-      $('fx-scale').placeholder = base?.[1] ?? '0.4';
-      $('fx-speed').placeholder = base?.[2] ?? '2';
+      $('fx-color-field').hidden = !model;
+      $('fx-palette-fields').hidden = model;
+      $('fx-scale').placeholder = model ? '1' : base?.[1] ?? '0.4';
+      $('fx-speed').placeholder = model ? '1' : base?.[2] ?? '2';
       $('fx-scale').value = fx?.scale ?? '';
       $('fx-speed').value = fx?.speed ?? '';
+      $('fx-color').value = fx?.color ?? '';
       $('palette').value = fx?.palette?.join(', ') ?? '';
     }
     $('preview-name').textContent = (currentSkill?.skill.name || CLASSES[cls].name) + (stage ? ' · ' + stageNames[stage] : '');
@@ -305,7 +320,7 @@ function updateActions() {
   const error = validationError();
   const dirty = JSON.stringify(state.draft) !== state.saved;
   $('save').disabled = !canWrite || !state.etag || state.busy || state.recovery || !dirty || Boolean(error);
-  $('restore').disabled = state.busy || (isEquipment() ? !Object.keys(settings() || {}).length : settings() === undefined);
+  $('restore').disabled = state.busy || (isEquipment() ? !Object.keys(settings() || {}).length : settings() === undefined && !hasLegacyRange());
   $('stage-fields').disabled = $('model-fields').disabled = $('equipment-fields').disabled = state.loading;
   $('restore').title = isEquipment() ? '清空当前预设的装备外观' :
     isModel() ? '恢复当前专精模型的默认配置' : '恢复当前特效阶段的默认配置';
@@ -329,8 +344,12 @@ function setEffect(value) {
   const data = current().draft;
   const group = { ...bucket() };
   const settings = { ...own(group, skillId) };
-  if (value === undefined) delete settings[stage];
-  else settings[stage] = value;
+  if (value === undefined) {
+    delete settings[stage];
+    if (stage === 'scene') delete settings.aoe;
+  } else {
+    settings[stage] = value;
+  }
   if (Object.keys(settings).length) group[skillId] = settings;
   else delete group[skillId];
   if (Object.keys(group).length) data[cls] = group;
@@ -348,6 +367,9 @@ function draftChanged(refresh = false) {
 
 function updatePreview() {
   cancelAnimationFrame(pixelRequest);
+  spellPreview?.stop();
+  $('pixel-view').hidden = usesModel() || stage === 'scene';
+  $('spell-scene-view').hidden = usesModel() || stage !== 'scene';
   if (usesModel()) {
     if (!modelPreview && !modelPreviewFailed) {
       try {
@@ -372,9 +394,13 @@ function updatePreview() {
     }
     return;
   }
+  const invalid = validationError();
+  if (stage === 'scene') {
+    updateSpellPreview(invalid);
+    return;
+  }
   pixelCanvas.width = $('pixel-view').clientWidth;
   pixelCanvas.height = $('pixel-view').clientHeight;
-  const invalid = validationError();
   const event = stage ? previewEvent() : null;
   const fx = event && !invalid && pixelEffectFor(event, current().draft);
   $('pixel-empty').hidden = Boolean(fx);
@@ -408,6 +434,35 @@ function updatePreview() {
     pixelRequest = requestAnimationFrame(frame);
   }
   pixelRequest = requestAnimationFrame(frame);
+}
+
+function updateSpellPreview(invalid) {
+  const panel = $('spell-scene-view');
+  const event = previewEvent();
+  const draft = current().draft;
+  const effect = !invalid && sceneEffectFor(event, draft);
+  if (effect && !spellPreview && !spellPreviewFailed) {
+    try {
+      spellPreview = createSceneSpellPreview(panel);
+    } catch {
+      spellPreviewFailed = true;
+    }
+  }
+  const ready = Boolean(effect && spellPreview);
+  const canvas = panel.querySelector('canvas');
+  if (canvas) canvas.hidden = !ready;
+  const note = $('spell-scene-empty');
+  note.hidden = ready;
+  $('replay').disabled = !ready;
+  if (!ready) {
+    note.textContent = invalid ? '修正参数后可预览' : effect ? '当前浏览器无法打开 3D 预览，可以继续编辑。' : '此技能的范围表现已关闭';
+    return;
+  }
+  const { skill, stages } = entry();
+  const short = skill.kind === 'typhoon';
+  const duration = short ? TYPHOON_DURATION : skill.aura || skill.dur;
+  const legacy = effect.original && stages.includes('aoe') ? pixelEffectFor(previewEvent('aoe'), draft) : undefined;
+  spellPreview.play(effect, { r: event.r, knock: skill.knock, short, duration }, legacy);
 }
 
 async function readConfig(key, url) {
@@ -522,18 +577,24 @@ $('spec').addEventListener('change', event => {
   gearNotice('');
   renderFields();
 });
-$('skill').addEventListener('change', event => { skillId = event.target.value; renderFields(); });
+$('skill').addEventListener('change', event => {
+  skillId = event.target.value;
+  if (entry()?.skill.visualScene) stage = 'scene';
+  renderFields();
+});
 $('stage').addEventListener('change', event => { stage = event.target.value; renderFields(); });
 $('effect').addEventListener('change', ({ target: { value } }) => {
-  const previous = settings();
+  const previous = stage === 'scene' ? undefined : settings();
   setEffect(value === '' ? undefined : value === 'off' ? null : { ...previous, effect: value });
   draftChanged(true);
 });
 const readNumber = input => input.value === '' ? (input.validity.badInput ? NaN : undefined) : Number(input.value);
-for (const [id, name] of [['fx-scale', 'scale'], ['fx-speed', 'speed'], ['palette', 'palette']]) {
+for (const [id, name] of [['fx-scale', 'scale'], ['fx-speed', 'speed'], ['palette', 'palette'], ['fx-color', 'color']]) {
   $(id).addEventListener('input', ({ target }) => {
     const updated = { ...settings() };
-    const value = name === 'palette' ? (target.value.trim() ? target.value.split(',').map(color => color.trim()) : undefined) : readNumber(target);
+    const trimmed = target.value.trim();
+    const value = name === 'palette' ? (trimmed ? trimmed.split(',').map(color => color.trim()) : undefined)
+      : name === 'color' ? trimmed || undefined : readNumber(target);
     if (value === undefined) delete updated[name];
     else updated[name] = value;
     setEffect(updated);
@@ -621,7 +682,7 @@ $('reload').addEventListener('click', () => load(type, { discard: current().reco
 $('replay').addEventListener('click', updatePreview);
 $('pose').addEventListener('change', updatePreview);
 $('gear-form').addEventListener('change', updatePreview);
-new ResizeObserver(() => { if (!usesModel()) updatePreview(); }).observe($('pixel-view'));
+new ResizeObserver(() => { if (!usesModel() && stage !== 'scene') updatePreview(); }).observe($('pixel-view'));
 window.addEventListener('beforeunload', event => {
   if (canWrite && Object.values(states).some(state => JSON.stringify(state.draft) !== state.saved)) {
     event.preventDefault();

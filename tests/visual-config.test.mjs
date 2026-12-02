@@ -3,7 +3,9 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import classic from '../js/classic-equipment.js';
 import rules from '../js/visual-rules.js';
-import { pixelEffectFor, pixelEffects } from '../js/combat-fx.js';
+import { pixelEffectFor, pixelEffects, sceneEffectFor } from '../js/combat-fx.js';
+import { Group } from '../lib/three/three.module.min.js';
+import { SceneSpellEffects, TYPHOON_DURATION } from '../js/scene-spell-fx.js';
 import { formHeight, unitForm } from '../js/unit-forms.js';
 import { assignEquipment } from '../js/visual-config.js';
 
@@ -104,6 +106,129 @@ test('特效覆盖按专精、技能和阶段匹配，且保留素材默认配�
   assert.deepEqual(pixelEffectFor({ ...event, fxClass: 'pwar' }, config), pixelEffectFor(event, {}));
   assert.throws(() => rules.validate('skill-effects', { warrior: { [skill.visualId]: { castStart: null } } }, catalog));
   assert.throws(() => rules.validate('spec-models', { warrior: { equipment: { grip: 'bow', weapon: 'axe' } } }, catalog));
+});
+
+test('三个平衡德技能都能使用任一场景素材，材质和像素参数分别校验', () => {
+  const balance = catalog.get('bdruid');
+  assert.deepEqual([...balance].filter(([, data]) => data.stages.includes('scene')).map(([id]) => id), ['burst', 'tactical', 'interrupt']);
+  for (const id of ['burst', 'tactical', 'interrupt']) {
+    for (const effect of Object.keys(rules.sceneModels)) {
+      const config = { bdruid: { [id]: { scene: { effect, color: '#aabbcc', scale: 1.25, speed: 1.5 } } } };
+      assert.equal(rules.validate('skill-effects', config, catalog), config);
+    }
+  }
+  const validateScene = scene => rules.validate('skill-effects', { bdruid: { tactical: { scene } } }, catalog);
+  assert.doesNotThrow(() => validateScene(null));
+  assert.doesNotThrow(() => validateScene({ effect: 'fire/fire-ring', palette: ['#eeee00', '#ff00ff'] }));
+  assert.throws(() => validateScene({ effect: 'model/starfall', color: 'white' }), /scene\.color/);
+  assert.throws(() => validateScene({ effect: 'model/starfall', palette: ['#ffffff', '#000000'] }), /scene\.palette/);
+  assert.throws(() => validateScene({ effect: 'model/typhoon', speed: 0 }), /scene\.speed/);
+  assert.throws(() => validateScene({ effect: ['model/typhoon'] }), /scene\.effect/);
+  assert.throws(() => validateScene({ effect: 'fire/fire-ring', color: '#ffffff' }), /scene\.color/);
+  assert.throws(() => rules.validate('skill-effects', { bdruid: { burst: { aoe: { effect: 'model/typhoon' } } } }, catalog), /aoe\.effect/);
+  assert.throws(() => rules.validate('skill-effects', { bdruid: { survival: { scene: null } } }, catalog), /survival\.scene/);
+});
+
+test('整组关闭和替换优先于旧范围设置，独立命中仍使用原阶段', () => {
+  const event = { kind: 'aoe', school: 'fire', fxClass: 'bdruid', fxSkill: 'burst', fxScene: 'model/starfall' };
+  const range = { effect: 'ice/frost-nova', scale: 0.62 };
+  const config = { bdruid: { burst: { aoe: range } } };
+  const stages = config.bdruid.burst;
+  rules.validate('skill-effects', config, catalog);
+  assert.deepEqual(sceneEffectFor(event, config), { effect: 'model/starfall', original: true });
+  assert.deepEqual(pixelEffectFor(event, config).slice(0, 2), [pixelEffects[range.effect], 0.62]);
+  stages.aoe = null;
+  assert.equal(pixelEffectFor(event, config), undefined);
+  assert.equal(sceneEffectFor(event, config).effect, 'model/starfall');
+
+  stages.aoe = range;
+  stages.scene = null;
+  assert.equal(sceneEffectFor(event, config), undefined);
+  assert.equal(pixelEffectFor(event, config), undefined);
+  assert.equal(pixelEffectFor({ ...event, kind: 'hit' }, config)[0], pixelEffects['explosions/small-explosion']);
+
+  stages.scene = { effect: 'model/solar-beam', speed: 2 };
+  assert.deepEqual(sceneEffectFor(event, config), stages.scene);
+  assert.equal(pixelEffectFor(event, config), undefined);
+  stages.scene = { effect: 'water/splash', speed: 1.5 };
+  assert.deepEqual(sceneEffectFor(event, config).pixel.slice(0, 3), [pixelEffects['water/splash'], 0.4, 1.5]);
+  assert.equal(pixelEffectFor(event, config), undefined);
+  delete stages.scene;
+  assert.equal(pixelEffectFor(event, config)[0], pixelEffects[range.effect]);
+});
+
+test('星辰坠落、日光术和台风沿实际施法路径标记场景表现', () => {
+  const { sim, source, target, skills } = setup('bdruid');
+  sim.applySkillHit(source, target, skills.burst, 1);
+  assert.equal(source.auraVisual.fxScene, 'model/starfall');
+  const direct = eventFor(sim, 'hit', source, skills.burst);
+  assert.equal(direct.fxScene, 'model/starfall');
+  sim.t++;
+  sim.updateUnit(source, 1 / 60);
+  assert.equal(eventFor(sim, 'aoe', source, skills.burst).fxScene, 'model/starfall');
+
+  sim.canAffect = () => true;
+  sim.castTactical(source, target, skills.interrupt);
+  const zone = sim.zones[0];
+  assert.equal(zone.fxScene, 'model/solar-beam');
+  assert.equal(zone.fxSkill, 'interrupt');
+  assert.equal(zone.until, sim.t + skills.interrupt.dur);
+  target.castKind = 'attack';
+  sim.updateZones(0);
+  assert.equal(target.castKind, '');
+  assert.ok(target.silenceT > sim.t);
+
+  sim.castTactical(source, target, skills.tactical);
+  assert.equal(eventFor(sim, 'typhoon', source, skills.tactical).fxScene, 'model/typhoon');
+  assert.equal(eventFor(sim, 'aoe', source, skills.tactical).fxScene, 'model/typhoon');
+  sim.fx.length = 0;
+  target.x = source.x + skills.tactical.range * 2;
+  sim.castTactical(source, null, skills.tactical);
+  eventFor(sim, 'typhoon', source, skills.tactical);
+  assert.equal(sim.fx.some(event => event.kind === 'aoe'), false);
+});
+
+test('持续场景替换跟随锚点、按楼层贴地并到期回收', () => {
+  const root = new Group();
+  const scene = new SceneSpellEffects(root, (_x, _y, point) => point.floor === 'upper' ? 80 : 0);
+  const point = { x: 10, y: 20, floor: 'upper' };
+  const source = { key: {}, point, effect: { effect: 'model/solar-beam', scale: 1.25, color: '#ffbb00' }, r: 60, until: 5 };
+  scene.sync(0, [source]);
+  const [disk, rim, beam] = root.children[0].children;
+  assert.equal(disk.geometry.parameters.radius, 60);
+  assert.equal(disk.geometry.attributes.position.getY(0), Math.fround(80.7));
+  assert.equal(beam.geometry.parameters.height, 137.5);
+  assert.equal(beam.material.color.getHexString(), 'ffbb00');
+  Object.assign(point, { x: 30, y: 40, floor: null });
+  scene.sync(2, [source]);
+  assert.deepEqual(beam.position.toArray(), [30, 68.75, 40]);
+  assert.equal(rim.geometry.attributes.position.getY(0), Math.fround(0.7));
+  let disposed = 0;
+  beam.material.addEventListener('dispose', () => disposed++);
+  scene.sync(source.until, [source]);
+  assert.equal(root.children.length, 0);
+  assert.equal(disposed, 1);
+});
+
+test('台风换成落星时完整播放一次并回收星体、拖尾和涟漪', () => {
+  const root = new Group();
+  const scene = new SceneSpellEffects(root, () => 0);
+  const source = { key: {}, point: { x: 0, y: 0 }, effect: { effect: 'model/starfall' }, r: 90,
+    dx: 1, dy: 0, short: true, until: TYPHOON_DURATION };
+  scene.sync(0, [source]);
+  const group = root.children[0];
+  const [star] = group.children;
+  assert.equal(star.position.x, 45);
+  let disposed = 0;
+  star.children[0].geometry.addEventListener('dispose', () => disposed++);
+  scene.sync(0.6, [source]);
+  assert.deepEqual(group.children.map(mesh => mesh.geometry.type), ['RingGeometry']);
+  assert.equal(disposed, 1);
+  group.children[0].geometry.addEventListener('dispose', () => disposed++);
+  scene.sync(TYPHOON_DURATION, [source]);
+  assert.equal(root.children.length, 0);
+  assert.equal(disposed, 2);
+  assert.equal(scene.falling, 0);
 });
 
 test('每个专精共有六个护甲槽，经典套装与原有款式均可选', () => {

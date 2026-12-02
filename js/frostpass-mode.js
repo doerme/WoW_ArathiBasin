@@ -17,9 +17,11 @@ const pct = value => Math.round(Math.max(0, Math.min(1, value)) * 100);
 const commanderHp = unit => unit.dead ? 0 : Math.max(1, pct(unit.hp / unit.maxHp));
 
 function row(id, name, point) {
-  const hint = '定位' + name + (point.supplyTower ? ' · 焚毁扣除援军' : '');
+  const hint = '定位' + name + (point.floor ? '二楼' : point.building ? '大厅' : '') +
+    (point.supplyTower ? ' · 焚毁扣除援军' : '');
+  const building = point.building ? ' data-camera-building="' + point.building + '"' : '';
   return '<button type="button" class="nrow frost-objective" data-camera-x="' + point.x +
-    '" data-camera-y="' + point.y + '" title="' + hint + '">' +
+    '" data-camera-y="' + point.y + '" title="' + hint + '"' + building + '>' +
     '<i class="ndot" id="frost-dot-' + id + '"></i><span class="nn">' + name + '</span>' +
     '<span class="nbar" aria-hidden="true"><i id="frost-bar-' + id + '"></i></span>' +
     '<span class="frost-objective-state" id="frost-state-' + id + '"></span></button>';

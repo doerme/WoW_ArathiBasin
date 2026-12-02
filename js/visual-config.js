@@ -24,9 +24,9 @@ export function assignEquipment(units, bySpec = active['spec-equipment'], choose
   return assignments;
 }
 
-export function effectOverride(event, settings = active['skill-effects']) {
+export function effectOverride(event, settings = active['skill-effects'], stage = event.kind) {
   if (!event.fxSkill) return undefined;
-  return own(own(own(settings, event.fxClass), event.fxSkill), event.kind);
+  return own(own(own(settings, event.fxClass), event.fxSkill), stage);
 }
 
 export async function loadVisualConfig() {

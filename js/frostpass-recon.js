@@ -1,6 +1,6 @@
-import { forts, groundAt } from './frostpass-map.js';
+import { forts, frostpassExpansion, groundAt } from './frostpass-map.js';
 
-const FLIGHT_TIME = 12;
+const FLIGHT_TIME = 12 * frostpassExpansion;
 const REVEAL_RADIUS = 150;
 const REVEAL_TIME = 4;
 
@@ -11,7 +11,7 @@ export function startRecon(sim, side, armory) {
   const lengths = path.slice(1).map((point, i) => Math.hypot(point.x - path[i].x, point.y - path[i].y));
   sim.reconFlights.push({
     side, path, lengths, startAt: sim.t, endAt: sim.t + FLIGHT_TIME,
-    x: home.x, y: home.y, heading: 0, altitude: groundAt(home.x, home.y) + 110,
+    x: home.x, y: home.y, heading: 0, altitude: groundAt(home.x, home.y) + 110 * frostpassExpansion,
   });
 }
 
@@ -27,7 +27,8 @@ export function updateRecon(sim) {
     flight.x = a.x + (b.x - a.x) * fraction;
     flight.y = a.y + (b.y - a.y) * fraction;
     flight.heading = Math.atan2(b.y - a.y, b.x - a.x);
-    flight.altitude = Math.max(groundAt(flight.x, flight.y) + 85, 118 + 70 * Math.sin(phase * Math.PI));
+    flight.altitude = Math.max(groundAt(flight.x, flight.y) + 85 * frostpassExpansion,
+      (118 + 70 * Math.sin(phase * Math.PI)) * frostpassExpansion);
 
     for (const enemy of sim.units) {
       if (enemy.dead || enemy.side === flight.side || !enemy.stealth

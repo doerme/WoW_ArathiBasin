@@ -190,6 +190,21 @@
   .frost-objective-state[data-state=active]{color:#ffe08a}
   .frost-objective-state[data-state=burning]{color:#f5a07d}
   .frost-objective-state[data-state=lost]{color:#9a9388}
+  .frost-build-view{
+    position:absolute; top:10px; left:50%; transform:translateX(-50%); z-index:3;
+    display:flex; align-items:center; gap:4px; padding:5px;
+    background:#151d18eb; border:1px solid #697261; border-radius:4px;
+    white-space:nowrap; font-size:11px; color:#eee6ca;
+  }
+  .frost-build-view[hidden]{display:none}
+  .frost-build-view span{padding:0 4px}
+  .frost-build-view button{
+    min-height:28px; padding:3px 6px; border:1px solid #697261; border-radius:3px;
+    background:#1d2820; color:inherit; font:inherit; cursor:pointer;
+  }
+  .frost-build-view button[aria-pressed=true], .frost-build-view button:hover{
+    color:var(--gold); border-color:var(--gold);
+  }
   .frost-readiness{display:flex; justify-content:space-between; gap:8px; margin-top:6px; font-size:10px}
   #frost-readiness-p{color:#8ec4ef}
   #frost-readiness-e{color:#e39a80}

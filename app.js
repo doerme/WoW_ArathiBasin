@@ -174,6 +174,7 @@ function fxDemoStart() {
   Sim.capMul = { p: 1, e: 1 };
   const u = Sim.add('p', 'ranged', 'steady', { hp: 1, atk: 1, spd: 1 }, 'bdruid');
   u.x = 760; u.y = 570;
+  u.auraVisual = skillVisualEvent(u, CLASSES.bdruid.skills.burst);
   window.FXDEMO = u;
   /* 假人当台风靶子，站平衡德正南方 */
   const foe = Sim.add('e', 'melee', 'steady', { hp: 1, atk: 1, spd: 1 }, 'warrior');
@@ -198,7 +199,8 @@ function fxDemoTick() {
   /* 日光圈跟随：每 1.2 秒在脚下压一片 20 码区域 */
   if (Sim.t >= (u._zoneNext || 0)) {
     u._zoneNext = Sim.t + 1.2;
-    Sim.zones.push({ x: u.x, y: u.y, r: 20 * 3, until: Sim.t + 4, side: 'p', nextFx: Sim.t });
+    Sim.zones.push({ ...skillVisualEvent(u, CLASSES.bdruid.skills.interrupt),
+      x: u.x, y: u.y, dx: u.face || 1, dy: 0, r: 20 * 3, until: Sim.t + 4, side: 'p', nextFx: Sim.t });
   }
   /* 演示用假人保持存活并周期性吃一发台风 */
   const foe = window.FXDEMO_FOE;
@@ -591,7 +593,8 @@ function bind() {
   $('node-list').addEventListener('click', e => {
     const button = e.target.closest('[data-camera-x]');
     if (button) {
-      const { cameraX, cameraY, cameraHeight } = button.dataset;
+      const { cameraBuilding, cameraX, cameraY, cameraHeight } = button.dataset;
+      if (cameraBuilding && window.V3?.focusBuilding(cameraBuilding)) return;
       window.V3?.focusPoint(Number(cameraX), Number(cameraY), Number(cameraHeight));
     }
   });

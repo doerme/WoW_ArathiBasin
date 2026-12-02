@@ -51,6 +51,9 @@ var Simulation = {
   canAffect() { return true; },
   distanceBetween(a, b) { return dist(a.x, a.y, b.x, b.y); },
   mapPosition() { return {}; },
+  petSpawnPoint(unit) {
+    return { x: unit.x + (unit.side === 'p' ? -18 : 18), y: unit.y + 10, ...this.mapPosition(unit) };
+  },
   displace(unit, x, y) { unit.x = x; unit.y = y; },
   movePet(pet, anchor, x, y) { this.displace(pet, x, y); },
   projectileSight(shot, target) {
@@ -506,7 +509,7 @@ var Simulation = {
     if (!pc || !u || u.dead) return null;
     const p = {
       id: this.uid++, owner: u.id, side: u.side, ownerCls: u.cls,
-      x: u.x + (u.side === 'p' ? -18 : 18), y: u.y + 10, ...this.mapPosition(u),
+      ...this.petSpawnPoint(u),
       hp: pc.hp, maxHp: pc.hp, state: 'follow', tgt: null,
       nextAtk: 0, respawnAt: 0, color: pc.color || '#D2A679',
     };
@@ -3040,7 +3043,7 @@ var Simulation = {
       const fx = tgt ? tgt.x - u.x : (u.face || 1), fy = tgt ? tgt.y - u.y : 0;
       const fl = Math.hypot(fx, fy) || 1;
       /* 台风起手即推专属事件：3D 原生风锥，空放也有可见表现 */
-      this.fx.push({ kind: 'typhoon', x: u.x, y: u.y, ...this.mapPosition(u), dx: fx / fl, dy: fy / fl,
+      this.fx.push({ kind: 'typhoon', ...skillVisualEvent(u, s), x: u.x, y: u.y, ...this.mapPosition(u), dx: fx / fl, dy: fy / fl,
         r: R, kn: s.knock || 60, t: 0, color: cls.color });
       let any = false;
       for (const o of this.units) {
@@ -3073,8 +3076,9 @@ var Simulation = {
     }
     /* 日光术：目标位置留一片沉默区，进圈的敌人不能读新条（updateZones 每帧结算）。 */
     if (s.kind === 'silencezone' && tgt) {
-      this.zones.push({ x: tgt.x, y: tgt.y, ...this.mapPosition(tgt), r: s.r || 24, until: this.t + (s.dur || 5),
-        side: u.side, nextFx: this.t });
+      this.zones.push({ ...skillVisualEvent(u, s), x: tgt.x, y: tgt.y, ...this.mapPosition(tgt),
+        dx: tgt.x - u.x || (tgt.y === u.y ? u.face || 1 : 0), dy: tgt.y - u.y,
+        r: s.r || 24, until: this.t + (s.dur || 5), side: u.side, nextFx: this.t });
       this.fx.push({ kind: 'skill', x: u.x, y: u.y - 18, ...this.mapPosition(u), t: 0, text: s.name, color: cls.color });
       this.fx.push({ kind: 'aura', x: tgt.x, y: tgt.y, ...this.mapPosition(tgt), t: 0.4, r: s.r || 24, color: '#FFE066' });
       this.stat.skills = (this.stat.skills || 0) + 1;
@@ -3971,5 +3975,8 @@ function createSimulation(battlefield) {
 }
 
 function skillVisualEvent(unit, skill) {
-  return skill?.visualId && unit ? { fxClass: unit.cls, fxSkill: skill.visualId } : undefined;
+  if (!skill?.visualId || !unit) return;
+  const visual = { fxClass: unit.cls, fxSkill: skill.visualId };
+  if (skill.visualScene) visual.fxScene = skill.visualScene;
+  return visual;
 }
