@@ -602,11 +602,6 @@ Engine.setSpeed = function (s) {
 /* ---------------- 启动 ---------------- */
 window.addEventListener('DOMContentLoaded', async () => {
   if (location.protocol === 'file:') return;
-  if (['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)) {
-    fetch('api/visual-config', { cache: 'no-store' }).then(response => response.ok && response.json()).then(capability => {
-      $('visual-editor-link').hidden = capability?.enabled !== true;
-    }).catch(() => {});
-  }
   try {
     const { loadVisualConfig } = await import('./js/visual-config.js');
     const failures = await loadVisualConfig();

@@ -10,6 +10,7 @@ export function createModelPreview(panel) {
   camera.position.set(58, 42, 86);
   const renderer = new THREE.WebGLRenderer({ antialias: true });
   renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+  renderer.domElement.setAttribute('aria-label', '角色模型预览');
   panel.append(renderer.domElement);
   const controls = new OrbitControls(camera, renderer.domElement);
   controls.target.set(0, 15, 0);
@@ -27,8 +28,10 @@ export function createModelPreview(panel) {
   const ground = new THREE.GridHelper(140, 14, 0x535d42, 0x2e382d);
   scene.add(ground);
 
-  let appearance, unit, modelHeight, pose = 'idle', poseStart = 0;
-  const figures = new UnitFigures(scene, 1, { modelFor: () => appearance || {}, showIndicators: false });
+  let appearance, outfit, unit, modelHeight, fittingMode, pose = 'idle', poseStart = 0;
+  const figures = new UnitFigures(scene, 1, {
+    modelFor: () => appearance || {}, equipmentFor: () => outfit, showIndicators: false,
+  });
   const floor = () => 0;
   new ResizeObserver(() => {
     const { clientWidth: width, clientHeight: height } = panel;
@@ -54,19 +57,22 @@ export function createModelPreview(panel) {
   }
   requestAnimationFrame(frame);
   return {
-    update(cls, settings, action) {
+    update(cls, settings, action, { equipment, fitting = false } = {}) {
       if (unit?.cls !== cls) {
         unit = { cls, role: CLASSES[cls].role, side: 'p', x: 0, y: 0 };
       }
       appearance = settings;
+      outfit = equipment;
       const height = formHeight(unitForm(unit, 0, settings || {}), settings);
-      if (height !== modelHeight) {
+      if (height !== modelHeight || fitting !== fittingMode) {
         const offset = camera.position.clone().sub(controls.target);
-        const distance = Math.max(100, (height / 2 + 8) / Math.tan(camera.fov * Math.PI / 360));
+        const padding = fitting ? 5 : 8;
+        const distance = Math.max(fitting ? 64 : 100, (height / 2 + padding) / Math.tan(camera.fov * Math.PI / 360));
         controls.target.y = height * 0.45;
         camera.position.copy(controls.target).add(offset.setLength(distance));
         controls.update();
         modelHeight = height;
+        fittingMode = fitting;
       }
       if (pose !== action) {
         pose = action;

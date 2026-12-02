@@ -1,7 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
-const { CLASSES, CLASS_ORDER } = require('./data.js');
+const { CLASSES, CLASS_ORDER, CLASS_FAMILY } = require('./data.js');
 const rules = require('./js/visual-rules.js');
 
 const endpoint = '/api/visual-config';
@@ -52,7 +52,7 @@ async function handleConfig(req, res, pathname, host) {
   try {
     if (req.method === 'GET') {
       const { contents, etag } = currentFile(file);
-      const data = rules.validate(type, JSON.parse(contents.replace(/^\uFEFF/, '')), catalog);
+      const data = rules.validate(type, JSON.parse(contents.replace(/^\uFEFF/, '')), catalog, CLASS_FAMILY);
       respond(res, 200, data, { ETag: etag });
     } else if (req.method !== 'PUT') {
       respond(res, 405, { error: '请求方法无效。' }, { Allow: 'GET, PUT' });
@@ -82,7 +82,7 @@ async function save(req, res, file, type) {
   if (size > maxBytes) return respond(res, 413, { error: '配置文件过大。' });
   let data;
   try {
-    data = rules.validate(type, JSON.parse(Buffer.concat(chunks).toString('utf8')), catalog);
+    data = rules.validate(type, JSON.parse(Buffer.concat(chunks).toString('utf8')), catalog, CLASS_FAMILY);
   } catch (error) {
     return respond(res, 422, { error: error.message });
   }

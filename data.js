@@ -1502,4 +1502,4 @@ function applyCard(run, card) {
   run.picks.push(card.id);
 }
 
-if (typeof module === 'object' && module.exports) module.exports = { CLASSES, CLASS_ORDER };
+if (typeof module === 'object' && module.exports) module.exports = { CLASSES, CLASS_ORDER, CLASS_FAMILY };

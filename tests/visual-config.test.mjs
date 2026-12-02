@@ -7,10 +7,12 @@ import { formHeight, unitForm } from '../js/unit-forms.js';
 
 const scripts = ['data.js', 'arathi-terrain.js', 'sim.js', 'arathi.js']
   .map(file => readFileSync(new URL('../' + file, import.meta.url), 'utf8'));
-const { CLASSES, CLASS_ORDER, createSimulation, ArathiRules } = new Function(
-  scripts.join('\n') + '\nreturn { CLASSES, CLASS_ORDER, createSimulation, ArathiRules };'
+const { CLASSES, CLASS_ORDER, CLASS_FAMILY, createSimulation, ArathiRules } = new Function(
+  scripts.join('\n') + '\nreturn { CLASSES, CLASS_ORDER, CLASS_FAMILY, createSimulation, ArathiRules };'
 )();
 const catalog = rules.catalog(CLASS_ORDER, CLASSES);
+const { equipment } = rules;
+const validateOutfit = data => rules.validate('spec-equipment', data, catalog, CLASS_FAMILY);
 
 function setup(cls) {
   const sim = createSimulation(ArathiRules);
@@ -100,6 +102,46 @@ test('特效覆盖按专精、技能和阶段匹配，且保留素材默认配�
   assert.deepEqual(pixelEffectFor({ ...event, fxClass: 'pwar' }, config), pixelEffectFor(event, {}));
   assert.throws(() => rules.validate('skill-effects', { warrior: { [skill.visualId]: { castStart: null } } }, catalog));
   assert.throws(() => rules.validate('spec-models', { warrior: { equipment: { grip: 'bow', weapon: 'axe' } } }, catalog));
+});
+
+test('每个专精的可用装备槽都提供至少两款外观', () => {
+  assert.equal(Object.keys(equipment.slots).length, 11);
+  for (const cls of CLASS_ORDER) {
+    for (const slot of Object.keys(equipment.slots)) {
+      const items = equipment.choices(cls, CLASS_FAMILY[cls], slot);
+      if (slot === 'offHand' && items.length === 0) continue;
+      assert.ok(items.length >= 2, cls + '/' + slot);
+      assert.notEqual(items[0].color, items[1].color);
+    }
+  }
+});
+
+test('外观配置校验专精、槽位、护甲类别和副手搭配', () => {
+  const outfit = { fdk: { head: 'ironhold-head', mainHand: 'miststeel-sword', offHand: 'amberlight-sword' } };
+  assert.equal(validateOutfit(outfit), outfit);
+  assert.deepEqual(validateOutfit({}), {});
+  assert.throws(() => validateOutfit({ fdk: { ring: 'ironhold-head' } }), /fdk.ring/);
+  assert.throws(() => validateOutfit({ fdk: { head: 'starweave-head' } }), /fdk.head/);
+  assert.throws(() => validateOutfit({ fdk: { head: 'ironhold-wrist' } }), /fdk.head/);
+  assert.throws(() => validateOutfit({ firemage: { mainHand: 'miststeel-bow' } }), /firemage.mainHand/);
+  assert.throws(() => validateOutfit({ fdk: { offHand: 'amberlight-sword' } }), /需要单手主武器/);
+  assert.throws(() => validateOutfit({ fdk: { mainHand: 'miststeel-greatsword', offHand: 'amberlight-sword' } }), /需要单手主武器/);
+});
+
+test('更换或卸下主手只在组合失效时移除副手', () => {
+  const outfit = { back: 'pineveil', mainHand: 'miststeel-sword', offHand: 'amberlight-sword' };
+  const resolved = equipment.resolve(outfit).weaponLoadout;
+  assert.equal(resolved.grip, 'dual');
+  assert.equal(resolved.main.id, 'miststeel-sword');
+  assert.equal(resolved.off.id, 'amberlight-sword');
+  assert.equal(equipment.changeSlot(outfit, 'mainHand', 'amberlight-sword').offHand, outfit.offHand);
+  assert.deepEqual(equipment.changeSlot(outfit, 'mainHand', 'miststeel-greatsword'), {
+    back: 'pineveil', mainHand: 'miststeel-greatsword',
+  });
+  assert.deepEqual(equipment.changeSlot(outfit, 'mainHand'), { back: 'pineveil' });
+  assert.equal(outfit.offHand, 'amberlight-sword');
+  assert.equal(equipment.resolve({ mainHand: 'miststeel-sword', offHand: 'amberlight-shield' }).weaponLoadout.grip, 'shield');
+  assert.equal(equipment.resolve({ back: 'pineveil' }).weaponLoadout, undefined);
 });
 
 test('常驻模型比例用于锚点高度，幽魂之狼优先使用自己的形态和比例', () => {

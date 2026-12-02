@@ -14,6 +14,7 @@
   }
   </script>
   <script defer src="data.js"></script>
+  <script defer src="js/equipment-appearances.js"></script>
   <script defer src="js/visual-rules.js"></script>
   <script type="module" src="js/visual-editor.js"></script>
 </head>
@@ -29,13 +30,14 @@
       <nav aria-label="配置类型">
         <button type="button" class="tab" data-type="skill-effects" aria-pressed="true">技能特效</button>
         <button type="button" class="tab" data-type="spec-models" aria-pressed="false">专精模型</button>
+        <button type="button" class="tab" data-type="spec-equipment" aria-pressed="false">装备管理</button>
       </nav>
       <span id="capability" role="status">正在读取本地配置</span>
     </div>
     <div class="workspace">
       <section class="settings" aria-label="配置表单">
-        <div class="fields">
-          <label class="field">职业专精<select id="spec"></select></label>
+        <div class="fields" id="configuration-fields">
+          <label class="field" id="spec-field">职业专精<select id="spec"></select></label>
           <div id="effect-fields">
             <label class="field">技能<select id="skill"></select></label>
             <p id="no-stage" class="help" hidden>该技能没有可配置的像素特效阶段。</p>
@@ -63,6 +65,14 @@
             <label class="field">握法<select id="grip"></select></label>
             <label class="field" id="weapon-field">武器<select id="weapon"></select></label>
             <p class="help" id="equipment-help" hidden>该形态不显示武器。切回人形或法袍时，可继续使用已选装备。</p>
+            <p class="help" id="model-weapon-note" hidden>装备管理已配置主手。这里设置的是主手槽空置时采用的外观。</p>
+          </fieldset>
+          <fieldset id="equipment-fields" hidden>
+            <legend id="gear-slot-title">头部外观</legend>
+            <p id="gear-availability" class="help" hidden></p>
+            <div id="gear-choices" class="gear-choices" role="group" aria-labelledby="gear-slot-title"></div>
+            <button type="button" id="gear-remove" hidden>卸下装备</button>
+            <p id="gear-change" class="help" role="status" hidden></p>
           </fieldset>
         </div>
         <div class="save-panel">
@@ -79,19 +89,28 @@
         <header class="preview-header">
           <h2 id="preview-title">预览</h2>
           <span id="preview-name"></span>
+          <div id="gear-spec" hidden></div>
         </header>
         <div id="pixel-view" class="canvas-panel">
           <canvas id="pixel-canvas" aria-label="像素特效预览"></canvas>
           <p id="pixel-empty" class="preview-note" hidden></p>
         </div>
-        <div id="model-view" class="canvas-panel" hidden>
-          <p id="model-empty" class="preview-note" hidden></p>
+        <div id="model-stage" hidden>
+          <div id="model-view" class="canvas-panel">
+            <p id="model-empty" class="preview-note" hidden></p>
+          </div>
+          <div id="gear-left" class="gear-slots gear-left" role="group" aria-label="头部和躯干装备" hidden></div>
+          <div id="gear-right" class="gear-slots gear-right" role="group" aria-label="手部和下身装备" hidden></div>
+          <div id="gear-hands" class="gear-slots gear-hands" role="group" aria-label="武器装备" hidden></div>
         </div>
         <div id="pixel-controls" class="preview-footer">
           <button type="button" id="replay">重播</button>
         </div>
         <div id="model-controls" class="preview-footer" hidden>
           <span class="help">拖动旋转 · 滚轮缩放</span>
+          <label class="pose" id="gear-form-field" hidden>形态<select id="gear-form">
+            <option value="fitting">人形试穿</option><option value="battle">战场形态</option>
+          </select></label>
           <label class="pose">动作<select id="pose">
             <option value="idle">站立</option><option value="walk">行走</option>
             <option value="cast">施法</option><option value="strike">攻击</option>

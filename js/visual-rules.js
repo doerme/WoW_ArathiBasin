@@ -1,5 +1,7 @@
 /* Shared by the local server and the browser. */
 const VISUAL_RULES = (() => {
+  const equipment = typeof module === 'object' && module.exports
+    ? require('./equipment-appearances.js') : EQUIPMENT_APPEARANCES;
   const effects = [
     'impacts/blunt-hit', 'impacts/ground-slam', 'melee/sword-slash', 'explosions/small-explosion',
     'fire/fire-ring', 'lightning/zap-hit', 'lightning/thunderclap', 'ice/ice-shatter',
@@ -11,7 +13,9 @@ const VISUAL_RULES = (() => {
   const grips = ['fists', 'staff', 'bow', 'dual', 'twoHanded', 'shield'];
   const weapons = ['sword', 'axe', 'mace', 'dagger', 'glaive'];
   const limits = { modelScale: [0.5, 1.75], fxScale: [0.1, 1.5], speed: [0.5, 8] };
-  const files = { 'skill-effects': 'skill-effects.json', 'spec-models': 'spec-models.json' };
+  const files = {
+    'skill-effects': 'skill-effects.json', 'spec-models': 'spec-models.json', 'spec-equipment': 'spec-equipment.json',
+  };
   const within = (value, [min, max]) => Number.isFinite(value) && value >= min && value <= max;
   const color = value => typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value);
   const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -44,7 +48,7 @@ const VISUAL_RULES = (() => {
     ))]));
   }
 
-  function validate(type, data, skills) {
+  function validate(type, data, skills, families) {
     function requireValue(ok, path, expectation) {
       if (!ok) throw new Error(path + ' ' + expectation);
     }
@@ -56,6 +60,15 @@ const VISUAL_RULES = (() => {
     for (const [cls, entry] of Object.entries(data)) {
       const spec = skills.get(cls);
       requireValue(spec && object(entry), cls, '专精或配置无效');
+      if (type === 'spec-equipment') {
+        fields(entry, Object.keys(equipment.slots), cls);
+        for (const [slot, id] of Object.entries(entry)) {
+          requireValue(equipment.choices(cls, families[cls], slot).some(item => item.id === id),
+            cls + '.' + slot, '此专精或槽位无法使用该外观');
+        }
+        if ('offHand' in entry) requireValue(equipment.allowsOffHand(entry), cls + '.offHand', '需要单手主武器');
+        continue;
+      }
       if (type === 'spec-models') {
         fields(entry, ['form', 'scale', 'color', 'equipment'], cls);
         if ('form' in entry) requireValue(forms.includes(entry.form), cls + '.form', '形态无效');
@@ -90,6 +103,6 @@ const VISUAL_RULES = (() => {
     return data;
   }
 
-  return { effects, forms, grips, weapons, limits, files, catalog, validate, own };
+  return { effects, forms, grips, weapons, equipment, limits, files, catalog, validate, own };
 })();
 if (typeof module === 'object' && module.exports) module.exports = VISUAL_RULES;
