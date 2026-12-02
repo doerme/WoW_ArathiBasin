@@ -386,8 +386,8 @@ export class UnitFigures {
   }
 
   drawTeamRing(unit, floor, team, elevationAt) {
-    const xSlope = (elevationAt(unit.x + 4, unit.y) - elevationAt(unit.x - 4, unit.y)) / 8;
-    const zSlope = (elevationAt(unit.x, unit.y + 4) - elevationAt(unit.x, unit.y - 4)) / 8;
+    const xSlope = (elevationAt(unit.x + 4, unit.y, unit) - elevationAt(unit.x - 4, unit.y, unit)) / 8;
+    const zSlope = (elevationAt(unit.x, unit.y + 4, unit) - elevationAt(unit.x, unit.y - 4, unit)) / 8;
     this.part.position.set(unit.x, floor + 0.8, unit.y);
     this.part.scale.set(1, 1, 1);
     this.part.rotation.set(Math.atan(THREE.MathUtils.clamp(-zSlope, -0.65, 0.65)), 0,
@@ -431,7 +431,7 @@ export class UnitFigures {
       const phase = time * 4.5 + side;
       const x = totem.x + side * 9.5 + Math.sin(phase) * 1.6;
       const z = totem.y + side * 3.7 + Math.cos(phase) * 2.2;
-      this.root.position.set(x, elevationAt(x, z), z);
+      this.root.position.set(x, elevationAt(x, z, totem), z);
       this.root.rotation.set(0, (totem.side === 'p' ? 0.96 : 0.96 - Math.PI) + side * 0.24, 0);
       this.root.scale.setScalar(0.75);
       this.root.updateMatrix();
@@ -479,7 +479,7 @@ export class UnitFigures {
         this.scene.add(view.resBar.sprite);
         this.views.set(unit, view);
       }
-      const floor = elevationAt(unit.x, unit.y);
+      const floor = elevationAt(unit.x, unit.y, unit);
       this.updatePose(unit, view.state, time);
       if (!unit.dead || !view.state.form) view.state.form = unitForm(unit, time);
       this.drawUnit(unit, view.state, time, floor, elevationAt);

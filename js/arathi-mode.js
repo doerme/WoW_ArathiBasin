@@ -1,0 +1,71 @@
+import { mountArathiScene } from './arathi-scene.js';
+
+export const arathiMode = {
+  id: 'arathi',
+  name: '阿拉希盆地',
+  subtitle: '15 对 15 · 开旗战',
+  size: SQUAD_SIZE,
+  saveKey: 'ab_run_v1',
+  defaultLineup: DEFAULT_CLASS_LINEUP,
+  objectiveLabel: '据 点',
+  objectiveHint: '我方·敌方',
+  squadLabel: '我 方 十 五 人',
+  compactFeed: false,
+  background: 0x0a0d09,
+  createSimulation: () => createSimulation(ArathiRules),
+  mountScene: mountArathiScene,
+  clock: remaining => remaining,
+  lineupHint: kind => compModeOf(kind).hint,
+  feed: sim => sim.events,
+
+  result(sim, win, draw) {
+    const taken = sim.nodes.filter(node => node.owner === 'p').length;
+    return {
+      title: draw ? '平 局' : win ? '据 点 控 制 成 功' : '据 点 失 守',
+      rows: [
+        ['资源', Math.floor(sim.score.p) + ' : ' + Math.floor(sim.score.e)],
+        ['控制据点', taken + ' / ' + sim.nodes.length],
+      ],
+      note: win
+        ? (taken >= 4 ? '四点半场全握在手里，这一战打得干净。' : taken >= 3
+          ? '三点开局，部落被压回自家门口。' : '险胜，最后靠资源堆过去的。')
+        : draw ? '资源咬得太紧，谁也没拿下。' : '五个点被部落轮着抢，下一战换套阵容试试。',
+    };
+  },
+
+  buildObjectives(sim, $) {
+    $('node-list').innerHTML = sim.nodes.map((n, i) => {
+      const z = terrainAt(n.x, n.y);
+      const mark = z > 0 ? ' ▲' : z < 0 ? ' ▼' : '';
+      return '<div class="nrow" id="nrow' + i + '">' +
+        '<i class="ndot" id="ndot' + i + '"></i>' +
+        '<span class="nn">' + n.name + mark + '</span>' +
+        '<span class="nbar"><i id="nbar' + i + '"></i></span>' +
+        '<span class="nc" id="nc' + i + '">0·0</span>' +
+      '</div>';
+    }).join('');
+  },
+
+  refreshObjectives(sim, $) {
+    for (let i = 0; i < sim.nodes.length; i++) {
+      const n = sim.nodes[i];
+      const dot = $('ndot' + i);
+      if (!dot) continue;
+      /* 确认期旗已经归突袭方（旗面立刻换色），侧栏也跟旗面保持一致，
+         进度条改为「还要守多久」的倒计时，而不是空着。 */
+      const shown = n.assaultBy || n.owner;
+      dot.className = 'ndot' + (shown === 'p' ? ' p' : shown === 'e' ? ' e' : '');
+      const bar = $('nbar' + i);
+      const conf = n.assaultBy && n.assaultUntil > sim.t;
+      const f = conf
+        ? Math.max(0, Math.min(100, 100 * (1 - (n.assaultUntil - sim.t) / ASSAULT_WINDOW)))
+        : Math.abs(n.v) * 100;
+      bar.style.width = f + '%';
+      bar.style.background = n.assaultBy ? (n.assaultBy === 'p' ? '#5b9bd8' : '#c4553c')
+        : n.v > 0 ? '#5b9bd8' : n.v < 0 ? '#c4553c' : 'transparent';
+      const c = $('nc' + i);
+      c.textContent = n.pIn + '·' + n.eIn;
+      c.className = 'nc' + (n.pIn > n.eIn ? ' p' : n.eIn > n.pIn ? ' e' : '');
+    }
+  },
+};

@@ -1,7 +1,7 @@
 /* ==========================================================
    3D 渲染层：three.js 场景 + pixelfx 像素特效（billboard 纹理）
    ----------------------------------------------------------
-   sim.js 的战斗逻辑完全不动，这里只消费 Sim 的状态：
+   渲染器消费当前对局状态，地图由对应战场挂载：
      · 地形：从 2D 画布时代的高度场生成起伏地形 mesh
      · 单位：职业色圆盘 + 阵营环 + 血条 sprite，同 draw.js 的视觉语言
      · 特效：pixelfx 渲染到离屏 canvas → CanvasTexture → Sprite
@@ -9,13 +9,24 @@
 
 import * as THREE from '../lib/three/three.module.min.js';
 import { OrbitControls } from '../lib/three/addons/controls/OrbitControls.js';
-import { LANDMARKS } from './landmarks.js';
 import { UnitFigures } from './unit-figures.js';
 import { CastHud } from './cast-hud.js';
 import { createFrame, clearFrame, createFx, composite } from '../lib/pixelfx/core/fx.js';
 import { pixelEffectFor, projectileColors, spellSchool } from './combat-fx.js';
 
-import { buildCanyonScene, updateCanyonFlags } from './canyon-scene.js';
+function disposeObjects(root, retainedGeometry) {
+  const resources = new Set();
+  root.traverse(object => {
+    if (object.geometry && !object.isSprite && object.geometry !== retainedGeometry) resources.add(object.geometry);
+    const materials = Array.isArray(object.material) ? object.material : [object.material];
+    for (const material of materials) {
+      if (!material) continue;
+      resources.add(material);
+      if (material.map) resources.add(material.map);
+    }
+  });
+  for (const resource of resources) resource.dispose();
+}
 
 const MAX_PIXEL_EFFECTS = 40;
 const PROJECTILE_UP = new THREE.Vector3(0, 1, 0);
@@ -71,66 +82,83 @@ var V3 = {
     this.scene.add(sun);
     this.scene.add(new THREE.HemisphereLight(0x9db8d8, 0x2a3320, 0.85));
 
-    /* 运行时容器（buildStatics 里要往 flagMeshes 写，必须先建好） */
+    /* 单位批次与通用特效容器 */
     this.figures = new UnitFigures(this.scene, SQUAD_SIZE * 2);
     this.fxSprites = [];              // pixelfx 活动 sprite
     this.fxSeed = 0;
     this.spellLinks = [];
     this.projectiles = new Map();
     this.projectileGeometry = new THREE.OctahedronGeometry(1);
-    this.maps = new Map();
-    this.crateMeshes = new Map();
-    this.totemMeshes = new Map();
-    this.petMeshes = new Map();       // 兽王猎宠物：猎人的附属战斗单元
-    this.zoneMeshes = new Map();      // 日光术 / 冰冻陷阱：Sim.zones → 贴地圈
-    this.starfalls = [];              // 星辰坠落：下落中的星光
-    this.gusts = [];                  // 台风：向前刮出的风锥
-    this.starRipples = [];            // 星辰坠落：落地的扩散环
-    this.charges = [];                // 冲锋：起点→落点的渐隐残影带
-    this.wingsFx = [];                // 跳落差展翅：DH/龙人/鸟德的缓慢飘落
-
-    this.showMap();
-
+    this.resetDynamic();
     this.resizeObserver = new ResizeObserver(() => this.resize());
     this.resizeObserver.observe(container);
     this.resize();
   },
 
-  showMap() {
-    const id = Sim.battlefield;
-    if (this.mapId === id) return;
-    if (this.mapRoot) this.mapRoot.visible = false;
-    let map = this.maps.get(id);
-    if (!map) {
-      this.mapRoot = new THREE.Group();
-      this.mapRoot.name = id + '-map';
-      this.scene.add(this.mapRoot);
-      this.flagMeshes = new Map();
-      this.nodeRings = null;
-      const banners = id === 'canyon'
-        ? buildCanyonScene(this.mapRoot, Canyon, this.W, this.H, this.placeGroundRing.bind(this))
-        : null;
-      if (!banners) {
-        this.buildTerrain();
-        this.buildStatics();
-        this.updateNodeRings(0);
-      }
-      map = { root: this.mapRoot, flagMeshes: this.flagMeshes, nodeRings: this.nodeRings, banners };
-      this.maps.set(id, map);
+  resetDynamic() {
+    if (this.dynamicRoot) {
+      while (this.fxSprites.length) this.removePixelFx(this.fxSprites.length - 1);
+      disposeObjects(this.dynamicRoot, this.projectileGeometry);
+      this.dynamicRoot.removeFromParent();
+      this.figures.sync([], 0, () => 0);
+      this.castHud.reset();
     }
-    this.mapId = id;
-    this.mapRoot = map.root;
-    this.mapRoot.visible = true;
-    this.flagMeshes = map.flagMeshes;
-    this.nodeRings = map.nodeRings;
-    this.canyonBanners = map.banners;
-    this.scene.background.set(id === 'canyon' ? 0x131a19 : 0x0a0d09);
-    this.scene.fog.color.copy(this.scene.background);
+    this.dynamicRoot = new THREE.Group();
+    this.scene.add(this.dynamicRoot);
+    this.crateMeshes = new Map();
+    this.totemMeshes = new Map();
+    this.petMeshes = new Map();
+    this.projectiles.clear();
+    this.zoneMeshes = new Map();
+    this.spellLinks.length = 0;
+    this.starfalls = [];
+    this.starRipples = [];
+    this.gusts = [];
+    this.charges = [];
+    this.wingsFx = [];
+  },
+
+  showBattle(mode, sim) {
+    if (this.sim === sim) return;
+    const changed = this.mode !== mode;
+    this.sim = sim;
+    this.resetDynamic();
+    if (changed) {
+      this.map?.unmount?.();
+      if (this.mapRoot) {
+        disposeObjects(this.mapRoot);
+        this.mapRoot.removeFromParent();
+      }
+      this.mode = mode;
+      this.mapRoot = new THREE.Group();
+      this.mapRoot.name = mode.id + '-map';
+      this.scene.add(this.mapRoot);
+      this.map = mode.mountScene(this, this.mapRoot);
+      this.scene.background.set(mode.background);
+      this.scene.fog.color.copy(this.scene.background);
+    }
+    this.map.reset?.(sim);
+    if (changed) this.resetCamera();
+  },
+
+  resetCamera() {
+    this.cameraBounds = null;
     this.controls.target.set(this.W / 2, 0, this.H / 2);
     this.camera.position.set(this.W / 2, 900, this.H + 380);
     this.controls.update();
     this.fitCamera();
   },
+
+  focusBounds(bounds) {
+    this.cameraBounds = bounds;
+    const center = new THREE.Box3().setFromPoints(bounds).getCenter(new THREE.Vector3());
+    this.controls.target.copy(center);
+    this.camera.position.copy(center).add(new THREE.Vector3(0, 360, 350));
+    this.controls.update();
+    this.fitCamera();
+  },
+
+  canSee(entity) { return this.map?.visible?.(entity) ?? true; },
 
   resize() {
     const box = this.container.getBoundingClientRect();
@@ -146,22 +174,16 @@ var V3 = {
      投影进画框。透视相机斜着看，离镜头近的底部两角最容易出框 ——
      窗口越扁越明显，所以每次尺寸变化都重新对一遍。 */
   fitCamera(margin = 0.05) {
-    if (!this.controls || !this.groundY) return;
+    if (!this.controls || !this.sim) return;
     const target = this.controls.target;
     const dir = this.camera.position.clone().sub(target);
     if (dir.lengthSq() < 1) dir.set(0, 0.62, 0.78);
     dir.normalize();
 
-    const samples = [];
-    for (const x of [0, this.W]) {
-      for (const z of [0, this.H]) samples.push(new THREE.Vector3(x, this.groundY(x, z), z));
-    }
-    for (const region of this.mapId === 'canyon' ? [] : TERRAIN) {
-      const top = region.elevation + (region.h > 0 ? 62 : 0);
-      for (const x of [region.cx - region.ra, region.cx + region.ra]) {
-        for (const z of [region.cy - region.rb, region.cy + region.rb]) samples.push(new THREE.Vector3(x, top, z));
-      }
-    }
+    const samples = this.cameraBounds || [
+      ...[0, this.W].flatMap(x => [0, this.H].map(z => new THREE.Vector3(x, this.sim.groundAt(x, z), z))),
+      ...(this.map.bounds || []),
+    ];
 
     const v = new THREE.Vector3();
     let near = this.controls.minDistance, far = this.controls.maxDistance;
@@ -181,310 +203,10 @@ var V3 = {
     this.controls.update();
   },
 
-  /* ================= 地形 ================= */
-
-  buildTerrain() {
-    const { cols, rows, dx, dy, values } = ELEVATION_GRID;
-    const nx = cols + 1, nz = rows + 1;
-    const geo = new THREE.PlaneGeometry(this.W, this.H, cols, rows);
-    geo.rotateX(-Math.PI / 2);
-    const pos = geo.attributes.position;
-    const colors = new Float32Array(pos.count * 3);
-    const cGrass = new THREE.Color(0x46583a), cGrass2 = new THREE.Color(0x3a4c30);
-    const cHigh = new THREE.Color(0x5d6b47);
-    const cPit = new THREE.Color(0x69523b), cGravel = new THREE.Color(0x8b7253);
-    const cRoad = new THREE.Color(0x6e5c3c), cWaterBed = new THREE.Color(0x2c3a30);
-    const tmp = new THREE.Color();
-
-    for (let j = 0; j < nz; j++) {
-      for (let i = 0; i < nx; i++) {
-        const idx = j * nx + i;
-        const x = i * dx, z = j * dy;
-        const onBridge = onBridgeAt(x, z);
-        const river = inRiver(x, z);
-        pos.setY(idx, values[idx]);
-
-        /* 顶点色：草地/台地/坑/路/河床，按 2D 时代的着色逻辑 */
-        const hz = heightAt(x, z);
-        if (river) tmp.copy(cWaterBed);
-        else if (hz === 'r' || onBridge) tmp.copy(cRoad);
-        else if (typeof hz === 'number' && hz > 0) tmp.copy(cHigh);
-        else if (hz === -1) tmp.lerpColors(cPit, cGravel, 0.5 + 0.28 * Math.sin(x * 0.071 + z * 0.028) + 0.20 * Math.cos(z * 0.067));
-        else tmp.lerpColors(cGrass2, cGrass, (Math.sin(x * 0.013) + Math.cos(z * 0.011)) * 0.25 + 0.5);
-
-        // 道路染色：离路近的顶点往土色偏
-        if (!river && (hz === 0 || hz === -1 || hz === 'r')) {
-          let nearRoad = 1e9;
-          for (const r of ROADS) {
-            const d = segDistTo(x, z, r[0], r[1], r[2], r[3]);
-            if (d < nearRoad) nearRoad = d;
-          }
-          if (nearRoad < 26) tmp.lerp(cRoad, 1 - nearRoad / 26);
-        }
-
-        colors[idx * 3] = tmp.r; colors[idx * 3 + 1] = tmp.g; colors[idx * 3 + 2] = tmp.b;
-      }
-    }
-    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-    geo.computeVertexNormals();
-
-    const mat = new THREE.MeshLambertMaterial({ vertexColors: true });
-    const mesh = new THREE.Mesh(geo, mat);
-    /* PlaneGeometry 以原点为中心，而战场坐标是 0..W / 0..H，平移对齐 */
-    mesh.position.set(this.W / 2, 0, this.H / 2);
-    mesh.receiveShadow = true;
-    this.mapRoot.add(mesh);
-
-    this.buildWater();
-    this.buildBridges();
-  },
-
-  buildWater() {
-    // 沿 waterK = 1 取外岸轮廓，岛、沙滩和桥头由高于水面的地形遮住。
-    const shore = new THREE.Shape();
-    const segments = 128;
-    for (let i = 0; i < segments; i++) {
-      const angle = i * Math.PI * 2 / segments;
-      const dx = Math.cos(angle) * WATER.oa;
-      const dz = Math.sin(angle) * WATER.ob;
-      const k = waterK(WATER.cx + dx, WATER.cy + dz);
-      if (i === 0) shore.moveTo(dx / k, -dz / k);
-      else shore.lineTo(dx / k, -dz / k);
-    }
-    shore.closePath();
-    const geometry = new THREE.ShapeGeometry(shore);
-    geometry.rotateX(-Math.PI / 2);
-    const material = new THREE.MeshLambertMaterial({ color: 0x2e5a66, transparent: true, opacity: 0.72 });
-    this.water = new THREE.Mesh(geometry, material);
-    this.water.position.set(WATER.cx, WATER_LEVEL, WATER.cy);
-    this.mapRoot.add(this.water);
-  },
-
-  buildBridges() {
-    const wood = new THREE.MeshLambertMaterial();
-    const woodDark = new THREE.MeshLambertMaterial({ color: 0x503b29 });
-    for (const b of BRIDGES) {
-      const len = Math.hypot(b.x2 - b.x1, b.y2 - b.y1);
-      const bridge = new THREE.Group();
-      bridge.name = 'timber-bridge';
-      bridge.position.set((b.x1 + b.x2) / 2, 0, (b.y1 + b.y2) / 2);
-      bridge.rotation.y = -Math.atan2(b.y2 - b.y1, b.x2 - b.x1);
-      const count = Math.ceil(len / 8);
-      const step = len / count;
-      const riseAt = distance => bridgeDeckAt(b, distance / len) - BRIDGE_DECK;
-      const deck = new THREE.InstancedMesh(new THREE.BoxGeometry(step - 0.35, BRIDGE_DECK, BRIDGE_HALF * 2), wood, count);
-      const plankMatrix = new THREE.Matrix4();
-      const plankColor = new THREE.Color();
-      const tones = [0x93764d, 0x80643f, 0x886c47, 0x9b7c52];
-      for (let i = 0; i < count; i++) {
-        const start = riseAt(i * step), end = riseAt((i + 1) * step);
-        plankMatrix.makeRotationZ(Math.atan2(end - start, step));
-        plankMatrix.setPosition((i + 0.5) * step - len / 2, (BRIDGE_DECK + start + end) / 2, 0);
-        deck.setMatrixAt(i, plankMatrix);
-        deck.setColorAt(i, plankColor.setHex(tones[i % tones.length]));
-      }
-      deck.castShadow = deck.receiveShadow = true;
-      bridge.add(deck);
-
-      for (const side of [-1, 1]) {
-        const z = side * (BRIDGE_HALF - 2);
-        const bays = Math.ceil((len - 12) / 28);
-        const bayWidth = (len - 12) / bays;
-        for (let i = 0; i <= bays; i++) {
-          const distance = 6 + bayWidth * i;
-          const rise = riseAt(distance);
-          const post = new THREE.Mesh(new THREE.BoxGeometry(4, 17, 4), woodDark);
-          post.position.set(distance - len / 2, 7 + rise, z);
-          post.castShadow = true;
-          bridge.add(post);
-          if (i === bays) continue;
-          const nextRise = riseAt(distance + bayWidth);
-          const rail = new THREE.Mesh(new THREE.BoxGeometry(Math.hypot(bayWidth, nextRise - rise), 3, 3), woodDark);
-          rail.position.set(distance + bayWidth / 2 - len / 2, 12 + (rise + nextRise) / 2, z);
-          rail.rotation.z = Math.atan2(nextRise - rise, bayWidth);
-          rail.castShadow = true;
-          bridge.add(rail);
-        }
-      }
-      this.mapRoot.add(bridge);
-    }
-  },
-
-  /* ================= 静态物件 ================= */
-
-  buildMine(node) {
-    const mine = new THREE.Group();
-    mine.name = 'mine-entrance';
-    // 装卸区留在旗圈和物资箱刷新带的外侧。
-    const x = node.x + 108, z = node.y - 68;
-    mine.position.set(x, this.groundY(x, z), z);
-
-    const rock = new THREE.MeshLambertMaterial({ color: 0x746454, flatShading: true });
-    const wood = new THREE.MeshLambertMaterial({ color: 0x9c6b3b });
-    const iron = new THREE.MeshLambertMaterial({ color: 0x8b8880 });
-    const ore = new THREE.MeshLambertMaterial({ color: 0xd0a14d, flatShading: true });
-    const lamp = new THREE.MeshBasicMaterial({ color: 0xffc66a });
-    const addBox = (material, w, h, d, px, py, pz) => {
-      const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), material);
-      mesh.position.set(px, py, pz);
-      mine.add(mesh);
-      return mesh;
-    };
-
-    // 岩体围住洞口，洞口朝坑底，轨道从洞内伸到装卸区。
-    const rockShape = new THREE.DodecahedronGeometry(1, 0);
-    for (const [px, py, pz, sx, sy, sz, angle] of [
-      [-32, 16, -10, 27, 29, 28, 0.4], [33, 16, -11, 28, 30, 27, -0.5],
-      [-12, 39, -15, 31, 18, 24, -0.3], [23, 32, -19, 32, 24, 23, 0.8],
-      [-48, 5, 16, 13, 9, 15, 0.5], [45, 6, 20, 14, 10, 13, 1.1],
-    ]) {
-      const mesh = new THREE.Mesh(rockShape, rock);
-      mesh.position.set(px, py, pz);
-      mesh.scale.set(sx, sy, sz);
-      mesh.rotation.y = angle;
-      mine.add(mesh);
-    }
-    const opening = new THREE.Shape();
-    opening.moveTo(-24, 0);
-    opening.lineTo(24, 0);
-    opening.lineTo(24, 24);
-    opening.lineTo(15, 35);
-    opening.lineTo(-15, 35);
-    opening.lineTo(-24, 24);
-    opening.closePath();
-    const tunnel = new THREE.Mesh(new THREE.ShapeGeometry(opening), new THREE.MeshBasicMaterial({ color: 0x15100b }));
-    tunnel.position.z = 7;
-    mine.add(tunnel);
-    for (const side of [-1, 1]) {
-      const post = addBox(wood, 6, 34, 7, side * 23, 17, 11);
-      post.rotation.z = side * 0.12;
-      addBox(iron, 2.5, 1.2, 76, side * 7, 2, 45);
-    }
-    addBox(wood, 48, 6, 9, 0, 34, 11);
-    addBox(lamp, 4, 7, 4, -20, 24, 17);
-    for (let d = 12; d <= 80; d += 9) addBox(wood, 24, 1.4, 3, 0, 1, d);
-
-    // 侧板围出矿车车斗，露出矿石，便于从俯视角辨认。
-    addBox(wood, 20, 3, 25, 0, 7, 58);
-    for (const side of [-1, 1]) {
-      addBox(wood, 2, 10, 25, side * 9, 12, 58);
-      addBox(wood, 18, 10, 2, 0, 12, 58 + side * 11.5);
-    }
-    const wheelShape = new THREE.CylinderGeometry(3.5, 3.5, 2.5, 8);
-    for (const px of [-9, 9]) {
-      for (const pz of [50, 66]) {
-        const wheel = new THREE.Mesh(wheelShape, iron);
-        wheel.rotation.z = Math.PI / 2;
-        wheel.position.set(px, 5.5, pz);
-        mine.add(wheel);
-      }
-    }
-    for (const [px, py, pz, size] of [[-4, 13, 54, 5], [3, 14, 61, 6], [-4, 12, 64, 4], [48, 5, 32, 7], [40, 4, 36, 5]]) {
-      const nugget = new THREE.Mesh(rockShape, ore);
-      nugget.scale.setScalar(size);
-      nugget.position.set(px, py, pz);
-      mine.add(nugget);
-    }
-    mine.traverse(mesh => {
-      if (mesh.isMesh && mesh.material.isMeshLambertMaterial) mesh.castShadow = mesh.receiveShadow = true;
-    });
-    this.mapRoot.add(mine);
-  },
-
-  buildStatics() {
-    const landmarks = new THREE.Group();
-    const sampleGround = (x, z) => this.groundY(x, z);
-    for (const node of NODES) {
-      if (node.id === 'mine') this.buildMine(node);
-      else LANDMARKS[node.id](landmarks, node, sampleGround);
-    }
-    const buildingBounds = landmarks.children.map(group => new THREE.Box3().setFromObject(group).expandByScalar(12));
-    this.mapRoot.add(landmarks);
-
-    /* 树：2D 时代有 20 片林子，3D 里在空地上撒锥形树。随机但要避开
-       据点 / 基地 / 河道 / 道路，否则把战场糊住。 */
-    const trunkMat = new THREE.MeshLambertMaterial({ color: 0x4a3820 });
-    const leafMat = new THREE.MeshLambertMaterial({ color: 0x2e4a28 });
-    const leafMat2 = new THREE.MeshLambertMaterial({ color: 0x3c5c32 });
-    let placed = 0, tries = 0;
-    while (placed < 90 && tries++ < 2000) {
-      const x = 30 + Math.random() * (this.W - 60);
-      const y = 30 + Math.random() * (this.H - 60);
-      if (waterK(x, y) < 1.15) continue;
-      if (onBridgeAt(x, y) || heightAt(x, y) !== 0) continue;
-      if (buildingBounds.some(bounds => x >= bounds.min.x && x <= bounds.max.x && y >= bounds.min.z && y <= bounds.max.z)) continue;
-      let bad = false;
-      for (const n of NODES) if (Math.hypot(x - n.x, y - n.y) < n.r + 42) { bad = true; break; }
-      if (bad) continue;
-      for (const k in BASES) if (Math.hypot(x - BASES[k].x, y - BASES[k].y) < 100) { bad = true; break; }
-      if (bad) continue;
-      for (const r of ROADS) if (segDistTo(x, y, r[0], r[1], r[2], r[3]) < 46) { bad = true; break; }
-      if (bad) continue;
-      const s = 0.8 + Math.random() * 0.9;
-      const g = new THREE.Group();
-      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(2.2 * s, 3 * s, 14 * s, 6), trunkMat);
-      trunk.position.y = 7 * s;
-      trunk.castShadow = true;
-      g.add(trunk);
-      const cone = new THREE.Mesh(new THREE.ConeGeometry(11 * s, 26 * s, 7), Math.random() > 0.5 ? leafMat : leafMat2);
-      cone.position.y = 24 * s;
-      cone.castShadow = true;
-      g.add(cone);
-      g.position.set(x, this.groundY(x, y), y);
-      this.mapRoot.add(g);
-      placed++;
-    }
-
-    /* 旗帜：每据点一根旗杆，旗面颜色随 owner 变 */
-    const poleMat = new THREE.MeshLambertMaterial({ color: 0x2c2618 });
-    for (const n of NODES) {
-      const g = new THREE.Group();
-      const pole = new THREE.Mesh(new THREE.CylinderGeometry(1.2, 1.6, 58, 6), poleMat);
-      pole.position.y = 29;
-      g.add(pole);
-      const flagMat = new THREE.MeshLambertMaterial({ color: 0xd0ba84, side: THREE.DoubleSide });
-      const flag = new THREE.Mesh(new THREE.PlaneGeometry(20, 12), flagMat);
-      flag.position.set(10, 50, 0);
-      g.add(flag);
-      const x = n.x + n.r * 0.55, z = n.y - n.r * 0.55;
-      g.position.set(x, this.groundY(x, z), z);
-      this.mapRoot.add(g);
-      this.flagMeshes.set(n.id, { group: g, flag, mat: flagMat });
-    }
-
-    /* 双方营地：地面圈 + 大旗 */
-    for (const side of ['p', 'e']) {
-      const b = BASES[side];
-      const col = side === 'p' ? 0x5b9bd8 : 0xc4553c;
-      const ring = new THREE.Mesh(
-        new THREE.RingGeometry(b.r * 0.86, b.r, 48),
-        new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.4, side: THREE.DoubleSide })
-      );
-      this.placeGroundRing(ring, b.x, b.y);
-      this.mapRoot.add(ring);
-
-      const pole = new THREE.Mesh(new THREE.CylinderGeometry(1.6, 2, 44, 6), poleMat);
-      const baseY = this.groundY(b.x, b.y);
-      pole.position.set(b.x, baseY + 22, b.y);
-      pole.castShadow = true;
-      this.mapRoot.add(pole);
-      const flagMat = new THREE.MeshLambertMaterial({ color: col, side: THREE.DoubleSide });
-      const flag = new THREE.Mesh(new THREE.PlaneGeometry(26, 16), flagMat);
-      flag.position.set(b.x + 13, baseY + 38, b.y);
-      this.mapRoot.add(flag);
-    }
-  },
-
-  /* ================= 单位 ================= */
-
-  /* 世界坐标：2D 的 (x, y) 直接映射为 three 的 (x, z)，高度另算 */
-  groundY(x, y) {
-    return terrainElevationAt(x, y);
-  },
-
   /* ================= pixelfx 特效 ================= */
 
   spawnPixelFx(event) {
+    if (!this.canSee(event)) return;
     const definition = pixelEffectFor(event);
     if (!definition || !Number.isFinite(event.x) || !Number.isFinite(event.y)) return;
     if (this.fxSprites.length >= MAX_PIXEL_EFFECTS) this.removePixelFx(0);
@@ -510,19 +232,19 @@ var V3 = {
     sprite.center.set(ox / w, 1 - oy / h);
     const z = event.worldY ?? event.y;
     const lift = event.kind === 'hit' ? 10 : event.kind === 'splash' ? 2 : 7;
-    sprite.position.set(event.x, surfaceElevationAt(event.x, z) + lift, z);
+    sprite.position.set(event.x, this.sim.elevationAt(event.x, z, event) + lift, z);
     sprite.renderOrder = 20;
-    this.scene.add(sprite);
+    this.dynamicRoot.add(sprite);
 
     this.fxSprites.push({
       fx, frame: createFrame(w, h), img: new ImageData(w, h), ctx: cv.getContext('2d'),
-      tex, sprite, life, speed, elapsed: 0, nextFrame: 0,
+      tex, sprite, event, life, speed, elapsed: 0, nextFrame: 0,
     });
   },
 
   removePixelFx(index) {
     const [effect] = this.fxSprites.splice(index, 1);
-    this.scene.remove(effect.sprite);
+    this.dynamicRoot.remove(effect.sprite);
     effect.sprite.material.dispose();
     effect.tex.dispose();
   },
@@ -535,6 +257,7 @@ var V3 = {
         this.removePixelFx(i);
         continue;
       }
+      effect.sprite.visible = this.canSee(effect.event);
       effect.fx.update(dt * effect.speed);
       effect.sprite.material.opacity = Math.min(1, (effect.life - effect.elapsed) / 0.18);
       if (effect.elapsed < effect.nextFrame) continue;
@@ -553,7 +276,7 @@ var V3 = {
     const school = lightning ? 'lightning' : event.school || 'holy';
     const endpoints = event.pts.map(point => {
       const z = point.worldY ?? point.y;
-      return new THREE.Vector3(point.x, surfaceElevationAt(point.x, z) + 14, z);
+      return new THREE.Vector3(point.x, this.sim.elevationAt(point.x, z, point) + 14, z);
     });
     const points = [endpoints[0]];
     for (let i = 1; i < endpoints.length; i++) {
@@ -567,7 +290,7 @@ var V3 = {
           bend.y += j % 2 ? 4 : -2;
           points.push(bend);
         }
-        if (i <= 4) this.spawnPixelFx({ kind: 'hit', school, x: to.x, y: to.z });
+        if (i <= 4) this.spawnPixelFx({ ...event.pts[i], kind: 'hit', school, x: to.x, y: to.z });
       }
       points.push(to);
     }
@@ -578,8 +301,8 @@ var V3 = {
     });
     const line = new THREE.Line(geometry, material);
     line.renderOrder = 19;
-    this.scene.add(line);
-    this.spellLinks.push({ line, remaining: lightning ? 0.25 : 0.34 });
+    this.dynamicRoot.add(line);
+    this.spellLinks.push({ line, points: event.pts, remaining: lightning ? 0.25 : 0.34 });
   },
 
   updateSpellLinks(dt) {
@@ -587,10 +310,11 @@ var V3 = {
       const link = this.spellLinks[i];
       link.remaining -= dt;
       if (link.remaining > 0) {
+        link.line.visible = link.points.every(point => this.canSee(point));
         link.line.material.opacity = Math.min(1, link.remaining * 5);
         continue;
       }
-      this.scene.remove(link.line);
+      this.dynamicRoot.remove(link.line);
       link.line.geometry.dispose();
       link.line.material.dispose();
       this.spellLinks.splice(i, 1);
@@ -599,8 +323,8 @@ var V3 = {
 
   syncProjectiles() {
     const shots = new Set();
-    for (const shot of Sim.shots) {
-      if (shot.done || !shot.tgt || shot.tgt.dead) continue;
+    for (const shot of this.sim.shots) {
+      if (shot.done || !shot.tgt || shot.tgt.dead || !this.canSee(shot.tgt)) continue;
       shots.add(shot);
       let marker = this.projectiles.get(shot);
       if (!marker) {
@@ -608,7 +332,7 @@ var V3 = {
         const material = new THREE.MeshBasicMaterial({ color: projectileColors[school] ?? projectileColors.physical });
         marker = new THREE.Mesh(this.projectileGeometry, material);
         marker.scale.set(1.7, school === 'physical' ? 6 : 5, 1.7);
-        this.scene.add(marker);
+        this.dynamicRoot.add(marker);
         this.projectiles.set(shot, marker);
       }
       // 模拟中的弹道 x/y 沿用 2D 坐标；高度由实际出手点和目标脚下高度插值。
@@ -616,14 +340,14 @@ var V3 = {
       const traveled = Math.hypot(shot.x - shot.originX, z - shot.originY);
       const left = Math.hypot(shot.tgt.x - shot.x, shot.tgt.y - z);
       const progress = traveled / Math.max(1, traveled + left);
-      const targetY = surfaceElevationAt(shot.tgt.x, shot.tgt.y) + 12;
+      const targetY = this.sim.elevationAt(shot.tgt.x, shot.tgt.y, shot.tgt) + 12;
       marker.position.set(shot.x, THREE.MathUtils.lerp(shot.originHeight, targetY, progress), z);
       const direction = new THREE.Vector3(shot.tgt.x - shot.x, targetY - marker.position.y, shot.tgt.y - z);
       if (direction.lengthSq() > 0) marker.quaternion.setFromUnitVectors(PROJECTILE_UP, direction.normalize());
     }
     for (const [shot, marker] of this.projectiles) {
       if (shots.has(shot)) continue;
-      this.scene.remove(marker);
+      this.dynamicRoot.remove(marker);
       marker.material.dispose();
       this.projectiles.delete(shot);
     }
@@ -631,44 +355,14 @@ var V3 = {
 
   /* ================= 每帧渲染 ================= */
 
-  render(now, dt) {
-    /* init 没跑完（或 WebGL 起不来）时不渲染，主循环照常推进 sim */
+  render(now, dt, sim, mode) {
     if (!this.renderer || !this.figures) return;
+    this.showBattle(mode, sim);
+    const units = sim.units.filter(unit => this.canSee(unit));
+    const totems = sim.totems.filter(totem => this.canSee(totem));
+    this.figures.sync(units, sim.t, sim.elevationAt, totems);
 
-    this.showMap();
-    if (this.lastUnits !== Sim.units) {
-      while (this.fxSprites.length) this.removePixelFx(this.fxSprites.length - 1);
-      this.updateSpellLinks(Infinity);
-      this.lastUnits = Sim.units;
-    }
-
-    this.figures.sync(Sim.units, Sim.t, surfaceElevationAt, Sim.totems);
-
-    /* --- 据点圈 + 旗帜颜色 --- */
-    for (const n of Sim.nodes) {
-      const fm = this.flagMeshes.get(n.id);
-      /* 占领确认期：旗已经被突袭方开走但还没守满，旗面先换成突袭方的颜色，
-         和 2D 版 draw.js 的「旗已易手、守 N 秒」是同一套语义。 */
-      const shown = n.assaultBy || n.owner;
-      if (fm && fm.mat.userData.owner !== shown) {
-        fm.mat.userData.owner = shown;
-        fm.mat.color.set(shown ? (shown === 'p' ? 0x5b9bd8 : 0xc4553c) : 0xd0ba84);
-      }
-      if (fm) {
-        // 确认期旗面微微闪，提醒「这块还差一口气才真正归你」
-        if (n.assaultBy) {
-          const pulse = 0.16 + 0.16 * Math.sin(now / 130);
-          fm.mat.emissive.copy(fm.mat.color).multiplyScalar(pulse);
-        } else {
-          fm.mat.emissive.setScalar(0);
-        }
-        fm.flag.rotation.y = Math.sin(now / 620 + n.i) * 0.06;
-      }
-    }
-
-    /* --- 据点占领圈：2D 的椭圆改 3D 贴地环，含进度 --- */
-    if (this.canyonBanners) updateCanyonFlags(this.canyonBanners, Sim.flags, Canyon, now);
-    else this.updateNodeRings(now);
+    this.map.update?.(sim, now);
 
     /* --- 物资箱 --- */
     this.syncCrates(now);
@@ -700,14 +394,15 @@ var V3 = {
     this.scene.fog.near = Math.max(1600, distance - 250);
     this.scene.fog.far = Math.max(2600, distance + 1500);
     this.renderer.render(this.scene, this.camera);
-    this.castHud.render(Sim, this.camera, now, surfaceElevationAt);
+    this.castHud.render(sim, this.camera, now, sim.elevationAt, entity => this.canSee(entity));
   },
 
   // 一条模拟事件只派发一次，范围、弹射和治疗各走自己的表现。
   dispatchFx() {
-    for (const event of Sim.fx) {
+    for (const event of this.sim.fx) {
       if (event._v3) continue;
       event._v3 = true;
+      if (!(event.pts ? event.pts.every(point => this.canSee(point)) : this.canSee(event))) continue;
       if (event.kind === 'chain' || event.kind === 'healchain' || event.kind === 'beam') {
         this.spawnSpellLink(event);
       } else if (event.kind === 'typhoon') {
@@ -728,10 +423,11 @@ var V3 = {
      · 日光术 / 冰冻陷阱：贴地功能圈（能看清范围），光柱表达光束落点
      都是真 3D 几何，不占 pixelfx 的 sprite 上限。 */
 
-  /* --- 日光术沉默圈 / 冰冻陷阱圈（Sim.zones，跟随到 until）--- */
+  /* --- 日光术沉默圈 / 冰冻陷阱圈（this.sim.zones，跟随到 until）--- */
   syncGroundZones(now) {
     const live = new Set();
-    for (const z of Sim.zones) {
+    for (const z of this.sim.zones) {
+      if (!this.canSee(z)) continue;
       live.add(z);
       let rec = this.zoneMeshes.get(z);
       if (!rec) {
@@ -759,23 +455,23 @@ var V3 = {
         } else {
           rec = { grp, disk, rim, beam: null };
         }
-        this.placeGroundRing(disk, z.x, z.y);
-        this.placeGroundRing(rim, z.x, z.y);
+        this.placeGroundRing(disk, z.x, z.y, z);
+        this.placeGroundRing(rim, z.x, z.y, z);
         grp.position.set(z.x, 0, z.y);
         grp.renderOrder = 15;
-        this.scene.add(grp);
+        this.dynamicRoot.add(grp);
         this.zoneMeshes.set(z, rec);
       }
       rec.grp.position.set(z.x, 0, z.y);
       /* 到期前 0.8 秒整体渐隐；光柱轻微呼吸 */
-      const fade = Math.min(1, Math.max(0, (z.until - Sim.t) / 0.8));
+      const fade = Math.min(1, Math.max(0, (z.until - this.sim.t) / 0.8));
       rec.disk.material.opacity = 0.15 * fade;
       rec.rim.material.opacity = 0.55 * fade;
       if (rec.beam) rec.beam.material.opacity = 0.12 * fade * (0.75 + 0.25 * Math.sin(now / 110));
     }
     for (const [z, rec] of this.zoneMeshes) {
       if (!live.has(z)) {
-        this.scene.remove(rec.grp);
+        this.dynamicRoot.remove(rec.grp);
         rec.disk.geometry.dispose(); rec.rim.geometry.dispose();
         rec.disk.material.dispose(); rec.rim.material.dispose();
         if (rec.beam) { rec.beam.geometry.dispose(); rec.beam.material.dispose(); }
@@ -786,10 +482,10 @@ var V3 = {
 
   /* --- 星辰坠落：平衡德 aura 激活期间，随机星光从天而降 --- */
   syncStarfall() {
-    for (const u of Sim.units) {
-      if (u.dead || u.cls !== 'bdruid' || !u.auraT || Sim.t >= u.auraT) continue;
-      if (Sim.t < (u._starNext || 0)) continue;
-      u._starNext = Sim.t + 0.16 + Math.random() * 0.12;
+    for (const u of this.sim.units) {
+      if (u.dead || !this.canSee(u) || u.cls !== 'bdruid' || !u.auraT || this.sim.t >= u.auraT) continue;
+      if (this.sim.t < (u._starNext || 0)) continue;
+      u._starNext = this.sim.t + 0.16 + Math.random() * 0.12;
       if (this.starfalls.length >= 36) continue;
       const ang = Math.random() * Math.PI * 2;
       const d = Math.sqrt(Math.random()) * (u.auraR || 90);
@@ -807,50 +503,55 @@ var V3 = {
       tail.position.y = 15;
       star.add(tail);
       star.renderOrder = 18;
-      this.scene.add(star);
-      this.starfalls.push({ star, x, z, gy: surfaceElevationAt(x, z), t0: Sim.t, drop: 0.6 + Math.random() * 0.3 });
+      this.dynamicRoot.add(star);
+      this.starfalls.push({ star, x, z, point: { x, y: z, ...this.sim.mapPosition(u) }, gy: this.sim.elevationAt(x, z, u), t0: this.sim.t, drop: 0.6 + Math.random() * 0.3 });
     }
 
     for (let i = this.starfalls.length - 1; i >= 0; i--) {
       const s = this.starfalls[i];
-      const p = (Sim.t - s.t0) / s.drop;
+      const p = (this.sim.t - s.t0) / s.drop;
       if (!(p >= 0) || p >= 1) {
         /* p<=0 多半是比赛重置，直接收走；p>=1 落地开花 */
-        this.scene.remove(s.star);
+        this.dynamicRoot.remove(s.star);
+        s.star.geometry.dispose();
+        s.star.material.dispose();
         this.starfalls.splice(i, 1);
-        if (p >= 1) this.starSplash(s.x, s.z, s.gy);
+        if (p >= 1) this.starSplash(s.point);
         continue;
       }
       const e = 0.3 * p + 0.7 * p * p;   // 先慢后快，坠感
+      s.star.visible = this.canSee(s.point);
       s.star.position.set(s.x, s.gy + 72 - 70.5 * e, s.z);
       s.star.material.opacity = Math.min(1, p * 5) * 0.95;
     }
   },
 
   /* --- 星光落地：一圈金色涟漪扩散后消失 --- */
-  starSplash(x, z, gy) {
+  starSplash(point) {
+    const { x, y: z } = point;
     const ring = new THREE.Mesh(
       new THREE.RingGeometry(1.4, 2.6, 32),
       new THREE.MeshBasicMaterial({ color: 0xffe9a8, transparent: true, opacity: 0.65, side: THREE.DoubleSide, depthWrite: false })
     );
-    this.placeGroundRing(ring, x, z);
+    this.placeGroundRing(ring, x, z, point);
     ring.position.set(x, 0, z);
     ring.renderOrder = 16;
-    this.scene.add(ring);
-    this.starRipples.push({ ring, t0: Sim.t });
+    this.dynamicRoot.add(ring);
+    this.starRipples.push({ ring, point, t0: this.sim.t });
   },
 
   updateStarRipples() {
     for (let i = this.starRipples.length - 1; i >= 0; i--) {
       const r = this.starRipples[i];
-      const p = (Sim.t - r.t0) / 0.45;
+      const p = (this.sim.t - r.t0) / 0.45;
       if (!(p >= 0) || p >= 1) {
-        this.scene.remove(r.ring);
+        this.dynamicRoot.remove(r.ring);
         r.ring.geometry.dispose();
         r.ring.material.dispose();
         this.starRipples.splice(i, 1);
         continue;
       }
+      r.ring.visible = this.canSee(r.point);
       const k = 1 + 5.5 * p;
       r.ring.scale.set(k, k, k);
       r.ring.material.opacity = 0.65 * (1 - p);
@@ -878,17 +579,18 @@ var V3 = {
     this.placeGroundRing(rim, event.x, event.y);
     grp.position.set(event.x, 0, event.y);
     grp.rotation.y = Math.atan2(event.dx, event.dy);
-    this.scene.add(grp);
-    this.gusts.push({ grp, meshes: [disk, rim], x: event.x, z: event.y, t0: Sim.t, dur: 0.7 });
+    this.dynamicRoot.add(grp);
+    this.gusts.push({ grp, point: event, meshes: [disk, rim], x: event.x, z: event.y, t0: this.sim.t, dur: 0.7 });
   },
 
   updateGusts() {
     for (let i = this.gusts.length - 1; i >= 0; i--) {
       const g = this.gusts[i];
-      const p = (Sim.t - g.t0) / g.dur;
+      g.grp.visible = this.canSee(g.point);
+      const p = (this.sim.t - g.t0) / g.dur;
       if (!(p >= 0) || p >= 1) {
         for (const m of g.meshes) { m.geometry.dispose(); m.material.dispose(); }
-        this.scene.remove(g.grp);
+        this.dynamicRoot.remove(g.grp);
         this.gusts.splice(i, 1);
         continue;
       }
@@ -905,7 +607,7 @@ var V3 = {
   spawnChargeFx(event) {
     const dx = event.x2 - event.x, dz = event.y2 - event.y;
     const len = Math.max(6, Math.hypot(dx, dz));
-    const gy = surfaceElevationAt((event.x + event.x2) / 2, (event.y + event.y2) / 2);
+    const gy = this.sim.elevationAt((event.x + event.x2) / 2, (event.y + event.y2) / 2, event);
     const trail = new THREE.Mesh(
       new THREE.BoxGeometry(7, 12, len),
       new THREE.MeshBasicMaterial({
@@ -916,21 +618,22 @@ var V3 = {
     trail.position.set((event.x + event.x2) / 2, gy + 7, (event.y + event.y2) / 2);
     trail.rotation.y = Math.atan2(dx, dz);
     trail.renderOrder = 17;
-    this.scene.add(trail);
-    this.charges.push({ trail, t0: Sim.t, dur: 0.45 });
+    this.dynamicRoot.add(trail);
+    this.charges.push({ trail, point: event, t0: this.sim.t, dur: 0.45 });
   },
 
   updateCharges() {
     for (let i = this.charges.length - 1; i >= 0; i--) {
       const c = this.charges[i];
-      const p = (Sim.t - c.t0) / c.dur;
+      const p = (this.sim.t - c.t0) / c.dur;
       if (!(p >= 0) || p >= 1) {
-        this.scene.remove(c.trail);
+        this.dynamicRoot.remove(c.trail);
         c.trail.geometry.dispose();
         c.trail.material.dispose();
         this.charges.splice(i, 1);
         continue;
       }
+      c.trail.visible = this.canSee(c.point);
       c.trail.material.opacity = 0.5 * (1 - p);
       c.trail.scale.x = 1 - 0.55 * p;   // 残影往中间收窄，像被风扯散
     }
@@ -960,18 +663,18 @@ var V3 = {
       grp.add(w);
       wings.push(w);
     }
-    grp.position.set(event.x, surfaceElevationAt(event.x, event.y) + 20, event.y);
+    grp.position.set(event.x, this.sim.elevationAt(event.x, event.y, event) + 20, event.y);
     grp.renderOrder = 18;
-    this.scene.add(grp);
-    this.wingsFx.push({ grp, wings, mat, geo, t0: Sim.t, dur: event.dur || 1.2 });
+    this.dynamicRoot.add(grp);
+    this.wingsFx.push({ grp, wings, mat, geo, point: event, t0: this.sim.t, dur: event.dur || 1.2 });
   },
 
   updateWingsFx() {
     for (let i = this.wingsFx.length - 1; i >= 0; i--) {
       const w = this.wingsFx[i];
-      const p = (Sim.t - w.t0) / w.dur;
+      const p = (this.sim.t - w.t0) / w.dur;
       if (!(p >= 0) || p >= 1) {
-        this.scene.remove(w.grp);
+        this.dynamicRoot.remove(w.grp);
         w.geo.dispose();
         w.mat.dispose();
         this.wingsFx.splice(i, 1);
@@ -986,61 +689,22 @@ var V3 = {
         wing.scale.y = 0.6 + 0.4 * spread;
         wing.rotation.y = (1 - spread) * 1.1 + Math.sin(p * 18) * 0.1 * spread;
       }
-      w.grp.position.y = surfaceElevationAt(w.grp.position.x, w.grp.position.z) + 20 + lift;
+      w.grp.visible = this.canSee(w.point);
+      w.grp.position.y = this.sim.elevationAt(w.grp.position.x, w.grp.position.z, w.point) + 20 + lift;
       w.grp.rotation.x = -(1 - spread) * 0.5;
       w.mat.opacity = 0.62 * spread;
     }
   },
 
   /* --- 据点占领圈：透明环 + 占领进度 --- */
-  placeGroundRing(ring, x, z) {
+  placeGroundRing(ring, x, z, point, elevationAt = this.sim.elevationAt) {
     const geometry = ring.geometry;
     geometry.rotateX(-Math.PI / 2);
     const points = geometry.attributes.position;
     for (let i = 0; i < points.count; i++) {
-      points.setY(i, surfaceElevationAt(x + points.getX(i), z + points.getZ(i)) + 0.7);
+      points.setY(i, elevationAt(x + points.getX(i), z + points.getZ(i), point) + 0.7);
     }
     ring.position.set(x, 0, z);
-  },
-
-  updateNodeRings(now) {
-    if (!this.nodeRings) {
-      this.nodeRings = new Map();
-      for (const n of Sim.nodes) {
-        const grp = new THREE.Group();
-        const ring = new THREE.Mesh(
-          new THREE.RingGeometry(n.r * 0.94, n.r, 144, 2),
-          new THREE.MeshBasicMaterial({ color: 0xd0ba84, transparent: true, opacity: 0.42, side: THREE.DoubleSide })
-        );
-        this.placeGroundRing(ring, n.x, n.y);
-        grp.add(ring);
-        const inner = new THREE.Mesh(
-          new THREE.RingGeometry(n.r * 0.72, n.r * 0.75, 112),
-          new THREE.MeshBasicMaterial({ color: 0xf0c96a, transparent: true, opacity: 0.0, side: THREE.DoubleSide })
-        );
-        this.placeGroundRing(inner, n.x, n.y);
-        grp.add(inner);
-        this.mapRoot.add(grp);
-        this.nodeRings.set(n.id, { grp, ring, inner });
-      }
-    }
-    const t = now / 1000;
-    for (const n of Sim.nodes) {
-      const nr = this.nodeRings.get(n.id);
-      if (!nr) continue;
-      /* 确认期圈也先跟着突袭方变色：旗已经开走，只是还没守满 */
-      const shown = n.assaultBy || n.owner;
-      const c = shown === 'p' ? 0x5b9bd8 : shown === 'e' ? 0xc4553c : 0xd0ba84;
-      nr.ring.material.color.set(c);
-      nr.ring.material.opacity = shown ? 0.55 : 0.42;
-      // 争夺中 / 守旗确认期：内环闪
-      const contested = n.pIn > 0 && n.eIn > 0;
-      const confirming = !!n.assaultBy && n.assaultUntil > Sim.t;
-      nr.inner.material.color.set(c);
-      nr.inner.material.opacity = contested
-        ? 0.3 + 0.3 * Math.sin(t * 7)
-        : (confirming ? 0.22 + 0.3 * Math.sin(t * 11) : 0);
-    }
   },
 
   /* --- 兽王猎宠物：低多边形小兽，跟随猎人；四态用动作/透明度区分 --- */
@@ -1121,24 +785,24 @@ var V3 = {
     bar.visible = false;
     grp.add(bar);
 
-    this.scene.add(grp);
+    this.dynamicRoot.add(grp);
     return { grp, legs, ring, bar, tex, ctx: canvas.getContext('2d'), mats, yaw: 0, lastFill: -1 };
   },
 
   syncPets(now) {
     const seen = new Set();
-    for (const p of (Sim.pets || [])) {
+    for (const p of (this.sim.pets || [])) {
       seen.add(p);
       let m = this.petMeshes.get(p);
       if (!m) { m = this.makePet(p); this.petMeshes.set(p, m); }
       const gone = p.state === 'dead';
-      m.grp.visible = !gone;
+      m.grp.visible = !gone && this.canSee(p);
       if (gone) continue;
 
       /* 朝向：咬人时盯目标，其余时候跟主人的方向一致。
          p.tgt 存的是单位 id（数字），要回表拿坐标。 */
-      const owner = Sim.unitById(p.owner);
-      const target = (p.state === 'attack' && p.tgt) ? Sim.unitById(p.tgt) : null;
+      const owner = this.sim.unitById(p.owner);
+      const target = (p.state === 'attack' && p.tgt) ? this.sim.unitById(p.tgt) : null;
       const face = target || owner;
       let yaw = m.yaw;
       if (face) {
@@ -1150,7 +814,7 @@ var V3 = {
       }
       m.yaw = yaw;
 
-      const floor = surfaceElevationAt(p.x, p.y);
+      const floor = this.sim.elevationAt(p.x, p.y, p);
       const bob = p.state === 'attack'
         ? Math.abs(Math.sin(now / 95)) * 1.8
         : Math.sin(now / 400 + p.id) * 0.7;
@@ -1188,7 +852,11 @@ var V3 = {
       }
     }
     for (const [p, m] of this.petMeshes) {
-      if (!seen.has(p)) { this.scene.remove(m.grp); this.petMeshes.delete(p); }
+      if (!seen.has(p)) {
+        disposeObjects(m.grp);
+        this.dynamicRoot.remove(m.grp);
+        this.petMeshes.delete(p);
+      }
     }
   },
 
@@ -1259,7 +927,7 @@ var V3 = {
   /* --- 物资箱：小木箱 + 底光 + 箱盖标记 --- */
   syncCrates(now) {
     const seen = new Set();
-    for (const c of (Sim.crates || [])) {
+    for (const c of (this.sim.crates || [])) {
       if (c.taken) continue;
       seen.add(c);
       let m = this.crateMeshes.get(c);
@@ -1278,7 +946,7 @@ var V3 = {
         glow.position.y = 0.3;
         const grp = new THREE.Group();
         grp.add(box); grp.add(glow);
-        this.scene.add(grp);
+        this.dynamicRoot.add(grp);
         this.crateMeshes.set(c, { grp, box, glow });
         /* 箱盖标记挂在 box 上：跟着箱子一起旋转，立在箱盖顶面 */
         const icon = this.makeCrateIcon(c.kind === 'heal' ? 'heal' : c.kind === 'spd' ? 'spd' : 'dmg');
@@ -1287,12 +955,12 @@ var V3 = {
         m = this.crateMeshes.get(c);
       }
       const bob = Math.sin(now / 450 + c.bob) * 2.2;
-      m.grp.position.set(c.x, surfaceElevationAt(c.x, c.y) + 9 + bob, c.y);
+      m.grp.position.set(c.x, this.sim.elevationAt(c.x, c.y, c) + 9 + bob, c.y);
       m.box.rotation.y = now / 1400;
     }
     for (const [c, m] of this.crateMeshes) {
       if (seen.has(c)) continue;
-      this.scene.remove(m.grp);
+      this.dynamicRoot.remove(m.grp);
       m.grp.traverse(child => {
         child.geometry?.dispose();
         child.material?.dispose();
@@ -1304,7 +972,7 @@ var V3 = {
   /* --- 图腾：柱子 + 顶珠 --- */
   syncTotems() {
     const seen = new Set();
-    for (const o of (Sim.totems || [])) {
+    for (const o of (this.sim.totems || [])) {
       if (o.kind === 'wolves') continue;
       seen.add(o);
       let m = this.totemMeshes.get(o);
@@ -1322,15 +990,16 @@ var V3 = {
         );
         orb.position.y = 22;
         grp.add(pole); grp.add(orb);
-        this.scene.add(grp);
+        this.dynamicRoot.add(grp);
         this.totemMeshes.set(o, { grp, orb });
         m = this.totemMeshes.get(o);
       }
-      m.grp.position.set(o.x, surfaceElevationAt(o.x, o.y), o.y);
+      m.grp.visible = this.canSee(o);
+      m.grp.position.set(o.x, this.sim.elevationAt(o.x, o.y, o), o.y);
     }
     for (const [o, m] of this.totemMeshes) {
       if (seen.has(o)) continue;
-      this.scene.remove(m.grp);
+      this.dynamicRoot.remove(m.grp);
       m.grp.traverse(child => {
         child.geometry?.dispose();
         child.material?.dispose();

@@ -3,17 +3,15 @@
    ========================================================== */
 
 var BATTLEFIELD_KEY = 'battleground_selection_v1';
-var BATTLEFIELDS = {
-  arathi: {
-    name: '阿拉希盆地', subtitle: '15 对 15 · 开旗战', size: SQUAD_SIZE,
-    saveKey: 'ab_run_v1', defaultLineup: DEFAULT_CLASS_LINEUP,
-  },
-  canyon: {
-    name: '峡谷夺旗', subtitle: '10 对 10 · 双旗攻防', size: CANYON_SQUAD_SIZE,
-    saveKey: 'canyon_run_v1', defaultLineup: CANYON_DEFAULT_LINEUP,
-  },
-};
 var battlefield = 'arathi';
+var mode;
+var Sim;
+var selection = 0;
+var arathiMode;
+var loadBattlefields = {
+  arathi: () => Promise.resolve(arathiMode),
+  canyon: () => import('./js/canyon-mode.js').then(module => module.canyonMode),
+};
 var restartTimer = 0;
 var DEFAULT_COMP = { melee: 7, ranged: 5, scout: 3 };
 
@@ -27,14 +25,14 @@ function $(id) { return document.getElementById(id); }
 /* ---------------- 存档 ---------------- */
 function saveRun(wave = run.wave) {
   try {
-    localStorage.setItem(BATTLEFIELDS[battlefield].saveKey, JSON.stringify({
+    localStorage.setItem(mode.saveKey, JSON.stringify({
       wave, comp: run.comp, fair: run.fair, lineup: run.lineup, mode: run.mode,
     }));
   } catch (e) { /* 无痕模式忽略 */ }
 }
 function loadRun() {
   try {
-    const { saveKey, size } = BATTLEFIELDS[battlefield];
+    const { saveKey, size } = mode;
     const s = localStorage.getItem(saveKey);
     if (!s) return null;
     const d = JSON.parse(s);
@@ -52,24 +50,52 @@ function loadRun() {
       // 否则它们会绕过 CLASS_ORDER 混进赛场。
       lineup: lineup.length === size && lineup.every(playableClass)
         ? lineup
-        : lineupForMode(d.mode === 'random' ? 'random' : 'rated', null, size),
+        : generateLineup(d.mode === 'random' ? 'random' : 'rated'),
     };
   } catch (e) { return null; }
 }
-function selectBattlefield(key) {
-  battlefield = key === 'canyon' ? 'canyon' : 'arathi';
-  try { localStorage.setItem(BATTLEFIELD_KEY, battlefield); } catch (e) {}
-  const map = BATTLEFIELDS[battlefield];
+async function selectBattlefield(key) {
+  const request = ++selection;
+  const id = key === 'canyon' ? 'canyon' : 'arathi';
+  const notice = $('battlefield-status');
+  notice.hidden = true;
+  let wanted;
+  try {
+    wanted = await loadBattlefields[id]();
+  } catch (error) {
+    if (request !== selection) return;
+    console.error('战场加载失败', error);
+    $('battlefield').value = battlefield;
+    notice.textContent = '峡谷夺旗加载失败，请刷新后重试。';
+    notice.hidden = false;
+    if (mode) return;
+    wanted = arathiMode;
+  }
+  if (request !== selection) return;
+  if (mode === wanted) {
+    $('battlefield').value = battlefield;
+    return;
+  }
+  resetRestartButton();
+  mode = wanted;
+  battlefield = wanted.id;
+  if (id === wanted.id) {
+    try { localStorage.setItem(BATTLEFIELD_KEY, battlefield); } catch (error) {}
+  }
   $('battlefield').value = battlefield;
   document.querySelector('.wrap').dataset.battlefield = battlefield;
-  $('battle-subtitle').textContent = map.subtitle;
-  document.title = map.name + ' · 战场模拟';
-  $('objective-label').textContent = battlefield === 'canyon' ? '旗帜' : '据 点';
-  $('objective-hint').textContent = battlefield === 'canyon' ? '己旗归位才可交旗' : '我方·敌方';
-  $('squad-label').textContent = battlefield === 'canyon' ? '我 方 十 人' : '我 方 十 五 人';
+  $('battle-subtitle').textContent = mode.subtitle;
+  document.title = mode.name + ' · 战场模拟';
+  $('objective-label').textContent = mode.objectiveLabel;
+  $('objective-hint').textContent = mode.objectiveHint;
+  $('squad-label').textContent = mode.squadLabel;
   closeLineup();
   $('result').classList.add('hidden');
   newRun(loadRun());
+}
+
+function generateLineup(kind) {
+  return lineupForMode(kind, null, mode.size, mode.ratedCounts);
 }
 
 /* ---------------- 开局 ---------------- */
@@ -82,7 +108,7 @@ function newRun(fromSave) {
     comp: Object.assign({}, DEFAULT_COMP),
     /* 没配过队伍就按当前模式给一套：评级模式给评级阵容，随机模式随机抽。
        之后玩家自己在「配置职业」里改什么就是什么，只有对手每战重抽。 */
-    lineup: s && s.lineup ? s.lineup.slice() : lineupForMode(mode, null, BATTLEFIELDS[battlefield].size),
+    lineup: s && s.lineup ? s.lineup.slice() : generateLineup(mode),
     mode: mode,
     foeLineup: null,
     // 公平模式：双方数值完全对等，只比阵容和打法（默认开）
@@ -100,8 +126,8 @@ function startBattle() {
   const pBuff = { hp: 1, atk: 1, spd: 1, cap: 1, respawn: 1, head: 0 };
   const eBuff = fair ? { hp: 1, atk: 1, spd: 1 } : enemyBuff(run.wave);
 
+  Sim = mode.createSimulation();
   Sim.reset({
-    battlefield,
     wave: run.wave,
     headP: 0,
   });
@@ -109,8 +135,8 @@ function startBattle() {
 
   /* 对手阵容按模式现抽：评级模式配比恒定、人选有浮动；随机模式纯看运气。
      每一战重抽一次，所以「继续」进下一战时会看到不同的对手。 */
-  const { size } = BATTLEFIELDS[battlefield];
-  run.foeLineup = lineupForMode(run.mode, null, size);
+  const { size } = mode;
+  run.foeLineup = generateLineup(run.mode);
 
   for (const u of makeSquad(null, null, run.lineup, size)) Sim.add('p', u.role, u.trait, pBuff, u.cls);
   for (const u of makeSquad(null, null, run.foeLineup, size)) Sim.add('e', u.role, u.trait, eBuff, u.cls);
@@ -132,6 +158,7 @@ function startBattle() {
 function fxDemoStart() {
   /* 演示局也要给侧栏一个最小可用的 run，免得 refreshTop 读 run.wave 报错 */
   run = { wave: 1, fair: true, mode: 'rated', lineup: ['bdruid'], foeLineup: ['warrior'] };
+  Sim = mode.createSimulation();
   Sim.reset({ target: 9999999, time: 99999, respawnEvery: 6 });
   Sim.capMul = { p: 1, e: 1 };
   const u = Sim.add('p', 'ranged', 'steady', { hp: 1, atk: 1, spd: 1 }, 'bdruid');
@@ -199,7 +226,7 @@ Engine.start = function () {
       if (Sim.over) onEnd();
     }
 
-    if (window.V3) V3.render(ts, raw);
+    if (window.V3) V3.render(ts, raw, Sim, mode);
     this.uiT += raw * 1000;
     if (this.uiT > 110) { this.uiT = 0; refreshTop(); refreshSide(); }
   };
@@ -221,18 +248,15 @@ function onEnd() {
 
 function showResult(win, draw) {
   const t = $('r-title');
-  const canyon = battlefield === 'canyon';
-  t.textContent = draw ? '平 局' : canyon ? (win ? '联 盟 获 胜' : '部 落 获 胜')
-    : win ? '据 点 控 制 成 功' : '据 点 失 守';
+  const result = mode.result(Sim, win, draw);
+  t.textContent = result.title;
   t.className = 'rtitle ' + (win ? 'win' : draw ? 'draw' : 'lose');
 
   const pK = Sim.units.filter(u => u.side === 'p').reduce((a, u) => a + u.kills, 0);
   const eK = Sim.units.filter(u => u.side === 'e').reduce((a, u) => a + u.kills, 0);
-  const taken = Sim.nodes.filter(n => n.owner === 'p').length;
 
   const rows = [
-    [canyon ? '夺旗比分' : '资源', Math.floor(Sim.score.p) + ' : ' + Math.floor(Sim.score.e)],
-    ...(canyon ? [] : [['控制据点', taken + ' / ' + Sim.nodes.length]]),
+    ...result.rows,
     ['击杀', pK + ' : ' + eK],
     ['用时', Math.round(Sim.t) + ' 秒'],
   ];
@@ -243,11 +267,7 @@ function showResult(win, draw) {
 
   renderBoard();
 
-  $('r-note').textContent = canyon
-    ? (Sim.reason === 'score' ? '率先夺下三面旗帜' : draw ? '时间到，双方夺旗数相同' : '时间到，夺旗数领先')
-    : win
-    ? (taken >= 4 ? '四点半场全握在手里，这一战打得干净。' : taken >= 3 ? '三点开局，部落被压回自家门口。' : '险胜，最后靠资源堆过去的。')
-    : draw ? '资源咬得太紧，谁也没拿下。' : '五个点被部落轮着抢，下一战换套阵容试试。';
+  $('r-note').textContent = result.note;
 
   const b = $('r-btn');
   b.textContent = win ? '继续 · 第 ' + run.wave + ' 战' : '重 新 开 始';
@@ -297,8 +317,7 @@ function refreshTop() {
   $('bar-e').style.width = Math.min(100, se / Sim.scoreTarget * 100) + '%';
   $('score-target').textContent = Sim.scoreTarget;
   const remaining = Math.max(0, Math.ceil(Sim.timeLimit - Sim.t));
-  $('clock').textContent = battlefield === 'canyon'
-    ? Math.floor(remaining / 60) + ':' + String(remaining % 60).padStart(2, '0') : remaining;
+  $('clock').textContent = mode.clock(remaining);
 
   const left = Sim.units.filter(u => u.side === 'p' && !u.dead).length;
   const right = Sim.units.filter(u => u.side === 'e' && !u.dead).length;
@@ -307,59 +326,8 @@ function refreshTop() {
 }
 
 /* ---------------- 渲染：侧栏据点 ---------------- */
-function buildObjectiveList() {
-  if (Sim.flags) {
-    $('node-list').innerHTML = Canyon.sides.map(side =>
-      '<div class="nrow"><i class="ndot ' + side + '"></i><span class="nn">'
-      + Canyon.teamNames[side] + '旗帜</span><span class="flag-status" id="flag-' + side + '"></span></div>'
-    ).join('');
-    return;
-  }
-  $('node-list').innerHTML = Sim.nodes.map((n, i) => {
-    const z = terrainAt(n.x, n.y);
-    const mark = z > 0 ? ' ▲' : z < 0 ? ' ▼' : '';
-    return '<div class="nrow" id="nrow' + i + '">' +
-      '<i class="ndot" id="ndot' + i + '"></i>' +
-      '<span class="nn">' + n.name + mark + '</span>' +
-      '<span class="nbar"><i id="nbar' + i + '"></i></span>' +
-      '<span class="nc" id="nc' + i + '">0·0</span>' +
-    '</div>';
-  }).join('');
-}
-
-function refreshObjectives() {
-  if (Sim.flags) {
-    for (const side of Canyon.sides) {
-      const flag = Sim.flags[side];
-      const value = $('flag-' + side);
-      value.textContent = flag.status === 'home' ? '在座' : flag.status === 'carried'
-        ? Canyon.teamNames[flag.carrier.side] + ' ' + CLASSES[flag.carrier.cls].name + ' 持旗'
-        : '掉落 · ' + Math.max(0, Math.ceil(flag.returnAt - Sim.t)) + ' 秒归位';
-      value.dataset.status = flag.status;
-    }
-    return;
-  }
-  for (let i = 0; i < Sim.nodes.length; i++) {
-    const n = Sim.nodes[i];
-    const dot = $('ndot' + i);
-    if (!dot) continue;
-    /* 确认期旗已经归突袭方（旗面立刻换色），侧栏也跟旗面保持一致，
-       进度条改为「还要守多久」的倒计时，而不是空着。 */
-    const shown = n.assaultBy || n.owner;
-    dot.className = 'ndot' + (shown === 'p' ? ' p' : shown === 'e' ? ' e' : '');
-    const bar = $('nbar' + i);
-    const conf = n.assaultBy && n.assaultUntil > Sim.t;
-    const f = conf
-      ? Math.max(0, Math.min(100, 100 * (1 - (n.assaultUntil - Sim.t) / ASSAULT_WINDOW)))
-      : Math.abs(n.v) * 100;
-    bar.style.width = f + '%';
-    bar.style.background = n.assaultBy ? (n.assaultBy === 'p' ? '#5b9bd8' : '#c4553c')
-      : n.v > 0 ? '#5b9bd8' : n.v < 0 ? '#c4553c' : 'transparent';
-    const c = $('nc' + i);
-    c.textContent = n.pIn + '·' + n.eIn;
-    c.className = 'nc' + (n.pIn > n.eIn ? ' p' : n.eIn > n.pIn ? ' e' : '');
-  }
-}
+function buildObjectiveList() { mode.buildObjectives(Sim, $); }
+function refreshObjectives() { mode.refreshObjectives(Sim, $); }
 
 /* ---------------- 渲染：我方名单 ---------------- */
 function buildSquadList() {
@@ -407,7 +375,7 @@ function renderBottom() {
   const el = $('bottom');
   if (phase === 'fight') {
     el.className = 'fightbar';
-    const feed = (Sim.flags ? Sim.flagEvents : Sim.events).slice(-3).reverse();
+    const feed = mode.feed(Sim).slice(-3).reverse();
     const feedHtml = feed.map(e => '<span>' + e.text + '</span>').join('');
     const allies = Sim.units.filter(u => u.side === 'p' && !u.dead).length;
     const foes = Sim.units.filter(u => u.side === 'e' && !u.dead).length;
@@ -422,7 +390,7 @@ function renderBottom() {
         '<button data-s="2">2×</button><button data-s="3">3×</button></div>';
     }
     $('fstat-n').textContent = countText;
-    $('feed').classList.toggle('ctf-feed', !!Sim.flags);
+    $('feed').classList.toggle('ctf-feed', mode.compactFeed);
     $('feed').innerHTML = feedHtml;
     const cur = Engine.speed;
     for (const b of el.querySelectorAll('#spd button')) {
@@ -458,9 +426,7 @@ function renderAll() {
   if (mb) {
     mb.classList.toggle('on', run.mode === 'random');
     mb.querySelector('i').textContent = run.mode === 'random' ? '随机' : '评级';
-    const hint = battlefield === 'canyon'
-      ? (run.mode === 'random' ? '10 个位置独立随机' : '3 治疗 · 1 前排 · 2 潜行 · 2 远程 · 2 机动')
-      : compModeOf(run.mode).hint;
+    const hint = mode.lineupHint(run.mode);
     mb.title = '对手阵容：' + hint + '（点一下重开这一战）';
   }
   renderBottom();
@@ -500,7 +466,7 @@ function buffText() {
 /* ---------------- 职业配置 ---------------- */
 function buildLineupUI() {
   const grid = $('lineup-grid');
-  const { size, defaultLineup } = BATTLEFIELDS[battlefield];
+  const { size, defaultLineup } = mode;
   grid.innerHTML = Array.from({ length: size }, (_, i) => {
     const key = run.lineup[i] || defaultLineup[i];
     // 按职业系分组：30 个专精平铺下拉已经翻不过来，optgroup 后按家族找
@@ -553,7 +519,7 @@ function closeLineup() {
 
 function applyLineup() {
   const vals = Array.from($('lineup-grid').querySelectorAll('select')).map(s => s.value);
-  if (vals.length !== BATTLEFIELDS[battlefield].size || !vals.every(k => playableClass(k))) return;
+  if (vals.length !== mode.size || !vals.every(k => playableClass(k))) return;
   run.lineup = vals;
   closeLineup();
   $('result').classList.add('hidden');
@@ -581,8 +547,8 @@ function bind() {
     const sel = e.target.closest('select');
     if (sel) syncLuIcon(sel);
   });
-  $('lu-default').addEventListener('click', () => fillLineup(BATTLEFIELDS[battlefield].defaultLineup));
-  $('lu-gen').addEventListener('click', () => fillLineup(lineupForMode(run.mode, null, BATTLEFIELDS[battlefield].size)));
+  $('lu-default').addEventListener('click', () => fillLineup(mode.defaultLineup));
+  $('lu-gen').addEventListener('click', () => fillLineup(generateLineup(run.mode)));
   $('lu-cancel').addEventListener('click', closeLineup);
   $('lu-apply').addEventListener('click', applyLineup);
 
@@ -634,33 +600,28 @@ Engine.setSpeed = function (s) {
 };
 
 /* ---------------- 启动 ---------------- */
-window.addEventListener('DOMContentLoaded', () => {
-  bind();
-  /* 特效演示沿用阿拉希场景，保留用户上次选择。 */
-  if (/[?&]fxdemo/.test(location.search)) {
-    fxDemoStart();
-  } else {
-    let savedBattlefield;
-    try { savedBattlefield = localStorage.getItem(BATTLEFIELD_KEY); } catch (e) {}
-    selectBattlefield(savedBattlefield);
-  }
-  // 3D 渲染层是 ES module，加载完才能接手主循环的渲染
-  import('./js/render3d.js').then(({ V3 }) => {
+window.addEventListener('DOMContentLoaded', async () => {
+  if (location.protocol === 'file:') return;
+  try {
+    const module = await import('./js/arathi-mode.js');
+    arathiMode = module.arathiMode;
+    if (/[?&]fxdemo/.test(location.search)) {
+      mode = arathiMode;
+      fxDemoStart();
+    } else {
+      let savedBattlefield;
+      try { savedBattlefield = localStorage.getItem(BATTLEFIELD_KEY); } catch (error) {}
+      await selectBattlefield(savedBattlefield);
+    }
+    bind();
+    const { V3 } = await import('./js/render3d.js');
     V3.init($('stage3d'));
     window.V3 = V3;
-  }).catch(err => {
-    /* 模块加载失败最常见的原因是 file:// 直开（浏览器按跨源拦掉 ES module），
-       其次是部署时路径不对。把原因摆到台面上，不要留一块黑屏。 */
-    console.error('3D 渲染层加载失败：', err);
+  } catch (error) {
+    console.error('3D 渲染层加载失败', error);
     const hint = $('file-hint');
-    if (!hint) return;
     hint.classList.add('show');
-    if (location.protocol === 'file:') {
-      /* 内联脚本已经给出了 file:// 的完整说明，这里不覆盖文案 */
-      return;
-    }
-    const h = hint.querySelector('h3'), p = hint.querySelector('p');
-    if (h) h.textContent = '3D 渲染层加载失败';
-    if (p) p.textContent = '模块没能加载：' + (err && err.message ? err.message : err);
-  });
+    hint.querySelector('h3').textContent = '3D 渲染层加载失败';
+    hint.querySelector('p').textContent = '模块没能加载：' + error.message;
+  }
 });

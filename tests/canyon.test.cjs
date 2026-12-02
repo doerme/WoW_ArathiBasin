@@ -3,11 +3,15 @@ const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { test } = require('node:test');
 
-const scripts = ['data.js', 'canyon.js', 'sim.js']
+const { Canyon, createCanyonRules } = require('../canyon.js');
+const { headquarters } = require('../js/canyon-map.js');
+const scripts = ['data.js', 'arathi-terrain.js', 'sim.js', 'arathi.js']
   .map(file => readFileSync(join(__dirname, '..', file), 'utf8'));
-const { Sim, Canyon, SQUAD_SIZE, lineupForMode, makeSquad } = new Function(scripts.join('\n') + `
-  return { Sim, Canyon, SQUAD_SIZE, lineupForMode, makeSquad };
+const { createSimulation, ArathiRules, SQUAD_SIZE, lineupForMode, makeSquad } = new Function(scripts.join('\n') + `
+  return { createSimulation, ArathiRules, SQUAD_SIZE, lineupForMode, makeSquad };
 `)();
+const Sim = createSimulation(createCanyonRules());
+const ratedCounts = [3, 1, 2, 2, 2];
 
 function add(side, cls = 'warrior') {
   return Sim.add(side, cls === 'subtlety' ? 'scout' : 'melee', 'steady', null, cls);
@@ -16,6 +20,8 @@ function add(side, cls = 'warrior') {
 function place(unit, point) {
   unit.x = point.x;
   unit.y = point.y;
+  unit.floor = point.floor || null;
+  unit.ramp = unit.transit = unit.route = null;
 }
 
 function steal(unit, owner) {
@@ -25,7 +31,7 @@ function steal(unit, owner) {
 }
 
 test('拾旗解除潜行，持旗时无法潜行，死亡掉旗后可由队友接力或敌方归还', () => {
-  Sim.reset({ battlefield: 'canyon' });
+  Sim.reset();
   const runner = add('p', 'subtlety'), ally = add('p'), defender = add('e');
   place(defender, { x: 1200, y: 500 });
   runner.stealth = true;
@@ -56,7 +62,7 @@ test('拾旗解除潜行，持旗时无法潜行，死亡掉旗后可由队友�
 
 test('完全免伤或假死会掉旗，减伤和位移仍可持旗，掉旗满 15 秒自动回座', () => {
   for (const effect of ['immuneT', 'feignT']) {
-    Sim.reset({ battlefield: 'canyon' });
+    Sim.reset();
     const runner = add('p');
     steal(runner, 'e');
     const landing = { x: 930, y: 561 };
@@ -80,7 +86,7 @@ test('完全免伤或假死会掉旗，减伤和位移仍可持旗，掉旗满 1
 });
 
 test('双方可同时持旗，己旗归还后才能交旗，第三次交旗结束比赛', () => {
-  Sim.reset({ battlefield: 'canyon' });
+  Sim.reset();
   const blue = add('p'), red = add('e'), defender = add('p');
   place(blue, Canyon.bases.e);
   place(red, Canyon.bases.p);
@@ -113,7 +119,7 @@ test('双方可同时持旗，己旗归还后才能交旗，第三次交旗结�
 });
 
 test('最后一帧先处理伤害再交旗，超时以夺旗比分判胜负', t => {
-  Sim.reset({ battlefield: 'canyon' });
+  Sim.reset();
   const runner = add('p');
   steal(runner, 'e');
   place(runner, Canyon.bases.p);
@@ -128,24 +134,25 @@ test('最后一帧先处理伤害再交旗，超时以夺旗比分判胜负', t 
   assert.equal(Sim.winner, 'e');
   assert.equal(Sim.reason, 'time');
 
-  Sim.reset({ battlefield: 'canyon' });
+  Sim.reset();
   Sim.score = { p: 1, e: 1 };
   Sim.t = 300;
   Sim.checkEnd();
   assert.equal(Sim.winner, 'draw');
 
-  Sim.reset();
-  assert.equal(Sim.battlefield, 'arathi');
-  assert.equal(Sim.flags, null);
-  assert.equal(Sim.nodes.length, 5);
-  assert.equal(Sim.scoreTarget, 2000);
-  assert.equal(Sim.timeLimit, 200);
-  assert.equal(Sim.respawnEvery, 10);
+  const arathi = createSimulation(ArathiRules);
+  arathi.reset();
+  assert.equal(arathi.battlefield, 'arathi');
+  assert.equal(arathi.flags, null);
+  assert.equal(arathi.nodes.length, 5);
+  assert.equal(arathi.scoreTarget, 2000);
+  assert.equal(arathi.timeLimit, 200);
+  assert.equal(arathi.respawnEvery, 10);
 });
 
 test('双方可沿三条路线往返旗座，空路优先走中路，敌人堵中路时走侧路', () => {
   const dt = 1 / 30;
-  Sim.reset({ battlefield: 'canyon' });
+  Sim.reset();
   for (const side of Canyon.sides) {
     const mine = Canyon.bases[side], theirs = Canyon.bases[Canyon.other(side)];
     const unit = add(side);
@@ -155,8 +162,8 @@ test('双方可沿三条路线往返旗座，空路优先走中路，敌人堵�
         let reachedMid = false, reachedBase = false;
         for (let ticks = 0; ticks < 1000; ticks++) {
           const point = Canyon.routePoint(unit, towardHome, lane);
-          Sim.moveTo(unit, point.x, point.y, dt);
-          if (Math.abs(unit.x - 760) < 30 && Math.abs(unit.y - Canyon.lanes[lane]) < 28) reachedMid = true;
+          Sim.goTo(unit, point, dt);
+          if (Math.abs(unit.x - 760) < 30 && Math.abs(unit.y - Canyon.lanes[lane].y) < 28) reachedMid = true;
           if (Math.hypot(unit.x - destination.x, unit.y - destination.y) < 14) {
             reachedBase = true;
             break;
@@ -167,7 +174,7 @@ test('双方可沿三条路线往返旗座，空路优先走中路，敌人堵�
     }
   }
 
-  Sim.reset({ battlefield: 'canyon' });
+  Sim.reset();
   const runner = add('p');
   place(runner, Canyon.bases.e);
   assert.equal(Canyon.safeLane(Sim, runner), 0);
@@ -181,9 +188,9 @@ test('完整 AI 对局能攻守分工、护送、拦截及交旗', () => {
   const original = Math.random;
   Math.random = rng;
   try {
-    Sim.reset({ battlefield: 'canyon' });
+    Sim.reset();
     for (const side of Canyon.sides) {
-      const lineup = lineupForMode('rated', rng, Canyon.size);
+      const lineup = lineupForMode('rated', rng, Canyon.size, ratedCounts);
       for (const u of makeSquad(null, rng, lineup, Canyon.size)) Sim.add(side, u.role, u.trait, null, u.cls);
     }
     Sim.interleave();
@@ -211,4 +218,90 @@ test('完整 AI 对局能攻守分工、护送、拦截及交旗', () => {
   } finally {
     Math.random = original;
   }
+});
+
+test('三层楼梯和外坡改变角色所在楼层，实体墙挡住位移', () => {
+  Sim.reset();
+  const unit = add('p');
+  const camp = headquarters.p;
+  const walkTo = destination => {
+    for (let i = 0; i < 1000; i++) {
+      Sim.goTo(unit, destination, 1 / 30);
+      if (unit.floor === destination.floor && !unit.ramp &&
+          Math.hypot(unit.x - destination.x, unit.y - destination.y) < 1) return;
+    }
+    assert.fail('未到达 ' + JSON.stringify(destination));
+  };
+
+  for (const stair of camp.links.slice(0, 2)) {
+    place(unit, stair.a);
+    walkTo(stair.b);
+    assert.equal(Sim.elevationAt(unit.x, unit.y, unit), camp.decks[1].height);
+    walkTo(stair.a);
+  }
+  for (const point of [camp.links[0].b, camp.links[2].b, camp.links[3].b]) walkTo(point);
+  assert.equal(unit.floor, null);
+
+  place(unit, camp.at(145, -72));
+  Sim.displace(unit, unit.x, unit.y - 30);
+  assert.ok(unit.y > camp.decks[0].top);
+});
+
+test('隔楼板无法拾取或攻击，三楼掉旗后可在原楼层接力', () => {
+  Sim.reset();
+  const runner = add('p'), relay = add('p'), defender = add('e');
+  steal(runner, 'e');
+  const lookout = headquarters.e.lookouts[0];
+  place(runner, lookout);
+  place(relay, { x: lookout.x, y: lookout.y });
+  place(defender, { x: lookout.x, y: lookout.y });
+  assert.equal(Sim.canHit(defender, runner), false);
+  assert.equal(Sim.canAffect(defender, runner), false);
+  const hp = runner.hp;
+  Sim.applySkillHit(defender, runner, { dmg: 10 }, 100);
+  assert.equal(runner.hp, hp);
+  Sim.kill(runner, null);
+  Canyon.updateFlags(Sim);
+  assert.equal(Sim.flags.e.status, 'dropped');
+  assert.equal(Sim.flags.e.floor, 'e3');
+  place(relay, lookout);
+  Canyon.updateFlags(Sim);
+  assert.equal(Sim.flags.e.carrier, relay);
+  place(relay, { ...Canyon.bases.p, floor: 'p2' });
+  Canyon.updateFlags(Sim);
+  assert.equal(Sim.score.p, 0);
+  place(relay, Canyon.bases.p);
+  Canyon.updateFlags(Sim);
+  assert.equal(Sim.score.p, 1);
+});
+
+test('峡谷复活波按实际复活的阵营触发，两个战场实例交替运行互不改变状态', () => {
+  const arathi = createSimulation(ArathiRules);
+  arathi.reset();
+  Sim.reset();
+  const arathiGround = arathi.groundAt(760, 570);
+  const ally = add('p'), enemy = add('e');
+  assert.ok(Math.hypot(ally.x - headquarters.p.start.x, ally.y - headquarters.p.start.y) <= 24);
+  Sim.t = Sim.nextRespawn;
+  Sim.step(0);
+  assert.deepEqual(Sim.respawnPulse, { p: -Infinity, e: -Infinity });
+  Sim.kill(ally, null);
+  const revival = Sim.nextRespawn;
+  const flags = Sim.flags;
+  const next = Sim.nextRespawn;
+  arathi.step(0.04);
+  assert.equal(arathi.nodes.length, 5);
+  assert.equal(arathi.groundAt(760, 570), arathiGround);
+  assert.equal(arathi.flags, null);
+  assert.equal(Sim.flags, flags);
+  assert.equal(Sim.nextRespawn, next);
+  Sim.t = revival;
+  Sim.step(0);
+  assert.equal(Sim.respawnPulse.p, revival);
+  assert.equal(Sim.respawnPulse.e, -Infinity);
+  assert.equal(ally.dead, false);
+  assert.equal(enemy.dead, false);
+  assert.equal(ally.face, 1);
+  assert.ok(Math.hypot(ally.x - headquarters.p.grave.x, ally.y - headquarters.p.grave.y) <= 28);
+  assert.equal(arathi.t, 0.04);
 });

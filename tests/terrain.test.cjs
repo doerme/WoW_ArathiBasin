@@ -3,11 +3,12 @@ const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { test } = require('node:test');
 
-const scripts = ['data.js', 'sim.js'].map(file => readFileSync(join(__dirname, '..', file), 'utf8'));
+const scripts = ['data.js', 'arathi-terrain.js', 'sim.js', 'arathi.js'].map(file => readFileSync(join(__dirname, '..', file), 'utf8'));
 const {
   BASES, NODES, RAMPS, Sim, WATER_LEVEL, heightAt, terrainElevationAt, surfaceElevationAt,
   firstDropHeight, fallDamageAtHeight, lineupForMode, makeSquad,
 } = new Function(scripts.join('\n') + `
+  const Sim = createSimulation(ArathiRules);
   return {
     BASES, NODES, RAMPS, Sim, WATER_LEVEL, heightAt, terrainElevationAt, surfaceElevationAt,
     firstDropHeight, fallDamageAtHeight, lineupForMode, makeSquad,
