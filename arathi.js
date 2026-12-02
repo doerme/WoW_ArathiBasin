@@ -10,8 +10,8 @@
    资源：真实阿拉希 2000 获胜、每 5 秒按「点数 × 5」跳一跳，点与点等价；
    本图压缩成每秒一跳、每点每跳 5。占不满三个点就攒不到 2000 ——
    「三点是生命线」是机制保证的，不是口号。
-   复活：灵魂医者 10 秒一波（死亡惩罚拉长，丢了点才有「抢不回来」的代价），
-   阵亡者在己方占领的、离阵亡处最近的据点墓地将复活；一个点都没有才回老家。
+   复活：10 秒一波。阵亡者前往最近的己方据点墓地等待，没有可用据点时回基地墓地。
+   据点被突袭时墓地立即停用，等待复活的单位转去另一处墓地，沿用同一波倒计时。
    行军默认绕桥，绕太远才会蹚水，水里速度只剩一半。
    ========================================================== */
 
@@ -94,7 +94,13 @@ var ArathiRules = {
       dropHeight(origin.x, origin.y, target.x, target.y), source, 'knockDropT');
     this.stat.knockoff = (this.stat.knockoff || 0) + 1;
   },
-  spawnPoint(unit) { return this.graveyardAt(unit.side, unit.deathX, unit.deathY); },
+  spawnPoint(unit) {
+    if (!unit.dead) return this.home(unit.side);
+    const id = unit.respawnGraveyard ?? this.graveyardAt(unit.side, unit.deathX ?? unit.x, unit.deathY ?? unit.y);
+    return ARATHI_GRAVEYARDS[id];
+  },
+  onSpawn(unit) { unit.respawnGraveyard = null; },
+  onDeath(unit) { unit.respawnGraveyard = this.graveyardAt(unit.side, unit.x, unit.y); },
   updateBattlefieldAlerts() { this.updateAlerts(); },
   updateBattlefieldSupplies(dt) { this.updateCrates(dt); },
   beforeProjectiles(dt) { this.updateNodes(dt); },
@@ -125,21 +131,27 @@ var ArathiRules = {
     for (const node of this.nodes) this.crates.push(this.spawnCrate(node, true));
   },
 
-  /* 灵魂医者：真实阿拉希每个被占领的据点都有一处墓地，阵亡者在
-     离阵亡处最近的己方据点复活；一个点都没有才回老家墓地。
-     死在铁匠铺旁的守军从铁匠铺墓地将爬起来，而不是全军从基地重新出发 ——
-     这正是「丢了据点不止丢资源，还丢复活点优势」的由来。 */
   graveyardAt(side, dx, dy) {
-    let best = null, bd = 1e9;
+    let closestId = side;
+    let closestDistance = Infinity;
     for (const n of this.nodes) {
-      if (n.owner !== side) continue;
-      const d = dx == null
-        ? dist(n.x, n.y, BASES[side].x, BASES[side].y)
-        : dist(dx, dy, n.x, n.y);
-      if (d < bd) { bd = d; best = n; }
+      if (n.owner !== side || n.assaultBy) continue;
+      const graveyard = ARATHI_GRAVEYARDS[n.id];
+      const distance = dist(dx, dy, graveyard.x, graveyard.y);
+      if (distance < closestDistance) {
+        closestDistance = distance;
+        closestId = n.id;
+      }
     }
-    if (!best) return BASES[side];
-    return { x: best.x, y: best.y };
+    return closestId;
+  },
+
+  relocateGraveyardQueue(node) {
+    const { x, y } = ARATHI_GRAVEYARDS[node.id];
+    const destination = this.graveyardAt(node.owner, x, y);
+    for (const u of this.units) {
+      if (u.dead && u.respawnGraveyard === node.id) u.respawnGraveyard = destination;
+    }
   },
 
   /* 换岗登记：所有 task 赋值走这里，留下「上次岗位 + 换岗时间」，
@@ -1477,6 +1489,8 @@ var ArathiRules = {
          按「目标在南岸却在北桥上」的极端情况算，就直接穿岛去另一座桥，
          而不是沿着北桥再爬回北岸兜一大圈。 */
       if (rp && rp.bridge) {
+        // 目标也在同一条引桥上时直接靠近，避免追击和进岛任务把单位拉向相反方向。
+        if (h1 === 'r' && onRampAt(tx, ty) === rp) return { x: tx, y: ty, water: false, ramp: true };
         const top = rp.z1 === 1 ? { x: rp.x1, y: rp.y1 } : { x: rp.x2, y: rp.y2 };
         const out = rp.z1 === 0 ? { x: rp.x1, y: rp.y1 } : { x: rp.x2, y: rp.y2 };
         const bridgeIsSouth = Math.max(rp.y1, rp.y2) > WATER.cy;
@@ -2317,6 +2331,7 @@ var ArathiRules = {
          确认期内双方都不能再开，守满 ASSAULT_WINDOW 才真正易主。 */
       n.assaultBy = side;
       n.assaultUntil = this.t + ASSAULT_WINDOW;
+      if (n.owner) this.relocateGraveyardQueue(n);
       this.fx.push({ kind: 'cap', x: n.x, y: n.y, t: 0, side, r: n.r });
       this.pushEvent((side === 'p' ? '联盟' : '部落') + '率先开旗 · ' + n.name
         + '，' + ASSAULT_WINDOW + ' 秒内守住才算数');

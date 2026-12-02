@@ -191,6 +191,17 @@ var BASES = {
   e: { x: 1310, y: 1015, r: 48 },   // 部落 · 污染者之穴（东南）
 };
 
+/* 墓地落点沿用 spawn 的 12 单位起始半径，额外散开最多 8 单位。 */
+var ARATHI_GRAVEYARDS = {
+  mill: { x: 300,  y: 870, spread: 8 },
+  mine: { x: 1220, y: 270, spread: 8 },
+  bs:   { x: 830,  y: 490, spread: 8 },
+  farm: { x: 1155, y: 893, spread: 8 },
+  st:   { x: 365,  y: 247, spread: 8 },
+  p:    { x: 225,  y: 205, spread: 8 },
+  e:    { x: 1295, y: 935, spread: 8 },
+};
+
 /* 道路供渲染使用。坡段采用校准后的端点，保持地面小径与可走的坡口连接。 */
 var ROADS = (function () {
   const northBridge = BRIDGES[0], northSlope = RAMPS[6], eastSlope = RAMPS[7];
