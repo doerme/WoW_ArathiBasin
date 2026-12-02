@@ -20,6 +20,8 @@ const VISUAL_RULES = (() => {
   const color = value => typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value);
   const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
   const own = (value, key) => value && Object.hasOwn(value, key) ? value[key] : undefined;
+  const gearSlots = Object.keys(equipment.slots);
+  const retiredGearSlots = ['wrist', 'waist', 'feet'];
 
   function stagesFor(slot, skill) {
     const stages = [];
@@ -57,18 +59,40 @@ const VISUAL_RULES = (() => {
       for (const key of Object.keys(value)) requireValue(allowed.includes(key), path + '.' + key, '字段无效');
     }
     requireValue(Object.hasOwn(files, type) && object(data), '配置', '应为对象');
+    if (type === 'spec-equipment') {
+      const entries = [];
+      for (const [cls, entry] of Object.entries(data)) {
+        requireValue(skills.has(cls), cls, '专精无效');
+        let presets = entry;
+        if (!Array.isArray(presets)) {
+          fields(entry, [...gearSlots, ...retiredGearSlots], cls);
+          const slots = Object.fromEntries(Object.entries(entry).filter(([slot]) => !retiredGearSlots.includes(slot)));
+          presets = Object.keys(entry).length ? [{ id: 'original', name: '原配装', slots }] : [];
+        }
+
+        const ids = new Set();
+        const validated = presets.map((preset, index) => {
+          const path = cls + '[' + index + ']';
+          fields(preset, ['id', 'name', 'slots'], path);
+          const { id, name, slots } = preset;
+          requireValue(typeof id === 'string' && id.trim() === id && id.length > 0 && !ids.has(id), path + '.id', '预设 ID 无效或重复');
+          requireValue(typeof name === 'string' && name.trim().length > 0, path + '.name', '请填写预设名称');
+          ids.add(id);
+          fields(slots, gearSlots, path + '.slots');
+          for (const [slot, appearance] of Object.entries(slots)) {
+            requireValue(equipment.choices(cls, families[cls], slot).some(item => item.id === appearance),
+              path + '.slots.' + slot, '此专精或槽位无法使用该外观');
+          }
+          if ('offHand' in slots) requireValue(equipment.allowsOffHand(slots), path + '.slots.offHand', '需要单手主武器');
+          return { id, name: name.trim(), slots };
+        });
+        if (validated.length) entries.push([cls, validated]);
+      }
+      return Object.fromEntries(entries);
+    }
     for (const [cls, entry] of Object.entries(data)) {
       const spec = skills.get(cls);
       requireValue(spec && object(entry), cls, '专精或配置无效');
-      if (type === 'spec-equipment') {
-        fields(entry, Object.keys(equipment.slots), cls);
-        for (const [slot, id] of Object.entries(entry)) {
-          requireValue(equipment.choices(cls, families[cls], slot).some(item => item.id === id),
-            cls + '.' + slot, '此专精或槽位无法使用该外观');
-        }
-        if ('offHand' in entry) requireValue(equipment.allowsOffHand(entry), cls + '.offHand', '需要单手主武器');
-        continue;
-      }
       if (type === 'spec-models') {
         fields(entry, ['form', 'scale', 'color', 'equipment'], cls);
         if ('form' in entry) requireValue(forms.includes(entry.form), cls + '.form', '形态无效');

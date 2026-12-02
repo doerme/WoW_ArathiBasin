@@ -22,8 +22,8 @@ const slotNames = {
   survival: '生存', support: '支援', mobility: '机动', taunt: '嘲讽', springTotem: '图腾',
 };
 const gearGroups = [
-  ['gear-left', ['head', 'shoulder', 'back', 'chest', 'wrist']],
-  ['gear-right', ['hands', 'waist', 'legs', 'feet']],
+  ['gear-left', ['head', 'shoulder', 'chest']],
+  ['gear-right', ['back', 'hands', 'legs']],
   ['gear-hands', ['mainHand', 'offHand']],
 ];
 
@@ -41,7 +41,38 @@ const usesModel = () => isModel() || isEquipment();
 const current = () => states[type];
 const bucket = () => own(current().draft, cls);
 const entry = () => skills.get(cls).get(skillId);
-const settings = () => usesModel() ? bucket() : own(own(bucket(), skillId), stage);
+const presetIds = new Map();
+const presets = () => bucket() || [];
+const currentPreset = () => presets().find(preset => preset.id === presetIds.get(cls)) ?? presets()[0];
+const currentTemplate = () => equipment.templateFor(CLASS_FAMILY[cls]);
+const settings = () => {
+  if (isEquipment()) return currentPreset()?.slots;
+  return isModel() ? bucket() : own(own(bucket(), skillId), stage);
+};
+
+function addPreset(name, slots = {}) {
+  const list = presets();
+  const id = Array.from(crypto.getRandomValues(new Uint32Array(4)), part => part.toString(16).padStart(8, '0')).join('');
+  const preset = { id, name: name ?? '外观 ' + (list.length + 1), slots: { ...slots } };
+  current().draft[cls] = [...list, preset];
+  presetIds.set(cls, preset.id);
+  return preset;
+}
+
+function renderPresets() {
+  const preset = currentPreset();
+  const items = presets().map(({ id, name }) => [id, name]);
+  options($('gear-preset'), items.length ? items : [['', '默认外观']], preset?.id);
+  $('gear-preset').disabled = $('gear-copy').disabled = $('gear-rename').disabled = $('gear-delete').disabled = !preset;
+  $('gear-preset-note').hidden = items.length < 2;
+  const template = currentTemplate();
+  $('gear-template').hidden = !template;
+  if (template) {
+    $('gear-apply-template').textContent = '套用「' + template.name + '」';
+    $('gear-template-source').href = template.source.url;
+    $('gear-template-source').textContent = template.source.version + ' · 出处 ↗';
+  }
+}
 
 function gearButton(className) {
   const button = document.createElement('button');
@@ -90,7 +121,7 @@ function gearNotice(message) {
 }
 
 function renderEquipmentFields() {
-  const outfit = bucket() || {};
+  const outfit = currentPreset()?.slots || {};
   const allowsOffHand = equipment.allowsOffHand(outfit);
   for (const [slot, button] of gearButtons) {
     const item = equipment.item(outfit[slot]);
@@ -115,11 +146,19 @@ function renderEquipmentFields() {
   $('gear-availability').textContent = help;
   $('gear-availability').hidden = !help;
   $('gear-remove').hidden = !outfit[gearSlot];
+  const source = equipment.item(outfit[gearSlot])?.source;
+  const link = $('gear-item-source');
+  link.hidden = !source;
+  if (source) {
+    link.href = source.url;
+    link.textContent = source.version + ' · ' + (source.ensemble ? '套装物品 ' : '物品 ') + source.itemId + ' ↗';
+  }
   const list = $('gear-choices');
   const focused = list.contains(document.activeElement) ? document.activeElement.dataset.appearance : undefined;
   const buttons = choices.map(item => {
     const button = gearButton('gear-choice');
-    describeGear(button, gearSlot, item, item.name, item.detail);
+    const detail = item.source ? item.detail + ' · ' + item.source.version : item.detail;
+    describeGear(button, gearSlot, item, item.name, detail);
     button.dataset.appearance = item.id;
     button.setAttribute('aria-pressed', String(outfit[gearSlot] === item.id));
     return button;
@@ -129,10 +168,10 @@ function renderEquipmentFields() {
 }
 
 function changeGear(id) {
-  const before = bucket();
+  const preset = currentPreset() || addPreset();
+  const before = preset.slots;
   const next = equipment.changeSlot(before, gearSlot, id);
-  if (Object.keys(next).length) current().draft[cls] = next;
-  else delete current().draft[cls];
+  preset.slots = next;
   const removedOffHand = before?.offHand && !next.offHand && gearSlot === 'mainHand';
   gearNotice(removedOffHand ? '已卸下副手 ' + equipment.item(before.offHand).name + '。' : '');
   draftChanged(true);
@@ -197,6 +236,7 @@ function renderFields() {
   for (const tab of tabs) tab.setAttribute('aria-pressed', String(tab.dataset.type === type));
 
   if (isEquipment()) {
+    renderPresets();
     renderEquipmentFields();
   } else if (isModel()) {
     const model = bucket() || {};
@@ -213,8 +253,8 @@ function renderFields() {
     $('grip').disabled = !holdsEquipment;
     $('equipment-help').hidden = holdsEquipment;
     $('weapon-field').hidden = !holdsEquipment || !weaponGrips.has(model.equipment?.grip);
-    const savedOutfit = own(JSON.parse(states['spec-equipment'].saved), cls);
-    $('model-weapon-note').hidden = !holdsEquipment || !savedOutfit?.mainHand;
+    const savedPresets = own(JSON.parse(states['spec-equipment'].saved), cls);
+    $('model-weapon-note').hidden = !holdsEquipment || !savedPresets?.some(preset => preset.slots.mainHand);
     $('preview-name').textContent = CLASSES[cls].name + ' · ' + formNames[form];
   } else {
     const available = [...skills.get(cls)];
@@ -264,9 +304,9 @@ function updateActions() {
   const error = validationError();
   const dirty = JSON.stringify(state.draft) !== state.saved;
   $('save').disabled = !canWrite || !state.etag || state.busy || state.reload || !dirty || Boolean(error);
-  $('restore').disabled = state.busy || settings() === undefined;
+  $('restore').disabled = state.busy || (isEquipment() ? !Object.keys(settings() || {}).length : settings() === undefined);
   $('stage-fields').disabled = $('model-fields').disabled = $('equipment-fields').disabled = state.loading;
-  $('restore').title = isEquipment() ? '清空当前专精的装备外观' :
+  $('restore').title = isEquipment() ? '清空当前预设的装备外观' :
     isModel() ? '恢复当前专精模型的默认配置' : '恢复当前特效阶段的默认配置';
   $('reload').hidden = !state.reload || state.busy;
   $('reload').textContent = dirty ? '放弃草稿并重新读取' : '重新读取';
@@ -323,7 +363,7 @@ function updatePreview() {
       $('gear-form-field').hidden = hasEquipment;
       $('gear-form').options[1].textContent = '战场形态 · ' + formNames[form];
       const appearance = !hasEquipment && $('gear-form').value === 'fitting' ? { ...model, form: 'humanoid' } : model;
-      modelPreview?.update(cls, appearance, $('pose').value, { equipment: equipment.resolve(bucket()), fitting: true });
+      modelPreview?.update(cls, appearance, $('pose').value, { equipment: equipment.resolve(settings()), fitting: true });
     } else {
       modelPreview?.update(cls, bucket(), $('pose').value);
     }
@@ -431,6 +471,7 @@ async function save() {
 
 for (const tab of tabs) {
   tab.addEventListener('click', () => { type = tab.dataset.type; renderFields(); });
+  tab.disabled = false;
 }
 $('spec').addEventListener('change', event => {
   cls = event.target.value;
@@ -469,13 +510,65 @@ $('weapon').addEventListener('change', ({ target }) => {
   updateModel({ equipment: { grip: $('grip').value, weapon: target.value } });
   draftChanged();
 });
+$('gear-preset').addEventListener('change', ({ target }) => {
+  presetIds.set(cls, target.value);
+  gearNotice('');
+  renderFields();
+});
+$('gear-new').addEventListener('click', () => {
+  addPreset();
+  gearNotice('');
+  draftChanged(true);
+});
+$('gear-copy').addEventListener('click', () => {
+  const { name, slots } = currentPreset();
+  addPreset(name + ' 副本', slots);
+  gearNotice('');
+  draftChanged(true);
+});
+$('gear-delete').addEventListener('click', () => {
+  const id = currentPreset().id;
+  const remaining = presets().filter(preset => preset.id !== id);
+  if (remaining.length) current().draft[cls] = remaining;
+  else delete current().draft[cls];
+  presetIds.delete(cls);
+  gearNotice('');
+  draftChanged(true);
+  $(remaining.length ? 'gear-preset' : 'gear-new').focus();
+});
+$('gear-rename').addEventListener('click', () => {
+  $('gear-preset-name').value = currentPreset().name;
+  $('gear-preset-name').setCustomValidity('');
+  $('gear-rename-dialog').showModal();
+  $('gear-preset-name').select();
+});
+$('gear-preset-name').addEventListener('input', event => event.target.setCustomValidity(''));
+$('gear-rename-form').addEventListener('submit', event => {
+  event.preventDefault();
+  const input = $('gear-preset-name');
+  const name = input.value.trim();
+  input.setCustomValidity(name ? '' : '请填写预设名称');
+  if (!input.reportValidity()) return;
+  currentPreset().name = name;
+  $('gear-rename-dialog').close();
+  draftChanged(true);
+});
+$('gear-rename-cancel').addEventListener('click', () => $('gear-rename-dialog').close());
+$('gear-apply-template').addEventListener('click', () => {
+  const template = currentTemplate();
+  const preset = currentPreset() || addPreset(template.name);
+  preset.slots = { ...preset.slots, ...template.slots };
+  gearNotice('');
+  draftChanged(true);
+});
 $('gear-choices').addEventListener('click', event => {
   const choice = event.target.closest('button[data-appearance]');
   if (choice) changeGear(choice.dataset.appearance);
 });
 $('gear-remove').addEventListener('click', () => changeGear());
 $('restore').addEventListener('click', () => {
-  if (usesModel()) delete current().draft[cls];
+  if (isEquipment()) currentPreset().slots = {};
+  else if (isModel()) delete current().draft[cls];
   else setEffect(undefined);
   gearNotice('');
   draftChanged(true);

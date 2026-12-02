@@ -1,8 +1,10 @@
 /* The editor and local configuration API share the same appearance catalog. */
 const EQUIPMENT_APPEARANCES = (() => {
+  const classic = typeof module === 'object' && module.exports
+    ? require('./classic-equipment.js') : CLASSIC_EQUIPMENT;
   const slots = {
-    head: '头部', shoulder: '肩部', back: '披风', chest: '胸部', wrist: '护腕',
-    hands: '手套', waist: '腰带', legs: '腿部', feet: '鞋', mainHand: '主手', offHand: '副手',
+    head: '头盔', shoulder: '肩膀', chest: '衣服', legs: '裤子', back: '披风',
+    hands: '手套', mainHand: '主手', offHand: '副手',
   };
   const armorByFamily = {
     法师: 'cloth', 牧师: 'cloth', 术士: 'cloth',
@@ -30,14 +32,16 @@ const EQUIPMENT_APPEARANCES = (() => {
     ],
   };
   const armorPieces = {
-    head: '头盔', shoulder: '肩甲', chest: '胸甲', wrist: '护腕',
-    hands: '手套', waist: '束带', legs: '护腿', feet: '战靴',
+    head: '头盔', shoulder: '肩甲', chest: '胸甲', legs: '护腿', hands: '手套',
   };
   const cloaks = [
     { id: 'pineveil', name: '松影披风', color: '#2f665b', trim: '#aacd9c' },
     { id: 'emberfall', name: '余烬披风', color: '#833e4c', trim: '#efad72' },
   ];
   const twoHandedSpecs = ['warrior', 'retpal', 'bdk', 'fdk', 'survhunter'];
+  const rangedHunterSpecs = ['markhunter', 'bmhunter'];
+  const fistSpecs = ['wwmonk', 'mwmonk', 'ensham', 'assassin', 'subtlety'];
+  const clothCasterSpecs = ['discpriest', 'shadowpriest', 'firemage', 'frostmage', 'affwarlock', 'deswarlock'];
   const weaponTypes = [
     { id: 'greatsword', name: '大剑', grip: 'twoHanded', model: 'sword', mainHand: twoHandedSpecs },
     { id: 'greataxe', name: '长斧', grip: 'twoHanded', model: 'axe', mainHand: twoHandedSpecs },
@@ -48,11 +52,19 @@ const EQUIPMENT_APPEARANCES = (() => {
     { id: 'dagger', name: '匕首', grip: 'single', model: 'dagger', mainHand: ['assassin', 'subtlety'], offHand: ['assassin', 'subtlety'] },
     { id: 'glaive', name: '战刃', grip: 'single', model: 'glaive', mainHand: ['havoc', 'vengeance'], offHand: ['havoc', 'vengeance'] },
     { id: 'shield', name: '盾牌', grip: 'shield', model: 'shield', offHand: ['pwar', 'hpal', 'elsham', 'rstsham'] },
-    { id: 'bow', name: '长弓', grip: 'bow', model: 'bow', mainHand: ['markhunter', 'bmhunter'] },
+    { id: 'bow', name: '长弓', grip: 'bow', model: 'bow', mainHand: rangedHunterSpecs },
     { id: 'staff', name: '法杖', grip: 'staff', model: 'staff', mainHand: [
       'discpriest', 'shadowpriest', 'elsham', 'rstsham', 'firemage', 'frostmage', 'affwarlock', 'deswarlock',
       'wwmonk', 'mwmonk', 'gdruid', 'fdruid', 'rdruid', 'bdruid', 'devastation', 'preservation',
     ] },
+  ];
+  const addedWeaponTypes = [
+    { id: 'polearm', name: '长柄武器', grip: 'twoHanded', model: 'polearm', mainHand: twoHandedSpecs },
+    { id: 'fist', name: '拳套', grip: 'single', model: 'fist', mainHand: fistSpecs, offHand: fistSpecs },
+    { id: 'crossbow', name: '弩', grip: 'twoHanded', model: 'crossbow', mainHand: rangedHunterSpecs },
+    { id: 'gun', name: '枪', grip: 'twoHanded', model: 'gun', mainHand: rangedHunterSpecs },
+    { id: 'wand', name: '魔杖', grip: 'single', model: 'wand', mainHand: clothCasterSpecs },
+    { id: 'focus', name: '法系副手', grip: 'focus', model: 'focus', offHand: clothCasterSpecs },
   ];
   const weaponStyles = [
     { id: 'miststeel', name: '雾钢', color: '#566d88', trim: '#afe4f0' },
@@ -60,6 +72,20 @@ const EQUIPMENT_APPEARANCES = (() => {
   ];
   const items = new Map();
   const bySlot = Object.fromEntries(Object.keys(slots).map(slot => [slot, []]));
+  const templates = new Map();
+
+  function addPiece(slot, item) {
+    items.set(item.id, item);
+    bySlot[slot].push(item);
+  }
+
+  function addWeapon(type, appearance, hand) {
+    const item = { ...type, ...appearance, detail: type.name };
+    items.set(item.id, item);
+    for (const slot of ['mainHand', 'offHand']) {
+      if (type[slot] && (!hand || hand === slot)) bySlot[slot].push(item);
+    }
+  }
 
   for (const [armorType, styles] of Object.entries(armorStyles)) {
     for (const style of styles) {
@@ -67,32 +93,42 @@ const EQUIPMENT_APPEARANCES = (() => {
         const id = style.id + '-' + slot;
         const piece = slot === 'head' && armorType === 'cloth' ? '兜帽' : suffix;
         const item = { ...style, id, name: style.name + piece, armorType, detail: armorNames[armorType] };
-        items.set(id, item);
-        bySlot[slot].push(item);
+        addPiece(slot, item);
       }
     }
   }
-  for (const cloak of cloaks) {
-    items.set(cloak.id, cloak);
-    bySlot.back.push(cloak);
+  for (const cloak of [...cloaks, classic.cloak]) addPiece('back', { ...cloak, detail: slots.back });
+  for (const { id, name, family, color, trim, source, pieces } of classic.armorSets) {
+    const outfit = {};
+    const armorType = armorByFamily[family];
+    for (const [slot, reference] of Object.entries(pieces)) {
+      const pieceId = id + '-' + slot;
+      addPiece(slot, {
+        id: pieceId, name: reference.name ?? name + ' · ' + slots[slot], color, trim, family, armorType,
+        detail: slot === 'back' ? slots.back : armorNames[armorType], source: reference,
+      });
+      outfit[slot] = pieceId;
+    }
+    templates.set(family, { name, slots: outfit, source });
   }
   for (const type of weaponTypes) {
     for (const style of weaponStyles) {
-      const id = style.id + '-' + type.id;
-      const item = { ...type, ...style, id, name: style.name + type.name, detail: type.name };
-      items.set(id, item);
-      if (type.mainHand) bySlot.mainHand.push(item);
-      if (type.offHand) bySlot.offHand.push(item);
+      addWeapon(type, { ...style, id: style.id + '-' + type.id, name: style.name + type.name });
     }
   }
+  const weaponsByType = new Map([...weaponTypes, ...addedWeaponTypes].map(type => [type.id, type]));
+  for (const { type, slot, ...appearance } of classic.weapons) addWeapon(weaponsByType.get(type), appearance, slot);
 
   function choices(cls, family, slot) {
-    return bySlot[slot].filter(item => item.grip
-      ? item[slot].includes(cls)
-      : !item.armorType || item.armorType === armorByFamily[family]);
+    return bySlot[slot].filter(item => {
+      if (item.grip) return item[slot].includes(cls);
+      if (item.family) return item.family === family;
+      return !item.armorType || item.armorType === armorByFamily[family];
+    });
   }
 
   const item = id => items.get(id);
+  const templateFor = family => templates.get(family);
   const allowsOffHand = outfit => item(outfit?.mainHand)?.grip === 'single';
 
   function changeSlot(outfit, slot, id) {
@@ -108,12 +144,12 @@ const EQUIPMENT_APPEARANCES = (() => {
     const parts = Object.fromEntries(Object.entries(outfit).map(([slot, id]) => [slot, item(id)]));
     const { mainHand: main, offHand: off } = parts;
     if (main) {
-      const grip = off ? (off.grip === 'shield' ? 'shield' : 'dual') : main.grip;
+      const grip = off?.grip === 'shield' ? 'shield' : off?.grip === 'single' ? 'dual' : main.grip;
       parts.weaponLoadout = { grip, weapon: main.model, main, off };
     }
     return parts;
   }
 
-  return { slots, choices, item, allowsOffHand, changeSlot, resolve };
+  return { slots, choices, item, templateFor, allowsOffHand, changeSlot, resolve };
 })();
 if (typeof module === 'object' && module.exports) module.exports = EQUIPMENT_APPEARANCES;

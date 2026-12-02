@@ -5,8 +5,23 @@ export function modelOverride(cls) {
   return Object.hasOwn(active['spec-models'], cls) ? active['spec-models'][cls] : undefined;
 }
 
-export function equipmentOverride(cls) {
-  return own(active['spec-equipment'], cls);
+function randomPresetIndex(count) {
+  const sample = new Uint32Array(1);
+  const range = 2 ** 32;
+  const limit = range - range % count;
+  do {
+    crypto.getRandomValues(sample);
+  } while (sample[0] >= limit);
+  return sample[0] % count;
+}
+
+export function assignEquipment(units, bySpec = active['spec-equipment'], chooseIndex = randomPresetIndex) {
+  const assignments = new WeakMap();
+  for (const unit of units) {
+    const choices = own(bySpec, unit.cls);
+    if (choices?.length) assignments.set(unit, choices[choices.length === 1 ? 0 : chooseIndex(choices.length)]);
+  }
+  return assignments;
 }
 
 export function effectOverride(event, settings = active['skill-effects']) {
@@ -22,7 +37,9 @@ export async function loadVisualConfig() {
       if (!response.ok) throw new Error('HTTP ' + response.status);
       const data = VISUAL_RULES.validate(type, await response.json(), catalog, CLASS_FAMILY);
       active[type] = type === 'spec-equipment'
-        ? Object.fromEntries(Object.entries(data).map(([cls, slots]) => [cls, VISUAL_RULES.equipment.resolve(slots)]))
+        ? Object.fromEntries(Object.entries(data).map(([cls, presets]) => [cls,
+          presets.map(preset => VISUAL_RULES.equipment.resolve(preset.slots)),
+        ]))
         : data;
     } catch (error) {
       active[type] = {};

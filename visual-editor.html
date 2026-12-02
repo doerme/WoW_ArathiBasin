@@ -14,6 +14,7 @@
   }
   </script>
   <script defer src="data.js"></script>
+  <script defer src="js/classic-equipment.js"></script>
   <script defer src="js/equipment-appearances.js"></script>
   <script defer src="js/visual-rules.js"></script>
   <script type="module" src="js/visual-editor.js"></script>
@@ -28,9 +29,9 @@
   <main>
     <div class="toolbar">
       <nav aria-label="配置类型">
-        <button type="button" class="tab" data-type="skill-effects" aria-pressed="true">技能特效</button>
-        <button type="button" class="tab" data-type="spec-models" aria-pressed="false">专精模型</button>
-        <button type="button" class="tab" data-type="spec-equipment" aria-pressed="false">装备管理</button>
+        <button type="button" class="tab" data-type="skill-effects" aria-pressed="true" disabled>技能特效</button>
+        <button type="button" class="tab" data-type="spec-models" aria-pressed="false" disabled>专精模型</button>
+        <button type="button" class="tab" data-type="spec-equipment" aria-pressed="false" disabled>装备管理</button>
       </nav>
       <span id="capability" role="status">正在读取本地配置</span>
     </div>
@@ -67,10 +68,25 @@
             <p class="help" id="equipment-help" hidden>该形态不显示武器。切回人形或法袍时，可继续使用已选装备。</p>
             <p class="help" id="model-weapon-note" hidden>装备管理已配置主手。这里设置的是主手槽空置时采用的外观。</p>
           </fieldset>
-          <fieldset id="equipment-fields" hidden>
-            <legend id="gear-slot-title">头部外观</legend>
+          <fieldset id="equipment-fields" aria-label="配装" hidden>
+            <div class="gear-presets">
+              <label class="field">试穿预设<select id="gear-preset"></select></label>
+              <div class="actions preset-actions">
+                <button type="button" id="gear-new">新建</button>
+                <button type="button" id="gear-copy">复制</button>
+                <button type="button" id="gear-rename">重命名</button>
+                <button type="button" id="gear-delete">删除</button>
+              </div>
+              <p id="gear-preset-note" class="help" hidden>每名角色出场时从已保存的预设中独立抽取。</p>
+            </div>
+            <div id="gear-template" class="gear-template" hidden>
+              <button type="button" id="gear-apply-template"></button>
+              <a id="gear-template-source" class="gear-source" target="_blank" rel="noreferrer">套装出处 ↗</a>
+            </div>
+            <h3 id="gear-slot-title">头盔外观</h3>
             <p id="gear-availability" class="help" hidden></p>
             <div id="gear-choices" class="gear-choices" role="group" aria-labelledby="gear-slot-title"></div>
+            <a id="gear-item-source" class="gear-source" target="_blank" rel="noreferrer" hidden></a>
             <button type="button" id="gear-remove" hidden>卸下装备</button>
             <p id="gear-change" class="help" role="status" hidden></p>
           </fieldset>
@@ -119,5 +135,15 @@
       </section>
     </div>
   </main>
+  <dialog id="gear-rename-dialog" aria-labelledby="gear-rename-title">
+    <form id="gear-rename-form">
+      <h2 id="gear-rename-title">重命名外观</h2>
+      <label class="field">名称<input id="gear-preset-name" required autocomplete="off"></label>
+      <div class="actions">
+        <button type="submit" class="primary">确定</button>
+        <button type="button" id="gear-rename-cancel">取消</button>
+      </div>
+    </form>
+  </dialog>
 </body>
 </html>

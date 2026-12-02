@@ -4,7 +4,7 @@ const { join } = require('node:path');
 const { test } = require('node:test');
 
 const { Canyon, createCanyonRules } = require('../canyon.js');
-const { canWalk, creek, groundAt, headquarters, midfield } = require('../js/canyon-map.js');
+const { canWalk, creek, groundAt, headquarters, midfield, routeBetween, sight } = require('../js/canyon-map.js');
 const scripts = ['data.js', 'arathi-terrain.js', 'sim.js', 'arathi.js']
   .map(file => readFileSync(join(__dirname, '..', file), 'utf8'));
 const { createSimulation, ArathiRules, SQUAD_SIZE, lineupForMode, makeSquad } = new Function(scripts.join('\n') + `
@@ -222,6 +222,8 @@ test('完整 AI 对局能攻守分工、护送、拦截及交旗', () => {
       assert.equal(counts.attack.length, 5);
       assert.equal(counts.intercept.length, 3);
       assert.equal(counts.guard.length, 2);
+      const lead = counts.attack.find(unit => unit.canyonPriority === 0);
+      assert.ok(Canyon.path(side, false, lead.canyonLane).includes(headquarters[side].ridge[0]));
     }
 
     const orders = new Set();
@@ -242,11 +244,9 @@ test('完整 AI 对局能攻守分工、护送、拦截及交旗', () => {
   }
 });
 
-test('三层楼梯和外坡改变角色所在楼层，实体墙挡住位移', () => {
+test('双方各自的楼梯和外坡可双向通行，抵达各自楼层的高度', () => {
   Sim.reset();
-  const unit = add('p');
-  const camp = headquarters.p;
-  const walkTo = destination => {
+  const walkTo = (unit, destination) => {
     for (let i = 0; i < 1000; i++) {
       Sim.goTo(unit, destination, 1 / 30);
       if (unit.floor === destination.floor && !unit.ramp &&
@@ -255,18 +255,42 @@ test('三层楼梯和外坡改变角色所在楼层，实体墙挡住位移', ()
     assert.fail('未到达 ' + JSON.stringify(destination));
   };
 
-  for (const stair of camp.links.slice(0, 2)) {
-    place(unit, stair.a);
-    walkTo(stair.b);
-    assert.equal(Sim.elevationAt(unit.x, unit.y, unit), camp.decks[1].height);
-    walkTo(stair.a);
+  for (const side of Canyon.sides) {
+    const camp = headquarters[side], unit = add(side);
+    for (const link of camp.links) {
+      place(unit, link.a);
+      walkTo(unit, link.b);
+      const height = link.outer ? groundAt(link.b.x, link.b.y) : camp.decks[Number(link.b.floor[1]) - 1].height;
+      assert.equal(Sim.elevationAt(unit.x, unit.y, unit), height);
+      walkTo(unit, link.a);
+    }
   }
-  for (const point of [camp.links[0].b, camp.links[2].b, camp.links[3].b]) walkTo(point);
-  assert.equal(unit.floor, null);
+});
 
-  place(unit, camp.at(145, -72));
-  Sim.displace(unit, unit.x, unit.y - 30);
-  assert.ok(unit.y > camp.decks[0].top);
+test('部落隧道需要转弯，错高的旗厅和相反方向的墓地采用各自的地形', () => {
+  const { p, e } = headquarters;
+  const mouth = e.tunnel.points.at(-1);
+  assert.ok(canWalk(p.flag, p.tunnel.points.at(-1)));
+  assert.ok(!canWalk(e.flag, mouth));
+  assert.ok(routeBetween(e.flag, mouth).slice(0, -1).some(point => e.tunnel.points.includes(point)));
+  for (const camp of [p, e]) {
+    const { flag, grave } = camp;
+    const hall = camp.decks[0];
+    assert.equal(groundAt(flag.x, flag.y), hall.height);
+    assert.ok(routeBetween(grave, flag).length > 0);
+    assert.ok((grave.y - flag.y) * (camp.side === 'p' ? 1 : -1) > 0);
+  }
+  assert.ok(e.decks[0].height > p.decks[0].height);
+
+  Sim.reset();
+  const unit = add('e');
+  const { right, height } = e.decks[0];
+  const from = { x: right - 18, y: 674 }, to = { x: right + 30, y: 674 };
+  place(unit, from);
+  Sim.displace(unit, to.x, to.y);
+  assert.ok(unit.x < right);
+  assert.ok(!sight(from.x, from.y, height + 32, to.x, to.y, height + 32));
+  assert.ok(sight(from.x, from.y, height + 50, to.x, to.y, height + 50));
 });
 
 test('隔楼板无法拾取或攻击，三楼掉旗后可在原楼层接力', () => {

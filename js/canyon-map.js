@@ -1,12 +1,6 @@
 export const canyonBounds = { w: 1520, h: 1140 };
 const width = canyonBounds.w;
 const middle = 570;
-const heights = { 2: 61, 3: 123 };
-const layout = [
-  { level: 1, minX: 90, maxX: 278, minV: -82, maxV: 82 },
-  { level: 2, minX: 90, maxX: 245, minV: -92, maxV: 32 },
-  { level: 3, minX: 92, maxX: 220, minV: -100, maxV: -18 },
-];
 
 const distance = (a, b) => Math.hypot(b.x - a.x, b.y - a.y);
 const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
@@ -31,61 +25,114 @@ function intersection(a, b, c, d) {
   return t >= 0 && t <= 1 && along >= 0 && along <= 1 ? t : null;
 }
 
-function buildHeadquarters(side) {
-  const at = (x, v, level = 1) => ({
-    x: side === 'p' ? x : width - x, y: middle + v,
-    floor: level === 1 ? null : side + level,
+function tunnelSides(points, width, height) {
+  const normals = points.slice(1).map((b, i) => {
+    const a = points[i], length = distance(a, b);
+    return { x: (a.y - b.y) / length, y: (b.x - a.x) / length };
   });
-  const decks = layout.map(({ level, minX, maxX, minV, maxV }) => {
-    const a = at(minX, minV, level), b = at(maxX, maxV, level);
-    return { level, floor: a.floor, left: Math.min(a.x, b.x), right: Math.max(a.x, b.x),
-      top: a.y, bottom: b.y, height: heights[level] || 0 };
+  return [-1, 1].flatMap(side => {
+    const edge = points.map((point, i) => {
+      const before = normals[Math.max(0, i - 1)], after = normals[i] ?? before;
+      // 在转角处延伸两段侧墙，保证弯道内宽连续且墙角没有缝隙。
+      const offset = side * width / (2 * (1 + before.x * after.x + before.y * after.y));
+      return { x: point.x + (before.x + after.x) * offset, y: point.y + (before.y + after.y) * offset };
+    });
+    return edge.slice(1).map((b, i) => ({ a: edge[i], b, level: 1, kind: 'tunnel', height }));
   });
-  const wall = (x1, v1, x2, v2, level = 1, kind = 'wall') => ({
-    a: at(x1, v1, level), b: at(x2, v2, level), level, kind,
+}
+
+function buildHeadquarters(side, plan) {
+  const floor = level => level === 1 ? null : side + level;
+  const point = ([x, y, level = 1]) => ({ x, y, floor: floor(level) });
+  const decks = plan.decks.map(([left, right, top, bottom, height], i) => ({
+    left, right, top, bottom, height, level: i + 1, floor: floor(i + 1),
+  }));
+  const walls = plan.walls.flatMap((segments, i) => {
+    const level = i + 1, kind = i === 0 ? 'wall' : 'rail';
+    return segments.map(([x1, y1, x2, y2]) => ({
+      a: point([x1, y1, level]), b: point([x2, y2, level]), level, kind,
+      height: i === 0 ? plan.wallHeight : plan.railHeight,
+    }));
   });
-  const walls = [
-    wall(90, -82, 90, 82), wall(90, -82, 278, -82),
-    wall(90, 82, 179, 82), wall(231, 82, 278, 82),
-    wall(278, -82, 278, -29), wall(278, 29, 278, 82),
-    wall(278, -31, 367, -31, 1, 'tunnel'), wall(278, 31, 367, 31, 1, 'tunnel'),
-    wall(90, -92, 245, -92, 2, 'rail'), wall(90, -92, 90, 32, 2, 'rail'),
-    wall(245, -92, 245, 32, 2, 'rail'),
-    wall(92, -100, 196, -100, 3, 'rail'), wall(92, -100, 92, -18, 3, 'rail'),
-    wall(92, -18, 220, -18, 3, 'rail'), wall(220, -72, 220, -18, 3, 'rail'),
-  ];
-  const links = [
-    { a: at(114, 62), b: at(114, -12, 2), width: 23 },
-    { a: at(223, 62), b: at(223, -12, 2), width: 23 },
-    { a: at(151, 19, 2), b: at(151, -64, 3), width: 24 },
-    { a: at(202, -84, 3), b: at(382, -194), width: 35, outer: true },
-  ];
+  const tunnel = { points: plan.tunnel.map(point), width: plan.tunnelWidth };
+  walls.push(...tunnelSides(tunnel.points, tunnel.width, plan.wallHeight));
+  const links = plan.links.map(([a, b, width, outer = false]) => ({ a: point(a), b: point(b), width, outer }));
   for (const deck of decks) {
     deck.openings = links.filter(link => !link.outer && link.b.floor === deck.floor)
       .map(({ a, b, width }) => ({
         left: b.x - width / 2 - 2, right: b.x + width / 2 + 2,
-        top: Math.min(a.y, b.y), bottom: Math.min(deck.bottom, Math.max(a.y, b.y) - 8),
+        top: Math.max(deck.top, Math.min(a.y + 8, b.y)),
+        bottom: Math.min(deck.bottom, Math.max(a.y - 8, b.y)),
       }));
   }
+  const ridge = plan.ridge.flatMap(i => [links[i].a, links[i].b]);
+  ridge.push(...plan.ridgeApproach.map(point));
   return {
-    side, at, decks, walls, links,
-    flag: { ...at(180, 0), r: 38 },
-    start: { ...at(143, 15), spread: 12 },
-    grave: { ...at(332, 164), spread: 16 },
-    altar: at(298, 192),
-    tunnel: [at(276, 0), at(373, 0)],
-    flank: [at(205, 65), at(205, 105), at(312, 142), at(425, 172)],
-    lookouts: [at(190, -61, 3), at(128, -37, 3)],
+    side, decks, walls, links, tunnel, ridge, grade: plan.grade,
+    flag: { ...point(plan.flag), r: 38 },
+    start: { ...point(plan.start), spread: 12 },
+    grave: { ...point(plan.grave), spread: 16 },
+    altar: point(plan.altar),
+    holding: point(plan.holding),
+    guard: point(plan.guard),
+    flank: plan.flank.map(point),
+    lookouts: plan.lookouts.map(point),
+    corners: plan.corners.map(point),
   };
 }
 
-export const headquarters = { p: buildHeadquarters('p'), e: buildHeadquarters('e') };
+export const headquarters = {
+  p: buildHeadquarters('p', {
+    decks: [[90, 278, 488, 652, 0], [90, 245, 478, 602, 61], [92, 220, 470, 552, 123]],
+    wallHeight: 42, railHeight: 13, grade: 24,
+    walls: [
+      [[90, 488, 90, 652], [90, 488, 278, 488], [90, 652, 179, 652], [231, 652, 278, 652],
+        [278, 488, 278, 539], [278, 601, 278, 652]],
+      [[90, 478, 245, 478], [90, 478, 90, 602], [245, 478, 245, 602]],
+      [[92, 470, 196, 470], [92, 470, 92, 552], [92, 552, 220, 552], [220, 498, 220, 552]],
+    ],
+    links: [
+      [[114, 632], [114, 558, 2], 23], [[223, 632], [223, 558, 2], 23],
+      [[151, 589, 2], [151, 506, 3], 24], [[202, 486, 3], [382, 376], 35, true],
+    ],
+    tunnel: [[278, 570], [373, 570]], tunnelWidth: 62,
+    ridge: [0, 2, 3], ridgeApproach: [],
+    flank: [[205, 635], [205, 675], [312, 712], [425, 742]],
+    flag: [180, 570], start: [143, 585], grave: [332, 734], altar: [298, 762],
+    guard: [211, 545], holding: [140, 529], lookouts: [[190, 509, 3], [128, 533, 3]],
+    corners: [[256, 552], [255, 638], [380, 523], [380, 617]],
+  }),
+  e: buildHeadquarters('e', {
+    decks: [[1236, 1436, 550, 715, 24], [1276, 1438, 550, 678, 72], [1323, 1439, 623, 706, 118]],
+    wallHeight: 46, railHeight: 17, grade: 82,
+    walls: [
+      [[1236, 550, 1340, 550], [1392, 550, 1436, 550], [1436, 550, 1436, 715], [1236, 715, 1436, 715],
+        [1236, 550, 1236, 583], [1236, 637, 1236, 715]],
+      [[1276, 550, 1438, 550], [1276, 550, 1276, 678], [1438, 550, 1438, 678]],
+      [[1323, 623, 1439, 623], [1323, 623, 1323, 665], [1439, 623, 1439, 706], [1348, 706, 1439, 706]],
+    ],
+    links: [
+      [[1302, 568], [1302, 646, 2], 29], [[1394, 595, 2], [1394, 682, 3], 26],
+      [[1329, 687, 3], [1136, 796], 40, true],
+    ],
+    tunnel: [[1236, 610], [1209, 610], [1176, 576], [1109, 540]], tunnelWidth: 54,
+    ridge: [0, 1, 2], ridgeApproach: [[1086, 779]],
+    flank: [[1366, 569], [1366, 528], [1346, 491], [1278, 447], [1190, 420]],
+    flag: [1356, 617], start: [1402, 648], grave: [1288, 450], altar: [1342, 448],
+    guard: [1319, 592], holding: [1413, 583], lookouts: [[1360, 655, 3], [1421, 686, 3]],
+    corners: [[1120, 491], [1090, 573], [1231, 512], [1224, 733], [1256, 736], [1422, 530]],
+  }),
+};
 const camps = Object.values(headquarters);
+const terraces = camps.map(camp => ({ ...camp.decks[0], grade: camp.grade }));
+const westGrave = headquarters.p.grave;
 const hills = [
   { x: 344, y: 495, rx: 68, ry: 51, height: 43 },
   { x: 345, y: 623, rx: 61, ry: 45, height: 30 },
-  { x: 1172, y: 495, rx: 66, ry: 61, height: 49 },
-  { x: 1183, y: 618, rx: 59, ry: 43, height: 33 },
+  { x: 1170, y: 500, rx: 67, ry: 67, height: 40 },
+  { x: 1119, y: 621, rx: 97, ry: 68, height: 48 },
+  { x: 1305, y: 455, rx: 144, ry: 101, height: 35 },
+  { x: 1222, y: 788, rx: 122, ry: 82, height: 48 },
   { x: 406, y: 446, rx: 135, ry: 84, height: 49 },
   { x: 569, y: 355, rx: 163, ry: 132, height: 66 },
   { x: 972, y: 338, rx: 176, ry: 122, height: 88 },
@@ -152,22 +199,27 @@ export function groundAt(x, y) {
   }
   const openGround = falloff(Math.min(x, width - x), 365, 485);
   height += openGround * (3.9 * Math.sin(x * 0.017 + y * 0.03) + 2.6 * Math.cos(y * 0.046 - x * 0.012));
-  for (const { grave } of camps) {
-    const profile = 1 - ((x - grave.x) / 112) ** 2 - ((y - grave.y) / 96) ** 2;
-    if (profile > 0) height -= 18 * smooth(Math.min(1, profile * 1.4));
-  }
+  const hollow = 1 - ((x - westGrave.x) / 112) ** 2 - ((y - westGrave.y) / 96) ** 2;
+  if (hollow > 0) height -= 18 * smooth(Math.min(1, hollow * 1.4));
   if (x > 550 && x < 960 && y > creek.start && y < creek.end) {
     const offset = Math.abs(x - creek.x(y));
     const radius = creek.radius(y);
     if (offset < radius) height -= Math.min(1, radius / 20) * (10 - 7 * creek.ford(y))
       * (1 - smooth(offset / radius));
   }
-  return cliff > 0 ? Math.max(height, cliff) : height;
+  if (cliff > 0) height = Math.max(height, cliff);
+  for (const terrace of terraces) {
+    const dx = Math.max(terrace.left - x, x - terrace.right, 0);
+    const dy = Math.max(terrace.top - y, y - terrace.bottom, 0);
+    if (dx >= terrace.grade || dy >= terrace.grade) continue;
+    height = mix(height, terrace.height, 1 - falloff(Math.hypot(dx, dy), 1, terrace.grade));
+  }
+  return height;
 }
 
 const floorOf = point => point?.floor || null;
 const floorRect = floor => floor && headquarters[floor[0]]?.decks[Number(floor[1]) - 1];
-const staticElevation = point => heights[Number(floorOf(point)?.[1])] ?? groundAt(point.x, point.y);
+const staticElevation = point => floorRect(floorOf(point))?.height ?? groundAt(point.x, point.y);
 
 export function elevationAt(x, y, entity) {
   const point = { x, y, floor: floorOf(entity) };
@@ -178,16 +230,34 @@ export function elevationAt(x, y, entity) {
   return staticElevation(a) + (staticElevation(b) - staticElevation(a)) * progress;
 }
 
-const groundWalls = camps.flatMap(camp => camp.walls.filter(wall => wall.level === 1));
+for (const camp of camps) {
+  for (const wall of camp.walls) {
+    const deck = camp.decks[wall.level - 1];
+    wall.baseA = wall.kind === 'tunnel' ? groundAt(wall.a.x, wall.a.y) : deck.height;
+    wall.baseB = wall.kind === 'tunnel' ? groundAt(wall.b.x, wall.b.y) : deck.height;
+  }
+}
+const groundWalls = camps.map(camp => {
+  const walls = camp.walls.filter(wall => wall.level === 1);
+  const points = walls.flatMap(wall => [wall.a, wall.b]);
+  return {
+    walls, left: Math.min(...points.map(p => p.x)), right: Math.max(...points.map(p => p.x)),
+    top: Math.min(...points.map(p => p.y)), bottom: Math.max(...points.map(p => p.y)),
+  };
+});
+
+function outside(a, b, rect) {
+  return Math.min(a.x, b.x) > rect.right || Math.max(a.x, b.x) < rect.left
+    || Math.min(a.y, b.y) > rect.bottom || Math.max(a.y, b.y) < rect.top;
+}
 
 function crossesOpening(a, b, hole) {
   // 楼梯上端可站立，开孔内不能横穿。
   const left = hole.left + 0.01, right = hole.right - 0.01;
-  const top = hole.top + 0.01, bottom = hole.bottom + 0.01;
+  const top = hole.top + 0.01, bottom = hole.bottom - 0.01;
   const rect = { left, right, top, bottom };
   if (within(a, rect) || within(b, rect)) return true;
-  if (Math.min(a.x, b.x) > right || Math.max(a.x, b.x) < left
-      || Math.min(a.y, b.y) > bottom || Math.max(a.y, b.y) < top) return false;
+  if (outside(a, b, rect)) return false;
   const corners = [{ x: left, y: top }, { x: right, y: top },
     { x: right, y: bottom }, { x: left, y: bottom }];
   return corners.some((point, i) => intersection(a, b, point, corners[(i + 1) % 4]) != null);
@@ -200,16 +270,22 @@ export function canWalk(a, b) {
     && !rect.openings.some(hole => crossesOpening(a, b, hole));
   if ((Math.min(a.y, b.y) <= cliffTop || Math.max(a.y, b.y) >= cliffBottom)
       && cliffSegments.some(([start, end]) => intersection(a, b, start, end) != null)) return false;
-  if (Math.min(a.x, b.x) > 367 && Math.max(a.x, b.x) < width - 367) return true;
-  if (Math.min(a.y, b.y) > 652 || Math.max(a.y, b.y) < 488) return true;
-  return !groundWalls.some(wall => intersection(a, b, wall.a, wall.b) != null);
+  return !groundWalls.some(camp => !outside(a, b, camp)
+    && camp.walls.some(wall => intersection(a, b, wall.a, wall.b) !== null));
 }
 
 export function sight(x, y, height, tx, ty, targetHeight) {
   const a = { x, y }, b = { x: tx, y: ty };
-  for (const wall of groundWalls) {
-    const t = intersection(a, b, wall.a, wall.b);
-    if (t != null && height + (targetHeight - height) * t < 42) return false;
+  for (const camp of groundWalls) {
+    if (outside(a, b, camp)) continue;
+    for (const wall of camp.walls) {
+      const t = intersection(a, b, wall.a, wall.b);
+      if (t === null) continue;
+      const wallPosition = distance(wall.a, { x: mix(x, tx, t), y: mix(y, ty, t) }) / distance(wall.a, wall.b);
+      const base = mix(wall.baseA, wall.baseB, wallPosition);
+      const ray = mix(height, targetHeight, t);
+      if (ray >= base - 6 && ray < base + wall.height) return false;
+    }
   }
   const steps = Math.ceil(distance(a, b) / 12);
   for (let i = 1; i < steps; i++) {
@@ -229,18 +305,19 @@ const fieldMiddle = [
   [{ x: 500, y: 407 }, { x: 1014, y: 393 }],
   [{ x: 548, y: 773 }, { x: 1001, y: 750 }],
 ].map(([approach, exit], i) => [approach, { x: creek.x(fords[i]), y: fords[i] }, exit]);
-const rampRoute = camp => [camp.links[0].a, camp.links[0].b, camp.links[2].a, camp.links[2].b,
-  camp.links[3].a, camp.links[3].b];
-
-export const routes = [camp => camp.tunnel, rampRoute, camp => camp.flank].map((branch, lane) => [
-  west.flag, ...branch(west), ...fieldMiddle[lane], ...branch(east).reverse(), east.flag,
+export const routes = [
+  [west.tunnel.points, east.tunnel.points],
+  [west.ridge, east.flank],
+  [west.flank, east.ridge],
+].map(([from, to], lane) => [
+  west.flag, ...from, ...fieldMiddle[lane], ...to.slice().reverse(), east.flag,
 ]);
 
 export const midfield = fieldMiddle.map(points => points[1]);
 
 const links = camps.flatMap(camp => camp.links);
-const nearby = camps.flatMap(camp => [camp.flag, ...camp.tunnel, ...camp.flank,
-  camp.at(256, -18), camp.at(255, 68), camp.at(378, -47), camp.at(378, 47),
+const nearby = camps.flatMap(camp => [camp.flag, ...camp.tunnel.points, ...camp.flank, ...camp.ridge, ...camp.corners,
+  camp.grave, camp.guard, camp.holding,
   ...camp.links.flatMap(link => [link.a, link.b]), ...camp.lookouts,
   ...camp.decks.flatMap(deck => deck.openings.flatMap(hole =>
     [hole.left - 2, hole.right + 2].flatMap(x => [hole.top - 2, hole.bottom + 2]

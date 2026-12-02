@@ -54,6 +54,31 @@ button[aria-pressed="true"], button.primary { background: #e1c484; border-color:
 #model-controls { flex-wrap: wrap; }
 #gear-form-field { margin-left: 0; }
 #model-weapon-note, #gear-change { margin-top: 10px; }
+.gear-presets .field { margin-bottom: 8px; }
+.preset-actions { gap: 6px; }
+.preset-actions button, .gear-template button { min-height: 34px; padding: 5px 9px; font-size: 13px; }
+#gear-preset-note { margin-top: 8px; }
+.gear-template {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  margin-top: 12px;
+}
+.gear-source { font-size: 12px; }
+#gear-item-source { display: block; width: fit-content; margin-top: 8px; }
+#gear-slot-title { margin: 16px 0 10px; padding-bottom: 4px; border-bottom: 1px solid var(--line); color: var(--gold); font-size: 13px; font-weight: 500; }
+#gear-rename-dialog {
+  width: min(340px, 100% - 32px);
+  padding: 18px;
+  background: var(--panel);
+  color: var(--ink);
+  border: 1px solid #4c5846;
+  border-radius: 10px;
+}
+#gear-rename-dialog::backdrop { background: rgb(0 0 0 / 55%); }
+#gear-rename-dialog .field { margin-top: 12px; }
+#gear-rename-dialog input { width: 100%; }
 .gear-stage {
   display: grid;
   grid-template-columns: 122px minmax(0, 1fr) 122px;
@@ -116,11 +141,8 @@ button[aria-pressed="true"], button.primary { background: #e1c484; border-color:
 .gear-icon[data-shape="shoulder"] { --gear-shape: polygon(4% 60%, 15% 31%, 33% 18%, 48% 45%, 52% 45%, 67% 18%, 85% 31%, 96% 60%, 74% 76%, 58% 62%, 42% 62%, 26% 76%); }
 .gear-icon[data-shape="back"] { --gear-shape: polygon(29% 10%, 71% 10%, 90% 88%, 63% 81%, 49% 94%, 34% 81%, 10% 89%); }
 .gear-icon[data-shape="chest"] { --gear-shape: polygon(26% 10%, 41% 19%, 59% 19%, 74% 10%, 92% 24%, 86% 48%, 76% 45%, 72% 89%, 28% 89%, 24% 45%, 14% 48%, 8% 24%); }
-.gear-icon[data-shape="wrist"] { --gear-shape: polygon(12% 27%, 76% 11%, 91% 28%, 72% 79%, 26% 90%, 12% 69%, 32% 62%, 47% 33%); }
 .gear-icon[data-shape="hands"] { --gear-shape: polygon(18% 45%, 36% 54%, 33% 24%, 41% 13%, 51% 19%, 57% 13%, 64% 20%, 72% 17%, 83% 32%, 79% 59%, 72% 88%, 38% 89%, 13% 58%); }
-.gear-icon[data-shape="waist"] { --gear-shape: polygon(5% 35%, 34% 35%, 39% 23%, 63% 23%, 68% 35%, 95% 35%, 95% 65%, 68% 65%, 63% 77%, 39% 77%, 34% 65%, 5% 65%); }
 .gear-icon[data-shape="legs"] { --gear-shape: polygon(21% 12%, 79% 12%, 88% 88%, 60% 88%, 50% 49%, 40% 88%, 12% 88%); }
-.gear-icon[data-shape="feet"] { --gear-shape: polygon(23% 11%, 63% 11%, 63% 55%, 84% 57%, 96% 74%, 91% 88%, 18% 88%, 18% 61%); }
 .gear-icon:is([data-shape="mainHand"], [data-shape="sword"], [data-shape="dagger"]) { --gear-shape: polygon(19% 70%, 29% 60%, 40% 65%, 69% 25%, 94% 9%, 86% 36%, 53% 76%, 59% 87%, 47% 97%, 35% 85%, 13% 98%, 4% 90%, 24% 73%); }
 .gear-icon[data-shape="dagger"]::before { width: 17px; height: 17px; }
 .gear-icon:is([data-shape="offHand"], [data-shape="shield"]) { --gear-shape: polygon(50% 6%, 89% 20%, 85% 64%, 74% 79%, 50% 96%, 26% 79%, 15% 64%, 11% 20%); }
@@ -129,6 +151,12 @@ button[aria-pressed="true"], button.primary { background: #e1c484; border-color:
 .gear-icon[data-shape="glaive"] { --gear-shape: polygon(8% 18%, 38% 25%, 70% 23%, 92% 8%, 85% 34%, 59% 59%, 61% 72%, 44% 90%, 23% 94%, 7% 80%, 27% 74%, 41% 56%, 23% 46%); }
 .gear-icon[data-shape="bow"] { --gear-shape: polygon(10% 6%, 53% 15%, 78% 32%, 90% 54%, 77% 75%, 54% 89%, 10% 96%, 30% 77%, 52% 71%, 64% 55%, 49% 37%, 30% 25%); }
 .gear-icon[data-shape="staff"] { --gear-shape: polygon(7% 89%, 60% 34%, 55% 18%, 70% 3%, 89% 6%, 98% 23%, 87% 42%, 72% 44%, 16% 98%); }
+.gear-icon[data-shape="polearm"] { --gear-shape: polygon(4% 88%, 68% 29%, 70% 16%, 96% 4%, 87% 30%, 77% 41%, 13% 97%); }
+.gear-icon[data-shape="fist"] { --gear-shape: polygon(7% 59%, 31% 51%, 55% 23%, 65% 17%, 60% 41%, 79% 20%, 88% 10%, 80% 43%, 95% 29%, 85% 62%, 68% 82%, 21% 93%); }
+.gear-icon[data-shape="crossbow"] { --gear-shape: polygon(6% 28%, 32% 41%, 43% 40%, 47% 15%, 55% 15%, 61% 40%, 71% 41%, 94% 28%, 85% 50%, 58% 53%, 58% 87%, 42% 87%, 42% 53%, 16% 50%); }
+.gear-icon[data-shape="gun"] { --gear-shape: polygon(6% 58%, 18% 52%, 40% 46%, 82% 13%, 96% 26%, 55% 61%, 39% 64%, 35% 79%, 22% 90%, 12% 82%, 19% 64%); }
+.gear-icon[data-shape="wand"] { --gear-shape: polygon(13% 86%, 67% 27%, 69% 14%, 86% 5%, 96% 14%, 90% 32%, 76% 35%, 21% 95%); }
+.gear-icon[data-shape="focus"] { --gear-shape: polygon(50% 4%, 79% 15%, 94% 43%, 86% 71%, 67% 85%, 66% 96%, 34% 96%, 33% 85%, 14% 71%, 6% 43%, 21% 15%); }
 #gear-availability { margin-bottom: 9px; }
 #gear-remove { margin-top: 10px; }
 #gear-change:not([hidden]) { color: var(--gold); }

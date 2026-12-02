@@ -178,14 +178,13 @@ const Canyon = {
       }
       for (const enemy of sim.units) {
         if (enemy.dead || enemy.stealth || enemy.side === carrier.side) continue;
+        let nearest = 135;
         for (let i = 1; i < points.length; i++) {
           const a = points[i - 1], b = points[i];
           if (!onSameFloor(enemy, a) || !onSameFloor(enemy, b)) continue;
-          const distance = segmentDistance(enemy, a, b);
-          if (distance >= 135) continue;
-          cost += 235 * (1 - distance / 135);
-          break;
+          nearest = Math.min(nearest, segmentDistance(enemy, a, b));
         }
+        cost += 235 * (1 - nearest / 135);
       }
       if (cost >= bestCost) continue;
       best = lane;
@@ -208,7 +207,10 @@ const Canyon = {
       }
       const defenders = team.filter(u => !attackers.includes(u))
         .sort((a, b) => b.maxHp - a.maxHp || a.id - b.id);
-      const lanes = [1, 2, 0, 1, 0];
+      const camp = headquarters[side];
+      const [ridgeLane, flankLane] = [camp.ridge, camp.flank]
+        .map(branch => routes.findIndex(route => route.includes(branch[0])));
+      const lanes = [ridgeLane, flankLane, 0, ridgeLane, 0];
       attackers.forEach((u, i) => {
         u.canyonRole = 'attack';
         u.canyonPriority = i;
@@ -232,7 +234,7 @@ const Canyon = {
       const wait = home.status !== 'home';
       const point = this.routePoint(unit, true, unit.canyonReturnLane);
       const inside = point === base && onSameFloor(unit, base) && distance(unit, base) < 77;
-      const destination = wait && inside ? headquarters[side].at(140, -41) : point;
+      const destination = wait && inside ? headquarters[side].holding : point;
       return { kind: wait && inside ? 'wait' : 'return', point: destination, rush: !wait || !inside };
     }
 
@@ -274,7 +276,7 @@ const Canyon = {
     if (home.status === 'dropped' && dist(unit.x, unit.y, home.x, home.y) < 260) {
       return { kind: 'recover', point: home, rush: true };
     }
-    const point = slot ? headquarters[side].lookouts[0] : headquarters[side].at(211, -25);
+    const point = slot ? headquarters[side].lookouts[0] : headquarters[side].guard;
     return { kind: 'guard', point };
   },
 

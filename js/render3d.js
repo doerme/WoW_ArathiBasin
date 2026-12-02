@@ -10,6 +10,7 @@
 import * as THREE from '../lib/three/three.module.min.js';
 import { OrbitControls } from '../lib/three/addons/controls/OrbitControls.js';
 import { UnitFigures } from './unit-figures.js';
+import { assignEquipment } from './visual-config.js';
 import { CastHud } from './cast-hud.js';
 import { createPixelAnimation, pixelWorldScale } from './pixel-animation.js';
 import { pixelEffectFor, projectileColors, spellSchool } from './combat-fx.js';
@@ -83,7 +84,7 @@ var V3 = {
     this.scene.add(new THREE.HemisphereLight(0x9db8d8, 0x2a3320, 0.85));
 
     /* 单位批次与通用特效容器 */
-    this.figures = new UnitFigures(this.scene, SQUAD_SIZE * 2);
+    this.figures = new UnitFigures(this.scene, SQUAD_SIZE * 2, { equipmentFor: unit => this.outfits?.get(unit) });
     this.fxSprites = [];              // pixelfx 活动 sprite
     this.fxSeed = 0;
     this.spellLinks = [];
@@ -122,6 +123,7 @@ var V3 = {
     if (this.sim === sim) return;
     const changed = this.mode !== mode;
     this.sim = sim;
+    this.outfits = assignEquipment(sim.units);
     this.resetDynamic();
     if (changed) {
       this.map?.unmount?.();
