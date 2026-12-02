@@ -924,13 +924,7 @@ var ArathiRules = {
   },
 
   shorePoint(u) {
-    const nx = (u.x - WATER.cx) / WATER.oa;
-    const ny = (u.y - WATER.cy) / WATER.ob;
-    const r = Math.hypot(nx, ny) || 1;
-    return {
-      x: WATER.cx + (nx / r) * WATER.oa * 1.16,
-      y: WATER.cy + (ny / r) * WATER.ob * 1.16,
-    };
+    return waterShorePoint(u.x, u.y);
   },
 
   /* 这个点上该由谁去开旗：不再排他。
@@ -1355,10 +1349,7 @@ var ArathiRules = {
          不能拿「泡了几秒」当判据：游到湖心岛的沙滩本来就要七八秒，
          按时间赶人上岸，人就会在岸边和湖心之间来回游。 */
       if (u.wetT > 2.6 && (u.wetNet || 0) < 20) {
-        const nx = (u.x - WATER.cx) / WATER.oa;
-        const ny = (u.y - WATER.cy) / WATER.ob;
-        const r = Math.hypot(nx, ny) || 1;
-        return { x: WATER.cx + (nx / r) * WATER.oa * 1.14, y: WATER.cy + (ny / r) * WATER.ob * 1.14, water: true };
+        return { ...this.shorePoint(u), water: true };
       }
       /* 航线正好横着穿过岛：贴着岛的南北两头绕过去。
          硬要直着游会一路顶着崖壁滑，水里只有四分之一速，滑到天荒地老。 */

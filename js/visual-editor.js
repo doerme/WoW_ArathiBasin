@@ -1,0 +1,364 @@
+import { pixelEffectFor, pixelEffects } from './combat-fx.js';
+import { createPixelAnimation, pixelWorldScale } from './pixel-animation.js';
+import { createModelPreview } from './model-preview.js';
+import { defaultEquipment } from './unit-figures.js';
+import { unitForm } from './unit-forms.js';
+
+const $ = id => document.getElementById(id);
+const { catalog, files, forms, grips, weapons, limits, own, validate } = VISUAL_RULES;
+const skills = catalog(CLASS_ORDER, CLASSES);
+const endpoint = 'api/visual-config';
+const tabs = [...document.querySelectorAll('[data-type]')];
+const states = Object.fromEntries(Object.keys(files).map(key => [key, {
+  draft: {}, saved: '{}', etag: null, status: '', error: false, busy: false, loading: false, reload: false,
+}]));
+const stageNames = { castStart: '读条开始', hit: '命中', aoe: '范围', heal: '治疗' };
+const formNames = { humanoid: '人形', robe: '法袍', dracthyr: '龙人', bear: '熊', cat: '豹', moonkin: '枭兽', tree: '生命之树' };
+const gripNames = { fists: '徒手', staff: '法杖', bow: '弓', dual: '双持', twoHanded: '双手', shield: '单手与盾' };
+const weaponNames = { sword: '剑', axe: '斧', mace: '锤', dagger: '匕首', glaive: '战刃' };
+const weaponGrips = new Set(['dual', 'twoHanded', 'shield']);
+const slotNames = {
+  attacks: '攻击', burst: '爆发', heal: '治疗', tactical: '战术', interrupt: '打断',
+  survival: '生存', support: '支援', mobility: '机动', taunt: '嘲讽', springTotem: '图腾',
+};
+
+let type = 'skill-effects';
+let cls = CLASS_ORDER[0], skillId, stage;
+let canWrite = false;
+let modelPreview, modelPreviewFailed = false;
+let pixelRequest = 0;
+const pixelCanvas = $('pixel-canvas');
+const ctx = pixelCanvas.getContext('2d');
+ctx.imageSmoothingEnabled = false;
+const isModel = () => type === 'spec-models';
+const current = () => states[type];
+const bucket = () => own(current().draft, cls);
+const entry = () => skills.get(cls).get(skillId);
+const settings = () => isModel() ? bucket() : own(own(bucket(), skillId), stage);
+
+function options(select, items, value) {
+  select.replaceChildren(...items.map(([key, text]) => new Option(text, key)));
+  if (items.some(([key]) => key === value)) select.value = value;
+  return select.value;
+}
+
+function applyRange(id, [min, max]) {
+  $(id).min = min;
+  $(id).max = max;
+}
+applyRange('model-scale', limits.modelScale);
+applyRange('fx-scale', limits.fxScale);
+applyRange('fx-speed', limits.speed);
+
+const families = new Map();
+for (const key of CLASS_ORDER) {
+  const family = CLASS_FAMILY[key];
+  if (!families.has(family)) {
+    const group = document.createElement('optgroup');
+    group.label = family;
+    families.set(family, group);
+    $('spec').append(group);
+  }
+  families.get(family).append(new Option(CLASSES[key].name, key));
+}
+
+function previewEvent() {
+  const { skill } = entry();
+  let school = skill.fxSchool || skill.style;
+  if (stage === 'hit' && skill.chain) school = 'lightning';
+  if (stage === 'hit' && skill.totem?.effect === 'damage') school = skill.totem.kind === 'wolves' ? 'slash' : 'fire';
+  if (stage === 'hit' && !school && !skill.totem && CLASSES[cls].role !== 'ranged') school = 'slash';
+  if (stage === 'aoe' && (skill.aura || skill.ignite)) school = 'fire';
+  if (stage === 'aoe' && skill.totem?.link) school = 'water';
+  if (stage === 'aoe' && skill.kind === 'karma') school = 'nature';
+  if (stage === 'aoe' && skill.kind === 'leapstrike' && !school) school = 'earth';
+  if (stage === 'heal' && skill.totem?.effect === 'heal') school = 'water';
+  return { kind: stage, fxClass: cls, fxSkill: skillId, school, r: skill.aoe || skill.r };
+}
+
+function renderFields() {
+  $('effect-fields').hidden = isModel();
+  $('model-fields').hidden = !isModel();
+  $('pixel-view').hidden = $('pixel-controls').hidden = isModel();
+  $('model-view').hidden = $('model-controls').hidden = !isModel();
+  $('file-name').textContent = 'config/' + files[type];
+  for (const tab of tabs) tab.setAttribute('aria-pressed', String(tab.dataset.type === type));
+
+  if (isModel()) {
+    const model = bucket() || {};
+    const form = unitForm({ cls }, 0, model);
+    const formDefault = unitForm({ cls }, 0, {});
+    options($('form'), [['', '默认 · ' + formNames[formDefault]], ...Object.entries(formNames)], model.form);
+    $('model-scale').placeholder = '1';
+    $('model-scale').value = model.scale ?? '';
+    $('model-color').value = model.color ?? '';
+    const baseGear = defaultEquipment({ cls, role: CLASSES[cls].role }, form);
+    options($('grip'), [['', '默认 · ' + gripNames[baseGear.grip]], ...grips.map(grip => [grip, gripNames[grip]])], model.equipment?.grip);
+    options($('weapon'), weapons.map(weapon => [weapon, weaponNames[weapon]]), model.equipment?.weapon);
+    const holdsEquipment = form === 'humanoid' || form === 'robe';
+    $('grip').disabled = !holdsEquipment;
+    $('equipment-help').hidden = holdsEquipment;
+    $('weapon-field').hidden = !holdsEquipment || !weaponGrips.has(model.equipment?.grip);
+    $('preview-name').textContent = CLASSES[cls].name + ' · ' + formNames[form];
+  } else {
+    const available = [...skills.get(cls)];
+    const skillItems = available.map(([id, { skill }]) => {
+      const label = slotNames[id.split(':')[0]];
+      return [id, skill.name + (label ? ' · ' + label : '')];
+    });
+    skillId = options($('skill'), skillItems, skillId);
+    const currentSkill = entry();
+    const stages = currentSkill?.stages || [];
+    stage = options($('stage'), stages.map(key => [key, stageNames[key]]), stage);
+    $('no-stage').hidden = Boolean(stage);
+    $('stage-fields').hidden = !stage;
+    if (stage) {
+      const event = previewEvent();
+      const base = pixelEffectFor(event, {});
+      const fx = settings();
+      options($('effect'), [
+        ['', base ? '默认 · ' + base[0].meta.name : '默认 · 无特效'],
+        ['off', '关闭像素特效'],
+        ...VISUAL_RULES.effects.map(key => [key, pixelEffects[key].meta.name + ' · ' + key]),
+      ], fx === null ? 'off' : fx?.effect);
+      $('effect-options').hidden = !fx;
+      $('fx-scale').placeholder = base?.[1] ?? '0.4';
+      $('fx-speed').placeholder = base?.[2] ?? '2';
+      $('fx-scale').value = fx?.scale ?? '';
+      $('fx-speed').value = fx?.speed ?? '';
+      $('palette').value = fx?.palette?.join(', ') ?? '';
+    }
+    $('preview-name').textContent = (currentSkill?.skill.name || CLASSES[cls].name) + (stage ? ' · ' + stageNames[stage] : '');
+  }
+  updateActions();
+  updatePreview();
+}
+
+function validationError(state = current(), key = type) {
+  try {
+    validate(key, state.draft, skills);
+  } catch (error) {
+    return error.message;
+  }
+  return '';
+}
+
+function updateActions() {
+  const state = current();
+  const error = validationError();
+  const dirty = JSON.stringify(state.draft) !== state.saved;
+  $('save').disabled = !canWrite || !state.etag || state.busy || state.reload || !dirty || Boolean(error);
+  $('restore').disabled = state.busy || settings() === undefined;
+  $('stage-fields').disabled = $('model-fields').disabled = state.loading;
+  $('restore').title = isModel() ? '恢复当前专精模型的默认配置' : '恢复当前特效阶段的默认配置';
+  $('reload').hidden = !state.reload || state.busy;
+  $('reload').textContent = dirty ? '放弃草稿并重新读取' : '重新读取';
+  $('status').textContent = error || state.status || (dirty ? '有未保存的修改' : '已读取配置');
+  $('status').classList.toggle('error', Boolean(error) || state.error);
+}
+
+function updateModel(changes) {
+  const data = current().draft;
+  const updated = { ...bucket(), ...changes };
+  for (const key of Object.keys(updated)) if (updated[key] === undefined) delete updated[key];
+  if (Object.keys(updated).length) data[cls] = updated;
+  else delete data[cls];
+}
+
+function setEffect(value) {
+  const data = current().draft;
+  const group = { ...bucket() };
+  const settings = { ...own(group, skillId) };
+  if (value === undefined) delete settings[stage];
+  else settings[stage] = value;
+  if (Object.keys(settings).length) group[skillId] = settings;
+  else delete group[skillId];
+  if (Object.keys(group).length) data[cls] = group;
+  else delete data[cls];
+}
+
+function draftChanged(refresh = false) {
+  if (!current().reload) current().status = '';
+  if (refresh) renderFields();
+  else {
+    updateActions();
+    updatePreview();
+  }
+}
+
+function updatePreview() {
+  cancelAnimationFrame(pixelRequest);
+  if (isModel()) {
+    if (!modelPreview && !modelPreviewFailed) {
+      try {
+        modelPreview = createModelPreview($('model-view'));
+      } catch {
+        modelPreviewFailed = true;
+        $('model-empty').textContent = '当前浏览器无法打开 3D 预览，可以继续编辑模型。';
+        $('model-empty').hidden = false;
+      }
+    }
+    if (!validationError()) modelPreview?.update(cls, bucket(), $('pose').value);
+    return;
+  }
+  pixelCanvas.width = $('pixel-view').clientWidth;
+  pixelCanvas.height = $('pixel-view').clientHeight;
+  const invalid = validationError();
+  const event = stage ? previewEvent() : null;
+  const fx = event && !invalid && pixelEffectFor(event, current().draft);
+  $('pixel-empty').hidden = Boolean(fx);
+  $('replay').disabled = !fx;
+  if (!fx) {
+    $('pixel-empty').textContent = invalid ? '修正参数后可预览' : event ? '此阶段没有像素特效' : '此技能没有可预览阶段';
+    return;
+  }
+  let animation = createPixelAnimation(fx, { seed: 12 });
+  const scale = pixelWorldScale(fx, event) * Math.min(pixelCanvas.width / 125, pixelCanvas.height / 104);
+  let last = performance.now();
+  let restartAt = 0;
+  function frame(now) {
+    if (restartAt && now >= restartAt) {
+      animation = createPixelAnimation(fx, { seed: 12 });
+      restartAt = 0;
+      last = now;
+    }
+    animation.advance(Math.min(0.05, (now - last) / 1000));
+    last = now;
+    const { width, height } = pixelCanvas;
+    ctx.clearRect(0, 0, width, height);
+    if (animation.done) {
+      restartAt ||= now + 550;
+    } else {
+      const { canvas, origin: [x, y] } = animation;
+      ctx.imageSmoothingEnabled = false;
+      ctx.globalAlpha = animation.opacity;
+      ctx.drawImage(canvas, width / 2 - x * scale, height * 0.62 - y * scale, canvas.width * scale, canvas.height * scale);
+    }
+    pixelRequest = requestAnimationFrame(frame);
+  }
+  pixelRequest = requestAnimationFrame(frame);
+}
+
+async function load(key) {
+  const state = states[key];
+  state.busy = true;
+  state.loading = true;
+  state.status = '正在读取配置';
+  state.error = false;
+  updateActions();
+  try {
+    const url = canWrite ? endpoint + '/' + key : 'config/' + files[key];
+    const res = await fetch(url, { cache: 'no-store' });
+    if (!res.ok) throw new Error();
+    state.draft = validate(key, await res.json(), skills);
+    state.saved = JSON.stringify(state.draft);
+    state.etag = res.headers.get('etag');
+    state.status = '';
+    state.reload = false;
+  } catch {
+    state.status = '读取失败，请检查配置文件后重新读取。';
+    state.error = true;
+    state.reload = true;
+  } finally {
+    state.busy = false;
+    state.loading = false;
+    if (type === key) renderFields();
+  }
+}
+
+async function save() {
+  if ($('save').disabled) return;
+  const key = type, state = current();
+  const snapshot = JSON.stringify(state.draft);
+  state.busy = true;
+  state.status = '正在保存';
+  state.error = false;
+  updateActions();
+  try {
+    const res = await fetch(endpoint + '/' + key, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', 'If-Match': state.etag },
+      body: snapshot,
+    });
+    const result = await res.json();
+    if (!res.ok) {
+      state.reload = res.status === 412 || res.status === 428;
+      throw new Error(result.error);
+    }
+    state.saved = JSON.stringify(result);
+    state.etag = res.headers.get('etag');
+    state.status = JSON.stringify(state.draft) === state.saved ? '已保存，刷新战场后生效。' : '已保存先前的版本，当前还有未保存的修改。';
+  } catch (error) {
+    state.error = true;
+    state.status = error.message || '保存失败，草稿仍在。';
+  } finally {
+    state.busy = false;
+    if (type === key) updateActions();
+  }
+}
+
+for (const tab of tabs) {
+  tab.addEventListener('click', () => { type = tab.dataset.type; renderFields(); });
+}
+$('spec').addEventListener('change', event => {
+  cls = event.target.value;
+  skillId = undefined;
+  renderFields();
+});
+$('skill').addEventListener('change', event => { skillId = event.target.value; renderFields(); });
+$('stage').addEventListener('change', event => { stage = event.target.value; renderFields(); });
+$('effect').addEventListener('change', ({ target: { value } }) => {
+  const previous = settings();
+  setEffect(value === '' ? undefined : value === 'off' ? null : { ...previous, effect: value });
+  draftChanged(true);
+});
+const readNumber = input => input.value === '' ? (input.validity.badInput ? NaN : undefined) : Number(input.value);
+for (const [id, name] of [['fx-scale', 'scale'], ['fx-speed', 'speed'], ['palette', 'palette']]) {
+  $(id).addEventListener('input', ({ target }) => {
+    const updated = { ...settings() };
+    const value = name === 'palette' ? (target.value.trim() ? target.value.split(',').map(color => color.trim()) : undefined) : readNumber(target);
+    if (value === undefined) delete updated[name];
+    else updated[name] = value;
+    setEffect(updated);
+    draftChanged();
+  });
+}
+$('form').addEventListener('change', ({ target }) => { updateModel({ form: target.value || undefined }); draftChanged(true); });
+$('model-scale').addEventListener('input', ({ target }) => { updateModel({ scale: readNumber(target) }); draftChanged(); });
+$('model-color').addEventListener('input', ({ target }) => { updateModel({ color: target.value.trim() || undefined }); draftChanged(); });
+$('grip').addEventListener('change', ({ target }) => {
+  const grip = target.value;
+  const weapon = bucket()?.equipment?.weapon || 'sword';
+  updateModel({ equipment: grip ? (weaponGrips.has(grip) ? { grip, weapon } : { grip }) : undefined });
+  draftChanged(true);
+});
+$('weapon').addEventListener('change', ({ target }) => {
+  updateModel({ equipment: { grip: $('grip').value, weapon: target.value } });
+  draftChanged();
+});
+$('restore').addEventListener('click', () => {
+  if (isModel()) delete current().draft[cls];
+  else setEffect(undefined);
+  draftChanged(true);
+});
+$('save').addEventListener('click', save);
+$('reload').addEventListener('click', () => load(type));
+$('replay').addEventListener('click', updatePreview);
+$('pose').addEventListener('change', updatePreview);
+new ResizeObserver(() => { if (!isModel()) updatePreview(); }).observe($('pixel-view'));
+window.addEventListener('beforeunload', event => {
+  if (canWrite && Object.values(states).some(state => JSON.stringify(state.draft) !== state.saved)) {
+    event.preventDefault();
+    event.returnValue = '';
+  }
+});
+
+renderFields();
+if (['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)) {
+  try {
+    const res = await fetch(endpoint, { cache: 'no-store' });
+    canWrite = res.ok && (await res.json()).enabled === true;
+  } catch { /* A static host has no configuration API. */ }
+}
+$('capability').textContent = canWrite ? '本地文件编辑' : '预览模式 · 使用本机 Node.js 服务可保存';
+await Promise.all(Object.keys(files).map(load));

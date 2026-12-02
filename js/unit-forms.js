@@ -1,3 +1,5 @@
+import { modelOverride } from './visual-config.js';
+
 const CLASS_FORMS = {
   gdruid: 'bear', fdruid: 'cat', bdruid: 'moonkin', rdruid: 'tree', druid: 'tree',
   mage: 'robe', firemage: 'robe', frostmage: 'robe',
@@ -9,13 +11,22 @@ const CLASS_FORMS = {
 
 const FORM_HEIGHT = { humanoid: 30, robe: 30, dracthyr: 33, bear: 22, cat: 17, moonkin: 35, tree: 39, wolf: 19 };
 
-export function unitForm(unit, time) {
+export function unitForm(unit, time, appearance = modelOverride(unit.cls)) {
   if (time < (unit.ghostWolfUntil || 0)) return 'wolf';
-  return CLASS_FORMS[unit.cls] || 'humanoid';
+  return appearance?.form ?? CLASS_FORMS[unit.cls] ?? 'humanoid';
 }
 
-export function formHeight(form) {
-  return FORM_HEIGHT[form];
+export function modelScale(form, appearance) {
+  return form === 'wolf' ? 1 : appearance?.scale ?? 1;
+}
+
+export function formHeight(form, appearance) {
+  return FORM_HEIGHT[form] * modelScale(form, appearance);
+}
+
+export function unitModelHeight(unit, time) {
+  const appearance = modelOverride(unit.cls);
+  return formHeight(unitForm(unit, time, appearance), appearance);
 }
 
 const ANIMALS = {
@@ -39,9 +50,10 @@ const ANIMALS = {
   },
 };
 
-export function drawQuadruped(rig, batch, form, stride, team, attack = 0) {
+export function drawQuadruped(rig, batch, form, stride, team, attack = 0, color) {
   const shape = ANIMALS[form];
-  const { coat, mane, muzzle, torso, chest, chestY, noseZ, head, muzzleSize, legs, hipY, pawX, gait } = shape;
+  const { mane, muzzle, torso, chest, chestY, noseZ, head, muzzleSize, legs, hipY, pawX, gait } = shape;
+  const coat = color ?? shape.coat;
   const body = rig.root.matrix;
   rig.drawPart(batch, body, 'head', coat, 0, hipY + 1, -3, ...torso);
   rig.drawPart(batch, body, 'head', mane, 0, chestY, 5, ...chest);
@@ -77,9 +89,9 @@ export function drawQuadruped(rig, batch, form, stride, team, attack = 0) {
   }
 }
 
-export function drawMoonkin(rig, batch, stride, casting, team, flare, phase) {
+export function drawMoonkin(rig, batch, stride, casting, team, flare, phase, color) {
   const body = rig.root.matrix;
-  rig.drawPart(batch, body, 'head', 0x775b98, 0, 17, 0, 10.6, 12.6, 7.8);
+  rig.drawPart(batch, body, 'head', color ?? 0x775b98, 0, 17, 0, 10.6, 12.6, 7.8);
   rig.drawPart(batch, body, 'head', 0xd0b9db, 0, 17.5, 4.4, 7.1, 9.4, 4.4);
   rig.drawPart(batch, body, 'head', 0x9f80ba, 0, 27.5, 2, 6.3, 6.2, 5.7);
   rig.drawPart(batch, body, 'taper', 0xe2ab59, 0, 25.7, 7.9, 2.25, 3.1, 2.25, Math.PI / 2);
@@ -107,9 +119,9 @@ export function drawMoonkin(rig, batch, stride, casting, team, flare, phase) {
 
 /* 龙人（唤魔师真身）：不再是长袍人形 —— 龙首长吻 + 双角 + 长尾 + 背翼，
    两足立地。配色随阵营走，鳞片青铜 + 腹甲亮色，一眼认出是龙不是人。 */
-export function drawDracthyr(rig, batch, stride, casting, team) {
+export function drawDracthyr(rig, batch, stride, casting, team, color) {
   const body = rig.root.matrix;
-  const scale = 0x9a744a;      // 青铜鳞
+  const scale = color ?? 0x9a744a;      // 青铜鳞
   const scaleDark = 0x6e5233;  // 背部深鳞
   const belly = 0xd8c9a0;      // 腹甲
   /* 躯干：前倾的龙胸，比人形厚一倍 */
@@ -158,9 +170,9 @@ export function drawDracthyr(rig, batch, stride, casting, team) {
   }
 }
 
-export function drawTree(rig, batch, stride, casting, team) {
+export function drawTree(rig, batch, stride, casting, team, color) {
   const body = rig.root.matrix;
-  const bark = 0x90643e, dark = 0x665035, leaf = 0x5c9c48, newLeaf = 0x9dcb62;
+  const bark = color ?? 0x90643e, dark = 0x665035, leaf = 0x5c9c48, newLeaf = 0x9dcb62;
   rig.drawPart(batch, body, 'taper', bark, 0, 17.3, 0, 7.0, 18.7, 6.4);
   rig.drawPart(batch, body, 'block', dark, 0, 18, 5.15, 2.3, 12, 1.9, -0.05, -0.18);
   rig.drawPart(batch, body, 'head', bark, 0, 27, 1.7, 4.9, 5.7, 4.8);

@@ -185,4 +185,34 @@ function buildStables(scene, node, groundY) {
   }
 }
 
+export function buildSpawnShelter(scene, base, side, groundY) {
+  const { timber, darkWood, stone, slate, thatch } = materials;
+  const west = side === 'p';
+  const direction = west ? 1 : -1;
+  const camp = place(scene, base, 'spawn-shelter-' + side, -68 * direction, -16 * direction, groundY);
+  camp.rotation.y = west ? 0.9 : Math.PI + 0.9;
+  const cloth = new THREE.MeshLambertMaterial({ color: west ? 0x538abb : 0xb3573d });
+
+  if (west) {
+    for (const x of [-28, 28]) {
+      box(camp, stone, 21, 37, 25, x, 10, 0);
+      box(camp, stone, 25, 5, 28, x, 29, 0);
+      for (const z of [-9, 9]) box(camp, stone, 23, 5, 6, x, 34, z);
+      box(camp, cloth, 11, 16, 1, x, 21, 13.1);
+    }
+    box(camp, stone, 42, 8, 17, 0, 29, 0);
+    roof(camp, slate, 44, 22, 11, 32);
+  } else {
+    for (const x of [-29, 29]) {
+      for (const z of [-14, 14]) {
+        addMesh(camp, new THREE.CylinderGeometry(3.6, 5, 44, 7), darkWood, x, 13, z);
+      }
+      box(camp, cloth, 12, 17, 1.4, x, 19, 17);
+      box(camp, timber, 7, 6, 42, x, 26, 0);
+    }
+    box(camp, timber, 70, 5, 6, 0, 29, 14);
+    roof(camp, thatch, 74, 43, 16, 29);
+  }
+}
+
 export const LANDMARKS = { mill: buildMill, bs: buildForge, farm: buildFarm, st: buildStables };

@@ -20,6 +20,32 @@ import * as Roots from '../lib/pixelfx/fx/nature/root-snare.js';
 import * as Bloom from '../lib/pixelfx/fx/nature/healing-bloom.js';
 import * as Poof from '../lib/pixelfx/fx/spawn/poof.js';
 
+import { effectOverride } from './visual-config.js';
+
+export const pixelEffects = {
+  'impacts/blunt-hit': BluntHit,
+  'impacts/ground-slam': GroundSlam,
+  'melee/sword-slash': SwordSlash,
+  'explosions/small-explosion': FireImpact,
+  'fire/fire-ring': FireRing,
+  'lightning/zap-hit': ZapHit,
+  'lightning/thunderclap': Thunderclap,
+  'ice/ice-shatter': IceShatter,
+  'ice/frost-nova': FrostNova,
+  'water/splash': Splash,
+  'water/geyser': Geyser,
+  'arcane/mana-burst': ManaBurst,
+  'arcane/spell-charge': SpellCharge,
+  'holy/smite': Smite,
+  'holy/heal': Heal,
+  'holy/heal-aoe': HealRing,
+  'shadow/dark-explosion': DarkExplosion,
+  'nature/quake': Quake,
+  'nature/root-snare': Roots,
+  'nature/healing-bloom': Bloom,
+  'spawn/poof': Poof,
+};
+
 const fel = ['#152015', '#354819', '#557a22', '#85bf36', '#c9f576', '#f3ffd7'];
 const capture = {
   p: ['#0a1a2e', '#295380', '#5b9bd8', '#a8daf8', '#eefaff'],
@@ -54,11 +80,11 @@ export function spellSchool(event) {
   return school;
 }
 
-export function pixelEffectFor(event) {
+function defaultPixelEffect(event) {
   const school = spellSchool(event);
   if (event.kind === 'hit' || event.kind === 'aoe' || event.kind === 'heal') {
     const bank = effects[event.kind];
-    return bank[school] || (event.kind === 'heal' ? bank.holy : bank.physical);
+    return (Object.hasOwn(bank, school) && bank[school]) || (event.kind === 'heal' ? bank.holy : bank.physical);
   }
   if (event.kind === 'cast' && school === 'fire') return [SpellCharge, 0.41, 1.6, fireCharge, 0.52];
   if (event.kind === 'splash') return effects.hit.water;
@@ -66,6 +92,21 @@ export function pixelEffectFor(event) {
   if (event.kind === 'cap') return [HealRing, 0.50, 2.5, { palette: capture[event.side] || capture.p }];
   if (event.kind === 'rise') return [HealRing, 0.45, 2.8];
   if (event.kind === 'down') return [Poof, 0.39, 2.2];
+}
+
+export function pixelEffectFor(event, settings) {
+  const base = defaultPixelEffect(event);
+  const override = effectOverride(event, settings);
+  if (override === undefined) return base;
+  if (override === null) return undefined;
+  const effect = pixelEffects[override.effect];
+  if (!effect) return base;
+  const sameEffect = base?.[0] === effect;
+  const scale = override.scale ?? base?.[1] ?? 0.4;
+  const speed = override.speed ?? base?.[2] ?? 2;
+  const options = sameEffect ? base[3] : undefined;
+  const life = sameEffect && override.speed === undefined ? base[4] : undefined;
+  return [effect, scale, speed, override.palette ? { ...options, palette: override.palette } : options, life];
 }
 
 export const projectileColors = {

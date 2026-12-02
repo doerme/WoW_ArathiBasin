@@ -28,7 +28,7 @@ export function meleeLoadout(unit) {
 
 export function strikeMotion(strike, time, grip) {
   if (!strike) return { force: 0, sweep: 0, hand: 1 };
-  const progress = Math.min(1, Math.max(0, (time - strike.time) / RECOVERY[grip]));
+  const progress = Math.min(1, Math.max(0, (time - strike.time) / (RECOVERY[grip] ?? RECOVERY.fists)));
   const force = (1 - progress) ** 2;
   return { force, sweep: force * (0.37 + progress * 3.2), hand: strike.hand };
 }

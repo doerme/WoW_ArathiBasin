@@ -1,5 +1,107 @@
 import * as THREE from '../lib/three/three.module.min.js';
-import { LANDMARKS } from './landmarks.js';
+import { LANDMARKS, buildSpawnShelter } from './landmarks.js';
+
+function roadDistance(x, z, limit) {
+  let nearest = limit;
+  for (const [x1, y1, x2, y2] of ROADS) {
+    if (x < Math.min(x1, x2) - limit || x > Math.max(x1, x2) + limit
+        || z < Math.min(y1, y2) - limit || z > Math.max(y1, y2) + limit) continue;
+    nearest = Math.min(nearest, segDistTo(x, z, x1, y1, x2, y2));
+  }
+  return nearest;
+}
+
+function buildBasinScenery(map, buildingBounds) {
+  let seed = 46219;
+  const random = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296);
+  const transform = new THREE.Object3D();
+  const trunks = [], crowns = [], stones = [], reeds = [];
+  const color = new THREE.Color();
+  const material = new THREE.MeshLambertMaterial();
+  function place(batch, tint, x, height, z, sx, sy, sz, rotation, tilt = 0) {
+    transform.position.set(x, height, z);
+    transform.scale.set(sx, sy, sz);
+    transform.rotation.set(tilt, rotation, tilt * 0.6);
+    transform.updateMatrix();
+    batch.push({ matrix: transform.matrix.clone(), tint });
+  }
+  function clear(x, z, distance) {
+    return x > 13 && x < map.W - 13 && z > 12 && z < map.H - 12
+      && !buildingBounds.some(b => x >= b.min.x && x <= b.max.x && z >= b.min.z && z <= b.max.z)
+      && !NODES.some(n => Math.hypot(x - n.x, z - n.y) < n.r + 24)
+      && !Object.values(BASES).some(base => Math.hypot(x - base.x, z - base.y) < base.r + 25)
+      && roadDistance(x, z, distance) >= distance;
+  }
+
+  const groves = [
+    [105, 334, 72, 125, 36], [154, 769, 91, 143, 58], [251, 980, 151, 104, 64],
+    [451, 134, 105, 77, 43], [899, 132, 169, 90, 57],
+    [1428, 626, 70, 118, 37], [1042, 1030, 98, 61, 31], [626, 1020, 90, 64, 24],
+  ];
+  const greens = [0x364b36, 0x496247, 0x5d754a];
+  for (const [cx, cz, rx, rz, count] of groves) {
+    for (let i = 0; i < count; i++) {
+      const angle = random() * Math.PI * 2, spread = Math.sqrt(random());
+      const x = cx + rx * Math.cos(angle) * spread, z = cz + rz * Math.sin(angle) * spread;
+      const size = 23 + random() * 29;
+      if (!clear(x, z, 30) || waterK(x, z) < 1.09 || heightAt(x, z) === 'r' || heightAt(x, z) === -1) continue;
+      const y = map.groundY(x, z);
+      if (Math.abs(map.groundY(x + 9, z + 6) - y) > 12) continue;
+      place(trunks, 0x544333, x, y + size * 0.24, z, 2.4, size * 0.60, 2.4, angle);
+      for (let layer = 0; layer < greens.length; layer++) {
+        const radius = size * (0.39 - layer * 0.075);
+        place(crowns, greens[layer], x, y + size * (0.56 + 0.24 * layer), z,
+          radius, size * (0.72 - 0.06 * layer), radius, angle + layer * 0.35);
+      }
+    }
+  }
+
+  const rockColors = [0x72796a, 0x8c8573, 0x62665f];
+  for (let i = 0; i < 225; i++) {
+    const x = 16 + random() * (map.W - 32);
+    const z = i % 2 ? 16 + random() * 130 : map.H - 16 - random() * 130;
+    if (!clear(x, z, 27)) continue;
+    const y = map.groundY(x, z);
+    if (y < 14) continue;
+    const size = Math.min(5 + random() ** 1.7 * 33, Math.min(z, map.H - z) * 0.86);
+    place(stones, rockColors[i % 3], x, y - size * 0.25, z,
+      size * 1.7, size * 0.89, size, random() * Math.PI, random() * 0.72);
+  }
+  for (let i = 0; i < 232; i++) {
+    const angle = random() * Math.PI * 2;
+    const distance = waterOutline(angle) * (0.982 + random() * 0.076);
+    const x = WATER.cx + Math.cos(angle) * WATER.oa * distance;
+    const z = WATER.cy + Math.sin(angle) * WATER.ob * distance;
+    if (!clear(x, z, 17) || onBridgePad(x, z) || onBridgeAt(x, z)) continue;
+    const y = Math.max(WATER_LEVEL, map.groundY(x, z));
+    const size = 3 + random() * 9;
+    if (i % 4 === 0) {
+      place(stones, rockColors[i % 3], x, y - size * 0.35, z, size * 1.35, size * 0.63, size, angle);
+      continue;
+    }
+    for (const offset of [-1, 0, 1]) {
+      place(reeds, offset === 0 ? 0x869057 : 0x657b49, x + offset * 2.8, y + size * 0.45, z,
+        1.5, size * (1 - Math.abs(offset) * 0.21), 1.5, angle + offset, offset * 0.20);
+    }
+  }
+
+  const batches = [
+    [trunks, new THREE.CylinderGeometry(0.65, 1, 1, 5), true],
+    [crowns, new THREE.ConeGeometry(1, 1, 6), true],
+    [stones, new THREE.DodecahedronGeometry(1, 0), true],
+    [reeds, new THREE.ConeGeometry(1, 1, 3), false],
+  ];
+  for (const [batch, geometry, shadow] of batches) {
+    const mesh = new THREE.InstancedMesh(geometry, material, batch.length);
+    for (let i = 0; i < batch.length; i++) {
+      mesh.setMatrixAt(i, batch[i].matrix);
+      mesh.setColorAt(i, color.setHex(batch[i].tint));
+    }
+    mesh.castShadow = shadow;
+    mesh.receiveShadow = true;
+    map.mapRoot.add(mesh);
+  }
+}
 
 const ArathiScene = {
   buildTerrain() {
@@ -9,39 +111,44 @@ const ArathiScene = {
     geo.rotateX(-Math.PI / 2);
     const pos = geo.attributes.position;
     const colors = new Float32Array(pos.count * 3);
-    const cGrass = new THREE.Color(0x46583a), cGrass2 = new THREE.Color(0x3a4c30);
-    const cHigh = new THREE.Color(0x5d6b47);
-    const cPit = new THREE.Color(0x69523b), cGravel = new THREE.Color(0x8b7253);
-    const cRoad = new THREE.Color(0x6e5c3c), cWaterBed = new THREE.Color(0x2c3a30);
-    const tmp = new THREE.Color();
+    const grass = new THREE.Color(0x556c43), meadow = new THREE.Color(0x899762);
+    const dry = new THREE.Color(0xa0915d), gravel = new THREE.Color(0x82715f);
+    const rock = new THREE.Color(0x68716a), strata = new THREE.Color(0x8c8471);
+    const road = new THREE.Color(0xa58c61), silt = new THREE.Color(0x8f9874);
+    const waterBed = new THREE.Color(0x314d4b), rockColor = new THREE.Color();
+    const color = new THREE.Color();
 
     for (let j = 0; j < nz; j++) {
       for (let i = 0; i < nx; i++) {
         const idx = j * nx + i;
         const x = i * dx, z = j * dy;
-        const onBridge = onBridgeAt(x, z);
-        const river = inRiver(x, z);
-        pos.setY(idx, values[idx]);
-
-        /* 顶点色：草地/台地/坑/路/河床，按 2D 时代的着色逻辑 */
-        const hz = heightAt(x, z);
-        if (river) tmp.copy(cWaterBed);
-        else if (hz === 'r' || onBridge) tmp.copy(cRoad);
-        else if (typeof hz === 'number' && hz > 0) tmp.copy(cHigh);
-        else if (hz === -1) tmp.lerpColors(cPit, cGravel, 0.5 + 0.28 * Math.sin(x * 0.071 + z * 0.028) + 0.20 * Math.cos(z * 0.067));
-        else tmp.lerpColors(cGrass2, cGrass, (Math.sin(x * 0.013) + Math.cos(z * 0.011)) * 0.25 + 0.5);
-
-        // 道路染色：离路近的顶点往土色偏
-        if (!river && (hz === 0 || hz === -1 || hz === 'r')) {
-          let nearRoad = 1e9;
-          for (const r of ROADS) {
-            const d = segDistTo(x, z, r[0], r[1], r[2], r[3]);
-            if (d < nearRoad) nearRoad = d;
+        const height = values[idx];
+        pos.setY(idx, height);
+        const slopeX = (values[j * nx + Math.min(cols, i + 1)] - values[j * nx + Math.max(0, i - 1)]) / (2 * dx);
+        const slopeZ = (values[Math.min(rows, j + 1) * nx + i] - values[Math.max(0, j - 1) * nx + i]) / (2 * dy);
+        const slope = Math.hypot(slopeX, slopeZ);
+        const k = waterK(x, z);
+        const variation = 0.48 + 0.22 * Math.sin(x * 0.019) * Math.cos(z * 0.023)
+          + 0.19 * Math.sin((x + z) * 0.047) * Math.cos((x - z) * 0.041);
+        const dryLand = 1 - THREE.MathUtils.smoothstep(Math.hypot(x - 1190, z - 830), 169, 440);
+        const layer = heightAt(x, z);
+        if (inRiver(x, z)) {
+          color.lerpColors(waterBed, silt, THREE.MathUtils.smoothstep(k, 0.86, 1));
+        } else {
+          color.lerpColors(grass, meadow, variation).lerp(dry, dryLand * 0.61);
+          if (layer === -1) color.lerp(gravel, 0.68 + variation * 0.24);
+          if (Math.abs(k - 1) < 0.07 || beachAt(x, z)) {
+            color.lerp(silt, 0.85 * (1 - THREE.MathUtils.smoothstep(Math.max(0, height), 6, 16)));
           }
-          if (nearRoad < 26) tmp.lerp(cRoad, 1 - nearRoad / 26);
+          const exposure = THREE.MathUtils.smoothstep(slope, 0.28, 1.34);
+          const band = 0.5 + 0.28 * Math.sin(height * 0.25 + x * 0.024 - z * 0.018);
+          rockColor.lerpColors(rock, strata, band);
+          color.lerp(rockColor, exposure);
+          const track = 1 - THREE.MathUtils.smoothstep(roadDistance(x, z, 25), 5, 25);
+          color.lerp(road, track * (layer === 'r' ? 0.92 : 0.88 - exposure * 0.48));
         }
-
-        colors[idx * 3] = tmp.r; colors[idx * 3 + 1] = tmp.g; colors[idx * 3 + 2] = tmp.b;
+        color.multiplyScalar(0.89 + variation * 0.19);
+        color.toArray(colors, idx * 3);
       }
     }
     geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
@@ -59,22 +166,28 @@ const ArathiScene = {
   },
 
   buildWater() {
-    // 沿 waterK = 1 取外岸轮廓，岛、沙滩和桥头由高于水面的地形遮住。
-    const shore = new THREE.Shape();
-    const segments = 128;
-    for (let i = 0; i < segments; i++) {
-      const angle = i * Math.PI * 2 / segments;
-      const dx = Math.cos(angle) * WATER.oa;
-      const dz = Math.sin(angle) * WATER.ob;
-      const k = waterK(WATER.cx + dx, WATER.cy + dz);
-      if (i === 0) shore.moveTo(dx / k, -dz / k);
-      else shore.lineTo(dx / k, -dz / k);
-    }
-    shore.closePath();
-    const geometry = new THREE.ShapeGeometry(shore);
+    // 水色由河床深度决定。地形遮住岛、沙滩和桥头，水面轮廓复用碰撞用的岸线。
+    const geometry = new THREE.RingGeometry(0.38, 1, 160, 22);
     geometry.rotateX(-Math.PI / 2);
-    const material = new THREE.MeshLambertMaterial({ color: 0x2e5a66, transparent: true, opacity: 0.72 });
+    const pos = geometry.attributes.position;
+    const colors = new Float32Array(pos.count * 3);
+    const deep = new THREE.Color(0x3c6069), shallow = new THREE.Color(0x749894);
+    const color = new THREE.Color();
+    for (let i = 0; i < pos.count; i++) {
+      const u = pos.getX(i), v = pos.getZ(i);
+      const shape = waterOutline(Math.atan2(v, u));
+      const x = u * WATER.oa * shape, z = v * WATER.ob * shape;
+      pos.setXYZ(i, x, 0, z);
+      const depth = WATER_LEVEL - this.groundY(WATER.cx + x, WATER.cy + z);
+      color.lerpColors(shallow, deep, THREE.MathUtils.smoothstep(depth, 1, 14));
+      const ripple = Math.sin(z * 0.165 + 1.5 * Math.sin(x * 0.029)) * Math.cos(x * 0.041 - z * 0.016);
+      color.multiplyScalar(1 + 0.062 * ripple);
+      color.toArray(colors, i * 3);
+    }
+    geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    const material = new THREE.MeshLambertMaterial({ vertexColors: true, transparent: true, opacity: 0.89 });
     this.water = new THREE.Mesh(geometry, material);
+    this.water.receiveShadow = true;
     this.water.position.set(WATER.cx, WATER_LEVEL, WATER.cy);
     this.mapRoot.add(this.water);
   },
@@ -217,42 +330,10 @@ const ArathiScene = {
       if (node.id === 'mine') this.buildMine(node);
       else LANDMARKS[node.id](landmarks, node, sampleGround);
     }
+    for (const side of ['p', 'e']) buildSpawnShelter(landmarks, BASES[side], side, sampleGround);
     const buildingBounds = landmarks.children.map(group => new THREE.Box3().setFromObject(group).expandByScalar(12));
     this.mapRoot.add(landmarks);
-
-    /* 树：2D 时代有 20 片林子，3D 里在空地上撒锥形树。随机但要避开
-       据点 / 基地 / 河道 / 道路，否则把战场糊住。 */
-    const trunkMat = new THREE.MeshLambertMaterial({ color: 0x4a3820 });
-    const leafMat = new THREE.MeshLambertMaterial({ color: 0x2e4a28 });
-    const leafMat2 = new THREE.MeshLambertMaterial({ color: 0x3c5c32 });
-    let placed = 0, tries = 0;
-    while (placed < 90 && tries++ < 2000) {
-      const x = 30 + Math.random() * (this.W - 60);
-      const y = 30 + Math.random() * (this.H - 60);
-      if (waterK(x, y) < 1.15) continue;
-      if (onBridgeAt(x, y) || heightAt(x, y) !== 0) continue;
-      if (buildingBounds.some(bounds => x >= bounds.min.x && x <= bounds.max.x && y >= bounds.min.z && y <= bounds.max.z)) continue;
-      let bad = false;
-      for (const n of NODES) if (Math.hypot(x - n.x, y - n.y) < n.r + 42) { bad = true; break; }
-      if (bad) continue;
-      for (const k in BASES) if (Math.hypot(x - BASES[k].x, y - BASES[k].y) < 100) { bad = true; break; }
-      if (bad) continue;
-      for (const r of ROADS) if (segDistTo(x, y, r[0], r[1], r[2], r[3]) < 46) { bad = true; break; }
-      if (bad) continue;
-      const s = 0.8 + Math.random() * 0.9;
-      const g = new THREE.Group();
-      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(2.2 * s, 3 * s, 14 * s, 6), trunkMat);
-      trunk.position.y = 7 * s;
-      trunk.castShadow = true;
-      g.add(trunk);
-      const cone = new THREE.Mesh(new THREE.ConeGeometry(11 * s, 26 * s, 7), Math.random() > 0.5 ? leafMat : leafMat2);
-      cone.position.y = 24 * s;
-      cone.castShadow = true;
-      g.add(cone);
-      g.position.set(x, this.groundY(x, y), y);
-      this.mapRoot.add(g);
-      placed++;
-    }
+    buildBasinScenery(this, buildingBounds);
 
     /* 旗帜：每据点一根旗杆，旗面颜色随 owner 变 */
     const poleMat = new THREE.MeshLambertMaterial({ color: 0x2c2618 });
@@ -376,5 +457,9 @@ export function mountArathiScene(view, root) {
     return [region.cx - region.ra, region.cx + region.ra].flatMap(x =>
       [region.cy - region.rb, region.cy + region.rb].map(z => new THREE.Vector3(x, top, z)));
   });
+  for (let i = 0; i <= 12; i++) {
+    const x = i * view.W / 12;
+    for (const z of [0, view.H]) map.bounds.push(new THREE.Vector3(x, map.groundY(x, z) + 22, z));
+  }
   return map;
 }

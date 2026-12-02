@@ -602,7 +602,19 @@ Engine.setSpeed = function (s) {
 /* ---------------- 启动 ---------------- */
 window.addEventListener('DOMContentLoaded', async () => {
   if (location.protocol === 'file:') return;
+  if (['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)) {
+    fetch('api/visual-config', { cache: 'no-store' }).then(response => response.ok && response.json()).then(capability => {
+      $('visual-editor-link').hidden = capability?.enabled !== true;
+    }).catch(() => {});
+  }
   try {
+    const { loadVisualConfig } = await import('./js/visual-config.js');
+    const failures = await loadVisualConfig();
+    if (failures.length) {
+      const status = $('visual-config-status');
+      status.textContent = '配置加载失败，已使用默认外观：' + failures.join('、');
+      status.hidden = false;
+    }
     const module = await import('./js/arathi-mode.js');
     arathiMode = module.arathiMode;
     if (/[?&]fxdemo/.test(location.search)) {

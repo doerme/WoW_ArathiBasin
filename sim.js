@@ -351,11 +351,11 @@ var Simulation = {
      和「挂在身上的光环」不同，它可以被打掉 —— 但只吃单体技能与平砍，
      不吃 AOE 溅射（见 applySkillHit：aoe 那一发不走 hitTotems）。
      效果每帧结算，到期或血量归零就移除。三系萨满共用这一套。 */
-  placeTotem(u, cfg) {
+  placeTotem(u, cfg, skill) {
     if (!cfg) return null;
     const totem = {
       id: this.uid++, side: u.side, owner: u.id, ownerCls: u.cls,
-      kind: cfg.kind, name: cfg.name,
+      kind: cfg.kind, name: cfg.name, ...skillVisualEvent(u, skill),
       x: u.x, y: u.y, ...this.mapPosition(u), hp: cfg.hp || 40, maxHp: cfg.hp || 40,
       r: cfg.r || 90, until: this.t + (cfg.dur || 20),
       effect: cfg.effect || '', val: cfg.val || 0, tick: cfg.tick || 2,
@@ -375,7 +375,7 @@ var Simulation = {
         const sum = allies.reduce((s, a) => s + a.hp, 0);
         const avg = sum / allies.length;
         for (const a of allies) a.hp = Math.min(a.maxHp, avg);
-        this.fx.push({ kind: 'aoe', school: 'water', x: totem.x, y: totem.y, ...this.mapPosition(totem), t: 0, r: totem.r, color: totem.color });
+        this.fx.push({ kind: 'aoe', fxClass: totem.fxClass, fxSkill: totem.fxSkill, school: 'water', x: totem.x, y: totem.y, ...this.mapPosition(totem), t: 0, r: totem.r, color: totem.color });
       }
     }
     return totem;
@@ -451,7 +451,7 @@ var Simulation = {
           }
           if (best && worst < 0.98) {
             this.heal(best, best.maxHp * o.val, owner || best);
-            this.fx.push({ kind: 'heal', school: 'water', x: best.x, y: best.y - 14, ...this.mapPosition(best), worldY: best.y, t: 0, side: o.side, pct: o.val });
+            this.fx.push({ kind: 'heal', fxClass: o.fxClass, fxSkill: o.fxSkill, school: 'water', x: best.x, y: best.y - 14, ...this.mapPosition(best), worldY: best.y, t: 0, side: o.side, pct: o.val });
           }
           o.nextTick += o.tick;
         }
@@ -469,7 +469,7 @@ var Simulation = {
             const src = owner || o;
             this.hurt(best, (src.atk || 1) * o.val * INSTANT_BALANCE, src,
               o.kind === 'wolves' ? undefined : 'fire');
-            this.fx.push({ kind: 'hit', x: best.x, y: best.y - 8, ...this.mapPosition(best), worldY: best.y, t: 0, style: o.kind === 'wolves' ? 'slash' : 'fire' });
+            this.fx.push({ kind: 'hit', fxClass: o.fxClass, fxSkill: o.fxSkill, x: best.x, y: best.y - 8, ...this.mapPosition(best), worldY: best.y, t: 0, style: o.kind === 'wolves' ? 'slash' : 'fire' });
           }
           o.nextTick += o.tick;
         }
@@ -667,7 +667,7 @@ var Simulation = {
         perTick: s.dotTick ? dps * s.dotTick : 0,
         energyChance: s.dotEnergyChance || 0, energyGain: s.dotEnergyGain || 0 });
     }
-    if (s.seed) { t.seedT = this.t + s.dot; t.seedBy = from; }
+    if (s.seed) { t.seedT = this.t + s.dot; t.seedBy = from; t.seedVisual = skillVisualEvent(from, s); }
   },
 
   /* 点燃池：火系命中累计伤害，4 秒到期一次性爆开，周围再溅一层。
@@ -677,7 +677,7 @@ var Simulation = {
     const pool = t.ignitePool;
     const from = t.igniteBy;
     t.igniteT = 0; t.ignitePool = 0; t.igniteBy = 0;
-    this.fx.push({ kind: 'aoe', school: 'fire', x: t.x, y: t.y, ...this.mapPosition(t), t: 0, r: 50, color: '#FF7A29' });
+    this.fx.push({ kind: 'aoe', ...t.igniteVisual, school: 'fire', x: t.x, y: t.y, ...this.mapPosition(t), t: 0, r: 50, color: '#FF7A29' });
     this.hurt(t, pool, from || t, 'fire');
     if (from) {
       for (const o of this.units) {
@@ -688,7 +688,7 @@ var Simulation = {
   },
 
   /* 灵魂燃烧：把目标身上所有还在跳的 DoT 提前结清，和点燃「等到期」相反。 */
-  soulburn(t, from) {
+  soulburn(t, from, skill) {
     if (!t || t.dead) return;
     let pay = 0;
     if (this.t < t.dotT && t.dotDps > 0 && t.dotFrom && t.dotFrom.side === from.side) {
@@ -710,7 +710,7 @@ var Simulation = {
     }
     if (pay > 0) {
       this.hurt(t, pay, from, 'shadow');
-      this.fx.push({ kind: 'aoe', school: 'shadow', x: t.x, y: t.y, ...this.mapPosition(t), t: 0, r: 60, color: '#8B4AE0' });
+      this.fx.push({ kind: 'aoe', ...skillVisualEvent(from, skill), school: 'shadow', x: t.x, y: t.y, ...this.mapPosition(t), t: 0, r: 60, color: '#8B4AE0' });
     }
   },
 
@@ -745,7 +745,7 @@ var Simulation = {
     u.foodT = 0; u.foodCd = 0;
     u.dotT = 0; u.dotDps = 0; u.dotFrom = null;
     u.dots = [];
-    u.seedT = 0; u.seedBy = 0;
+    u.seedT = 0; u.seedBy = 0; u.seedVisual = null;
     u.hots = []; u.hotT = 0; u.hotDps = 0;
     u.drT = 0; u.dr = 1; u.immuneT = 0; u.dodgeT = 0; u.slowT = 0; u.slowMul = 0.78;
     u.markT = 0; u.markDmg = 0; u.feignT = 0;
@@ -777,7 +777,7 @@ var Simulation = {
     u.castSkill = null; u.castTgt = null; u.castFriends = null;
     u.castDmg = 0; u.castBurst = false;
     u.instantT = 0;   // 激活窗口不跨复活
-    u.igniteT = 0; u.ignitePool = 0; u.igniteBy = 0;
+    u.igniteT = 0; u.ignitePool = 0; u.igniteBy = 0; u.igniteVisual = null;
     u.hotStreakT = 0; u.hotStreakHits = 0; u.hotStreakTgt = 0;
     u.frostCount = 0; u.fingerT = 0; u.dragonMarkT = 0; u.dragonMarkBy = 0;
     u.immolateT = 0; u.immolateNext = 0; u.immolateBy = 0;
@@ -786,7 +786,7 @@ var Simulation = {
     u.dilateT = 0; u.dilateDot = 0; u.dmgLog = []; u.rewindCd = 0;
     u.scaleT = 0; u.hoverT = 0; u.hoverSlowT = 0;
     u.gate = null; u.gateT = 0; u.gateCd = {};
-    u.auraT = 0; u.auraNext = 0; u.auraR = 0; u.auraDps = 0; u.auraGain = 0; u.auraTickGain = 0;
+    u.auraVisual = null; u.auraT = 0; u.auraNext = 0; u.auraR = 0; u.auraDps = 0; u.auraGain = 0; u.auraTickGain = 0;
     u.channelT = 0; u.channelNext = 0; u.channelSkill = null;
     u.lowHasteT = 0; u.lowHasteMul = 0;
     u.burstMaxHp = 0;
@@ -910,7 +910,7 @@ var Simulation = {
         if (this.distanceBetween(u, o) <= (spring.range || HEAL_RANGE)) { need = true; break; }
       }
       if (need) {
-        this.placeTotem(u, spring.totem);
+        this.placeTotem(u, spring.totem, spring);
         u.springCd = this.t + spring.cd;
         u.lastFightT = this.t;
       }
@@ -921,7 +921,7 @@ var Simulation = {
     if (u.karmaT && this.t >= u.karmaT && u.karmaPool > 0) {
       const pay = u.karmaPool * (u.karmaBack || 0.8);
       u.karmaT = 0; u.karmaPool = 0;
-      this.fx.push({ kind: 'aoe', school: 'nature', x: u.x, y: u.y, ...this.mapPosition(u), t: 0, r: u.karmaRange || 80, color: '#00FF98' });
+      this.fx.push({ kind: 'aoe', ...skillVisualEvent(u, CLASSES[u.cls]?.skills?.survival), school: 'nature', x: u.x, y: u.y, ...this.mapPosition(u), t: 0, r: u.karmaRange || 80, color: '#00FF98' });
       this._reflecting = true;
       try {
         for (const o of this.units) {
@@ -949,7 +949,7 @@ var Simulation = {
           }
           hit = true;
         }
-        if (hit) this.fx.push({ kind: 'aoe', x: u.x, y: u.y, ...this.mapPosition(u), t: 0, r: u.moonArmorEndAoe, color: '#C9A6FF' });
+        if (hit) this.fx.push({ kind: 'aoe', x: u.x, y: u.y, ...this.mapPosition(u), t: 0, ...skillVisualEvent(u, CLASSES[u.cls]?.skills?.survival), r: u.moonArmorEndAoe, color: '#C9A6FF' });
       }
     }
     /* 点燃池到期：一次性爆开，和「持续流血」不是一回事 */
@@ -981,7 +981,7 @@ var Simulation = {
           }
         }
         if (hit) {
-          this.fx.push({ kind: 'aoe', school: 'fire', x: u.x, y: u.y, ...this.mapPosition(u), t: 0, r: u.auraR || 30, color: '#FF7A29' });
+          this.fx.push({ kind: 'aoe', ...u.auraVisual, school: 'fire', x: u.x, y: u.y, ...this.mapPosition(u), t: 0, r: u.auraR || 30, color: '#FF7A29' });
           u.rage = Math.min(u.rageMax, u.rage + (u.auraTickGain || 0));
         }
         u.auraNext += 1;
@@ -1458,7 +1458,7 @@ var Simulation = {
       u.weaponStrike = { time: this.t, yaw: Math.atan2(t.x - u.x, t.y - u.y), hand: -(u.weaponStrike?.hand || -1) };
     }
     const school = s?.fxSchool || s?.style || (u.role === 'ranged' ? 'physical' : 'slash');
-    if (!s?.aoe) this.fx.push({ kind: 'hit', school, x: t.x, y: t.y, ...this.mapPosition(t), t: 0, flip: u.x > t.x });
+    if (!s?.aoe) this.fx.push({ kind: 'hit', ...skillVisualEvent(u, s), school, x: t.x, y: t.y, ...this.mapPosition(t), t: 0, flip: u.x > t.x });
     if (!s) { this.hitTotems(t, dmg, u); this.hurt(t, dmg, u, school); return; }
     const cls = CLASSES[u.cls] || CLASSES.warrior;
     const immune = this.t < (t.immuneT || 0);   // 圣盾术期间负面效果一律不挂
@@ -1491,6 +1491,7 @@ var Simulation = {
     if (s.ignite && !immune && u.igniteDur) {
       t.ignitePool += dmg * (u.igniteVal || 0.35);
       t.igniteBy = u;
+      t.igniteVisual = skillVisualEvent(u, s);
       t.igniteT = this.t + (u.igniteDur || 4);
     }
     /* 炽热连击：同一目标连续命中两次才开窗，换目标清零。 */
@@ -1553,7 +1554,7 @@ var Simulation = {
         this.heal(o, o.maxHp * s.groupHeal, u);
         this.fx.push({
           kind: 'heal', x: o.x, y: o.y - 14, ...this.mapPosition(o), t: 0, side: u.side,
-          fromX: u.x, fromY: u.y - 10, ally: o.id !== u.id, pct: s.groupHeal,
+          fromX: u.x, fromY: u.y - 10, ally: o.id !== u.id, pct: s.groupHeal, ...skillVisualEvent(u, s),
         });
       }
       this.stat.heals++;
@@ -1561,12 +1562,13 @@ var Simulation = {
     /* 野性成长（恢复德）：范围群 HoT。和即时群疗的差别是治疗摊在 8 秒里，
        全程可预铺、溢出更少，但瞬间救不回濒死。同 key 续时走 addHot。 */
     /* 图腾放置：任何技能带 totem 配置就在施法者脚下插一根。 */
-    if (s.totem) this.placeTotem(u, s.totem);
+    if (s.totem) this.placeTotem(u, s.totem, s);
     /* 献祭光环：起手把「跟着人走的持续 AOE」挂到施法者身上，updateUnit
        每 1 秒逐跳，范围里有人就回碎片。以前只有数据字段没有挂状态，
        导致复仇放了技能也看不到光环、拿不到资源。 */
     if (s.aura) {
       u.auraT = this.t + s.aura;
+      u.auraVisual = skillVisualEvent(u, s);
       u.auraNext = this.t + 1;
       u.auraR = s.r || 30;
       u.auraDps = s.dmg || 0.18;
@@ -1586,7 +1588,7 @@ var Simulation = {
         });
         this.addHot(o, cfg, u);
         this.fx.push({ kind: 'heal', x: o.x, y: o.y - 14, ...this.mapPosition(o), t: 0, side: u.side,
-                       fromX: u.x, fromY: u.y - 10, ally: o.id !== u.id, pct: s.groupHot.total });
+                       fromX: u.x, fromY: u.y - 10, ally: o.id !== u.id, pct: s.groupHot.total, ...skillVisualEvent(u, s) });
         hit++;
       }
       if (hit) this.stat.heals++;
@@ -1666,7 +1668,7 @@ var Simulation = {
         if (this.t >= o.mistT) continue;
         o.mistT += s.extendMist;
         this.heal(o, o.maxHp * 0.05, u);
-        this.fx.push({ kind: 'heal', x: o.x, y: o.y - 14, ...this.mapPosition(o), t: 0, side: u.side, pct: 0.05 });
+        this.fx.push({ kind: 'heal', x: o.x, y: o.y - 14, ...this.mapPosition(o), t: 0, side: u.side, pct: 0.05, ...skillVisualEvent(u, s) });
       }
     }
     if (s.heal) this.heal(u, u.maxHp * s.heal, u);
@@ -1697,11 +1699,11 @@ var Simulation = {
           this.hurt(o, dmg * 0.6, u, school);
         }
       }
-      if (!chainPts) this.fx.push({ kind: 'aoe', school, x: t.x, y: t.y, ...this.mapPosition(t), t: 0, r: s.aoe, color: cls.color });
+      if (!chainPts) this.fx.push({ kind: 'aoe', ...skillVisualEvent(u, s), school, x: t.x, y: t.y, ...this.mapPosition(t), t: 0, r: s.aoe, color: cls.color });
       /* 即使旁边没有第二个人，也要画「施法者 → 主目标」这一节电弧。
          以前必须 chainPts.length > 2 才出特效，单目标时闪电链看起来
          和普通闪电箭一模一样，玩家会以为这招没放出来。 */
-      if (chainPts) this.fx.push({ kind: 'chain', pts: chainPts, t: 0, side: u.side, color: cls.color });
+      if (chainPts) this.fx.push({ kind: 'chain', ...skillVisualEvent(u, s), pts: chainPts, t: 0, side: u.side, color: cls.color });
     }
     /* 图腾受击只跟「直接单体命中」：带 aoe 的技能（主目标 + 溅射一圈）都不算，
        DoT 也不走这里 —— 符合「图腾不吃 AOE/DoT，只吃单体技能和平砍」。 */
@@ -1713,7 +1715,7 @@ var Simulation = {
        走 hurt 吃同样的减伤/护甲，但不再带 DoT/追加字段，杜绝递归。 */
     if (bleedTarget && !t.dead) {
       this.hurt(t, dmg * s.execOnDot, u, school);
-      this.fx.push({ kind: 'hit', x: t.x, y: t.y - 12, ...this.mapPosition(t), t: 0, dmg: dmg * s.execOnDot, crit: false, color: cls.color });
+      this.fx.push({ kind: 'hit', ...skillVisualEvent(u, s), x: t.x, y: t.y - 12, ...this.mapPosition(t), t: 0, dmg: dmg * s.execOnDot, crit: false, color: cls.color });
     }
     /* 消耗型标记在真正命中后才清，没打中（目标已死）不消耗 */
     if (s.iceLance) u.fingerT = 0;
@@ -1791,6 +1793,10 @@ var Simulation = {
     u.castStyle = skill.style || (kind === 'heal' ? 'holy' : 'arcane');
     u.castColor = cls.color;
     u.castSkill = skill;
+    if (dur > 0 && skill.visualId) {
+      this.fx.push({ kind: 'castStart', ...skillVisualEvent(u, skill), school: skill.fxSchool || u.castStyle,
+        x: u.x, y: u.y, ...this.mapPosition(u), t: 0 });
+    }
     u.castBurst = !!burst;
     if (skill.channel) {
       u.channelSkill = skill;
@@ -1897,7 +1903,7 @@ var Simulation = {
         if (s.hot) this.addHot(o, Object.assign({ key: 'regrow' }, s.hot), u);
         chainHit.push(o);
         this.fx.push({
-          kind: 'heal', school: s.fxSchool, x: o.x, y: o.y - 14, ...this.mapPosition(o), worldY: o.y, t: 0, side: u.side,
+          kind: 'heal', ...skillVisualEvent(u, s), school: s.fxSchool, x: o.x, y: o.y - 14, ...this.mapPosition(o), worldY: o.y, t: 0, side: u.side,
           fromX: u.x, fromY: u.y - 10, ally: o.id !== u.id,
           chain: (s.targets || 1) > 1 ? i : null, pct,
         });
@@ -2001,7 +2007,7 @@ var Simulation = {
       if (friends[0].hp / friends[0].maxHp > (h.at || 0.92)) return false;
       const t = friends[0];
       if (h.pct) this.heal(t, t.maxHp * h.pct, u);
-      for (const cfg of h.hots) this.addHot(t, cfg, u);
+      for (const cfg of h.hots) this.addHot(t, cfg, u, h);
       u.cd = Math.max(ROLES[u.role].cd * (0.9 + Math.random() * 0.2), h.cd || 0);
       this.stat.heals++;
       this.fx.push({ kind: 'skill', x: u.x, y: u.y - 18, ...this.mapPosition(u), t: 0, text: h.name, color: cls.color });
@@ -2072,7 +2078,7 @@ var Simulation = {
       if (h.hot) this.addHot(o, Object.assign({ key: 'regrow' }, h.hot), u);
       chainHit.push(o);
       this.fx.push({
-        kind: 'heal', school: h.fxSchool, x: o.x, y: o.y - 14, ...this.mapPosition(o), worldY: o.y, t: 0, side: u.side,
+        kind: 'heal', ...skillVisualEvent(u, h), school: h.fxSchool, x: o.x, y: o.y - 14, ...this.mapPosition(o), worldY: o.y, t: 0, side: u.side,
         fromX: u.x, fromY: u.y - 10, ally: o.id !== u.id,
         chain: (h.targets || 1) > 1 ? i : null, pct,
       });
@@ -2178,7 +2184,7 @@ var Simulation = {
       if (this.foesNear(u, 90) > 0) return false;
       p.hp = Math.min(p.maxHp, p.hp + p.maxHp * (sv.heal || 0.30));
       u.survCd = this.t + sv.cd;
-      this.fx.push({ kind: 'heal', x: p.x, y: p.y - 12, ...this.mapPosition(p), t: 0, side: u.side, pct: sv.heal || 0.30 });
+      this.fx.push({ kind: 'heal', x: p.x, y: p.y - 12, ...this.mapPosition(p), t: 0, side: u.side, ...skillVisualEvent(u, sv), pct: sv.heal || 0.30 });
       this.pushEvent((CLASSES[u.cls] || {}).name + '·治疗宠物');
       this.stat.skills = (this.stat.skills || 0) + 1;
       return true;
@@ -2257,7 +2263,7 @@ var Simulation = {
           o.ccT = 0; o.ccCount = 0; o.ccLastT = -99;
           o.rootT = 0; o.silenceT = 0; o.slowT = 0; o.blindT = 0;
         }
-        this.fx.push({ kind: 'heal', x: o.x, y: o.y - 14, ...this.mapPosition(o), t: 0, side: u.side, pct: sv.groupHeal });
+        this.fx.push({ kind: 'heal', x: o.x, y: o.y - 14, ...this.mapPosition(o), t: 0, side: u.side, ...skillVisualEvent(u, sv), pct: sv.groupHeal });
       }
       u.survCd = this.t + sv.cd;
       u.cd = Math.max(u.cd, 0.55);
@@ -2440,7 +2446,7 @@ var Simulation = {
           this.heal(pick, pick.maxHp * (sp.pct || 0.10), u);
           this.addHot(pick, sp.hot, u);
           u.suppCd = this.t + (sp.allyCd || 12);
-          this.fx.push({ kind: 'heal', x: pick.x, y: pick.y - 14, ...this.mapPosition(pick), t: 0, side: u.side, pct: sp.pct || 0.10 });
+          this.fx.push({ kind: 'heal', x: pick.x, y: pick.y - 14, ...this.mapPosition(pick), t: 0, side: u.side, ...skillVisualEvent(u, sp), pct: sp.pct || 0.10 });
           return true;
         }
       }
@@ -2462,7 +2468,7 @@ var Simulation = {
           if (sp.hot) this.addHot(pick, sp.hot, u);
           u.suppCd = this.t + sp.cd;
           u.lastFightT = this.t;
-          this.fx.push({ kind: 'heal', school: sp.fxSchool, x: pick.x, y: pick.y - 14, ...this.mapPosition(pick), worldY: pick.y, t: 0, side: u.side,
+          this.fx.push({ kind: 'heal', ...skillVisualEvent(u, sp), school: sp.fxSchool, x: pick.x, y: pick.y - 14, ...this.mapPosition(pick), worldY: pick.y, t: 0, side: u.side,
                          fromX: u.x, fromY: u.y - 10, ally: pick.id !== u.id, pct: sp.pct || 0.10 });
           this.fx.push({ kind: 'skill', x: u.x, y: u.y - 18, ...this.mapPosition(u), t: 0, text: sp.name, color: (CLASSES[u.cls] || {}).color });
           this.stat.heals = (this.stat.heals || 0) + 1;
@@ -2495,7 +2501,7 @@ var Simulation = {
         if (any) {
           u.suppCd = this.t + sp.cd;
           u.lastFightT = this.t;
-          this.fx.push({ kind: 'aoe', school: sp.fxSchool || sp.style, x: u.x, y: u.y, ...this.mapPosition(u), t: 0, r: R, color: (CLASSES[u.cls] || {}).color });
+          this.fx.push({ kind: 'aoe', ...skillVisualEvent(u, sp), school: sp.fxSchool || sp.style, x: u.x, y: u.y, ...this.mapPosition(u), t: 0, r: R, color: (CLASSES[u.cls] || {}).color });
           this.fx.push({ kind: 'skill', x: u.x, y: u.y - 18, ...this.mapPosition(u), t: 0, text: sp.name, color: (CLASSES[u.cls] || {}).color });
           if (u.side === 'p') this.pushEvent((CLASSES[u.cls] || {}).name + '·雷霆风暴 · 击退减速');
           this.stat.skills = (this.stat.skills || 0) + 1;
@@ -2510,7 +2516,7 @@ var Simulation = {
           if (this.distanceBetween(u, o) <= 130) { engaged = true; break; }
         }
         if (engaged) {
-          this.placeTotem(u, sp.totem);
+          this.placeTotem(u, sp.totem, sp);
           u.suppCd = this.t + sp.cd;
           u.lastFightT = this.t;
           this.fx.push({ kind: 'skill', x: u.x, y: u.y - 18, ...this.mapPosition(u), t: 0, text: sp.name, color: (CLASSES[u.cls] || {}).color });
@@ -2954,7 +2960,7 @@ var Simulation = {
             this.hurt(o, dmg * 0.6, u);
           }
         }
-        this.fx.push({ kind: 'aoe', school: mb.fxSchool || mb.style || 'earth', x: u.x, y: u.y, ...this.mapPosition(u), t: 0, r: mb.aoe || 70, color: (CLASSES[u.cls] || {}).color });
+        this.fx.push({ kind: 'aoe', ...skillVisualEvent(u, mb), school: mb.fxSchool || mb.style || 'earth', x: u.x, y: u.y, ...this.mapPosition(u), t: 0, r: mb.aoe || 70, color: (CLASSES[u.cls] || {}).color });
         u.mobCd = this.t + mb.cd;
         u.cd = 0.35;
         return true;
@@ -2974,7 +2980,7 @@ var Simulation = {
       }
       if (picks.length >= 2) {
         for (const o of picks) o.rootT = Math.max(o.rootT || 0, this.t + (mb.root || 3));
-        this.fx.push({ kind: 'aoe', x: u.x, y: u.y, ...this.mapPosition(u), t: 0, r: R, color: (CLASSES[u.cls] || {}).color });
+        this.fx.push({ kind: 'aoe', ...skillVisualEvent(u, mb), x: u.x, y: u.y, ...this.mapPosition(u), t: 0, r: R, color: (CLASSES[u.cls] || {}).color });
         this.fx.push({ kind: 'skill', x: u.x, y: u.y - 18, ...this.mapPosition(u), t: 0, text: mb.name, color: (CLASSES[u.cls] || {}).color });
         if (u.side === 'p') this.pushEvent((CLASSES[u.cls] || {}).name + '·' + mb.name + ' · 定身 ' + picks.length + ' 人');
         this.stat.skills = (this.stat.skills || 0) + 1;
@@ -3055,7 +3061,7 @@ var Simulation = {
         any = true;
       }
       if (any) {
-        this.fx.push({ kind: 'aoe', x: u.x, y: u.y, ...this.mapPosition(u), t: 0, r: R, color: cls.color });
+        this.fx.push({ kind: 'aoe', ...skillVisualEvent(u, s), x: u.x, y: u.y, ...this.mapPosition(u), t: 0, r: R, color: cls.color });
         if (u.side === 'p') this.pushEvent(cls.name + '·台风 · 击退');
         this.stat.skills = (this.stat.skills || 0) + 1;
       }
@@ -3294,7 +3300,7 @@ var Simulation = {
     const pick = this.chooseSkill(u, t);
     /* 灵魂燃烧不是一次伤害，而是把目标身上所有 DoT 提前结清 */
     if (pick.s && pick.s.soulburn && t && !t.dead) {
-      this.soulburn(t, u);
+      this.soulburn(t, u, pick.s);
       u.cd = ROLES[u.role].cd * (0.92 + Math.random() * 0.16);
       this.fx.push({ kind: 'skill', soft: false, x: u.x, y: u.y - 18, ...this.mapPosition(u), t: 0, text: pick.s.name, color: cls.color });
       return;
@@ -3405,7 +3411,7 @@ var Simulation = {
     const pick = this.chooseSkill(u, t);
     /* 灵魂燃烧不是一次伤害，而是把目标身上所有 DoT 提前结清 */
     if (pick.s && pick.s.soulburn && t && !t.dead) {
-      this.soulburn(t, u);
+      this.soulburn(t, u, pick.s);
       u.cd = ROLES[u.role].cd * (0.92 + Math.random() * 0.16);
       this.fx.push({ kind: 'skill', soft: false, x: u.x, y: u.y - 18, ...this.mapPosition(u), t: 0, text: pick.s.name, color: cls.color });
       return;
@@ -3452,7 +3458,7 @@ var Simulation = {
      HoT 不是每帧连续跳，而是每 tick 秒跳一大口（WoW 的回春/绽放就是 2 秒
      一跳）。这一口按 dur/tick 均分 total，满血时溢出——溢出正是平衡阀，
      不必再靠压数值或加 CD 节流去压治疗量。 */
-  addHot(t, cfg, from) {
+  addHot(t, cfg, from, skill) {
     if (!t || t.dead || !cfg) return;
     let h = null;
     for (const x of t.hots) if (x.key === cfg.key) { h = x; break; }
@@ -3484,7 +3490,7 @@ var Simulation = {
     if (bloomed) {
       this.heal(t, t.maxHp * cfg.bloom, from);
       this.fx.push({ kind: 'heal', x: t.x, y: t.y - 14, ...this.mapPosition(t), t: 0, side: t.side,
-                     ally: from && from.id !== t.id, pct: cfg.bloom });
+                     ally: from && from.id !== t.id, pct: cfg.bloom, ...skillVisualEvent(from, skill) });
     }
     return h;
   },
@@ -3748,7 +3754,7 @@ var Simulation = {
     if (u.seedBy && this.t < (u.seedT || 0) && !u.seedBy.dead) {
       const src = u.seedBy;
       const pay = src.seedVal || 0.5;
-      this.fx.push({ kind: 'aoe', school: 'shadow', x: u.x, y: u.y, ...this.mapPosition(u), t: 0, r: src.seedR || 50, color: '#8B4AE0' });
+      this.fx.push({ kind: 'aoe', school: 'shadow', x: u.x, y: u.y, ...this.mapPosition(u), t: 0, ...u.seedVisual, r: src.seedR || 50, color: '#8B4AE0' });
       for (const o of this.units) {
         if (o.dead || o.side === src.side) continue;
         if (this.distanceBetween(o, u) > (src.seedR || 50)) continue;
@@ -3959,4 +3965,8 @@ var Simulation = {
 
 function createSimulation(battlefield) {
   return Object.assign(Object.create(Simulation), battlefield);
+}
+
+function skillVisualEvent(unit, skill) {
+  return skill?.visualId && unit ? { fxClass: unit.cls, fxSkill: skill.visualId } : undefined;
 }

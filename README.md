@@ -4,7 +4,7 @@
 
 ## ✨ 功能
 
-- **阿拉希盆地**：15 对 15，据点控制与资源竞速
+- **阿拉希盆地**：15 对 15，据点控制与资源竞速（[灰机 Wiki · 阿拉希盆地](https://warcraft.huijiwiki.com/wiki/%E9%98%BF%E6%8B%89%E5%B8%8C%E7%9B%86%E5%9C%B0)、[ArtStation · Arathi Basin Remaster](https://saralwons.artstation.com/projects/baDJrE)）
 - **峡谷夺旗**：10 对 10，三层总部、隧道、高地坡道及侧翼复活台。己旗归位时可交敌旗，先得 3 分获胜，限时 5 分钟
 - **单位系统**：职业配置、性格与指令、评级与加成，按阵容模式生成对手
 - **对局设置**：各战场分别保存阵容和战次，支持重开、公平模式、暂停及倍速
@@ -43,6 +43,17 @@ python -m http.server 8123
 ```
 
 macOS / Linux 也可以直接跑 `./start.sh`。
+
+## 本地外观配置
+
+用 Node.js 启动本地服务后，点击战场顶部的「外观配置」。在「技能特效」选择专精、技能和阶段，可以预览、替换或关闭该阶段的像素特效。在「专精模型」可以预览内置形态、比例、主体颜色和装备。
+
+「恢复默认」清除当前特效阶段或当前专精模型的覆盖。点击「保存配置」写入项目文件，刷新战场后生效。两个战场使用同一份配置。
+
+- `config/skill-effects.json` 按专精 ID、技能槽、阶段保存覆盖。攻击槽用 `attacks:技能名` 区分技能。值为 `null` 时关闭该阶段的像素特效。
+- `config/spec-models.json` 按专精 ID 保存 `form`、`scale`、`color` 和 `equipment`。省略字段时使用内置默认值。
+
+可以直接编辑并提交这两个 JSON 文件。GitHub Pages 和 Python、PowerShell 的静态服务也会加载配置。通过浏览器写入文件需要在本机回环地址运行 `serve.js`。
 
 ## 🎮 在线试玩
 

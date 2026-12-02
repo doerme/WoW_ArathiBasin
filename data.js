@@ -1174,6 +1174,20 @@ var CLASSES = {
   },
 };
 
+/* 攻击用技能名区分，同一槽的多项技能可调整顺序。普通字段让临时技能副本继承标识。 */
+for (const cls of CLASS_ORDER) {
+  for (const [slot, value] of Object.entries(CLASSES[cls].skills || {})) {
+    if (slot === 'resource' || slot === 'form') continue;
+    if (Array.isArray(value)) {
+      for (const skill of value) {
+        if (skill.name) skill.visualId = slot + ':' + skill.name;
+      }
+    } else if (value?.name) {
+      value.visualId = slot;
+    }
+  }
+}
+
 /* ---------- 跳落差（落到硬地）伤害 ----------
    基础摔掉 50% 最大生命，按职业减免：
      · 恶魔猎手 / 唤魔师：滑翔展翼 → fall:0，完全无伤
@@ -1487,3 +1501,5 @@ function applyCard(run, card) {
   run.picks = run.picks || [];
   run.picks.push(card.id);
 }
+
+if (typeof module === 'object' && module.exports) module.exports = { CLASSES, CLASS_ORDER };

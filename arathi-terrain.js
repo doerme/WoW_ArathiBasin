@@ -2,7 +2,7 @@
    《阿拉希 · 十五人对十五人》
    数据层：地图 / 水域 / 据点 / 兵种 / 性格 / 战术卡（暂未启用）
 
-   按真实阿拉希盆地排布（俯视，北在上）：
+   盆地路网（俯视，北在上）：
      联盟基地 · 托尔贝恩大厅 —— 西北
      部落基地 · 污染者之穴   —— 东南
      马厩（兽栏） —— 西北，联盟基地脚下
@@ -13,15 +13,13 @@
    ========================================================== */
 
 
-/* ---------- 中央水域 ----------
-   铁匠铺所在的岛被一圈宽阔的水包住，只有正北、正南两座桥能进。
-   水面不是正圆：边界带一点起伏，看着像天然河湾而不是护城河。
-   判定和绘制用同一套 wobble，保证「看着在水里」和「真的在水里」一致。 */
+/* 湖岸沿斜向拉出两片河湾，两座主桥仍沿南北轴接入铁匠铺。 */
 var WATER = {
   cx: 760, cy: 570,
-  ia: 190, ib: 180,    // 内圈（岛）—— 和伐木场 / 矿洞的地块一样大
-  oa: 278, ob: 258,    // 外圈（岸）—— 跟着内圈外扩，水带宽度维持 88 / 78
+  ia: 190, ib: 180,
+  oa: 278, ob: 258,
 };
+var WATER_OUTER_LIMIT = 1.34;
 
 /* 只用偶次谐波（cos 4θ / 6θ / 8θ）：
    偶次谐波在 θ → θ+π 下不变，所以每块地形都严格关于自己的中心点对称，
@@ -73,7 +71,7 @@ var BRIDGE_APPROACH = [
 
 /* ---------- 高低地形 ----------
    pit  矿坑（h = -1）—— 东北的矿洞是在地底挖出来的坑，四周是陡壁，下去就摔
-   hill 台地（h = 1）—— 西南的伐木场架在一片台地上
+   hill 台地（h = 1）—— 西南的伐木场位于外围山坡伸入盆地的台肩上
    bs   铁匠铺的高台（h = 1）—— 湖心岛整块隆起，和伐木场台地一样大；
         南北两座桥的后半段都是引桥，顺着桥面就能爬上旗边；
         东西两侧收出沙滩缺口，可以从水里直接上岸走短坡
@@ -83,10 +81,10 @@ var TERRAIN = [
   // 岛边直接是崖壁。只有东（3 点）、西（9 点）两个方向例外 ——
   // 崖线在那儿往里收了一口，留出能下水、能上岸的沙滩（见 bayDip）。
   { id: 'bs',   kind: 'hill', cx: 760,  cy: 570, ra: 190, rb: 180, seed: 2.9, amp: 0.42, h: 1, elevation: 32, bays: true },
-  // 矿坑与台地是同一块形状转 180°：同心、同尺寸、同一个 seed。
-  // 形状一致 = 双方从各自据点爬到旗子面前的路况完全对等。
+  // 矿坑与台地共用朝盆地一侧的轮廓；伐木场向西南接入外围林坡。
   { id: 'pit',  kind: 'pit',  cx: 1275, cy: 350, ra: 190, rb: 180, seed: 3.1, h: -1, elevation: -52 },
-  { id: 'hill', kind: 'hill', cx: 245,  cy: 790, ra: 190, rb: 180, seed: 3.1, h: 1, elevation: 96 },
+  { id: 'hill', kind: 'hill', cx: 245, cy: 790, ra: 190, rb: 180, seed: 3.1, h: 1, elevation: 96,
+    shoulder: { angle: 2.08, reach: 1.40, rise: 55 } },
 ];
 
 /* 坡道：两端各自的高度 z1 / z2，half 是半宽。
@@ -193,27 +191,31 @@ var BASES = {
   e: { x: 1310, y: 1015, r: 48 },   // 部落 · 污染者之穴（东南）
 };
 
-/* 道路（渲染用）：只在平地走，跨水靠南北两座桥，上山下坑靠坡道。
-   只手写联盟半场，另一半按 180° 旋转自动补出来 —— 两边的引导线必须是同一张图，
-   否则修路的人会不自觉地把自己那半修得顺一点。 */
-var ROADS_HALF = [
-  [210, 125, 395, 335],        // 营地 → 马厩
-  [210, 125, 245, 450],        // 营地 → 台地北坡顶
-  [395, 335, 677, 261],        // 马厩 → 北桥头（岸端朝马厩偏了 15°）
-  [395, 335, 245, 450],        // 马厩 → 台地北坡顶
-  [677, 261, 830, 205],        // 北桥头 → 北线
-  [830, 288, 975, 310],        // 北线 → 矿坑西口
-  [245, 450, 245, 620],        // 台地北口坡道
-  [245, 620, 330, 780],        // 台上：北口 → 伐木场
-  [330, 780, 400, 820],        // 台上：伐木场 → 东口
-  [400, 820, 545, 830],        // 东口 → 坡底
-  [545, 830, 843, 879],        // 坡底 → 南桥头（旋转后即矿坑线 → 北桥头）
-];
-var ROADS = [];
-for (const r of ROADS_HALF) {
-  ROADS.push(r);
-  ROADS.push([FIELD.w - r[0], FIELD.h - r[1], FIELD.w - r[2], FIELD.h - r[3]]);
-}
+/* 道路供渲染使用。坡段采用校准后的端点，保持地面小径与可走的坡口连接。 */
+var ROADS = (function () {
+  const northBridge = BRIDGES[0], northSlope = RAMPS[6], eastSlope = RAMPS[7];
+  const mill = NODES[0], stable = NODES[4];
+  const millEntrance = [northSlope.x2, northSlope.y2];
+  const millExit = [eastSlope.x2, eastSlope.y2];
+  const bridgeEntrance = [northBridge.x1, northBridge.y1];
+  const stableYard = [stable.x, stable.y];
+  const paths = [
+    [[BASES.p.x, BASES.p.y], [268, 174], [302, 235], [342, 286], stableYard],
+    [stableYard, [482, 287], [561, 270], [645, 260], [711, 253], bridgeEntrance],
+    [stableYard, [347, 410], [282, 472], [252, 527], millEntrance],
+    [[BASES.p.x, BASES.p.y], [187, 235], [191, 337], [214, 454], [252, 527]],
+    [millEntrance, [northSlope.x1, northSlope.y1], [265, 739], [mill.x, mill.y],
+      [eastSlope.x1, eastSlope.y1], millExit],
+    [millExit, [519, 853], [613, 881], [681, 898], [760, 890]],
+    [bridgeEntrance, [829, 225], [921, 239], [1002, 273],
+      [RAMPS[5].x2, RAMPS[5].y2], [RAMPS[5].x1, RAMPS[5].y1], [NODES[1].x, NODES[1].y]],
+    [[WATER.cx, RAMPS[0].y1], [WATER.cx - 12, 511], [WATER.cx, WATER.cy]],
+  ];
+  return paths.flatMap(path => path.slice(1).flatMap(([x2, y2], i) => {
+    const [x1, y1] = path[i];
+    return [[x1, y1, x2, y2], [FIELD.w - x1, FIELD.h - y1, FIELD.w - x2, FIELD.h - y2]];
+  }));
+})();
 
 /* 把首尾相接的路段串成整条路再画：
    一段段单独描边，接头处会各留一个圆头，看着像地上散着一堆木板。 */
@@ -248,11 +250,22 @@ var ROAD_PATHS = (function () {
 
 
 
-/* 归一化半径：<1 在内圈（岛），1~外圈之间是水带，>1 是岸 */
+function waterOutline(angle) {
+  const inlet = Math.cos(angle - 0.67);
+  return wobble(angle, 0.7, 0.52) + 0.075 * Math.cos(2 * angle - 0.60) + 0.18 * inlet ** 10;
+}
+
+/* 归一化半径：1 对应外岸，岛由 islandK 单独判定。 */
 function waterK(x, y) {
   const dx = (x - WATER.cx) / WATER.oa;
   const dy = (y - WATER.cy) / WATER.ob;
-  return Math.hypot(dx, dy) / wobble(Math.atan2(dy, dx), 0.7);
+  return Math.hypot(dx, dy) / waterOutline(Math.atan2(dy, dx));
+}
+
+function waterShorePoint(x, y) {
+  const k = waterK(x, y);
+  const scale = k > 0 ? 1.08 / k : 1;
+  return { x: WATER.cx + (x - WATER.cx) * scale, y: WATER.cy + (y - WATER.cy) * scale };
 }
 function islandK(x, y) {
   const dx = (x - WATER.cx) / WATER.ia;
@@ -317,7 +330,8 @@ function onBridgePad(x, y) {
 
 /* 这里是不是水面（桥面和岛不算） */
 function inRiver(x, y) {
-  if (Math.abs(x - WATER.cx) >= WATER.oa * 1.16 || Math.abs(y - WATER.cy) >= WATER.ob * 1.16) return false;
+  if (Math.abs(x - WATER.cx) >= WATER.oa * WATER_OUTER_LIMIT
+      || Math.abs(y - WATER.cy) >= WATER.ob * WATER_OUTER_LIMIT) return false;
   if (waterK(x, y) >= 1) return false;
   if (inIsland(x, y)) return false;
   if (onBridgePad(x, y)) return false;
@@ -396,14 +410,20 @@ function bridgeRoute(ux, uy, tx, ty) {
    高度：0 平地，-1 矿坑，1 台地，'r' 坡道
    ========================================================== */
 
+function terrainRimScale(angle, region) {
+  if (region.bays) return 1 - BAY_DEEP * bayDip(angle);
+  if (!region.shoulder) return 1;
+
+  // 朝外山坡拉长，保持两个坡口及盆地侧的崖沿。
+  const facing = Math.cos(angle - region.shoulder.angle);
+  return 1 + region.shoulder.reach * smoothElevation((facing - 0.60) / 0.40);
+}
+
 function terrainK(x, y, t) {
   const dx = (x - t.cx) / t.ra;
   const dy = (y - t.cy) / t.rb;
   const ang = Math.atan2(dy, dx);
-  const k = Math.hypot(dx, dy) / wobble(ang, t.seed, t.amp);
-  /* 带缺口的地形（只有铁匠铺岛）：崖线在东西两个方向上往里收，
-     收出来的那一块高度是 0 —— 就是能下水、能上岸的沙滩。 */
-  return t.bays ? k / (1 - BAY_DEEP * bayDip(ang)) : k;
+  return Math.hypot(dx, dy) / (wobble(ang, t.seed, t.amp) * terrainRimScale(ang, t));
 }
 
 /* 站在哪块特殊地形上；不在任何一块上就是平地 0 */
@@ -477,15 +497,35 @@ buildHeightGrid();
 var WATER_LEVEL = -4;
 var BRIDGE_DECK = 4;
 
-
+/* 盆地边缘的山脊向内过渡成可通行的低坡，与湖岸、据点和桥头留出距离。 */
+function basinRimHeight(x, y) {
+  const nearNorth = y <= FIELD.h / 2;
+  const u = nearNorth ? x : FIELD.w - x, v = nearNorth ? y : FIELD.h - y;
+  const edge = Math.min(x, FIELD.w - x);
+  const slopeWidth = 123 + 30 * Math.sin(u * 0.005 + 0.25) + 19 * Math.cos(u * 0.019);
+  const crest = 83 + 30 * Math.sin(u * 0.010 + 0.7) + 17 * Math.cos(u * 0.033 - v * 0.028);
+  const gap = 0.56 + 0.44 * smoothElevation(Math.abs(u - BASES.p.x) / 140);
+  const ridge = smoothElevation(1 - v / slopeWidth) * crest * gap;
+  const side = smoothElevation(1 - edge / 77) * (27 + 18 * Math.cos(v * 0.018 + u * 0.004));
+  return Math.max(ridge, side);
+}
 
 function landElevation(x, y) {
   for (const region of TERRAIN) {
     const k = terrainK(x, y, region);
-    // 崖壁在逻辑边界内落下，外侧仍接平地；坡口在下面单独切入。
-    if (k < 1) return region.elevation * smoothElevation((1 - k) / 0.10);
+    if (k >= 1) continue;
+
+    const lip = smoothElevation((1 - k) / 0.10);
+    if (region.shoulder) {
+      // 由旗圈后方开始抬升，山坡边缘接入外围山脊的高度。
+      const rise = smoothElevation((y - region.cy - 52) / 246)
+        * smoothElevation((region.cx + 92 - x) / 170) * region.shoulder.rise;
+      const rim = basinRimHeight(x, y);
+      return rim + (region.elevation + rise - rim) * lip;
+    }
+    return region.elevation * lip;
   }
-  let relief = 0;
+  let relief = basinRimHeight(x, y);
   for (const site of [NODES[3], NODES[4], BASES.p, BASES.e]) {
     const distance = Math.hypot(x - site.x, y - site.y);
     relief = Math.max(relief, 12 * smoothElevation((150 - distance) / 80));
@@ -526,7 +566,7 @@ function buildElevationGrid() {
         const blend = smoothElevation((r.half - offset) / 9);
         elevation += (rampElevation(r, t) - elevation) * blend;
       }
-      if (inRiver(x, y)) elevation = WATER_LEVEL - 4 - 12 * (1 - waterK(x, y));
+      if (inRiver(x, y)) elevation = WATER_LEVEL - 1.5 - 15 * smoothElevation((1 - waterK(x, y)) / 0.20);
       values[j * (cols + 1) + i] = elevation;
     }
   }

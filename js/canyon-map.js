@@ -81,26 +81,88 @@ function buildHeadquarters(side) {
 
 export const headquarters = { p: buildHeadquarters('p'), e: buildHeadquarters('e') };
 const camps = Object.values(headquarters);
-export const hills = [
-  { x: 485, y: 266, rx: 208, ry: 105, height: 100 },
-  { x: 1035, y: 266, rx: 208, ry: 105, height: 100 },
-  { x: 630, y: 839, rx: 108, ry: 68, height: 49 },
-  { x: 890, y: 839, rx: 108, ry: 68, height: 49 },
-  { x: 760, y: 347, rx: 146, ry: 73, height: 40 },
+const hills = [
+  { x: 344, y: 495, rx: 68, ry: 51, height: 43 },
+  { x: 345, y: 623, rx: 61, ry: 45, height: 30 },
+  { x: 1172, y: 495, rx: 66, ry: 61, height: 49 },
+  { x: 1183, y: 618, rx: 59, ry: 43, height: 33 },
+  { x: 406, y: 446, rx: 135, ry: 84, height: 49 },
+  { x: 569, y: 355, rx: 163, ry: 132, height: 66 },
+  { x: 972, y: 338, rx: 176, ry: 122, height: 88 },
+  { x: 1124, y: 459, rx: 147, ry: 83, height: 57 },
+  { x: 416, y: 846, rx: 144, ry: 97, height: 42 },
+  { x: 650, y: 835, rx: 138, ry: 88, height: 37 },
+  { x: 1030, y: 857, rx: 188, ry: 99, height: 54 },
 ];
 
+// 坡脚折线同时决定地表起伏和悬崖的通行边界。
+const ridgeStep = width / 8;
+const ridges = [
+  { outward: -1, feet: [377, 337, 300, 289, 342, 324, 314, 355, 392],
+    peaks: [129, 167, 218, 188, 140, 218, 239, 183, 140] },
+  { outward: 1, feet: [801, 846, 815, 858, 918, 887, 835, 859, 805],
+    peaks: [90, 109, 134, 145, 83, 106, 154, 136, 96] },
+];
+const cliffSegments = ridges.flatMap(({ feet, outward }) => feet.slice(1).map((foot, i) => [
+  { x: i * ridgeStep, y: feet[i] + outward * 57 },
+  { x: (i + 1) * ridgeStep, y: foot + outward * 57 },
+]));
+const cliffTop = Math.max(...ridges[0].feet) - 57;
+const cliffBottom = Math.min(...ridges[1].feet) + 57;
+
+const falloff = (value, from, to) => smooth(clamp((value - from) / (to - from), 0, 1));
+const mix = (a, b, t) => a + (b - a) * t;
+const fords = [539, 449, 726];
+
+export const creek = {
+  start: 337,
+  end: 950,
+  x(y) { return 669 + (y - 320) * 0.25 + Math.sin((y - 372) * 0.0105) * 68; },
+  radius(y) {
+    const taper = falloff(y, this.start, this.start + 95) * falloff(y, this.end, this.end - 105);
+    return taper * (29 + 5 * Math.sin(y * 0.029));
+  },
+  ford(y) {
+    const distance = Math.min(Math.abs(y - fords[0]), Math.abs(y - fords[1]), Math.abs(y - fords[2]));
+    return 1 - falloff(distance, 8, 27);
+  },
+};
+
+export function dryGroundAt(x, y) {
+  return falloff(x + 51 * Math.sin(y * 0.019) + 29 * Math.cos(y * 0.041 - x * 0.011), 575, 1110);
+}
+
+function cliffHeight(x, y) {
+  const ridge = y < middle ? ridges[0] : ridges[1];
+  const column = Math.min(ridge.feet.length - 2, Math.floor(x / ridgeStep));
+  const t = x / ridgeStep - column;
+  const distance = (y - mix(ridge.feet[column], ridge.feet[column + 1], t)) * ridge.outward;
+  if (distance <= 0) return 0;
+  const peak = mix(ridge.peaks[column], ridge.peaks[column + 1], t);
+  const facets = 12 * Math.sin(x * 0.043 + y * 0.046) + 8 * Math.sin(x * 0.087 - y * 0.056);
+  return falloff(distance, 0, 126) * (peak + facets) * (1 - 0.26 * falloff(distance, 188, 365));
+}
+
 export function groundAt(x, y) {
-  let hillHeight = 0;
-  for (const hill of hills) {
-    const profile = 1 - ((x - hill.x) / hill.rx) ** 2 - ((y - hill.y) / hill.ry) ** 2;
-    if (profile > 0) hillHeight = Math.max(hillHeight, hill.height * smooth(profile));
+  const cliff = y < 392 || y > 801 ? cliffHeight(clamp(x, 0, width), y) : 0;
+  let height = 0;
+  for (const { x: cx, y: cy, rx, ry, height: peak } of hills) {
+    const profile = 1 - ((x - cx) / rx) ** 2 - ((y - cy) / ry) ** 2;
+    if (profile > 0) height = Math.max(height, peak * smooth(profile));
   }
-  let hollow = 0;
+  const openGround = falloff(Math.min(x, width - x), 365, 485);
+  height += openGround * (3.9 * Math.sin(x * 0.017 + y * 0.03) + 2.6 * Math.cos(y * 0.046 - x * 0.012));
   for (const { grave } of camps) {
     const profile = 1 - ((x - grave.x) / 112) ** 2 - ((y - grave.y) / 96) ** 2;
-    if (profile > 0) hollow = Math.max(hollow, 24 * smooth(Math.min(1, profile * 1.4)));
+    if (profile > 0) height -= 18 * smooth(Math.min(1, profile * 1.4));
   }
-  return hillHeight - hollow;
+  if (x > 550 && x < 960 && y > creek.start && y < creek.end) {
+    const offset = Math.abs(x - creek.x(y));
+    const radius = creek.radius(y);
+    if (offset < radius) height -= Math.min(1, radius / 20) * (10 - 7 * creek.ford(y))
+      * (1 - smooth(offset / radius));
+  }
+  return cliff > 0 ? Math.max(height, cliff) : height;
 }
 
 const floorOf = point => point?.floor || null;
@@ -136,6 +198,8 @@ export function canWalk(a, b) {
   const rect = floorRect(floorOf(a));
   if (rect) return within(a, rect) && within(b, rect)
     && !rect.openings.some(hole => crossesOpening(a, b, hole));
+  if ((Math.min(a.y, b.y) <= cliffTop || Math.max(a.y, b.y) >= cliffBottom)
+      && cliffSegments.some(([start, end]) => intersection(a, b, start, end) != null)) return false;
   if (Math.min(a.x, b.x) > 367 && Math.max(a.x, b.x) < width - 367) return true;
   if (Math.min(a.y, b.y) > 652 || Math.max(a.y, b.y) < 488) return true;
   return !groundWalls.some(wall => intersection(a, b, wall.a, wall.b) != null);
@@ -161,10 +225,10 @@ export function onSameFloor(a, b) {
 
 const west = headquarters.p, east = headquarters.e;
 const fieldMiddle = [
-  [{ x: 530, y: 533 }, { x: 760, y: 539 }, { x: 990, y: 533 }],
-  [{ x: 503, y: 431 }, { x: 760, y: 449 }, { x: 1017, y: 431 }],
-  [{ x: 505, y: 744 }, { x: 760, y: 719 }, { x: 1015, y: 744 }],
-];
+  [{ x: 510, y: 548 }, { x: 1030, y: 557 }],
+  [{ x: 500, y: 407 }, { x: 1014, y: 393 }],
+  [{ x: 548, y: 773 }, { x: 1001, y: 750 }],
+].map(([approach, exit], i) => [approach, { x: creek.x(fords[i]), y: fords[i] }, exit]);
 const rampRoute = camp => [camp.links[0].a, camp.links[0].b, camp.links[2].a, camp.links[2].b,
   camp.links[3].a, camp.links[3].b];
 
@@ -181,7 +245,7 @@ const nearby = camps.flatMap(camp => [camp.flag, ...camp.tunnel, ...camp.flank,
   ...camp.decks.flatMap(deck => deck.openings.flatMap(hole =>
     [hole.left - 2, hole.right + 2].flatMap(x => [hole.top - 2, hole.bottom + 2]
       .map(y => ({ x, y, floor: deck.floor })).filter(point => within(point, deck)))))]);
-const vertices = [...new Set(nearby)];
+const vertices = [...new Set([...nearby, ...fieldMiddle.flat()])];
 const edges = vertices.map((a, i) => vertices.flatMap((b, j) => {
   if (i === j) return [];
   const link = links.find(edge => edge.a === a && edge.b === b || edge.a === b && edge.b === a);

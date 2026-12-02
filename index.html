@@ -296,6 +296,9 @@
     .rd-cols{grid-template-columns:minmax(0,1fr)}
     .rd-scroll{max-height:144px}
   }
+  .visual-editor-link { white-space: nowrap; color: #efe2a4; font-size: 13px; text-decoration: none; padding: 6px 8px; border: 1px solid #766b43; border-radius: 4px; }
+  .visual-editor-link:hover { background: #28251a; }
+  #visual-config-status { position: absolute; left: 12px; bottom: 12px; z-index: 4; color: #f9dfa7; background: #242015; padding: 5px 8px; border-radius: 4px; font-size: 12px; pointer-events: none; }
 </style>
 </head>
 <body>
@@ -316,6 +319,7 @@
       <b class="se" id="sc-e">0</b>
     </div>
     <div class="stat"><i>剩余</i><b id="clock">150</b></div>
+    <a class="visual-editor-link" id="visual-editor-link" href="visual-editor.html" hidden>外观配置</a>
     <button id="btn-lineup">配置职业</button>
     <button id="btn-mode">阵容模式<i>评级</i></button>
     <button id="btn-fair">公平模式<i>开</i></button>
@@ -324,6 +328,7 @@
 
   <div class="main">
     <div class="stagewrap">
+      <div id="visual-config-status" role="status" hidden></div>
       <div id="battlefield-status" role="status" hidden></div>
       <div id="stage3d"></div>
       <div id="file-hint">
@@ -400,6 +405,7 @@
 }
 </script>
 <script src="data.js"></script>
+<script src="js/visual-rules.js"></script>
 <script src="arathi-terrain.js"></script>
 <script src="sim.js"></script>
 <script src="icons.js"></script>

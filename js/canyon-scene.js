@@ -1,6 +1,6 @@
 import * as THREE from '../lib/three/three.module.min.js';
-import { formHeight, unitForm } from './unit-forms.js';
-import { headquarters, hills, routes, groundAt, elevationAt, segmentDistance } from './canyon-map.js';
+import { unitModelHeight } from './unit-forms.js';
+import { headquarters, routes, creek, dryGroundAt, groundAt, elevationAt, segmentDistance } from './canyon-map.js';
 
 const palette = {
   p: { flag: 0x65bfff, stone: 0x969faa, beam: 0x526077, trim: 0xd4b675, fabric: 0x356ba9, spirit: 0xc7eeff },
@@ -19,6 +19,18 @@ function mesh(root, geometry, mat, x, y, z) {
 
 function box(root, mat, x, y, z, w, h, d) {
   return mesh(root, new THREE.BoxGeometry(w, h, d), mat, x, y, z);
+}
+
+const tracks = routes.flatMap((path, lane) => path.slice(1).flatMap((end, i) =>
+  !end.floor && !path[i].floor ? [{ a: path[i], b: end, width: [45, 25, 30][lane] }] : []));
+
+function trackStrength(point) {
+  let strength = 0;
+  for (const { a, b, width } of tracks) {
+    if (point.x < Math.min(a.x, b.x) - width || point.x > Math.max(a.x, b.x) + width) continue;
+    strength = Math.max(strength, 1 - segmentDistance(point, a, b) / width);
+  }
+  return strength;
 }
 
 function buildTerrain(root, width, depth) {
@@ -48,24 +60,33 @@ function buildTerrain(root, width, depth) {
   geometry.setIndex(indices);
   const position = geometry.attributes.position;
   const colors = new Float32Array(position.count * 3);
-  const grass = new THREE.Color(0x526d3e), moss = new THREE.Color(0x83934f);
-  const soil = new THREE.Color(0xb29a65), rock = new THREE.Color(0x8b7960);
-  const color = new THREE.Color();
-  const tracks = routes.flatMap((path, lane) => path.slice(1).flatMap((end, index) =>
-    !end.floor && !path[index].floor ? [{ a: path[index], b: end, width: lane === 0 ? 58 : 38 }] : []));
+  const grass = new THREE.Color(0x536737), moss = new THREE.Color(0x8c9b5a);
+  const clay = new THREE.Color(0x936747), scrub = new THREE.Color(0xbfa36a);
+  const soil = new THREE.Color(0xc4ad83), shale = new THREE.Color(0x687174);
+  const sandstone = new THREE.Color(0xa77d61), scree = new THREE.Color(0x79766a);
+  const silt = new THREE.Color(0x626956);
+  const color = new THREE.Color(), dryColor = new THREE.Color(), stone = new THREE.Color();
   const point = { x: 0, y: 0 };
   for (let i = 0; i < position.count; i++) {
     const x = xs[i % xs.length];
     const z = zs[Math.floor(i / xs.length)];
     point.x = x; point.y = z;
     const height = groundAt(x, z);
-    const variation = 0.49 + 0.24 * Math.sin(x * 0.018 + z * 0.012) + 0.24 * Math.cos(z * 0.026 - x * 0.015);
-    let road = 0;
-    for (const track of tracks) road = Math.max(road, 1 - segmentDistance(point, track.a, track.b) / track.width);
-    color.lerpColors(grass, moss, variation);
-    color.lerp(soil, road * road * 0.8);
-    color.lerp(rock, Math.min(1, Math.max(0, (height - 15) / 80)));
-    color.multiplyScalar(1 + 0.1 * Math.sin(height * 0.34 + x * 0.032) * Math.min(1, Math.abs(height) / 40));
+    const dry = dryGroundAt(x, z);
+    const variation = 0.5 + 0.21 * Math.sin(x * 0.032 + z * 0.016)
+      + 0.17 * Math.cos(z * 0.036 - x * 0.019) + 0.10 * Math.sin(x * 0.137 + z * 0.21);
+    const slope = Math.hypot(groundAt(x + 5, z) - height, groundAt(x, z + 5) - height) / 5;
+    const exposed = THREE.MathUtils.smoothstep(Math.max(slope * 53, height - 25), 14, 79);
+    const road = trackStrength(point);
+    const creekRadius = creek.radius(z);
+    const bank = creekRadius > 0 ? 1 - THREE.MathUtils.smoothstep(Math.abs(x - creek.x(z)), 10, creekRadius + 18) : 0;
+    color.lerpColors(grass, moss, variation).lerp(dryColor.lerpColors(clay, scrub, variation), dry);
+    color.lerp(silt, bank * 0.62);
+    color.lerp(soil, (road ** 1.35) * 0.83);
+    const strata = 0.14 * (1 + Math.sin(height * 0.21 + x * 0.029 - z * 0.017));
+    stone.lerpColors(shale, sandstone, dry).lerp(scree, strata);
+    color.lerp(stone, exposed * (1 - road * 0.44));
+    color.multiplyScalar(0.88 + 0.20 * variation + exposed * 0.13 * Math.sin(height * 0.16 + x * 0.065));
     position.setXYZ(i, x - width / 2, height, z - depth / 2);
     color.toArray(colors, i * 3);
   }
@@ -74,54 +95,124 @@ function buildTerrain(root, width, depth) {
   mesh(root, geometry, new THREE.MeshLambertMaterial({ vertexColors: true }), width / 2, 0, depth / 2);
 }
 
-function buildScenery(root, width, depth) {
-  const trunk = new THREE.CylinderGeometry(1, 1.35, 1, 5);
-  const canopy = new THREE.ConeGeometry(1, 1, 6);
-  const rockGeometry = new THREE.DodecahedronGeometry(1, 0);
-  const wood = material(0x654d36);
-  const leaves = [0x385842, 0x4d6c3e, 0x607845].map(material);
-  const stones = [0x736758, 0x9c886b, 0xb0a083].map(material);
+function buildCreek(root) {
+  const positions = [], colors = [], indices = [];
+  const shallow = new THREE.Color(0x69857e), water = new THREE.Color(0x426a67);
+  const color = new THREE.Color();
+  const segments = 144, strips = 6;
+  let previousRow = null;
+  for (let i = 0; i <= segments; i++) {
+    const z = THREE.MathUtils.lerp(creek.start, creek.end, i / segments);
+    const x = creek.x(z);
+    const waterLevel = 1 - creek.ford(z);
+    const radius = creek.radius(z) * 0.69 * Math.sqrt(waterLevel);
+    if (radius < 1) {
+      previousRow = null;
+      continue;
+    }
+    const row = positions.length / 3;
+    const y = groundAt(x, z) + 4.4 * waterLevel * Math.min(1, radius / 12);
+    for (let strip = 0; strip <= strips; strip++) {
+      const offset = 2 * strip / strips - 1;
+      positions.push(x + offset * radius, y + 0.16 * Math.sin(z * 0.27 + strip), z);
+      color.lerpColors(water, shallow, Math.abs(offset) * 0.72 + 0.12 * (1 + Math.sin(z * 0.18 + strip)));
+      color.toArray(colors, colors.length);
+      // 不跨越露出河床的浅滩连接水面。
+      if (previousRow !== null && strip > 0) {
+        const a = previousRow + strip - 1, b = row + strip - 1;
+        indices.push(a, b, a + 1, a + 1, b, b + 1);
+      }
+    }
+    previousRow = row;
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+  const surface = mesh(root, geometry, new THREE.MeshLambertMaterial({
+    vertexColors: true, transparent: true, opacity: 0.83, depthWrite: false,
+  }), 0, 0, 0);
+  surface.name = 'creek';
+}
+
+function buildScenery(root) {
   let seed = 31837;
   const random = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296);
-  for (const hill of hills) {
-    for (let i = 0; i < 13; i++) {
-      const x = hill.x + (random() - 0.5) * hill.rx * 1.5;
-      const z = hill.y + (random() - 0.5) * hill.ry;
-      const size = 9 + random() * 15;
-      const stone = mesh(root, rockGeometry, stones[i % 3], x, groundAt(x, z) + size * 0.23, z);
-      stone.scale.set(size * 1.8, size, size);
-      stone.rotation.set(0.2, random() * Math.PI, 0.17);
-      stone.castShadow = true;
-    }
+  const transform = new THREE.Object3D();
+  const bark = [], pines = [], brush = [], rocks = [];
+  function place(batch, color, x, y, z, sx, sy, sz, turn, tilt = 0) {
+    transform.position.set(x, y, z);
+    transform.scale.set(sx, sy, sz);
+    transform.rotation.set(tilt, turn, tilt * 0.65);
+    transform.updateMatrix();
+    batch.push({ matrix: transform.matrix.clone(), color });
   }
-  const stems = new THREE.InstancedMesh(trunk, wood, 85);
-  const crowns = leaves.map(mat => new THREE.InstancedMesh(canopy, mat, 85));
-  const crownCounts = [0, 0, 0];
-  const placed = new THREE.Object3D();
-  stems.receiveShadow = true;
-  root.add(stems, ...crowns);
-  for (let i = 0; i < 85; i++) {
-    const x = 36 + random() * (width - 72);
-    const z = i % 2 === 0 ? 44 + random() * 129 : depth - 40 - random() * 142;
+  function plant(x, z, size) {
     const y = groundAt(x, z);
-    const size = 13 + random() * 22;
-    placed.position.set(x, y + size * 0.32, z);
-    placed.scale.set(2.8, size * 0.72, 2.8);
-    placed.rotation.set(0, 0, 0);
-    placed.updateMatrix();
-    stems.setMatrixAt(i, placed.matrix);
-    for (let tier = 0; tier < 3; tier++) {
-      const colorIndex = (i + tier) % 3;
-      placed.position.y = y + size * (0.8 + tier * 0.35);
-      placed.scale.set(size * (0.60 - tier * 0.12), size * 0.92, size * (0.60 - tier * 0.12));
-      placed.rotation.y = i * 0.65 + tier;
-      placed.updateMatrix();
-      crowns[colorIndex].setMatrixAt(crownCounts[colorIndex]++, placed.matrix);
+    const turn = random() * Math.PI * 2;
+    place(bark, 0x534335, x, y + size * 0.31, z, 2.3, size * 0.69, 2.3, turn);
+    const colors = [0x344e3b, 0x456143, 0x62764b];
+    for (let i = 0; i < colors.length; i++) {
+      const radius = size * (0.48 - i * 0.1);
+      place(pines, colors[i], x, y + size * (0.62 + 0.31 * i), z,
+        radius, size * (0.8 - 0.06 * i), radius, turn + i * 0.31);
     }
   }
-  for (const crown of crowns) {
-    crown.castShadow = true;
-    crown.receiveShadow = true;
+  const groves = [
+    { x: 169, z: 326, rx: 134, rz: 125, count: 42 },
+    { x: 450, z: 250, rx: 169, rz: 97, count: 56 },
+    { x: 655, z: 387, rx: 61, rz: 44, count: 16 },
+    { x: 187, z: 908, rx: 146, rz: 104, count: 39 },
+    { x: 475, z: 880, rx: 143, rz: 67, count: 30 },
+    { x: 1260, z: 286, rx: 152, rz: 101, count: 17 },
+  ];
+  for (const grove of groves) {
+    for (let i = 0; i < grove.count; i++) {
+      const angle = random() * Math.PI * 2, spread = Math.sqrt(random());
+      const x = grove.x + Math.cos(angle) * spread * grove.rx;
+      const z = grove.z + Math.sin(angle) * spread * grove.rz;
+      if (trackStrength({ x, y: z }) > 0.35 || Math.abs(x - creek.x(z)) < creek.radius(z) + 15) continue;
+      plant(x, z, 20 + random() * 35);
+    }
+  }
+  for (let i = 0; i < 190; i++) {
+    const x = 20 + random() * 1480;
+    const z = i % 2 ? 32 + random() * 205 : 949 + random() * 160;
+    const y = groundAt(x, z);
+    const size = 8 + random() ** 2 * 30;
+    const colors = dryGroundAt(x, z) > 0.4 ? [0x9a6f50, 0xb18b6d, 0x89614c] : [0x65716d, 0x818780, 0x716f65];
+    place(rocks, colors[i % 3], x, y - size * 0.20, z,
+      size * 1.9, size * (0.67 + random() * 0.65), size, random() * Math.PI, random() * 0.55);
+  }
+  for (let i = 0; i < 590; i++) {
+    const x = 288 + random() * 944;
+    const z = 283 + random() * 610;
+    const bank = Math.abs(x - creek.x(z)) - creek.radius(z);
+    if (bank < 9 || trackStrength({ x, y: z }) > 0.38) continue;
+    const y = groundAt(x, z);
+    if (y > 89) continue;
+    const size = 2.8 + random() * (bank < 42 ? 7 : 4);
+    const color = dryGroundAt(x, z) > 0.58 ? 0x9f8652 : i % 3 === 0 ? 0x7e874a : 0x576747;
+    place(brush, color, x, y - size * 0.14, z, size * 1.8, size, size * 0.8, random() * Math.PI);
+  }
+  const white = material(0xffffff);
+  const clusters = [
+    [bark, new THREE.CylinderGeometry(0.7, 1, 1, 5), true],
+    [pines, new THREE.ConeGeometry(1, 1, 6), true],
+    [rocks, new THREE.DodecahedronGeometry(1, 0), true],
+    [brush, new THREE.IcosahedronGeometry(1, 0), false],
+  ];
+  const color = new THREE.Color();
+  for (const [batch, geometry, shadow] of clusters) {
+    const instances = new THREE.InstancedMesh(geometry, white, batch.length);
+    for (let i = 0; i < batch.length; i++) {
+      instances.setMatrixAt(i, batch[i].matrix);
+      instances.setColorAt(i, color.setHex(batch[i].color));
+    }
+    instances.castShadow = shadow;
+    instances.receiveShadow = true;
+    root.add(instances);
   }
 }
 
@@ -430,7 +521,8 @@ function boundsFor(deck) {
 
 export function mountCanyonScene(view, root) {
   buildTerrain(root, view.W, view.H);
-  buildScenery(root, view.W, view.H);
+  buildCreek(root);
+  buildScenery(root);
   const sides = Object.keys(headquarters);
   const camps = Object.fromEntries(sides.map(side => {
     const camp = headquarters[side];
@@ -517,7 +609,7 @@ export function mountCanyonScene(view, root) {
         banner.position.set(point.x - (carrier ? carrier.face * 9 : 0), floor + (carrier ? 8 : 0), point.y);
         banner.rotation.y = carrier?.face < 0 ? Math.PI : 0;
         badge.visible = Boolean(carrier && drawn);
-        if (badge.visible) badge.position.set(point.x, floor + formHeight(unitForm(carrier, sim.t)) + 31, point.y);
+        if (badge.visible) badge.position.set(point.x, floor + unitModelHeight(carrier, sim.t) + 31, point.y);
         const vertices = cloth.geometry.attributes.position;
         for (let i = 0; i < vertices.count; i++) {
           const x = vertices.getX(i);

@@ -1,5 +1,5 @@
 import { Vector3 } from '../lib/three/three.module.min.js';
-import { formHeight, unitForm } from './unit-forms.js';
+import { unitModelHeight } from './unit-forms.js';
 
 const CAST_COLORS = { attack: '#f0c96a', heal: '#8fe4a6', channel: '#c9a2ff' };
 const CAST_OFFSETS = [[0, 0], [0, -21], [0, -42], [-38, -21], [38, -21], [-38, -42], [38, -42]];
@@ -59,7 +59,7 @@ export class CastHud {
     casters.sort((a, b) => a.castT - b.castT);
     for (const unit of casters) {
       const progress = 1 - (unit.castT - sim.t) / (unit.castDur || 1);
-      const height = formHeight(unitForm(unit, sim.t)) + (unit.hp < unit.maxHp - 0.5 ? 17 : 7);
+      const height = unitModelHeight(unit, sim.t) + (unit.hp < unit.maxHp - 0.5 ? 17 : 7);
       const point = this.project(unit.x, elevationAt(unit.x, unit.y, unit) + height, unit.y, camera);
       const bounds = point && this.place(unit.castName, point, 19, CAST_OFFSETS);
       if (!bounds) continue;

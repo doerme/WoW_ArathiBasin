@@ -5,12 +5,14 @@ const { test } = require('node:test');
 
 const scripts = ['data.js', 'arathi-terrain.js', 'sim.js', 'arathi.js'].map(file => readFileSync(join(__dirname, '..', file), 'utf8'));
 const {
-  BASES, NODES, RAMPS, Sim, WATER_LEVEL, heightAt, terrainElevationAt, surfaceElevationAt,
+  BASES, NODES, RAMPS, Sim, FIELD, WATER, WATER_LEVEL, heightAt, inRiver, terrainElevationAt, surfaceElevationAt,
+  waterOutline, waterShorePoint,
   firstDropHeight, fallDamageAtHeight, lineupForMode, makeSquad,
 } = new Function(scripts.join('\n') + `
   const Sim = createSimulation(ArathiRules);
   return {
-    BASES, NODES, RAMPS, Sim, WATER_LEVEL, heightAt, terrainElevationAt, surfaceElevationAt,
+    BASES, NODES, RAMPS, Sim, FIELD, WATER, WATER_LEVEL, heightAt, inRiver, terrainElevationAt, surfaceElevationAt,
+    waterOutline, waterShorePoint,
     firstDropHeight, fallDamageAtHeight, lineupForMode, makeSquad,
   };
 `)();
@@ -43,6 +45,22 @@ test('据点、桥和水面各取正确的高度', () => {
   }
 });
 
+test('河湾按新岸线判定水深和退水点，盆地外缘山坡参与实际地面高度', () => {
+  for (const angle of [0.67, Math.PI + 0.67]) {
+    const radius = 0.96 * waterOutline(angle);
+    const x = WATER.cx + Math.cos(angle) * WATER.oa * radius;
+    const y = WATER.cy + Math.sin(angle) * WATER.ob * radius;
+    assert.ok(inRiver(x, y));
+    assert.equal(surfaceElevationAt(x, y), WATER_LEVEL);
+    const shore = waterShorePoint(x, y);
+    assert.ok(!inRiver(shore.x, shore.y));
+    assert.ok(terrainElevationAt(shore.x, shore.y) >= WATER_LEVEL);
+  }
+  const crest = terrainElevationAt(900, 6);
+  assert.ok(crest - terrainElevationAt(900, 162) > 45);
+  assert.ok(Math.abs(crest - terrainElevationAt(FIELD.w - 900, FIELD.h - 6)) < 0.01);
+});
+
 test('镜像出生点到各自近点和铁匠铺的用时差不超过 1.5 秒', () => {
   for (const [alliance, horde] of [['st', 'farm'], ['mill', 'mine'], ['bs', 'bs']]) {
     const first = node(alliance), second = node(horde);
@@ -53,6 +71,25 @@ test('镜像出生点到各自近点和铁匠铺的用时差不超过 1.5 秒', 
   for (const [from, to] of [['mill', 'st'], ['mine', 'farm'], ['bs', 'st'], ['bs', 'farm']]) {
     walkTo('p', node(from), node(to), node(to).r * 0.85);
   }
+});
+
+test('伐木场背侧连续抬升接到外围山脊，单位可以在同一地形层往返', () => {
+  const mill = node('mill');
+  const ridge = { x: 120, y: 1100, id: '伐木场后山' };
+  const startHeight = terrainElevationAt(mill.x, mill.y);
+  let previous = startHeight;
+  for (let i = 1; i <= 32; i++) {
+    const x = mill.x + (ridge.x - mill.x) * i / 32;
+    const y = mill.y + (ridge.y - mill.y) * i / 32;
+    const height = terrainElevationAt(x, y);
+    assert.equal(heightAt(x, y), 1);
+    assert.ok(Math.abs(height - previous) < 6);
+    previous = height;
+  }
+  assert.ok(previous > startHeight + 35);
+  assert.equal(firstDropHeight(ridge.x, ridge.y, mill.x, mill.y, 1), null);
+  walkTo('p', mill, ridge, 14);
+  walkTo('p', ridge, mill, 14);
 });
 
 test('同一地点的陡崖不能直爬，坡口可通行，开旗仍要求处在同层', () => {
@@ -151,7 +188,8 @@ test('50 个种子的换边对局', { skip: !process.env.ARATHI_BALANCE }, t => 
         }
         Sim.interleave();
         const previous = new Map();
-        for (let frame = 1; !Sim.over && frame <= 10202; frame++) {
+        const frameLimit = Math.ceil(Sim.timeLimit / dt) + 2;
+        for (let frame = 1; !Sim.over && frame <= frameLimit; frame++) {
           Sim.step(dt);
           for (const u of Sim.units) {
             assert.ok(Number.isFinite(u.x + u.y + u.hp), `种子 ${seed} 的单位状态异常`);

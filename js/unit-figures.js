@@ -1,6 +1,8 @@
 import * as THREE from '../lib/three/three.module.min.js';
-import { drawMoonkin, drawQuadruped, drawTree, drawDracthyr, formHeight, unitForm } from './unit-forms.js';
+import { drawMoonkin, drawQuadruped, drawTree, drawDracthyr, formHeight, modelScale, unitForm } from './unit-forms.js';
 import { meleeLoadout, strikeMotion } from './melee-loadouts.js';
+
+import { modelOverride } from './visual-config.js';
 
 const HUNTERS = new Set(['hunter', 'markhunter', 'survhunter', 'bmhunter']);
 const TEAM = { p: 0x73c3f5, e: 0xf08361 };
@@ -129,8 +131,20 @@ function poseState(unit, time) {
   };
 }
 
+const BOW = { grip: 'bow' };
+const STAFF = { grip: 'staff' };
+
+export function defaultEquipment(unit, form) {
+  const loadout = meleeLoadout(unit);
+  if (loadout.grip === 'twoHanded') return loadout;
+  if (unit.role === 'ranged' || form === 'robe') return HUNTERS.has(unit.cls) ? BOW : STAFF;
+  return loadout;
+}
+
 export class UnitFigures {
-  constructor(scene, capacity) {
+  constructor(scene, capacity, { modelFor = modelOverride, showIndicators = true } = {}) {
+    this.modelFor = modelFor;
+    this.showIndicators = showIndicators;
     this.scene = scene;
     this.views = new Map();
     this.geometries = {
@@ -242,7 +256,7 @@ export class UnitFigures {
     });
   }
 
-  drawUnit(unit, state, time, floor, elevationAt) {
+  drawUnit(unit, state, time, floor, elevationAt, appearance) {
     if (unit.dead && unit.deadT >= 1.6) return;
     const team = TEAM[unit.side];
     const form = state.form;
@@ -251,7 +265,9 @@ export class UnitFigures {
     const revive = THREE.MathUtils.smoothstep(time - state.revivedAt, 0, 0.22);
     const stride = unit.dead ? 0 : Math.sin(state.stride) * state.gait;
     const casting = !unit.dead && unit.castKind;
-    const loadout = meleeLoadout(unit);
+    const humanoid = form === 'humanoid' || form === 'robe';
+    const loadout = (humanoid && appearance?.equipment) || defaultEquipment(unit, form);
+    const color = form === 'wolf' ? undefined : appearance?.color;
     const strike = unit.dead || casting ? null : unit.weaponStrike;
     const motion = strikeMotion(strike, time, loadout.grip);
     this.hitFlash = !unit.dead && unit.hitFlash > 0 ? 0.63 : 0;
@@ -259,36 +275,37 @@ export class UnitFigures {
     this.root.position.set(unit.x, floor + fall * 3.6, unit.y);
     const yaw = motion.force > 0 ? strike.yaw : state.yaw;
     this.root.rotation.set(-fall * Math.PI / 2, yaw, -0.15 * motion.sweep, 'YXZ');
-    this.root.scale.set(1, 0.72 + 0.28 * revive, 1);
+    const scale = modelScale(form, appearance);
+    this.root.scale.set(scale, scale * (0.72 + 0.28 * revive), scale);
     this.root.updateMatrix();
     switch (form) {
       case 'bear':
       case 'cat':
       case 'wolf':
-        drawQuadruped(this, batch, form, stride, team, motion.force);
+        drawQuadruped(this, batch, form, stride, team, motion.force, color);
         break;
       case 'moonkin': {
         const duration = CLASSES.bdruid.skills.burst.burstT;
         const flare = !unit.dead && unit.burstT - time > duration - 0.85;
-        drawMoonkin(this, batch, stride, casting, team, flare, time);
+        drawMoonkin(this, batch, stride, casting, team, flare, time, color);
         break;
       }
       case 'dracthyr':
-        drawDracthyr(this, batch, stride, casting, team);
+        drawDracthyr(this, batch, stride, casting, team, color);
         break;
       case 'tree':
-        drawTree(this, batch, stride, casting, team);
+        drawTree(this, batch, stride, casting, team, color);
         break;
       default:
-        this.drawHumanoid(unit, batch, stride, casting, loadout, motion, team, form === 'robe');
+        this.drawHumanoid(unit, batch, stride, casting, loadout, motion, team, form === 'robe', color);
     }
-    if (!unit.dead) this.drawTeamRing(unit, floor, team, elevationAt);
+    if (this.showIndicators && !unit.dead) this.drawTeamRing(unit, floor, team, elevationAt);
   }
 
-  drawHumanoid(unit, batch, stride, casting, loadout, motion, team, robe) {
+  drawHumanoid(unit, batch, stride, casting, loadout, motion, team, robe, color) {
     const role = unit.role;
     const width = robe ? 8.6 : role === 'melee' ? 10.8 : role === 'scout' ? 7.8 : 9.2;
-    const armor = CLASSES[unit.cls]?.color ?? CLASSES.warrior.color;
+    const armor = color ?? CLASSES[unit.cls]?.color ?? CLASSES.warrior.color;
     const body = this.root.matrix;
     this.drawPart(batch, body, 'block', armor, 0, 18.4, 0, width, 10.6, 6.6);
     this.drawPart(batch, body, 'block', BELT, 0, 12.6, 0, width * 0.88, 2.4, 7.25);
@@ -324,7 +341,7 @@ export class UnitFigures {
       if (robe) this.drawPart(batch, arm, 'taper', armor, 0, -4.35, 0, 2.25, 7, 2.3);
       else this.drawPart(batch, arm, 'block', LEATHER, 0, -4.25, 0, 3.1, 6.25, 3.55);
       this.drawPart(batch, arm, 'block', FACE, 0, -8.15, 0, 2.6, 2.15, 2.6);
-      if (!twoHanded) this.drawEquipment(unit, batch, arm, side, team, robe, loadout);
+      if (!twoHanded) this.drawEquipment(batch, arm, side, team, loadout);
     }
   }
 
@@ -338,9 +355,9 @@ export class UnitFigures {
     return this.pivot.matrixWorld;
   }
 
-  drawEquipment(unit, batch, arm, side, team, robe, loadout) {
-    if (unit.role === 'ranged' || robe) {
-      if (side === 1 && HUNTERS.has(unit.cls)) {
+  drawEquipment(batch, arm, side, team, loadout) {
+    if (loadout.grip === 'bow' || loadout.grip === 'staff') {
+      if (side === 1 && loadout.grip === 'bow') {
         this.drawPart(batch, arm, 'block', 0xb57b46, 1.9, -7.5, 1.9, 1.25, 6.3, 1.55);
         this.drawPart(batch, arm, 'block', 0xb57b46, 0.8, -3, 1.9, 1.20, 5.2, 1.55, 0, 0.46);
         this.drawPart(batch, arm, 'block', 0xb57b46, 0.8, -12, 1.9, 1.20, 5.2, 1.55, 0, -0.46);
@@ -481,11 +498,14 @@ export class UnitFigures {
       }
       const floor = elevationAt(unit.x, unit.y, unit);
       this.updatePose(unit, view.state, time);
-      if (!unit.dead || !view.state.form) view.state.form = unitForm(unit, time);
-      this.drawUnit(unit, view.state, time, floor, elevationAt);
-      updateHealthBar(view.bar, unit, floor, formHeight(view.state.form));
-      updateCapBar(view.capBar, unit, floor, formHeight(view.state.form));
-      updateResBar(view.resBar, unit, floor, formHeight(view.state.form));
+      const appearance = this.modelFor(unit.cls);
+      if (!unit.dead || !view.state.form) view.state.form = unitForm(unit, time, appearance);
+      this.drawUnit(unit, view.state, time, floor, elevationAt, appearance);
+      if (!this.showIndicators) continue;
+      const height = formHeight(view.state.form, appearance);
+      updateHealthBar(view.bar, unit, floor, height);
+      updateCapBar(view.capBar, unit, floor, height);
+      updateResBar(view.resBar, unit, floor, height);
       this.updateRangeRings(view, unit, floor, time);
     }
     for (const pack of wolfPacks) this.drawWolfPack(pack, time, elevationAt);

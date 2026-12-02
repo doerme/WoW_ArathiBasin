@@ -11,7 +11,7 @@ import * as THREE from '../lib/three/three.module.min.js';
 import { OrbitControls } from '../lib/three/addons/controls/OrbitControls.js';
 import { UnitFigures } from './unit-figures.js';
 import { CastHud } from './cast-hud.js';
-import { createFrame, clearFrame, createFx, composite } from '../lib/pixelfx/core/fx.js';
+import { createPixelAnimation, pixelWorldScale } from './pixel-animation.js';
 import { pixelEffectFor, projectileColors, spellSchool } from './combat-fx.js';
 
 function disposeObjects(root, retainedGeometry) {
@@ -210,24 +210,18 @@ var V3 = {
     const definition = pixelEffectFor(event);
     if (!definition || !Number.isFinite(event.x) || !Number.isFinite(event.y)) return;
     if (this.fxSprites.length >= MAX_PIXEL_EFFECTS) this.removePixelFx(0);
-    const [mod, baseScale, speed, options, life = mod.meta.duration / speed] = definition;
-    const { size: [w, h], origin: [ox, oy] } = mod.meta;
-    const cv = document.createElement('canvas');
-    cv.width = w;
-    cv.height = h;
-    const tex = new THREE.CanvasTexture(cv);
+    const animation = createPixelAnimation(definition, { flip: Boolean(event.flip), seed: ++this.fxSeed });
+    const { canvas, origin: [ox, oy] } = animation;
+    const { width: w, height: h } = canvas;
+    const tex = new THREE.CanvasTexture(canvas);
     tex.magFilter = THREE.NearestFilter;
     tex.minFilter = THREE.LinearFilter;
     tex.colorSpace = THREE.SRGBColorSpace;
 
-    const fx = createFx(mod, {
-      x: ox, y: oy, flip: Boolean(event.flip), seed: ++this.fxSeed, ...options,
-    });
     const sprite = new THREE.Sprite(new THREE.SpriteMaterial({
       map: tex, transparent: true, depthWrite: false, fog: false,
     }));
-    const rangeScale = event.kind === 'aoe' && event.r ? Math.min(1.25, Math.max(0.65, event.r / 70)) : 1;
-    const scale = baseScale * rangeScale;
+    const scale = pixelWorldScale(definition, event);
     sprite.scale.set(w * scale, h * scale, 1);
     sprite.center.set(ox / w, 1 - oy / h);
     const z = event.worldY ?? event.y;
@@ -236,10 +230,7 @@ var V3 = {
     sprite.renderOrder = 20;
     this.dynamicRoot.add(sprite);
 
-    this.fxSprites.push({
-      fx, frame: createFrame(w, h), img: new ImageData(w, h), ctx: cv.getContext('2d'),
-      tex, sprite, event, life, speed, elapsed: 0, nextFrame: 0,
-    });
+    this.fxSprites.push({ animation, tex, sprite, event });
   },
 
   removePixelFx(index) {
@@ -252,21 +243,15 @@ var V3 = {
   updatePixelFx(dt) {
     for (let i = this.fxSprites.length - 1; i >= 0; i--) {
       const effect = this.fxSprites[i];
-      effect.elapsed += dt;
-      if (effect.elapsed >= effect.life) {
+      const { animation } = effect;
+      const changed = animation.advance(dt);
+      if (animation.done) {
         this.removePixelFx(i);
         continue;
       }
       effect.sprite.visible = this.canSee(effect.event);
-      effect.fx.update(dt * effect.speed);
-      effect.sprite.material.opacity = Math.min(1, (effect.life - effect.elapsed) / 0.18);
-      if (effect.elapsed < effect.nextFrame) continue;
-      effect.nextFrame = effect.elapsed + 1 / 30;
-      clearFrame(effect.frame);
-      effect.fx.draw(effect.frame);
-      composite(effect.frame, effect.img.data, null);
-      effect.ctx.putImageData(effect.img, 0, 0);
-      effect.tex.needsUpdate = true;
+      effect.sprite.material.opacity = animation.opacity;
+      if (changed) effect.tex.needsUpdate = true;
     }
   },
 
@@ -290,7 +275,7 @@ var V3 = {
           bend.y += j % 2 ? 4 : -2;
           points.push(bend);
         }
-        if (i <= 4) this.spawnPixelFx({ ...event.pts[i], kind: 'hit', school, x: to.x, y: to.z });
+        if (i <= 4) this.spawnPixelFx({ ...event.pts[i], kind: 'hit', fxClass: event.fxClass, fxSkill: event.fxSkill, school, x: to.x, y: to.z });
       }
       points.push(to);
     }
