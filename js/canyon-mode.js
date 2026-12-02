@@ -12,7 +12,6 @@ export const canyonMode = {
   ratedCounts: [3, 1, 2, 2, 2],
   objectiveLabel: '旗帜',
   objectiveHint: '己旗归位才可交旗',
-  squadLabel: '我 方 十 人',
   compactFeed: true,
   background: 0x1c2a28,
   createSimulation: () => createSimulation(createCanyonRules()),
@@ -31,15 +30,22 @@ export const canyonMode = {
   },
 
   buildObjectives(sim, $) {
-    $('node-list').innerHTML = Canyon.sides.map(side =>
-      '<div class="nrow"><i class="ndot ' + side + '"></i><span class="nn">'
-      + Canyon.teamNames[side] + '旗帜</span><span class="flag-status" id="flag-' + side + '"></span></div>'
-    ).join('');
+    $('node-list').innerHTML = Canyon.sides.map(side => {
+      const name = Canyon.teamNames[side] + '旗帜';
+      return '<button type="button" class="nrow" id="flag-row-' + side + '" title="定位' + name + '">' +
+        '<i class="ndot ' + side + '"></i><span class="nn">' + name +
+        '</span><span class="flag-status" id="flag-' + side + '"></span></button>';
+    }).join('');
   },
 
   refreshObjectives(sim, $) {
     for (const side of Canyon.sides) {
       const flag = sim.flags[side];
+      const point = flag.carrier || flag;
+      const button = $('flag-row-' + side);
+      button.dataset.cameraX = point.x;
+      button.dataset.cameraY = point.y;
+      button.dataset.cameraHeight = sim.elevationAt(point.x, point.y, point);
       const value = $('flag-' + side);
       value.textContent = flag.status === 'home' ? '在座' : flag.status === 'carried'
         ? Canyon.teamNames[flag.carrier.side] + ' ' + CLASSES[flag.carrier.cls].name + ' 持旗'

@@ -8,8 +8,7 @@ export const arathiMode = {
   saveKey: 'ab_run_v1',
   defaultLineup: DEFAULT_CLASS_LINEUP,
   objectiveLabel: '据 点',
-  objectiveHint: '我方·敌方',
-  squadLabel: '我 方 十 五 人',
+  objectiveHint: '点击定位',
   compactFeed: false,
   background: 0x0a0d09,
   createSimulation: () => createSimulation(ArathiRules),
@@ -37,12 +36,13 @@ export const arathiMode = {
     $('node-list').innerHTML = sim.nodes.map((n, i) => {
       const z = terrainAt(n.x, n.y);
       const mark = z > 0 ? ' ▲' : z < 0 ? ' ▼' : '';
-      return '<div class="nrow" id="nrow' + i + '">' +
+      return '<button type="button" class="nrow" data-camera-x="' + n.x +
+        '" data-camera-y="' + n.y + '" title="定位' + n.name + '">' +
         '<i class="ndot" id="ndot' + i + '"></i>' +
         '<span class="nn">' + n.name + mark + '</span>' +
         '<span class="nbar"><i id="nbar' + i + '"></i></span>' +
         '<span class="nc" id="nc' + i + '">0·0</span>' +
-      '</div>';
+        '</button>';
     }).join('');
   },
 

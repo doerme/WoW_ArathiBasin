@@ -9,6 +9,7 @@
 
 import * as THREE from '../lib/three/three.module.min.js';
 import { OrbitControls } from '../lib/three/addons/controls/OrbitControls.js';
+import { BattleCamera } from './battle-camera.js';
 import { UnitFigures } from './unit-figures.js';
 import { assignEquipment } from './visual-config.js';
 import { CastHud } from './cast-hud.js';
@@ -32,13 +33,31 @@ function disposeObjects(root, retainedGeometry) {
 const MAX_PIXEL_EFFECTS = 40;
 const PROJECTILE_UP = new THREE.Vector3(0, 1, 0);
 
+function fitDistance(camera, target, direction, samples, near, far, margin) {
+  const probe = camera.clone();
+  const projection = new THREE.Vector3();
+  for (let i = 0; i < 13; i++) {
+    const distance = (near + far) / 2;
+    probe.position.copy(target).addScaledVector(direction, distance);
+    probe.lookAt(target);
+    probe.updateMatrixWorld(true);
+    const fits = samples.every(point => {
+      projection.copy(point).project(probe);
+      return Math.abs(projection.x) <= 1 - margin &&
+        Math.abs(projection.y) <= 1 - margin && Math.abs(projection.z) <= 1;
+    });
+    if (fits) far = distance;
+    else near = distance;
+  }
+  return far;
+}
+
 var V3 = {
 
   /* ================= 生命周期 ================= */
 
-  init(container) {
+  init(container, directionPad) {
     this.container = container;
-    this.W = FIELD.w; this.H = FIELD.h;
 
     /* 渲染器：抗锯齿开，像素比封顶 2（4K 屏不爆帧） */
     this.renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -54,7 +73,7 @@ var V3 = {
     this.scene.fog = new THREE.Fog(0x0a0d09, 1600, 2600);
 
     /* 相机：斜俯视战场，OrbitControls 让玩家可以转着看 */
-    this.camera = new THREE.PerspectiveCamera(46, 4 / 3, 10, 7500);
+    this.camera = new THREE.PerspectiveCamera(46, 4 / 3, 10);
     this.camera.position.set(760, 900, 1520);
     this.camera.lookAt(760, 0, 570);
 
@@ -64,22 +83,27 @@ var V3 = {
     this.controls.dampingFactor = 0.08;
     this.controls.maxPolarAngle = Math.PI * 0.49;   // 别钻到地下
     this.controls.minDistance = 300;
-    this.controls.maxDistance = 5400;
+    this.controls.screenSpacePanning = false;
     this.controls.mouseButtons = {
       LEFT: THREE.MOUSE.ROTATE,
       MIDDLE: THREE.MOUSE.DOLLY,
       RIGHT: THREE.MOUSE.PAN,
     };
+    this.battleCamera = new BattleCamera(this.camera, this.controls, container, directionPad);
+    this.followRing = new THREE.Mesh(
+      new THREE.RingGeometry(12, 14.4, 32).rotateX(-Math.PI / 2),
+      new THREE.MeshBasicMaterial({ color: 0xffe09a, depthWrite: false }),
+    );
+    this.followRing.visible = false;
+    this.scene.add(this.followRing);
 
     /* 光照：暖阳 + 冷天光，影子朝东南，同 2D 的「左上亮」 */
     const sun = new THREE.DirectionalLight(0xfff2cc, 2.2);
-    sun.position.set(-500, 900, -300);
     sun.castShadow = true;
     sun.shadow.mapSize.set(2048, 2048);
-    sun.shadow.camera.left = -1100; sun.shadow.camera.right = 1100;
-    sun.shadow.camera.top = 1100; sun.shadow.camera.bottom = -1100;
-    sun.shadow.camera.far = 3000;
     sun.shadow.bias = -0.0006;
+    this.sun = sun;
+    this.setField(FIELD);
     this.scene.add(sun);
     this.scene.add(new THREE.HemisphereLight(0x9db8d8, 0x2a3320, 0.85));
 
@@ -122,6 +146,8 @@ var V3 = {
   showBattle(mode, sim) {
     if (this.sim === sim) return;
     const changed = this.mode !== mode;
+    this.battleCamera.clearInput();
+    this.battleCamera.stopFollowing();
     this.sim = sim;
     this.outfits = assignEquipment(sim.units);
     this.resetDynamic();
@@ -132,10 +158,12 @@ var V3 = {
         this.mapRoot.removeFromParent();
       }
       this.mode = mode;
+      this.setField(sim.field);
       this.mapRoot = new THREE.Group();
       this.mapRoot.name = mode.id + '-map';
       this.scene.add(this.mapRoot);
       this.map = mode.mountScene(this, this.mapRoot);
+      this.updateOverviewZoomLimit();
       this.scene.background.set(mode.background);
       this.scene.fog.color.copy(this.scene.background);
     }
@@ -143,21 +171,99 @@ var V3 = {
     if (changed) this.resetCamera();
   },
 
+  setField({ w, h }) {
+    this.W = w;
+    this.H = h;
+    const scale = Math.max(w / FIELD.w, h / FIELD.h);
+    this.fieldZoomLimit = 5400 * scale;
+    this.controls.maxDistance = this.fieldZoomLimit;
+    this.camera.far = 7500 * scale;
+    this.camera.updateProjectionMatrix();
+
+    this.sun.position.set(-500 * scale, 900 * scale, -300 * scale);
+    const shadow = this.sun.shadow.camera;
+    shadow.left = shadow.bottom = -1100 * scale;
+    shadow.right = shadow.top = 1100 * scale;
+    shadow.far = 3000 * scale;
+    shadow.updateProjectionMatrix();
+  },
+
+  overviewTarget() {
+    return this.map?.overviewCenter ?? new THREE.Vector3(
+      this.W / 2, this.sim?.groundAt(this.W / 2, this.H / 2) ?? 0, this.H / 2,
+    );
+  },
+
+  overviewOffset() {
+    return new THREE.Vector3(...(this.mode?.overviewOffset || [0, 900, this.H / 2 + 380]));
+  },
+
+  updateOverviewZoomLimit() {
+    const factor = this.mode?.overviewZoomLimit;
+    const samples = this.map?.overviewBounds;
+    if (!factor || !samples?.length) return;
+
+    // Fit the full map independently of the current camera and the old viewport's limit.
+    const distance = fitDistance(this.camera, this.overviewTarget(), this.overviewOffset().normalize(),
+      samples, this.controls.minDistance, this.fieldZoomLimit, 0.05);
+    this.controls.maxDistance = distance * factor;
+  },
+
   resetCamera() {
-    this.cameraBounds = null;
-    this.controls.target.set(this.W / 2, 0, this.H / 2);
-    this.camera.position.set(this.W / 2, 900, this.H + 380);
-    this.controls.update();
-    this.fitCamera();
+    this.battleCamera.clearInput();
+    this.battleCamera.stopFollowing();
+    this.battleCamera.fitOnResize = true;
+    this.battleCamera.setView(() => {
+      this.cameraBounds = null;
+      const target = this.controls.target;
+      target.copy(this.overviewTarget());
+      this.camera.position.copy(target).add(this.overviewOffset());
+      this.fitCamera();
+    });
   },
 
   focusBounds(bounds) {
-    this.cameraBounds = bounds;
-    const center = new THREE.Box3().setFromPoints(bounds).getCenter(new THREE.Vector3());
-    this.controls.target.copy(center);
-    this.camera.position.copy(center).add(new THREE.Vector3(0, 360, 350));
-    this.controls.update();
-    this.fitCamera();
+    this.battleCamera.clearInput();
+    this.battleCamera.stopFollowing();
+    this.battleCamera.fitOnResize = true;
+    this.battleCamera.setView(() => {
+      this.cameraBounds = bounds;
+      const center = new THREE.Box3().setFromPoints(bounds).getCenter(new THREE.Vector3());
+      this.controls.target.copy(center);
+      const [dx, dy, dz] = this.mode?.focusOffset || [0, 360, 350];
+      this.camera.position.set(center.x + dx, center.y + dy, center.z + dz);
+      this.fitCamera();
+    });
+  },
+
+  focusPoint(x, z, elevation) {
+    if (!this.sim || !Number.isFinite(x) || !Number.isFinite(z)) return;
+    this.map?.clearCutaway?.();
+    const y = Number.isFinite(elevation) ? elevation : this.sim.groundAt(x, z);
+    const scale = this.map?.focusScale ?? 1;
+    const bounds = [-82, 82].flatMap(dx => [-74, 74].map(dz =>
+      new THREE.Vector3(x + dx * scale, y, z + dz * scale)));
+    bounds.push(new THREE.Vector3(x, y + 68 * scale, z));
+    this.focusBounds(bounds);
+  },
+
+  overview() {
+    this.map?.clearCutaway?.();
+    this.resetCamera();
+  },
+
+  get followedUnitId() { return this.battleCamera?.followedUnitId ?? null; },
+
+  followUnit(unitId) {
+    if (!this.battleCamera || window.FXDEMO) return;
+    if (unitId === null || unitId === this.followedUnitId) {
+      this.battleCamera.stopFollowing();
+      return;
+    }
+    const unit = this.sim?.unitById(unitId);
+    if (!unit) return;
+    this.map?.clearCutaway?.();
+    this.battleCamera.follow(unit, this.sim);
   },
 
   canSee(entity) { return this.map?.visible?.(entity) ?? true; },
@@ -169,12 +275,11 @@ var V3 = {
     this.castHud.resize(w, h, this.renderer.getPixelRatio());
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
-    this.fitCamera();
+    this.updateOverviewZoomLimit();
+    if (this.battleCamera.fitOnResize) this.battleCamera.setView(() => this.fitCamera());
   },
 
-  /* 自动取景：沿当前视线方向后退，直到战场四角（含台地高点）全部
-     投影进画框。透视相机斜着看，离镜头近的底部两角最容易出框 ——
-     窗口越扁越明显，所以每次尺寸变化都重新对一遍。 */
+  /* 自动取景沿当前视线后退，确保地图提供的取景点全部落在画框内。 */
   fitCamera(margin = 0.05) {
     if (!this.controls || !this.sim) return;
     const target = this.controls.target;
@@ -182,27 +287,14 @@ var V3 = {
     if (dir.lengthSq() < 1) dir.set(0, 0.62, 0.78);
     dir.normalize();
 
-    const samples = this.cameraBounds || [
+    const samples = this.cameraBounds || this.map?.overviewBounds || [
       ...[0, this.W].flatMap(x => [0, this.H].map(z => new THREE.Vector3(x, this.sim.groundAt(x, z), z))),
-      ...(this.map.bounds || []),
+      ...(this.map?.bounds || []),
     ];
 
-    const v = new THREE.Vector3();
-    let near = this.controls.minDistance, far = this.controls.maxDistance;
-    for (let i = 0; i < 13; i++) {
-      const distance = (near + far) / 2;
-      this.camera.position.copy(target).addScaledVector(dir, distance);
-      this.camera.lookAt(target);
-      this.camera.updateMatrixWorld(true);
-      const fits = samples.every(point => {
-        v.copy(point).project(this.camera);
-        return Math.abs(v.x) <= 1 - margin && Math.abs(v.y) <= 1 - margin && Math.abs(v.z) <= 1;
-      });
-      if (fits) far = distance;
-      else near = distance;
-    }
-    this.camera.position.copy(target).addScaledVector(dir, far);
-    this.controls.update();
+    const distance = fitDistance(this.camera, target, dir, samples,
+      this.controls.minDistance, this.controls.maxDistance, margin);
+    this.camera.position.copy(target).addScaledVector(dir, distance);
   },
 
   /* ================= pixelfx 特效 ================= */
@@ -376,12 +468,19 @@ var V3 = {
     this.updatePixelFx(dt);
     this.updateSpellLinks(dt);
 
-    this.controls.update();
+    const followed = this.battleCamera.update(dt, sim, this.W, this.H);
+    this.followRing.visible = Boolean(followed && !followed.dead && this.canSee(followed));
+    if (this.followRing.visible) {
+      this.followRing.position.set(followed.x, sim.elevationAt(followed.x, followed.y, followed) + 1.5, followed.y);
+    }
     const distance = this.camera.position.distanceTo(this.controls.target);
     this.scene.fog.near = Math.max(1600, distance - 250);
     this.scene.fog.far = Math.max(2600, distance + 1500);
     this.renderer.render(this.scene, this.camera);
-    this.castHud.render(sim, this.camera, now, sim.elevationAt, entity => this.canSee(entity));
+    const showCastLabels = distance <= (mode.castLabelDistance ?? Infinity);
+    if (showCastLabels) this.castHud.render(sim, this.camera, now, sim.elevationAt, entity => this.canSee(entity));
+    else if (this.castLabelsVisible) this.castHud.reset();
+    this.castLabelsVisible = showCastLabels;
   },
 
   // 一条模拟事件只派发一次，范围、弹射和治疗各走自己的表现。
@@ -436,7 +535,7 @@ var V3 = {
             new THREE.CylinderGeometry(z.r * 0.14, z.r * 0.30, 110, 20, 1, true),
             new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.12, depthWrite: false, side: THREE.DoubleSide })
           );
-          beam.position.y = 55;
+          beam.position.y = this.sim.elevationAt(z.x, z.y, z) + 55;
           grp.add(beam);
           rec = { grp, disk, rim, beam };
         } else {
@@ -444,7 +543,8 @@ var V3 = {
         }
         this.placeGroundRing(disk, z.x, z.y, z);
         this.placeGroundRing(rim, z.x, z.y, z);
-        grp.position.set(z.x, 0, z.y);
+        disk.position.set(0, 0, 0);
+        rim.position.set(0, 0, 0);
         grp.renderOrder = 15;
         this.dynamicRoot.add(grp);
         this.zoneMeshes.set(z, rec);
@@ -562,10 +662,12 @@ var V3 = {
        θ=-90° 的方向正好映射到本地 +Z —— 扇形居中朝前、贴地形 */
     const disk = mk(new THREE.CircleGeometry(len, 24, thetaStart, theta), 0xbfe6ff, 0.20);
     const rim  = mk(new THREE.RingGeometry(len * 0.9, len, 24, 1, thetaStart, theta), 0xe6f6ff, 0.55);
-    this.placeGroundRing(disk, event.x, event.y);
-    this.placeGroundRing(rim, event.x, event.y);
+    const heading = Math.atan2(event.dx, event.dy);
+    this.placeGroundRing(disk, event.x, event.y, event, heading);
+    this.placeGroundRing(rim, event.x, event.y, event, heading);
+    disk.position.set(0, 0, 0);
+    rim.position.set(0, 0, 0);
     grp.position.set(event.x, 0, event.y);
-    grp.rotation.y = Math.atan2(event.dx, event.dy);
     this.dynamicRoot.add(grp);
     this.gusts.push({ grp, point: event, meshes: [disk, rim], x: event.x, z: event.y, t0: this.sim.t, dur: 0.7 });
   },
@@ -684,12 +786,13 @@ var V3 = {
   },
 
   /* --- 据点占领圈：透明环 + 占领进度 --- */
-  placeGroundRing(ring, x, z, point, elevationAt = this.sim.elevationAt) {
+  placeGroundRing(ring, x, z, point, heading = 0) {
     const geometry = ring.geometry;
     geometry.rotateX(-Math.PI / 2);
+    if (heading) geometry.rotateY(heading);
     const points = geometry.attributes.position;
     for (let i = 0; i < points.count; i++) {
-      points.setY(i, elevationAt(x + points.getX(i), z + points.getZ(i), point) + 0.7);
+      points.setY(i, this.sim.elevationAt(x + points.getX(i), z + points.getZ(i), point) + 0.7);
     }
     ring.position.set(x, 0, z);
   },

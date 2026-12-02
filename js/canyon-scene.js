@@ -599,6 +599,10 @@ export function mountCanyonScene(view, root) {
       button.setAttribute('aria-pressed', String(Number(button.dataset.level) === level));
     }
   }
+  function clearCutaway() {
+    level = 0;
+    syncControls();
+  }
   function choose(event) {
     const button = event.target.closest('button');
     if (!button) return;
@@ -629,14 +633,14 @@ export function mountCanyonScene(view, root) {
   return {
     bounds: sides.flatMap(side => headquarters[side].decks.flatMap(boundsFor)),
     visible,
+    clearCutaway,
     unmount() {
       controls.removeEventListener('click', choose);
       controls.remove();
     },
     reset() {
       selected = 'p';
-      level = 0;
-      syncControls();
+      clearCutaway();
       view.resetCamera();
     },
     update(sim, now) {

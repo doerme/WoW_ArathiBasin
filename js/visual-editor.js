@@ -10,8 +10,9 @@ const skills = catalog(CLASS_ORDER, CLASSES);
 const endpoint = 'api/visual-config';
 const tabs = [...document.querySelectorAll('[data-type]')];
 const states = Object.fromEntries(Object.keys(files).map(key => [key, {
-  draft: {}, saved: '{}', etag: null, status: '正在读取配置', error: false, busy: true, loading: true, reload: false,
+  draft: {}, saved: '{}', etag: null, status: '正在读取配置', error: false, busy: true, loading: true, recovery: null,
 }]));
+const outdatedService = '已从文件读取配置。本地服务需要重启，重启后可保留草稿并重试。';
 const stageNames = { castStart: '读条开始', hit: '命中', aoe: '范围', heal: '治疗' };
 const formNames = { humanoid: '人形', robe: '法袍', dracthyr: '龙人', bear: '熊', cat: '豹', moonkin: '枭兽', tree: '生命之树' };
 const gripNames = { fists: '徒手', staff: '法杖', bow: '弓', dual: '双持', twoHanded: '双手', shield: '单手与盾' };
@@ -303,13 +304,15 @@ function updateActions() {
   const state = current();
   const error = validationError();
   const dirty = JSON.stringify(state.draft) !== state.saved;
-  $('save').disabled = !canWrite || !state.etag || state.busy || state.reload || !dirty || Boolean(error);
+  $('save').disabled = !canWrite || !state.etag || state.busy || state.recovery || !dirty || Boolean(error);
   $('restore').disabled = state.busy || (isEquipment() ? !Object.keys(settings() || {}).length : settings() === undefined);
   $('stage-fields').disabled = $('model-fields').disabled = $('equipment-fields').disabled = state.loading;
   $('restore').title = isEquipment() ? '清空当前预设的装备外观' :
     isModel() ? '恢复当前专精模型的默认配置' : '恢复当前特效阶段的默认配置';
-  $('reload').hidden = !state.reload || state.busy;
-  $('reload').textContent = dirty ? '放弃草稿并重新读取' : '重新读取';
+  $('reload').hidden = !state.recovery || state.busy;
+  $('reload').textContent = dirty
+    ? (state.recovery === 'conflict' ? '放弃草稿并重新读取' : '保留草稿并重试')
+    : '重试读取';
   $('status').textContent = error || state.status || (dirty ? '有未保存的修改' : '已读取配置');
   $('status').classList.toggle('error', Boolean(error) || state.error);
 }
@@ -335,7 +338,7 @@ function setEffect(value) {
 }
 
 function draftChanged(refresh = false) {
-  if (!current().reload) current().status = '';
+  if (!current().recovery) current().status = '';
   if (refresh) renderFields();
   else {
     updateActions();
@@ -407,26 +410,59 @@ function updatePreview() {
   pixelRequest = requestAnimationFrame(frame);
 }
 
-async function load(key) {
+async function readConfig(key, url) {
+  const response = await fetch(url, { cache: 'no-store' });
+  if (!response.ok) {
+    const error = new Error('HTTP ' + response.status);
+    error.status = response.status;
+    throw error;
+  }
+  return {
+    data: validate(key, await response.json(), skills, CLASS_FAMILY),
+    etag: response.headers.get('etag'),
+  };
+}
+
+async function load(key, { discard = false } = {}) {
   const state = states[key];
+  const draft = JSON.stringify(state.draft);
+  const dirty = draft !== state.saved;
   state.busy = true;
   state.loading = true;
   state.status = '正在读取配置';
   state.error = false;
   updateActions();
   try {
-    const url = canWrite ? endpoint + '/' + key : 'config/' + files[key];
-    const res = await fetch(url, { cache: 'no-store' });
-    if (!res.ok) throw new Error();
-    state.draft = validate(key, await res.json(), skills, CLASS_FAMILY);
-    state.saved = JSON.stringify(state.draft);
-    state.etag = res.headers.get('etag');
-    state.status = '';
-    state.reload = false;
-  } catch {
-    state.status = '读取失败，请检查配置文件后重新读取。';
+    let snapshot;
+    let notice = '';
+    if (canWrite) {
+      try {
+        snapshot = await readConfig(key, endpoint + '/' + key);
+        if (!snapshot.etag) notice = '已读取配置。保存接口未返回文件版本，请重试。';
+      } catch (error) {
+        notice = error.status === 404 ? outdatedService : '已从文件读取配置。保存接口暂不可用，可保留草稿并重试。';
+      }
+    }
+    snapshot ??= await readConfig(key, 'config/' + files[key]);
+    const saved = JSON.stringify(snapshot.data);
+    if (dirty && !discard && saved !== state.saved && saved !== draft) {
+      state.etag = null;
+      state.status = '文件已更新。草稿仍在，可重新读取文件中的配置。';
+      state.error = true;
+      state.recovery = 'conflict';
+      return;
+    }
+    if (!dirty || discard) state.draft = snapshot.data;
+    state.saved = saved;
+    state.etag = canWrite && !notice ? snapshot.etag : null;
+    state.status = notice;
+    state.error = Boolean(notice);
+    state.recovery = notice ? 'retry' : null;
+  } catch (error) {
+    state.etag = null;
+    state.status = '配置读取失败。' + (error.message || '请重试。');
     state.error = true;
-    state.reload = true;
+    state.recovery = 'retry';
   } finally {
     state.busy = false;
     state.loading = false;
@@ -449,13 +485,20 @@ async function save() {
       headers: { 'Content-Type': 'application/json', 'If-Match': state.etag },
       body: snapshot,
     });
-    const result = await res.json();
+    const result = await res.json().catch(() => null);
     if (!res.ok) {
-      state.reload = res.status === 412 || res.status === 428;
-      throw new Error(result.error);
+      if (res.status === 412) state.recovery = 'conflict';
+      if (res.status === 404 || res.status === 428) state.recovery = 'retry';
+      if (res.status === 404) throw new Error('保存接口尚未启用。重启本地服务后可保留草稿并重试。');
+      throw new Error(result?.error || '保存失败，草稿仍在。');
+    }
+    const etag = res.headers.get('etag');
+    if (!result || !etag) {
+      state.recovery = 'retry';
+      throw new Error('保存响应缺少配置版本，请保留草稿并重试。');
     }
     state.saved = JSON.stringify(result);
-    state.etag = res.headers.get('etag');
+    state.etag = etag;
     state.status = JSON.stringify(state.draft) === state.saved
       ? '已保存，返回或刷新战场即可查看。' : '已保存先前的版本，当前还有未保存的修改。';
   } catch (error) {
@@ -574,7 +617,7 @@ $('restore').addEventListener('click', () => {
   draftChanged(true);
 });
 $('save').addEventListener('click', save);
-$('reload').addEventListener('click', () => load(type));
+$('reload').addEventListener('click', () => load(type, { discard: current().recovery === 'conflict' }));
 $('replay').addEventListener('click', updatePreview);
 $('pose').addEventListener('change', updatePreview);
 $('gear-form').addEventListener('change', updatePreview);
@@ -594,4 +637,4 @@ if (['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)) {
   } catch { /* A static host has no configuration API. */ }
 }
 $('capability').textContent = canWrite ? '本地文件编辑' : '预览模式 · 使用本机 Node.js 服务可保存';
-await Promise.all(Object.keys(files).map(load));
+await Promise.all(Object.keys(files).map(key => load(key)));

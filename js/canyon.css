@@ -4,12 +4,7 @@
 .ctf-feed{display:flex; order:1; flex:1 1 100%}
 .ctf-feed:empty{display:none}
 @media (max-width:860px){
-  .wrap[data-battlefield="canyon"]{display:flex; flex-direction:column}
-  .wrap[data-battlefield="canyon"] .main{display:contents}
-  .wrap[data-battlefield="canyon"] .stagewrap{order:1}
-  .wrap[data-battlefield="canyon"] .side{order:3}
   .wrap[data-battlefield="canyon"] #stage3d{min-height:0; aspect-ratio:4/3}
-  .wrap[data-battlefield="canyon"] #bottom{order:2; margin:8px 0 10px}
   .ctf-feed span:not(:first-child){display:none}
 }
 .hq-controls {
