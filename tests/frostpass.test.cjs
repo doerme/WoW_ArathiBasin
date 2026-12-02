@@ -6,8 +6,8 @@ const { join } = require('node:path');
 const { Frostpass, createFrostpassRules } = require('../frostpass.js');
 const {
   approachDistances, canWalk, captainPosts, contains, crossings, elevationAt, forts, frostpassBounds, groundAt,
-  landmarks, objectives, passes, playableBounds, riverCenterAt, riverHalfWidthAt, roadSegments, routeBetween, stairBetween,
-  towerBuildings, valleyCenterAt, valleyHalfWidthAt,
+  landmarks, objectives, passes, playableBounds, referenceElevation, riverCenterAt, riverHalfWidthAt, roadSegments,
+  routeBetween, stairBetween, towerBuildings, valleyCenterAt, valleyHalfWidthAt, westSummit,
 } = require('../js/frostpass-map.js');
 const layout = require('../js/frostpass-layout.js');
 const previousScale = Math.sqrt(17 / 7) * 1.12;
@@ -95,11 +95,11 @@ test('霜狼山谷南北扩展，堡垒和两类哨塔按各自尺寸生成', ()
   const previousHeight = 2320 * previousScale;
   const scale = 2 * previousScale;
   assert.deepEqual(frostpassBounds, { w: 1520 * scale, h: 2600 * scale });
-  const fortDimensions = { p: [250, 245, 130], e: [260, 235, 105] };
+  const fortDimensions = { p: [250, 245], e: [260, 235] };
   for (const side of Frostpass.sides) {
     const { gate, hall } = forts[side];
     const authored = layout.forts[side];
-    assert.deepEqual([authored.width, authored.depth, authored.base], fortDimensions[side]);
+    assert.deepEqual([authored.width, authored.depth], fortDimensions[side]);
     assert.equal(groundAt(forts[side].x, forts[side].y), authored.base * scale);
     assert.equal(gate.width, authored.gate.width * scale);
     assert.ok(Math.abs(hall.maxX - hall.minX - (authored.hall.maxX - authored.hall.minX) * scale) < 1e-9);
@@ -134,6 +134,28 @@ test('霜狼山谷南北扩展，堡垒和两类哨塔按各自尺寸生成', ()
   for (let i = 0; i < (sim.mountCastTime + 1) * 20; i++) sim.step(1 / 20);
   assert.ok(unit.y > previousHeight);
   assert.ok(Math.abs(unit.y - from.y) > 1);
+});
+
+test('谷底、复活高台、塔顶、堡垒大厅和西脊峰采用同一参考高程', () => {
+  const sites = [
+    [landmarks[0], 50],
+    [objectives.find(node => node.id === 'bridge-camp'), 80],
+    [objectives.find(node => node.id === 'snow-beacon'), 180],
+    [forts.p.commander, 220],
+    [forts.e.commander, 260],
+    [westSummit, 360],
+  ];
+  for (const [site, target] of sites) {
+    const actual = referenceElevation(site);
+    assert.ok(Math.abs(actual - target) < 1, (site.name ?? '大厅') + '高程为 ' + actual);
+  }
+  const peak = layout.westSummit;
+  assert.equal(layout.terrainElevationAt(peak.x, peak.y), peak.height);
+  for (const offset of [-32, 32]) {
+    assert.ok(layout.terrainElevationAt(peak.x + offset, peak.y) < peak.height);
+    assert.ok(layout.terrainElevationAt(peak.x, peak.y + offset) < peak.height);
+  }
+  assert.equal(layout.canWalk(layout.landmarks[0], peak), false);
 });
 
 test('双方从出生区沿实际寻路到谷心的开局耗时差不超过 15%', () => {

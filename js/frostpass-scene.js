@@ -2,7 +2,8 @@ import * as THREE from '../lib/three/three.module.min.js';
 import {
   beveledFootprint, bridgeDeckAt, captainPosts, contains, containsBeveled, crossings, elevationAt, forts, frostpassBounds,
   groundAt, iceAt, landmarks, ledgeBoardwalk, mineEntrances, objectives, passes, playableBounds, riverCenterAt,
-  pineGorgeRoad, riverHalfWidthAt, roadSegments, towerBuildings, valleyCenterAt, valleyHalfWidthAt,
+  pineGorgeRoad, riverHalfWidthAt, roadSegments, terrainElevationAt as sceneryElevation, towerBuildings,
+  valleyCenterAt, valleyHalfWidthAt, westSummit,
 } from './frostpass-layout.js';
 import { architectureShapes, bannerTexture, canopy, lantern, stoneCourses, stonePortal, timberFrame,
   windowInset } from './frostpass-architecture.js';
@@ -188,7 +189,7 @@ function onRoad(x, z, padding = 0) {
   return traffic;
 }
 
-function terrainSamples(outerMin, nearMin, nearMax, outerMax) {
+function terrainSamples(outerMin, nearMin, nearMax, outerMax, summit) {
   const points = [outerMin];
   function extendTo(end, step) {
     const start = points.at(-1);
@@ -200,49 +201,15 @@ function terrainSamples(outerMin, nearMin, nearMax, outerMax) {
   extendTo(nearMax, 8);
   extendTo(nearMax + 255, 24);
   extendTo(outerMax, 96);
-  return points;
-}
-
-const summits = [
-  [-1, 85, 263, 438, 405, 262], [1, 280, 320, 562, 421, 208],
-  [-1, 620, 240, 457, 420, 238], [1, 791, 268, 416, 356, 285],
-  [-1, 1151, 328, 553, 487, 181], [1, 1328, 265, 425, 463, 205],
-  [-1, 1685, 249, 443, 359, 269], [1, 1779, 274, 561, 403, 195],
-  [-1, 2150, 302, 531, 405, 172], [1, 2244, 238, 438, 446, 235],
-  [-1, 2515, 278, 366, 304, 182],
-].map(([side, z, offset, rx, rz, height]) => ({
-  x: valleyCenterAt(z) + side * (valleyHalfWidthAt(z) + offset), z, rx, rz, height,
-}));
-
-function sceneryElevation(x, z) {
-  const center = valleyCenterAt(z);
-  const shoulder = Math.abs(x - center) - valleyHalfWidthAt(z);
-  const elevation = groundAt(x, z);
-  const { minX, maxX, minY, maxY } = playableBounds;
-  const beyondValley = Math.max(minY - z, z - maxY, 0);
-  const slope = THREE.MathUtils.smoothstep(beyondValley, 0, 245);
-  const endRidge = slope * (179 + 48 * Math.cos((x - center) / 105) + 12 * Math.sin(z / 42 + x / 51));
-  const beyondSides = Math.max(minX - x, x - maxX, 0);
-  const skirt = THREE.MathUtils.smoothstep(shoulder, 82, 269) * THREE.MathUtils.smoothstep(beyondSides, 0, 135);
-  if (!skirt) return elevation + endRidge;
-  let peak = 0;
-  for (const massif of summits) {
-    const dz = (z - massif.z) / massif.rz;
-    if (Math.abs(dz) >= 1) continue;
-    const dx = (x - massif.x) / massif.rx;
-    const distance = Math.hypot(dx + dz * 0.25, dz);
-    peak = Math.max(peak, Math.max(0, 1 - distance) ** 1.2 * massif.height);
-  }
-  const ribs = 20 * Math.sin(z / 62 + x / 104) + 12 * Math.sin(z / 31 - x / 79);
-  return elevation + endRidge + skirt * (peak + ribs);
+  return [...new Set([...points, summit])].sort((a, b) => a - b);
 }
 
 function buildGround(root) {
   const { w, h } = frostpassBounds;
   const { minX, maxX, minY, maxY } = playableBounds;
   const horizon = h * 0.65;
-  const xs = terrainSamples(-horizon, minX, maxX, w + horizon);
-  const zs = terrainSamples(minY - horizon, minY, maxY, maxY + horizon);
+  const xs = terrainSamples(-horizon, minX, maxX, w + horizon, westSummit.x);
+  const zs = terrainSamples(minY - horizon, minY, maxY, maxY + horizon, westSummit.y);
   const positions = new Float32Array(xs.length * zs.length * 3);
   const colors = new Float32Array(positions.length);
   const normals = new Float32Array(positions.length);
@@ -336,7 +303,7 @@ function buildIceCracks(root) {
     new THREE.LineBasicMaterial({ color: 0x335c77, transparent: true, opacity: 0.52, depthWrite: false })));
 }
 
-function buildAlpineScenery(subject) {
+function buildAlpineScenery(subject, camps) {
   const random = randomSequence(18041);
   const { minX, maxX, minY, maxY } = playableBounds;
   const pale = [0xa6bccd, 0xd2e1e9, 0xe2edf2];
@@ -351,6 +318,7 @@ function buildAlpineScenery(subject) {
       && Math.hypot(x - snowfield.x, z - snowfield.y) > 82
       && Math.hypot(x - ridgeShelf.x - 31, z - ridgeShelf.y) > 72
       && !objectives.some(node => Math.hypot(x - node.x, z - node.y) < node.radius + 25)
+      && !camps.some(camp => Math.hypot(x - camp.x, z - camp.z) < 39)
       && !towers.some(tower => contains(tower.bounds, { x, y: z }, -14))
       && !portals.some(portal => Math.hypot(x - portal.x, z - portal.y) < 52)
       && !Object.values(forts).some(fort => Math.abs(x - fort.x) < fort.width / 2 + 65
@@ -451,7 +419,7 @@ function buildOutcrops(root) {
     [565, 832, 87, 62, 92, 0.29], [909, 882, 88, 76, 110, -0.26],
     [572, 1105, 83, 62, 105, 0.23], [1026, 1302, 83, 61, 115, -0.2],
     [602, 1592, 102, 84, 96, -0.51], [1061, 1726, 92, 82, 135, 0.5],
-    [748, 2229, 81, 70, 108, -0.22],
+    [733, 2212, 81, 70, 108, -0.22],
   ]) {
     stone.add('ridge', z < ford.y ? 0xc3d4e0 : 0xc0b3a5, x, sceneryElevation(x, z) - height * 0.23,
       z, width, height, depth, yaw, 0.24);
@@ -959,7 +927,7 @@ function buildWatchBand(batch, tower, deck, paint) {
 }
 
 function buildTower(root, tower, clothTexture) {
-  const { x, y: z, base, rise, bounds, door, bevel, platform, platformBevel, opening, stair, side } = tower;
+  const { x, y: z, base, rise, roofRise, bounds, door, bevel, platform, platformBevel, opening, stair, side } = tower;
   const paint = shades[side];
   const masonry = side === 'p';
   const { front } = door;
@@ -1022,7 +990,6 @@ function buildTower(root, tower, clothTexture) {
   }
 
   const canopyY = deckY + tower.upperWalls[0].height + 1;
-  const roofRise = masonry ? 12 : (tower.supplyTower ? 28 : 36);
   const span = bounds.maxX - bounds.minX;
   const depth = bounds.maxY - bounds.minY;
   if (masonry) {
@@ -1056,7 +1023,7 @@ function buildTower(root, tower, clothTexture) {
     }
   }
   const marker = objectiveMarker(upperDeck, tower.flag, clothTexture);
-  const roofTop = canopyY + roofRise + 4;
+  const roofTop = tower.crownElevation;
   const standard = bannerModel(cap, clothTexture, x, roofTop - 1.5, z, 25, 15, 16, sideColor[side]);
   const caption = label(towerGroup, tower.name, x, roofTop + 29, z, 1.12);
 
@@ -1104,7 +1071,7 @@ function buildTower(root, tower, clothTexture) {
   };
 }
 
-function buildCamp(batch, site) {
+function buildCamp(batch, site, post) {
   const { x, y: z, radius, owner, frontline } = site;
   for (const edge of [-1, 1]) {
     for (let i = 0; i < 3; i++) {
@@ -1117,7 +1084,6 @@ function buildCamp(batch, site) {
       batch.add('quoin', snow, px - height * lean / 2, y + height - 0.4, pz, 7.8, 1.5, 4.8, yaw, lean);
     }
   }
-  const post = structureSite(site, radius + 24);
   const { x: px, z: pz, elevation: y, angle } = post;
   if (owner === 'e') {
     const paint = shades.e;
@@ -1185,6 +1151,7 @@ function buildCaptainPost(root, batch, post) {
 }
 
 function buildLandmarks(root, batch) {
+  label(root, westSummit.name, westSummit.x, westSummit.height + 31, westSummit.y, 1.1);
   for (const site of landmarks) {
     const { x, y: z } = site;
     label(root, site.name, x, groundAt(x, z) + 35, z, 0.94);
@@ -1241,9 +1208,9 @@ function buildMine(batch, site) {
   }
 }
 
-function buildSite(batch, site) {
+function buildSite(batch, site, camp) {
   const { x, y: z, kind, radius } = site;
-  if (kind === 'graveyard') return buildCamp(batch, site);
+  if (kind === 'graveyard') return buildCamp(batch, site, camp);
   if (kind === 'mine') return buildMine(batch, site);
 
   const y = groundAt(x, z);
@@ -1707,7 +1674,9 @@ export function mountFrostpassScene(view, root) {
   buildOutcrops(landscape);
   buildIceCracks(landscape);
   const batch = newBatch();
-  buildAlpineScenery(batch);
+  const camps = new Map(objectives.filter(site => site.kind === 'graveyard')
+    .map(site => [site.id, structureSite(site, site.radius + 24)]));
+  buildAlpineScenery(batch, [...camps.values()]);
   buildFortWindbreaks(batch);
 
   for (const crossing of crossings) buildCrossing(batch, crossing);
@@ -1741,7 +1710,7 @@ export function mountFrostpassScene(view, root) {
       buildings.set(site.id, { layout: tower, model });
     } else {
       markers.set(site.id, objectiveMarker(landscape, site, cloth));
-      buildSite(batch, site);
+      buildSite(batch, site, camps.get(site.id));
     }
     if (site.kind === 'mine') wagons.set(site.id, wagonModel(root));
   }

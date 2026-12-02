@@ -259,11 +259,11 @@ var V3 = {
     });
   },
 
-  focusPoint(x, z, elevation) {
+  focusPoint(x, z, elevation, range = 1) {
     if (!this.sim || !Number.isFinite(x) || !Number.isFinite(z)) return;
     this.map?.clearCutaway?.();
     const y = Number.isFinite(elevation) ? elevation : this.sim.groundAt(x, z);
-    const scale = this.map?.focusScale ?? 1;
+    const scale = (this.map?.focusScale ?? 1) * (Number.isFinite(range) && range > 0 ? range : 1);
     const bounds = [-82, 82].flatMap(dx => [-74, 74].map(dz =>
       new THREE.Vector3(x + dx * scale, y, z + dz * scale)));
     bounds.push(new THREE.Vector3(x, y + 68 * scale, z));

@@ -1,8 +1,6 @@
 import * as layout from './frostpass-layout.js';
 
-// Apply the expansion on top of the previous terrain-tile and approach scales.
-export const frostpassExpansion = 2;
-export const frostpassScale = Math.sqrt(17 / 7) * 1.12 * frostpassExpansion;
+export const { frostpassExpansion, frostpassScale } = layout;
 
 export const frostpassBounds = {
   w: layout.frostpassBounds.w * frostpassScale,
@@ -66,6 +64,9 @@ export const captainPosts = Object.fromEntries(Object.entries(layout.captainPost
   side, worldPoint(post, { range: post.range * frostpassScale, bounds: worldBounds(post.bounds) }),
 ]));
 export const landmarks = layout.landmarks.map(site => worldPoint(site));
+export const westSummit = worldPoint(layout.westSummit, {
+  height: layout.terrainElevationAt(layout.westSummit.x, layout.westSummit.y) * frostpassScale,
+});
 export const passes = layout.passes.map(pass => worldPoint(pass));
 export const crossings = layout.crossings.map(crossing => worldPoint(crossing, {
   width: crossing.width * frostpassScale,
@@ -85,6 +86,13 @@ export const groundAt = (x, y) => layout.groundAt(x / frostpassScale, y / frostp
 export const elevationAt = (x, y, entity) =>
   layout.elevationAt(x / frostpassScale, y / frostpassScale, entity) * frostpassScale;
 export const contains = layout.contains;
+
+export function referenceElevation(site) {
+  const point = layoutPoint(site);
+  const elevation = site.id === westSummit.id ? layout.terrainElevationAt(point.x, point.y)
+    : layout.towerBuildings[site.id]?.crownElevation ?? layout.elevationAt(point.x, point.y, point);
+  return layout.yardsForHeight(elevation);
+}
 
 export function sameLevel(a, b) {
   return a?.ramp || b?.ramp ? a?.ramp === b?.ramp : (a?.floor || null) === (b?.floor || null);

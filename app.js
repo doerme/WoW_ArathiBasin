@@ -691,9 +691,9 @@ function bind() {
   $('node-list').addEventListener('click', e => {
     const button = e.target.closest('[data-camera-x]');
     if (button) {
-      const { cameraBuilding, cameraX, cameraY, cameraHeight } = button.dataset;
+      const { cameraBuilding, cameraX, cameraY, cameraHeight, cameraRange } = button.dataset;
       if (cameraBuilding && window.V3?.focusBuilding(cameraBuilding)) return;
-      window.V3?.focusPoint(Number(cameraX), Number(cameraY), Number(cameraHeight));
+      window.V3?.focusPoint(Number(cameraX), Number(cameraY), Number(cameraHeight), Number(cameraRange));
     }
   });
   $('squad').addEventListener('click', e => {

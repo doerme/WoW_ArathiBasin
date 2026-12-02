@@ -1,5 +1,7 @@
 import { createFrostpassRules, Frostpass } from '../frostpass.js';
-import { approachDistances, captainPosts, crossings, elevationAt, forts, landmarks, passes } from './frostpass-map.js';
+import {
+  approachDistances, captainPosts, crossings, elevationAt, forts, landmarks, passes, referenceElevation, westSummit,
+} from './frostpass-map.js';
 import { mountFrostpassScene } from './frostpass-scene.js';
 
 const { teamNames, sides } = Frostpass;
@@ -22,9 +24,13 @@ function distanceHint(id) {
   return ' · 出生点沿路距离（世界单位）北 ' + Math.round(north) + ' / 南 ' + Math.round(south);
 }
 
+function heightHint(point) {
+  return ' · ' + (point.floor ? '塔顶' : '') + '参考高程 ' + Math.round(referenceElevation(point)) + ' 码';
+}
+
 function row(id, name, point) {
   const hint = '定位' + name + (point.floor ? '二楼' : point.building ? '大厅' : '') +
-    (point.supplyTower ? ' · 焚毁扣除援军' : '') + distanceHint(id) +
+    (point.supplyTower ? ' · 焚毁扣除援军' : '') + heightHint(point) + distanceHint(id) +
     (point.building && !point.floor ? '（堡门开启时）' : '');
   const building = point.building ? ' data-camera-building="' + point.building + '"' : '';
   return '<button type="button" class="nrow frost-objective" data-camera-x="' + point.x +
@@ -37,9 +43,10 @@ function row(id, name, point) {
 const routes = [...crossings, ...passes].sort((a, b) => a.y - b.y);
 
 function routeRow(route) {
+  const range = route.id === westSummit.id ? ' data-camera-range="2.6"' : '';
   return '<button type="button" class="nrow frost-objective" data-camera-x="' + route.x +
-    '" data-camera-y="' + route.y + '" data-camera-height="' + elevationAt(route.x, route.y) +
-    '" title="定位' + route.name + distanceHint(route.id) + '">' +
+    '" data-camera-y="' + route.y + '" data-camera-height="' + (route.height ?? elevationAt(route.x, route.y)) +
+    '"' + range + ' title="定位' + route.name + heightHint(route) + distanceHint(route.id) + '">' +
     '<span class="nn">' + route.name + '</span></button>';
 }
 
@@ -139,7 +146,7 @@ export const frostpassMode = {
       return nodes.length ? group(title, nodes.map(node => row(node.id, node.name, node)).join('')) : '';
     }).join('');
     $('node-list').innerHTML = group('指挥官', commanders) + group('前线队长', captains) + objectives + group('军资交付', supplies) +
-      group('地标', landmarks.map(routeRow).join('')) +
+      group('地标', [...landmarks, westSummit].map(routeRow).join('')) +
       group('通道', routes.map(routeRow).join('')) +
       '<div class="frost-readiness"><span id="frost-readiness-p"></span><span id="frost-readiness-e"></span></div>' +
       '<div class="frost-recon" id="frost-recon" hidden></div>';
