@@ -159,14 +159,16 @@ function updateCapture(sim, node, dt) {
 function updateTower(sim, node) {
   if (!node.burningBy || sim.t < node.burningUntil) return;
   const side = node.owner;
-  const firstTower = !sim.fortGates[side];
+  const opensGate = !node.supplyTower && !sim.fortGates[side];
   node.destroyed = true;
   node.burningBy = null;
   node.burningUntil = 0;
   clearCapture(node);
-  sim.commanders[side].pDr -= Frostpass.towerProtection;
-  sim.fortGates[side] = true;
-  sim.fortVersion++;
+  if (!node.supplyTower) sim.commanders[side].pDr -= Frostpass.towerProtection;
+  if (opensGate) {
+    sim.fortGates[side] = true;
+    sim.fortVersion++;
+  }
   sim.allocTimer = 0;
   if (sim.isClassic) {
     record(sim, node.name + '焚毁');
@@ -178,7 +180,7 @@ function updateTower(sim, node) {
     sim.score[side] = Math.max(0, sim.score[side] - Frostpass.towerLoss);
     record(sim, node.name + '焚毁，' + nameOf(side) + '损失 50 兵力');
   }
-  if (firstTower) record(sim, forts[side].name + '大门失守');
+  if (opensGate) record(sim, forts[side].name + '大门失守');
 }
 
 function updateArmory(sim) {
@@ -445,27 +447,30 @@ function teamOrders(sim, side) {
   const fort = forts[side], targetFort = forts[opponent];
   const ownGraves = sim.graveyards.filter(node => node.owner === side);
   const ownTowers = sim.towers.filter(node => node.owner === side && !node.destroyed);
-  const targets = sim.towers.filter(node => node.owner === opponent && !node.destroyed)
+  const breach = sim.fortGates[opponent];
+  const targets = sim.towers.filter(node => node.owner === opponent && !node.destroyed
+    && (!node.supplyTower || (breach && !sim.isClassic)))
     .sort((a, b) => distance(fort.spawn, a) - distance(fort.spawn, b));
   const defend = [...ownTowers, ...ownGraves]
     .filter(node => node.burningBy || node.capturing === opponent || enemyPressure(node, side) >= 2)
     .sort((a, b) => enemyPressure(b, side) - enemyPressure(a, side))[0];
-  const front = ownGraves.filter(node => node.frontline && !node.contested && !node.capturing)
+  const front = ownGraves.filter(node => (node.frontline || node.stagingFor) && !node.contested && !node.capturing)
     .sort((a, b) => distance(targetFort.rally, a) - distance(targetFort.rally, b))[0];
   const enemyGraves = sim.graveyards.filter(node => node.owner !== side)
     .sort((a, b) => distance(fort.spawn, a) - distance(fort.spawn, b));
   const centralCamp = enemyGraves.find(node => node.id === 'bridge-camp');
+  const stagingCamp = enemyGraves.find(node => node.stagingFor === side);
   const mines = sim.mines.filter(node => node.owner !== side)
     .sort((a, b) => distance(fort.spawn, a) - distance(fort.spawn, b));
   const mine = mines[0];
   const logistics = sim.wagons.slice().sort((a, b) => Number(b.side === side) - Number(a.side === side))
     .map(wagon => order(wagon.side === side ? '护送 · 矿车' : '截击 · 矿车', wagon));
-  const breach = sim.fortGates[opponent];
   const entry = breach
     ? { ...order('突入 · ' + targetFort.name, targetFort.commander), siegeFort: targetFort }
     : order('进攻 · ' + targetFort.name, targetFort.rally);
   const attack = target => target ? order('进攻 · ' + target.name, target) : entry;
   const siege = target => target?.burningBy === side ? order('驻守 · ' + target.name, target) : attack(target);
+  const advance = stagingCamp ? attack(stagingCamp) : siege(targets[1]);
   const aid = breach ? entry : attack(targets[0] || enemyGraves[0]);
   const armory = sim.armory?.open ? attack(sim.armory) : null;
   const reserve = breach && targets.length && !armory ? attack(enemyGraves[0] || targets[0]) : null;
@@ -474,7 +479,7 @@ function teamOrders(sim, side) {
       defend ? order('驻守 · ' + defend.name, defend)
         : sim.fortGates[side] ? order('死守 · ' + fort.name, fort.rally)
           : front ? order('驻守 · ' + front.name, front) : order('死守 · ' + fort.name, fort.rally),
-      siege(targets[0]), breach ? entry : siege(targets[1]),
+      siege(targets[0]), breach ? entry : advance,
       logistics[0] || (mine ? attack(mine) : armory || aid),
       armory || (enemyGraves.length && !breach ? attack(centralCamp || enemyGraves[0]) : aid),
     ],
@@ -605,7 +610,7 @@ export function createFrostpassRules(profile = 'standard') {
           return guard;
         });
         if (isClassic) {
-          const towers = this.towers.filter(tower => tower.owner === side);
+          const towers = this.towers.filter(tower => tower.owner === side && !tower.supplyTower);
           for (const [i, tower] of towers.entries()) tower.guard = this.guards[side][i];
         }
       }

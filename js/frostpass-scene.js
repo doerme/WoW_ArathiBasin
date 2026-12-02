@@ -1,6 +1,6 @@
 import * as THREE from '../lib/three/three.module.min.js';
 import {
-  crossings, forts, fortWalls, frostpassBounds, groundAt, iceAt, objectives,
+  crossings, forts, fortWalls, frostpassBounds, groundAt, iceAt, objectives, passes,
   playableBounds, riverCenterAt, riverHalfWidthAt, roadSegments, valleyCenterAt, valleyHalfWidthAt,
 } from './frostpass-layout.js';
 import { frostpassScale, groundAt as worldGroundAt } from './frostpass-map.js';
@@ -160,9 +160,10 @@ function sceneryElevation(x, z) {
 }
 
 function buildGround(root) {
-  const { w } = frostpassBounds;
+  const { w, h } = frostpassBounds;
   const { minX, maxX, minY, maxY } = playableBounds;
-  const xs = terrainSamples(-400, minX, maxX, w + 400);
+  const horizon = h * 0.65;
+  const xs = terrainSamples(-horizon, minX, maxX, w + horizon);
   const zs = terrainSamples(minY - 335, minY, maxY, maxY + 335);
   const positions = new Float32Array(xs.length * zs.length * 3);
   const colors = new Float32Array(positions.length);
@@ -249,10 +250,13 @@ function buildAlpineScenery(subject) {
   }
 
   const groves = [
-    [-1, 135, 72, 120, 46], [1, 222, 100, 118, 57],
-    [-1, 408, 88, 94, 38], [1, 483, 92, 116, 41],
-    [-1, 655, 81, 116, 38], [1, 745, 82, 109, 48],
-    [-1, 880, 94, 117, 55], [1, 1008, 98, 128, 55],
+    [-1, 150, 76, 117, 46], [1, 308, 93, 126, 53],
+    [-1, 488, 91, 127, 42], [1, 612, 104, 125, 49],
+    [-1, 752, 75, 108, 40], [1, 890, 89, 101, 42],
+    [-1, 1070, 73, 159, 47], [1, 1192, 79, 137, 42],
+    [-1, 1368, 92, 119, 46], [1, 1505, 89, 112, 41],
+    [-1, 1672, 78, 142, 49], [1, 1811, 78, 124, 52],
+    [-1, 1976, 101, 137, 55], [1, 2155, 86, 111, 53],
   ];
   for (const [side, center, rx, rz, count] of groves) {
     for (let i = 0; i < count; i++) {
@@ -273,7 +277,7 @@ function buildAlpineScenery(subject) {
       }
     }
   }
-  for (let i = 0; i < 196; i++) {
+  for (let i = 0; i < 360; i++) {
     const z = minY + random() * (maxY - minY);
     const x = valleyCenterAt(z) + (random() * 2 - 1) * (valleyHalfWidthAt(z) + 44);
     if (!onOpenGround(x, z)) continue;
@@ -307,7 +311,8 @@ function viewBounds() {
   const bounds = [];
   const centerZ = (minY + maxY) / 2;
   const centerX = valleyCenterAt(centerZ);
-  for (const z of [minY + 18, 220, 395, centerZ, 735, 910, maxY - 14]) {
+  for (let i = 0; i <= 10; i++) {
+    const z = lerp(minY + 18, maxY - 14, i / 10);
     for (const side of [-1, 1]) {
       const x = valleyCenterAt(z) + side * (valleyHalfWidthAt(z) + 23);
       bounds.push(new THREE.Vector3(x, groundAt(x, z), z));
@@ -323,6 +328,7 @@ function viewBounds() {
     const height = site.kind === 'tower' ? 105 : 64;
     bounds.push(new THREE.Vector3(site.x, groundAt(site.x, site.y) + height, site.y));
   }
+  for (const { x, y } of passes) bounds.push(new THREE.Vector3(x, groundAt(x, y) + 45, y));
   return { bounds, center: new THREE.Vector3(centerX, groundAt(centerX, centerZ) + 18, centerZ) };
 }
 
@@ -563,7 +569,15 @@ function buildTower(root, node) {
   anchor.add(intact, rubble);
   const full = newBatch(), ruined = newBatch();
   full.add('box', tint.dark, 0, 4, 0, 34, 13, 36);
-  if (side === 'p') {
+  if (node.supplyTower) {
+    full.add('box', tint.wall, 0, 17, 0, 31, 28, 30);
+    full.add('box', tint.trim, 0, 32, 0, 37, 6, 38);
+    for (const dx of [-15, 15]) for (const dz of [-15, 15]) {
+      full.add('box', tint.dark, dx, 44, dz, 4, 21, 4);
+    }
+    roof(full, tint.roof, 0, 54, 0, 41, 40, 11);
+    full.add('box', 0xd59d64, 0, 44, 0, 11, 13, 11);
+  } else if (side === 'p') {
     full.add('box', tint.wall, 0, 24, 0, 28, 46, 30);
     full.add('box', tint.trim, 0, 46, 0, 34, 6, 36);
     for (const dx of [-13, 13]) {
@@ -630,7 +644,12 @@ function buildSite(batch, node) {
     }
     const post = structureSite(node, outside + 6);
     const trim = shades[node.owner]?.trim || 0xaab4af;
-    if (node.frontline) {
+    if (node.stagingFor) {
+      batch.add('box', 0x726959, post.x, post.elevation + 4, post.z, 38, 9, 30, post.angle);
+      roof(batch, 0x688780, post.x, post.elevation + 9, post.z, 40, 32, 19, post.angle);
+      batch.add('box', 0xac9470, post.x + 29, groundAt(post.x + 29, post.z) + 4, post.z, 14, 8, 11);
+      batch.add('box', 0x8d755a, post.x + 26, groundAt(post.x + 26, post.z + 13) + 5, post.z + 13, 10, 10, 10);
+    } else if (node.frontline) {
       batch.add('box', 0x6b747b, post.x, post.elevation + 2, post.z, 32, 4, 23, post.angle);
       batch.add('box', 0x756857, post.x, post.elevation + 11, post.z, 22, 18, 16, post.angle);
       roof(batch, 0x50666e, post.x, post.elevation + 20, post.z, 28, 23, 10, post.angle);
@@ -670,6 +689,28 @@ function buildSite(batch, node) {
     batch.add('pillar', 0x746451, post.x - 17, post.elevation + 5, post.z + 3, 9, 10, 9);
     batch.add('box', 0x967b5c, post.x + 17, post.elevation + 4, post.z - 3, 11, 8, 12, post.angle);
   }
+}
+
+function buildPass(root, batch, pass) {
+  const { x, y: z } = pass;
+  const boardwalk = pass.id === 'east-ledge';
+  if (boardwalk) {
+    for (let step = -6; step <= 6; step++) {
+      const px = x + step * 0.9, pz = z + step * 6;
+      batch.add('box', step % 2 ? 0x716452 : 0x83705b, px, groundAt(px, pz) + 1.4, pz, 30, 2, 5.8);
+    }
+  }
+  for (const side of [-1, 1]) {
+    const px = x + side * 23;
+    const y = groundAt(px, z);
+    if (!boardwalk) {
+      batch.add('stone', 0x73818a, px, y + 3, z, 16, 10, 13);
+      batch.add('stone', 0xc9d9df, px + 2, y + 9, z - 1, 10, 9, 9, side * 0.25);
+    }
+    batch.add('box', 0x6e5d4a, px, y + 10, z, 3, 20, 3, 0, side * 0.1);
+    batch.add('box', 0xd4b479, px, y + 20, z, 5, 6, 5);
+  }
+  label(root, pass.name, x, groundAt(x, z) + 39, z, 0.9);
 }
 
 function terrainRing(root, node) {
@@ -920,6 +961,7 @@ export function mountFrostpassScene(view, root) {
   buildAlpineScenery(batch);
 
   for (const crossing of crossings) buildCrossing(batch, crossing);
+  for (const pass of passes) buildPass(landscape, batch, pass);
   const sides = ['p', 'e'];
   const gates = {}, lamps = {}, recon = {}, posts = {};
   const wagons = new Map(), markers = new Map(), towers = new Map();

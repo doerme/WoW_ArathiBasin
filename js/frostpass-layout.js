@@ -1,5 +1,5 @@
-export const frostpassBounds = { w: 1520, h: 1140 };
-export const playableBounds = { minX: 400, maxX: 1120, minY: 60, maxY: 1080 };
+export const frostpassBounds = { w: 1520, h: 2320 };
+export const playableBounds = { minX: 345, maxX: 1180, minY: 60, maxY: 2260 };
 export const riverHalfWidth = 23;
 
 const { w, h } = frostpassBounds;
@@ -14,17 +14,23 @@ const smooth = value => {
 // Each section gives y, center x, half-width, and the floor elevation.
 // The banks and ridges follow this spine and define the movement boundaries.
 const sections = [
-  [0, 698, 216, 40],
-  [100, 726, 228, 39],
-  [222, 770, 250, 30],
-  [342, 830, 225, 22],
-  [448, 798, 216, 19],
-  [550, 727, 230, 16],
-  [652, 751, 224, 22],
-  [773, 811, 235, 29],
-  [887, 842, 252, 37],
-  [1014, 781, 234, 44],
-  [1140, 748, 205, 48],
+  [0, 704, 236, 44],
+  [180, 715, 257, 42],
+  [325, 754, 269, 35],
+  [470, 820, 265, 26],
+  [640, 810, 243, 34],
+  [792, 732, 235, 45],
+  [916, 736, 268, 30],
+  [1060, 772, 303, 20],
+  [1176, 750, 310, 17],
+  [1294, 788, 300, 22],
+  [1450, 810, 273, 27],
+  [1600, 865, 260, 44],
+  [1735, 820, 250, 34],
+  [1850, 785, 288, 26],
+  [2000, 797, 277, 36],
+  [2138, 828, 245, 42],
+  [2320, 795, 217, 50],
 ];
 
 function profileAt(y, column) {
@@ -43,18 +49,26 @@ export const valleyCenterAt = y => profileAt(y, 1);
 export const valleyHalfWidthAt = y => profileAt(y, 2);
 
 export function riverCenterAt(y) {
-  return valleyCenterAt(y) + 24 * Math.sin((y - 474) / 60);
+  return valleyCenterAt(y) + 38 * Math.sin((y - 992) / 141) + 14 * Math.sin((y - 772) / 67);
 }
 
 export function riverHalfWidthAt(y) {
-  return riverHalfWidth * smooth((y - 344) / 42) * smooth((794 - y) / 38);
+  const basin = 1 + 0.52 * smooth(1 - Math.abs(y - 1118) / 160);
+  return riverHalfWidth * basin * smooth((y - 750) / 66) * smooth((1655 - y) / 68);
 }
 
 export const crossings = [
-  { id: 'upper', name: '松坡栈桥', kind: 'timber', y: 399, width: 56 },
-  { id: 'center', name: '冷杉石桥', kind: 'stone', y: 568, width: 69 },
-  { id: 'lower', name: '银滩冰渡', kind: 'ford', y: 747, width: 64 },
-].map(crossing => ({ ...crossing, x: riverCenterAt(crossing.y), span: 2 * riverHalfWidth + 58 }));
+  { id: 'upper', name: '松坡栈桥', kind: 'timber', y: 830, width: 56 },
+  { id: 'center', name: '冷杉石桥', kind: 'stone', y: 1164, width: 69 },
+  { id: 'lower', name: '银滩冰渡', kind: 'ford', y: 1548, width: 64 },
+].map(crossing => ({
+  ...crossing, x: riverCenterAt(crossing.y), span: 2 * riverHalfWidthAt(crossing.y) + 58,
+}));
+
+export const passes = [
+  { id: 'west-ridge', name: '鸦梁山道', x: 475, y: 1028 },
+  { id: 'east-ledge', name: '霜壁栈道', x: 1041, y: 1173 },
+];
 
 function makeFort(side, name, position, direction) {
   const { x, y } = position;
@@ -74,8 +88,8 @@ function makeFort(side, name, position, direction) {
 }
 
 export const forts = {
-  p: makeFort('p', '松脊堡', point(726, 154), 1),
-  e: makeFort('e', '霜砾堡', point(830, 986), -1),
+  p: makeFort('p', '松脊堡', point(692, 178), 1),
+  e: makeFort('e', '霜砾堡', point(865, 2138), -1),
 };
 
 export function fortWalls(fort) {
@@ -96,23 +110,27 @@ export function fortWalls(fort) {
   ];
 }
 
-function objective(id, name, kind, owner, x, y, radius, frontline = false) {
-  return { id, name, kind, owner, x, y, radius, frontline };
+function objective(id, name, kind, owner, x, y, radius, options) {
+  return { id, name, kind, owner, x, y, radius, ...options };
 }
 
 export const objectives = [
-  objective('pine-beacon', '风钩哨塔', 'tower', 'p', 944, 320, 45),
-  objective('slate-beacon', '折岩哨塔', 'tower', 'e', 640, 848, 45),
-  objective('snow-beacon', '雪垛哨塔', 'tower', 'p', 655, 465, 45),
-  objective('rime-beacon', '雾凇哨塔', 'tower', 'e', 900, 665, 45),
-  objective('pine-camp', '松根营地', 'graveyard', 'p', 888, 239, 45),
-  objective('shale-camp', '砾尾营地', 'graveyard', 'e', 723, 919, 45),
-  objective('bridge-camp', '北桥救护站', 'graveyard', null, 614, 586, 44),
-  objective('north-frontline', '白杉前哨', 'graveyard', 'p', 612, 383, 43, true),
-  objective('south-frontline', '玄石前哨', 'graveyard', 'e', 972, 770, 43, true),
-  objective('iron-mine', '铁脊矿场', 'mine', null, 705, 299, 49),
-  objective('silver-mine', '银凿矿场', 'mine', null, 975, 866, 49),
-  objective('bridge-armory', '石桥军械站', 'armory', null, 828, 553, 48),
+  objective('pine-beacon', '风钩哨塔', 'tower', 'p', 1002, 541, 45),
+  objective('slate-beacon', '折岩哨塔', 'tower', 'e', 636, 1794, 45),
+  objective('snow-beacon', '雪垛哨塔', 'tower', 'p', 622, 917, 45),
+  objective('rime-beacon', '雾凇哨塔', 'tower', 'e', 926, 1398, 45),
+  objective('drift-guard', '雪门哨塔', 'tower', 'p', 644, 383, 44, { supplyTower: true }),
+  objective('flint-guard', '火石哨塔', 'tower', 'e', 950, 1957, 44, { supplyTower: true }),
+  objective('pine-camp', '松根营地', 'graveyard', 'p', 877, 329, 45),
+  objective('shale-camp', '砾尾营地', 'graveyard', 'e', 691, 2004, 45),
+  objective('bridge-camp', '谷心救护站', 'graveyard', null, 635, 1133, 44),
+  objective('north-frontline', '白杉前哨', 'graveyard', 'p', 618, 661, 43, { frontline: true }),
+  objective('south-frontline', '玄石前哨', 'graveyard', 'e', 1008, 1706, 43, { frontline: true }),
+  objective('spruce-staging', '雁松营地', 'graveyard', null, 908, 938, 46, { stagingFor: 'p' }),
+  objective('meltwater-staging', '冻泉营地', 'graveyard', null, 655, 1406, 46, { stagingFor: 'e' }),
+  objective('iron-mine', '铁脊矿场', 'mine', null, 624, 501, 49),
+  objective('silver-mine', '银凿矿场', 'mine', null, 1019, 1858, 49),
+  objective('bridge-armory', '石桥军械站', 'armory', null, 891, 1178, 48),
 ];
 
 export function iceAt(x, y) {
@@ -139,10 +157,10 @@ function valleyGround(x, y) {
   const rise = smooth((shoulder + 4) / 144);
   const crag = 25 * Math.sin(y / 46 + x / 57) + 32 * Math.cos(y / 87 + x / 76);
   const crest = 176 + 40 * Math.sin(y / 63 + (west ? 1.6 : 0.2)) + crag;
-  const foothills = bump(x, y, 557, 516, 106, 92, 92)
-    + bump(x, y, 977, 602, 116, 99, 96)
-    + bump(x, y, 589, 708, 87, 108, 73)
-    + bump(x, y, 1036, 431, 120, 122, 68);
+  const foothills = bump(x, y, 570, 1038, 100, 135, 100)
+    + bump(x, y, 961, 1050, 79, 137, 84)
+    + bump(x, y, 582, 1260, 101, 116, 89)
+    + bump(x, y, 983, 1268, 88, 146, 91);
   const terrace = 6 * Math.sin((x - center) / 79) * Math.cos(y / 177);
   const riverWidth = riverHalfWidthAt(y);
   const riverDistance = Math.abs(x - riverCenterAt(y));
@@ -202,25 +220,32 @@ for (const side of ['p', 'e']) {
 }
 
 const [upper, middle, lower] = bridgeEnds;
-const northFork = point(862, 277);
-const northSaddle = point(756, 274);
-const northWest = point(703, 351);
-const southFork = point(702, 886);
-const southSaddle = point(887, 884);
+const northFork = point(837, 395);
+const northBank = point(649, 760);
+const southBank = point(708, 1710);
 
 function addTrail(points, width) {
   for (let i = 1; i < points.length; i++) addRoad(points[i - 1], points[i], width);
 }
 
-addTrail([forts.p.spawn, byId['pine-camp'], northFork, northSaddle, byId['iron-mine'], northWest, upper.p], 43);
-addTrail([northFork, byId['pine-beacon'], upper.e], 31);
-addTrail([northWest, byId['north-frontline'], upper.p], 33);
-addTrail([upper.p, byId['snow-beacon'], byId['bridge-camp'], middle.p], 39);
-addTrail([upper.e, point(884, 488), byId['bridge-armory'], middle.e], 39);
-addTrail([middle.p, point(660, 627), lower.p], 46);
-addTrail([middle.e, byId['rime-beacon'], lower.e], 31);
-addTrail([lower.p, byId['slate-beacon'], southFork, byId['shale-camp'], forts.e.spawn], 44);
-addTrail([lower.e, byId['south-frontline'], byId['silver-mine'], southSaddle, southFork], 39);
+addTrail([forts.p.spawn, byId['pine-camp'], northFork, point(725, 392), byId['drift-guard'],
+  byId['iron-mine'], point(618, 577), byId['north-frontline'], northBank, upper.p], 43);
+addTrail([northFork, point(974, 425), byId['pine-beacon'], point(948, 690), point(833, 786), upper.e], 35);
+
+addTrail([upper.p, byId['snow-beacon'], point(656, 973), point(688, 1044), byId['bridge-camp'], middle.p], 43);
+addTrail([upper.e, point(830, 888), byId['spruce-staging'], point(887, 1041), byId['bridge-armory'], middle.e], 43);
+addTrail([byId['bridge-camp'], point(677, 1248), point(646, 1318), byId['meltwater-staging'],
+  point(688, 1479), lower.p], 43);
+addTrail([byId['bridge-armory'], point(897, 1260), byId['rime-beacon'], point(872, 1494), lower.e], 41);
+addTrail([byId['snow-beacon'], point(520, 952), passes[0], point(485, 1102), point(492, 1240),
+  point(518, 1301), point(554, 1350), byId['meltwater-staging']], 26);
+addTrail([byId['spruce-staging'], point(983, 967), point(1018, 1048), passes[1], point(1056, 1268),
+  point(1033, 1338), byId['rime-beacon']], 28);
+
+addTrail([lower.p, point(728, 1639), southBank, byId['slate-beacon'], point(673, 1910),
+  byId['shale-camp'], forts.e.spawn], 44);
+addTrail([lower.e, point(912, 1620), byId['south-frontline'], point(1007, 1784), byId['silver-mine'],
+  byId['flint-guard'], point(857, 1985), byId['shale-camp']], 39);
 
 export const roadSegments = roads;
 

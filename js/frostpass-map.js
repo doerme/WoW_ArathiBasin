@@ -40,6 +40,7 @@ export const forts = Object.fromEntries(Object.entries(layout.forts).map(([side,
 ]));
 
 export const objectives = layout.objectives.map(node => worldPoint(node, { radius: node.radius * frostpassScale }));
+export const passes = layout.passes.map(pass => worldPoint(pass));
 export const crossings = layout.crossings.map(crossing => worldPoint(crossing, {
   width: crossing.width * frostpassScale,
   span: crossing.span * frostpassScale,

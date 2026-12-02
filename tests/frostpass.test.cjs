@@ -6,7 +6,7 @@ const { join } = require('node:path');
 const { Frostpass, createFrostpassRules } = require('../frostpass.js');
 const {
   canWalk, crossings, forts, frostpassBounds, groundAt, objectives, riverCenterAt, riverHalfWidthAt,
-  playableBounds, roadSegments, routeBetween, valleyCenterAt, valleyHalfWidthAt,
+  passes, playableBounds, roadSegments, routeBetween, valleyCenterAt, valleyHalfWidthAt,
 } = require('../js/frostpass-map.js');
 const layout = require('../js/frostpass-layout.js');
 
@@ -75,6 +75,8 @@ test('霜狼山谷按地块比例扩大，南营出生和行军使用新边界',
   const oldGap = layout.forts.e.spawn.y - layout.forts.p.spawn.y;
   const newGap = forts.e.spawn.y - forts.p.spawn.y;
   assert.ok(Math.abs(newGap / oldGap - Math.sqrt(17 / 7)) < 1e-10);
+  assert.ok(h >= 2 * 1140 * Math.sqrt(17 / 7));
+  assert.ok(forts.e.y - forts.p.y >= 2.3 * (986 - 154) * Math.sqrt(17 / 7));
 
   const sim = start();
   const unit = add(sim, 'e');
@@ -86,6 +88,23 @@ test('霜狼山谷按地块比例扩大，南营出生和行军使用新边界',
   for (let i = 0; i < 20; i++) sim.step(1 / 20);
   assert.ok(unit.y > baseline.h, '南端行军超出了旧地图边界');
   assert.ok(Math.abs(unit.y - startingY) > 1, '南端单位应能继续行军');
+});
+
+test('两翼通道能绕过谷心，双向连接各自河岸的战术据点', () => {
+  const routes = [
+    [passes[0], 'snow-beacon', 'meltwater-staging', -1],
+    [passes[1], 'spruce-staging', 'rime-beacon', 1],
+  ];
+  for (const [pass, northId, southId, bank] of routes) {
+    const north = objectives.find(node => node.id === northId);
+    const south = objectives.find(node => node.id === southId);
+    for (const [from, to] of [[north, pass], [pass, south], [south, pass], [pass, north]]) {
+      const path = routeBetween(from, to, undefined, true);
+      assert.equal(path.at(-1), to);
+      assert.ok(path.every((p, i) => canWalk(path[i - 1] ?? from, p)));
+      assert.ok(path.every(p => bank * (p.x - riverCenterAt(p.y)) > riverHalfWidthAt(p.y)));
+    }
+  }
 });
 
 test('两端营地通过纵深谷道相通，两侧山岭高出谷底并阻挡通行', () => {
@@ -142,6 +161,20 @@ test('南北前哨可被夺取，复活资格跟随当前控制方', () => {
   }
 });
 
+test('翼侧营地中立开局，占领方能在安全时就近复活', () => {
+  const sim = start();
+  const camps = sim.graveyards.filter(node => node.stagingFor);
+  assert.deepEqual(camps.map(node => [node.stagingFor, node.owner]), [['p', null], ['e', null]]);
+  for (const camp of camps) {
+    const unit = add(sim, camp.stagingFor);
+    claimPoint(sim, unit, camp);
+    sim.kill(unit, null);
+    assert.equal(sim.spawnPoint(unit).id, camp.id);
+    camp.contested = true;
+    assert.notEqual(sim.spawnPoint(unit).id, camp.id);
+  }
+});
+
 test('冰沟只能经过渡口穿越，隔岸寻路会绕开冰面', () => {
   for (const crossing of crossings) {
     const x = crossing.span / 2;
@@ -175,6 +208,23 @@ test('完整堡门封锁行军路线和视线，开启后可直达指挥官', ()
     assert.deepEqual(routeBetween(rally, commander, sim.fortGates), [commander]);
     assert.equal(sim.canAffect(rally, commander), true);
   }
+});
+
+test('后防哨塔焚毁消耗援军，攻坚哨塔控制堡门和指挥官防护', () => {
+  const sim = start();
+  const rearTower = sim.towers.find(node => node.owner === 'p' && node.supplyTower);
+  const outerTower = sim.towers.find(node => node.owner === 'p' && !node.supplyTower);
+  const attacker = add(sim, 'e');
+  claimPoint(sim, attacker, rearTower);
+  tickObjectives(sim, Frostpass.burnTime);
+  assert.equal(rearTower.destroyed, true);
+  assert.equal(sim.score.p, Frostpass.reinforcements - Frostpass.towerLoss);
+  assert.equal(sim.fortGates.p, false);
+  assert.equal(sim.commanders.p.pDr, 2 * Frostpass.towerProtection);
+  claimPoint(sim, attacker, outerTower);
+  tickObjectives(sim, Frostpass.burnTime);
+  assert.equal(sim.fortGates.p, true);
+  assert.equal(sim.commanders.p.pDr, Frostpass.towerProtection);
 });
 
 test('旗手受伤、受控、离开或受到争夺时重置读条', () => {
@@ -211,7 +261,7 @@ test('旗手受伤、受控、离开或受到争夺时重置读条', () => {
   assert.equal(tower.burningBy, null);
 });
 
-test('守方可以灭火，焚毁每塔扣 50 援军并移除 30% 指挥官减伤', () => {
+test('守方可为攻坚哨塔灭火，焚毁扣 50 援军并移除 30% 指挥官减伤', () => {
   const sim = start();
   const [tower, secondTower] = sim.towers.filter(node => node.owner === 'p');
   const attacker = add(sim, 'e');
@@ -504,9 +554,10 @@ test('常规 40 对 40 的 AI 分配战线、争夺目标并正常结算', () =>
       const targets = new Set(roster.map(unit => unit.frostOrder.point));
       assert.equal(targets.size, 5);
       assert.ok(targets.has(sim.graveyards.find(node => node.frontline && node.owner === side)));
+      assert.ok(targets.has(sim.graveyards.find(node => node.stagingFor === side)));
       assert.ok(targets.has(sim.graveyards.find(node => node.id === 'bridge-camp')));
     }
-    const camps = sim.graveyards.filter(node => node.frontline || node.id === 'bridge-camp');
+    const camps = sim.graveyards.filter(node => node.frontline || node.stagingFor || node.id === 'bridge-camp');
     const reached = new Set();
     const flanks = new Set();
     const centerY = crossings[1].y;
@@ -521,7 +572,7 @@ test('常规 40 对 40 的 AI 分配战线、争夺目标并正常结算', () =>
         if (Math.abs(unit.y - centerY) <= 190 && Math.abs(across) >= 98) flanks.add(Math.sign(across));
       }
     })];
-    assert.equal(reached.size, 3);
+    for (const camp of camps) assert.ok(reached.has(camp.id), '首轮没有抵达' + camp.name);
     assert.equal(flanks.size, 2);
     assert.ok(events.some(event => /点燃.+哨塔/.test(event)));
     assert.ok(events.some(event => /军械站开放/.test(event)));

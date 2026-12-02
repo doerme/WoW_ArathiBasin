@@ -1,5 +1,5 @@
 import { createFrostpassRules, Frostpass } from '../frostpass.js';
-import { forts } from './frostpass-map.js';
+import { crossings, forts, passes } from './frostpass-map.js';
 import { mountFrostpassScene } from './frostpass-scene.js';
 
 const { teamNames, sides } = Frostpass;
@@ -17,11 +17,20 @@ const pct = value => Math.round(Math.max(0, Math.min(1, value)) * 100);
 const commanderHp = unit => unit.dead ? 0 : Math.max(1, pct(unit.hp / unit.maxHp));
 
 function row(id, name, point) {
+  const hint = '定位' + name + (point.supplyTower ? ' · 焚毁扣除援军' : '');
   return '<button type="button" class="nrow frost-objective" data-camera-x="' + point.x +
-    '" data-camera-y="' + point.y + '" title="定位' + name + '">' +
+    '" data-camera-y="' + point.y + '" title="' + hint + '">' +
     '<i class="ndot" id="frost-dot-' + id + '"></i><span class="nn">' + name + '</span>' +
     '<span class="nbar" aria-hidden="true"><i id="frost-bar-' + id + '"></i></span>' +
     '<span class="frost-objective-state" id="frost-state-' + id + '"></span></button>';
+}
+
+const routes = [...crossings, ...passes].sort((a, b) => a.y - b.y);
+
+function routeRow(route) {
+  return '<button type="button" class="nrow frost-objective" data-camera-x="' + route.x +
+    '" data-camera-y="' + route.y + '" title="定位' + route.name + '">' +
+    '<span class="nn">' + route.name + '</span></button>';
 }
 
 function group(title, html) {
@@ -119,6 +128,7 @@ export const frostpassMode = {
       return nodes.length ? group(title, nodes.map(node => row(node.id, node.name, node)).join('')) : '';
     }).join('');
     $('node-list').innerHTML = group('指挥官', commanders) + objectives + group('军资交付', supplies) +
+      group('通道', routes.map(routeRow).join('')) +
       '<div class="frost-readiness"><span id="frost-readiness-p"></span><span id="frost-readiness-e"></span></div>' +
       '<div class="frost-recon" id="frost-recon" hidden></div>';
   },
