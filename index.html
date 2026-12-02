@@ -97,6 +97,42 @@
   }
   #battlefield-status{padding:7px 10px;color:#ffd589;background:#2a2118}
   #stage3d > canvas{position:absolute; inset:0; display:block; width:100%; height:100%}
+
+  /* ---------- AI 指挥官：意图横幅 + 结构化战报 ---------- */
+  .cmdbar{position:absolute; left:50%; top:8px; transform:translateX(-50%);
+    display:flex; align-items:center; gap:9px; max-width:94%; z-index:7;
+    padding:5px 11px; background:rgba(9,13,8,.86);
+    border:1px solid rgba(220,190,106,.30); border-radius:2px;
+    font-size:10px; pointer-events:none; box-shadow:0 3px 16px rgba(0,0,0,.6)}
+  .cmdbar.hidden{display:none}
+  .cmdbar .cmd-tag{color:var(--gold); letter-spacing:.16em; font-size:9px; white-space:nowrap}
+  .cmdbar b{color:#e8e2c8; font-weight:600; white-space:nowrap;
+    overflow:hidden; text-overflow:ellipsis}
+  .cmd-feed{display:flex; flex-direction:column; gap:4px; max-height:150px;
+    overflow:hidden; font-size:9.5px; line-height:1.45}
+  .cmd-feed div{color:#8e957f; border-left:2px solid var(--line2); padding-left:6px}
+  .cmd-feed div.intent{color:#e0d8b8; border-color:var(--gold)}
+  .cmd-feed div.result{color:#8fd2b0; border-color:#4f8f6e}
+  .cmd-feed div.refuse{color:#e39a80; border-color:#a04b3c}
+  .cmd-feed div.order{color:#a6c4dd; border-color:#4a7fa8}
+  .ss.order{color:var(--gold)}
+  /* ---------- 玩家指挥：纯文字指令，不做鼠标框选 / 点地图 ---------- */
+  .pc-row{display:flex; gap:6px}
+  .pc-row input{flex:1; min-width:0; background:var(--panel); border:1px solid var(--line2);
+    color:#e8e2c8; font-size:10px; padding:5px 7px; outline:none; border-radius:2px}
+  .pc-row input:focus{border-color:var(--gold)}
+  .pc-row button, .pc-quick button{background:transparent; border:1px solid var(--line2);
+    color:#cfd0bd; font-size:9.5px; padding:5px 8px; cursor:pointer; white-space:nowrap;
+    border-radius:2px}
+  .pc-row button:hover, .pc-quick button:hover{border-color:var(--gold); color:var(--gold)}
+  .pc-quick{display:flex; flex-wrap:wrap; gap:4px; margin-top:6px}
+  .pc-feed{display:flex; flex-direction:column; gap:3px; margin-top:7px; max-height:96px;
+    overflow:hidden; font-size:9.5px; line-height:1.45}
+  .pc-feed div{color:#a6c4dd; border-left:2px solid #4a7fa8; padding-left:6px}
+  .pc-feed div.bad{color:#e39a80; border-color:#a04b3c}
+  .pc-feed div.ack{color:#8fd2b0; border-color:#4f8f6e}
+  .pc-tip{margin-top:6px; font-size:9px; color:#6f775f; line-height:1.5}
+  .ss.pc-order{color:#8fd2b0}
   /* file:// 直开时浏览器会拦掉 ES module，给一张说明卡，别让人对着黑屏 */
   #file-hint{
     display:none; position:absolute; inset:0; z-index:6;
@@ -408,6 +444,10 @@
         <div id="visual-config-status" role="status" hidden></div>
         <div id="battlefield-status" role="status" hidden></div>
         <div id="stage3d"></div>
+        <div id="cmdbar" class="cmdbar hidden">
+          <span class="cmd-tag">指 挥 意 图</span>
+          <b id="cmd-intent">—</b>
+        </div>
         <div id="file-hint">
           <div class="fh-card">
             <h3>3D 版需要通过本地服务器打开</h3>
@@ -436,7 +476,7 @@
           </div>
         </div>
         <div id="viewhint">
-          <span class="mouse-viewhint">左拖旋转 · 右拖或 WASD／方向键平移 · 滚轮缩放</span>
+          <span class="mouse-viewhint">左拖旋转 · 右拖或 WASD／方向键平移 · 滚轮缩放 · H 去向虚线</span>
           <span class="touch-viewhint">单指旋转 · 双指缩放和平移</span>
         </div>
       </div>
@@ -444,6 +484,27 @@
     </div>
 
     <div class="side">
+      <div class="panel">
+        <div class="ph">玩 家 指 挥<span class="sub">文字指令 · 优先级 100</span></div>
+        <div class="pc-row">
+          <input id="pc-input" type="text" autocomplete="off" spellcheck="false"
+            placeholder="例：3人 突击 矿洞 / 勇猛 防守 铁匠铺">
+          <button id="pc-send" type="button">下达</button>
+        </div>
+        <div id="pc-quick" class="pc-quick">
+          <button type="button" data-cmd="3人 突击 矿洞">3人突击矿洞</button>
+          <button type="button" data-cmd="勇猛 突击 铁匠铺">勇猛抢铁</button>
+          <button type="button" data-cmd="稳重 防守 马厩">稳重守马厩</button>
+          <button type="button" data-cmd="游击 偷点 农场">游击偷农场</button>
+          <button type="button" data-cmd="全员 集结 铁匠铺">全员集结</button>
+          <button type="button" data-cmd="help">指令说明</button>
+        </div>
+        <div id="pc-feed" class="pc-feed"></div>
+        <div class="pc-tip">一队 1–5 · 二队 6–10 · 三队 11–15 ｜ 输入 help 看全部格式</div>
+      </div>      <div class="panel">
+        <div class="ph">指 挥 官 战 报<span class="sub">AI · 老兵</span></div>
+        <div id="cmd-feed" class="cmd-feed"></div>
+      </div>
       <div class="panel">
         <div class="ph"><span id="objective-label">据 点</span><span class="sub" id="objective-hint">我方·敌方</span></div>
         <div id="node-list"></div>

@@ -1120,7 +1120,9 @@ var CLASSES = {
       mobility: { kind: 'leapstrike', name: '恶魔大跳', cd: 15, leap: 120, aoe: 70, dmg: 0.60, slow: 3, slowMul: 0.50 },
     },
   },
-  /* 湮灭：精华 + 蓄力吐息，活化烈焰挂印记、碧蓝打击引爆。 */
+  /* 湮灭：精华循环 —— 碧蓝打击攒精华、裂解引导倾泻、蓄力火焰吐息锥形爆发。
+     通用蓄力机制：上限 1.5 秒，低/中/满 = 60%/100%/150%；伤害不打断蓄力，
+     硬控打断进冷却；大招窗口内直接满蓄且不可打断；精华可缩短吐息冷却。 */
   devastation: {
     name: '湮灭', color: '#33937F', role: 'ranged',
     stat: { hp: 0.92, atk: 1.06, spd: 1.02 },
@@ -1128,23 +1130,25 @@ var CLASSES = {
     passive: [
       { key: 'highground', name: '高地专精', val: 0.10, desc: '高处伤害 +10%' },
       { key: 'glide', name: '翼行', desc: '摔伤免疫' },
-      { key: 'voidwalker', name: '龙鳞', val: 0.15, desc: '范围伤害 −15%' },
+      { key: 'elementResonance', name: '元素共鸣', desc: '吐息命中 2+ 敌人时额外 +1 精华' },
+      { key: 'dragonSwift', name: '龙疾', desc: '深呼吸结束后移速 +30%，持续 4 秒' },
+      { key: 'breathMaster', name: '吐息专精', desc: '满蓄力吐息命中附带 30% 减速 3 秒' },
     ],
     skills: {
-      resource: { name: '精华', max: 5, start: 3, color: '#67E8C8' },
+      resource: { name: '精华', max: 5, start: 3, color: '#FF6A55', color2: '#7C5CFF' },
       attacks: [
-        { name: '活化烈焰', dmg: 0.90, cast: 1.5, style: 'fire', gain: 1, dragonMark: 4 },
-        { name: '碧蓝打击', dmg: 0.80, aoe: 60, cast: 1.5, style: 'frost', gain: 1, markBonus: 0.40 },
-        { name: '火焰吐息', dmg: 0.80, cd: 12, cast: 1.5, charge: true, style: 'fire', aoe: 60, cost: 2 },
+        { name: '碧蓝打击', dmg: 0.80, aoe: 60, gain: 1, style: 'frost' },
+        { name: '裂解', dmg: 0.34, cost: 3, cast: 3, channel: true, tick: 0.5, dur: 3, splash: 4 * YARD, splashTargets: 3, style: 'shadow' },
+        { name: '火焰吐息', dmg: 0.55, cd: 25, cost: 2, cast: 1.5, charge: true, chargeTime: 1.5, cone: 18 * YARD, essReduce: 6, style: 'fire', fxSchool: 'fire' },
       ],
-      burst: { name: '狂龙之怒', cd: 20, burstT: 10, burstMul: 1.30, essenceTick: 2 },
-      survival: { kind: 'dr', name: '黑曜鳞片', cd: 40, dr: 0.30, drT: 5, scaleT: 3, at: 0.45 },
-      tactical: { kind: 'stun', name: '深呼吸', cd: 22, dmg: 1.20, dash: 120, aoe: 70, cc: 1.0, style: 'frost' },
-      interrupt: { kind: 'kick', name: '压制', cd: 24, dmg: 0.20, range: 20 * YARD, silence: 2.5, style: 'frost' },
-      mobility: { kind: 'hover', name: '浮空', cd: 18, dur: 8, slowImmune: 3 },
+      burst: { name: '永恒之涌', cd: 120, dmg: 0.25, burstT: 5, burstMul: 1.25, eternal: true },
+      survival: { kind: 'dr', name: '熔鳞护壳', cd: 38, dr: 0.30, drT: 5, reflect: 0.25, reflectT: 5, cleanseSlow: true, at: 0.55 },
+      interrupt: { kind: 'kick', name: '瓦解冲击', cd: 16, dmg: 0.30, range: 25 * YARD, silence: 2, stun: 1.2, style: 'frost' },
+      mobility: { kind: 'leapstrike', name: '深呼吸', cd: 45, leap: 130, aoe: 70, dmg: 0.85, dragonSwift: true },
     },
   },
-  /* 恩护：回响复制治疗 + 时间系防护；精华与蓄力首领队共享。 */
+  /* 恩护：活化烈焰填充 + 回响接力 + 蓄力梦境吐息群疗，大招时光停滞双倍目标。
+     蓄力机制与湮灭共用：安全时满蓄 150%，贴脸低蓄 60%，硬控打断进冷却。 */
   preservation: {
     name: '恩护', color: '#4FAF8E', role: 'ranged',
     stat: { hp: 0.94, atk: 0.98, spd: 1.02 },
@@ -1153,23 +1157,23 @@ var CLASSES = {
     passive: [
       { key: 'highgroundHeal', name: '高地专精', val: 0.10, desc: '高处治疗 +10%' },
       { key: 'glide', name: '翼行', desc: '摔伤免疫' },
-      { key: 'lifebinder', name: '生命缚誓者', val: 0.20, desc: '对血量低于自己的队友治疗 +20%' },
-      { key: 'rewind', name: '回溯', cd: 25, pct: 0.40, dur: 5, desc: '队友大额承伤后自动回溯 5 秒内 40% 伤害' },
+      { key: 'lifeFlux', name: '生机流转', desc: '移动施法的活化烈焰治疗 +15%' },
+      { key: 'resonance', name: '共鸣', desc: '回响目标血量低于 30% 时复制治疗 ×1.5' },
+      { key: 'dragonScales', name: '龙鳞韧性', desc: '受到减速的持续时间缩短 40%' },
     ],
     skills: {
       resource: { name: '精华', max: 5, start: 3, color: '#67E8C8' },
-      attacks: [{ name: '活化烈焰', dmg: 0.95, cast: 1.5, style: 'fire', gain: 1 }],
-      /* 团战平衡：初版治疗 125/局，六个治疗里垫底（其它 154~307）。
-         回响 6%/1.5s 只有 4 hp/s，远低于标准 11~12，加上 hybrid 税更低。
-         提到 10%/1.5s ≈ 6.7 hp/s，回响复制 50% 后接近 10 hp/s，
-         目标追到 180~210，仍是治疗里偏低的（换取更强的防护机制）。 */
-      heal: { name: '回响', pct: 0.10, range: HEAL_RANGE, at: 0.82, cast: 1.5, selfAt: 0.60, echo: true, gain: 1 },
-      burst: { name: '梦境吐息', cd: 20, pct: 0.15, chargeHeal: true, targets: 3, cast: 1.5, cost: 2, dr: 0.15, drT: 5 },
-      survival: { kind: 'dilate', name: '时间膨胀', cd: 40, dur: 5, convert: 0.50, dotDur: 8, at: 0.45 },
-      tactical: { kind: 'root', name: '山崩', fxSchool: 'earth', cd: 22, dmg: 0.20, aoe: 70, root: 4, range: 40 * YARD, style: 'frost' },
-      interrupt: { kind: 'kick', name: '静滞', cd: 24, dmg: 0.20, range: 20 * YARD, silence: 2.5, style: 'frost' },
-      support: { name: '逆转', pct: 0.10, range: HEAL_RANGE, at: 0.95, hot: { key: 'reversion', dur: 6, tick: 2, total: 0.12 }, allyCd: 12 },
-      mobility: { kind: 'hover', name: '梦境飞行', cd: 18, dur: 6 },
+      attacks: [{ name: '活化烈焰', dmg: 0.45, gain: 1, allyHeal: 0.10, allyRange: 25 * YARD, style: 'fire' }],
+      heal: { name: '回响', pct: 0.10, range: HEAL_RANGE, at: 0.82, cast: 1.5, selfAt: 0.60,
+        echoMark: true, cost: 2, cd: 9 },
+      breath: { name: '梦境吐息', pct: 0.12, cd: 22, cost: 2, cast: 1.5, chargeHeal: true,
+        chargeTime: 1.5, coneHeal: 18 * YARD, targets: 6, essReduce: 6, minTargets: 2,
+        hot: { key: 'dream', dur: 5, tick: 1, total: 0.10 } },
+      burst: { name: '时光停滞', cd: 120, dmg: 0.15, burstT: 6, burstMul: 1, timeStop: true },
+      survival: { kind: 'scaleshield', name: '鳞片屏障', cd: 35, shield: 0.30, shieldT: 8, at: 0.50 },
+      tactical: { kind: 'root', name: '翡翠之缚', fxSchool: 'nature', cd: 18, dmg: 0.15, root: 4,
+        range: 25 * YARD, style: 'nature' },
+      mobility: { kind: 'hover', name: '振翅滑翔', cd: 28, dur: 8, slowImmune: 8, dragonSwift: true },
     },
   },
 };
@@ -1375,15 +1379,15 @@ var NODE_DEF = {
   mill: { min: 1, max: 1 },
   mine: { min: 1, max: 1 },
   farm: { min: 1, max: 1 },
-  st:   { min: 0, max: 0 },
+  st:   { min: 1, max: 1 },   // 马厩也要常驻 1 人：0 守军实测 50 局里 55% 时间空无一人，最长 76s
 };
 var DEF_REINFORCE_MAX = 2;
 
-/* 性格 ↔ 点位绑定：死守/稳重守死角，死忠去铁匠铺，游击/猎手看农场，
+/* 性格 ↔ 点位绑定：死守/稳重守死角与马厩，死忠去铁匠铺，游击/猎手看农场，
    勇猛绝不守点（全程机动进攻）。 */
 var DEF_TRAITS = {
-  turtle: ['mine', 'mill'],
-  steady: ['mine', 'mill'],
+  turtle: ['mine', 'mill', 'st'],
+  steady: ['mine', 'mill', 'st'],
   loyal:  ['bs'],
   roam:   ['farm'],
   hunter: ['farm'],

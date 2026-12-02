@@ -10,10 +10,16 @@ const CLASS_FORMS = {
 };
 
 const FORM_HEIGHT = { humanoid: 30, robe: 30, dracthyr: 33, bear: 22, cat: 17, moonkin: 35, tree: 39, wolf: 19 };
+const MOUNT_SADDLE_HEIGHT = 22;
+const RIDER_HIP_HEIGHT = 11.8;
 
 export function unitForm(unit, time, appearance = modelOverride(unit.cls)) {
   if (time < (unit.ghostWolfUntil || 0)) return 'wolf';
-  return appearance?.form ?? CLASS_FORMS[unit.cls] ?? 'humanoid';
+  const form = appearance?.form ?? CLASS_FORMS[unit.cls] ?? 'humanoid';
+  if (unit.mounted && !unit.dead && form !== 'humanoid' && form !== 'robe') {
+    return unit.role === 'ranged' ? 'robe' : 'humanoid';
+  }
+  return form;
 }
 
 export function modelScale(form, appearance) {
@@ -24,9 +30,12 @@ export function formHeight(form, appearance) {
   return FORM_HEIGHT[form] * modelScale(form, appearance);
 }
 
-export function unitModelHeight(unit, time) {
-  const appearance = modelOverride(unit.cls);
-  return formHeight(unitForm(unit, time, appearance), appearance);
+export function riderLift(form, appearance) {
+  return MOUNT_SADDLE_HEIGHT - RIDER_HIP_HEIGHT * modelScale(form, appearance);
+}
+
+export function unitModelHeight(unit, time, appearance = modelOverride(unit.cls), form = unitForm(unit, time, appearance)) {
+  return formHeight(form, appearance) + (unit.mounted && !unit.dead ? riderLift(form, appearance) : 0);
 }
 
 const ANIMALS = {
@@ -117,56 +126,91 @@ export function drawMoonkin(rig, batch, stride, casting, team, flare, phase, col
   }
 }
 
-/* 龙人（唤魔师真身）：不再是长袍人形 —— 龙首长吻 + 双角 + 长尾 + 背翼，
-   两足立地。配色随阵营走，鳞片青铜 + 腹甲亮色，一眼认出是龙不是人。 */
-export function drawDracthyr(rig, batch, stride, casting, team, color) {
+/* 龙人（唤魔师真身）—— 对齐 dracthyr_demo.html 低模形象：
+   青绿鳞 + 米色腹甲 + 金色饰件（胸带/腰带/肩甲/鬃刺/角尖/尾簇），
+   有手臂爪指、S 形长尾、扇形背翼；读条时张翼。配色随阵营标记。
+   variant：'teal' 恩护（青绿）/ 'red' 湮灭（赤红） */
+const DRACTHYR_PALETTES = {
+  teal: { scale: 0x2fa89a, scaleDark: 0x1f7f74, belly: 0xd9cfa8, gold: 0xc9a13b,
+          claw: 0xe8dfc0, membrane: 0xbfe3c0, eye: 0xffd54f },
+  red:  { scale: 0xb03a2e, scaleDark: 0x7e241d, belly: 0xe0b98a, gold: 0xd4a53c,
+          claw: 0xf0e2c2, membrane: 0xe8a08a, eye: 0xffcf5e },
+};
+export function drawDracthyr(rig, batch, stride, casting, team, variant = 'teal', color) {
   const body = rig.root.matrix;
-  const scale = color ?? 0x9a744a;      // 青铜鳞
-  const scaleDark = 0x6e5233;  // 背部深鳞
-  const belly = 0xd8c9a0;      // 腹甲
-  /* 躯干：前倾的龙胸，比人形厚一倍 */
-  rig.drawPart(batch, body, 'head', scale, 0, 17.5, 1.2, 10.4, 11.4, 8.6);
-  rig.drawPart(batch, body, 'block', belly, 0, 14.2, 4.6, 7.6, 7.4, 1.6);
-  rig.drawPart(batch, body, 'block', team, 0, 20.4, 4.9, 6.6, 1.7, 1.2, -0.3);
-  /* 背脊：沿背一排小锯齿 */
-  for (let i = 0; i < 3; i++) {
-    rig.drawPart(batch, body, 'taper', scaleDark, 0, 23.2 - i * 1.1, 1.0 - i * 3.1,
-      1.5, 3.0 - i * 0.5, 1.5, -0.35, 0);
+  const P = DRACTHYR_PALETTES[variant] || DRACTHYR_PALETTES.teal;
+  const scale = color ?? P.scale, scaleDark = P.scaleDark, belly = P.belly;
+  const gold = P.gold, clawC = P.claw;
+  /* 躯干：龙胸 + 腹甲 + 金胸带/腰带 */
+  rig.drawPart(batch, body, 'head', scale, 0, 18.2, 1.2, 10.4, 11.0, 8.6);
+  rig.drawPart(batch, body, 'block', belly, 0, 14.6, 4.7, 7.6, 7.6, 1.6);
+  rig.drawPart(batch, body, 'block', gold, 0, 21.6, 4.6, 10.8, 1.5, 8.9);   // 胸带
+  rig.drawPart(batch, body, 'block', gold, 0, 13.2, 3.4, 8.4, 1.6, 7.2);    // 腰带
+  rig.drawPart(batch, body, 'block', team, 0, 20.8, 5.4, 6.6, 1.4, 1.2, -0.3);
+  /* 腹甲鳞片板：4 层叠片 */
+  for (let i = 0; i < 4; i++) {
+    rig.drawPart(batch, body, 'block', belly, 0, 16.6 - i * 1.9, 5.3, 6.8 - i * 0.7, 1.2, 1.4);
   }
-  /* 龙首：长吻 + 下颌 + 鼻孔，前伸不是圆脸 */
-  rig.drawPart(batch, body, 'head', scale, 0, 26.6, 6.4, 7.0, 6.0, 7.4);
-  rig.drawPart(batch, body, 'head', scale, 0, 25.2, 11.6, 4.6, 3.6, 6.4);   // 上吻
-  rig.drawPart(batch, body, 'block', belly, 0, 23.4, 12.2, 3.4, 1.7, 5.6);  // 下颌
-  rig.drawPart(batch, body, 'block', 0x2c2013, 1.55, 26.9, 15.1, 0.8, 0.6, 0.6);
-  rig.drawPart(batch, body, 'block', 0x2c2013, -1.55, 26.9, 15.1, 0.8, 0.6, 0.6);
-  /* 双角：向后弯的两支，龙的辨识度核心 */
-  for (const side of [-1, 1]) {
-    rig.drawPart(batch, body, 'taper', scaleDark, side * 2.9, 30.4, 4.2,
-      1.5, 6.6, 1.5, -0.85, -side * 0.34);
-    /* 眉脊 + 亮色眼睛 */
-    rig.drawPart(batch, body, 'block', scaleDark, side * 2.7, 29.3, 8.6, 2.0, 1.1, 2.4);
-    rig.drawPart(batch, body, 'block', 0xffdf7e, side * 3.1, 27.8, 9.6, 0.9, 0.9, 0.9);
+  /* 背部金鬃刺：5 根 */
+  for (let i = 0; i < 5; i++) {
+    rig.drawPart(batch, body, 'taper', gold, 0, 23.6 - i * 1.7, 0.4 - i * 2.6,
+      1.2, 3.2 - i * 0.35, 1.2, -0.62, 0);
   }
-  /* 背翼：平时收拢在背后，读条时张开 */
+  /* 龙首：颅骨 + 头冠 + 长吻 + 下颌 */
+  rig.drawPart(batch, body, 'head', scale, 0, 27.0, 6.2, 7.0, 6.2, 7.4);
+  rig.drawPart(batch, body, 'block', scaleDark, 0, 30.2, 5.4, 4.8, 2.2, 4.6);  // 头冠
+  rig.drawPart(batch, body, 'head', scale, 0, 25.6, 11.6, 4.6, 3.6, 6.6);      // 上吻
+  rig.drawPart(batch, body, 'block', scaleDark, 0, 26.4, 14.9, 1.8, 1.0, 1.2); // 鼻
+  rig.drawPart(batch, body, 'block', scaleDark, 0, 23.4, 12.0, 3.4, 1.6, 5.6); // 下颌
+  /* 双角：两段后掠弯角 + 金角尖；颊刺；发光黄眼 */
   for (const side of [-1, 1]) {
-    const wing = rig.setPivot(side * 4.6, 22.6, -2.4,
-      casting ? -0.9 : -0.25, side * (casting ? 0.95 : 0.5));
+    rig.drawPart(batch, body, 'taper', scaleDark, side * 2.6, 31.0, 3.4,
+      1.4, 5.4, 1.4, -0.62, -side * 0.3);
+    rig.drawPart(batch, body, 'taper', gold, side * 3.6, 34.6, 0.8,
+      0.8, 3.4, 0.8, -1.15, -side * 0.3);
+    rig.drawPart(batch, body, 'taper', gold, side * 3.9, 26.8, 5.6,
+      0.7, 3.2, 0.7, Math.PI / 2 - 0.25, side * 0.62);
+    rig.drawPart(batch, body, 'block', P.eye, side * 2.8, 28.2, 9.7, 1.0, 0.9, 0.8);
+  }
+  /* 手臂：垂在身侧，三爪 */
+  for (const side of [-1, 1]) {
+    const arm = rig.setPivot(side * 6.4, 21.0, 1.2, side * 0.12);
+    rig.drawPart(batch, arm, 'taper', scale, 0, -3.4, 0, 2.0, 6.6, 2.0, 0, -side * 0.16);
+    rig.drawPart(batch, arm, 'taper', scale, 0, -7.6, 0.6, 1.6, 5.6, 1.6, 0.12, -side * 0.1);
+    rig.drawPart(batch, arm, 'block', scaleDark, 0, -10.6, 0.8, 2.2, 2.4, 2.2);
+    for (let f = 0; f < 3; f++) {
+      rig.drawPart(batch, arm, 'block', clawC, (f - 1) * 0.85, -12.3, 1.3,
+        0.55, 1.9, 0.55, 0.35);
+    }
+  }
+  /* 背翼：翼骨两段 + 半透明感浅色翼膜（薄片），读条张开扇动 */
+  for (const side of [-1, 1]) {
+    const wing = rig.setPivot(side * 4.6, 23.0, -2.6,
+      casting ? -0.9 : -0.25, side * (casting ? 0.95 + Math.sin(stride * 6) * 0.08 : 0.5));
     rig.drawPart(batch, wing, 'block', scaleDark, 0, -3.2, -0.6, 1.9, 9.4, 5.2, 0.2, -side * 0.3);
-    rig.drawPart(batch, wing, 'block', scale, side * 1.1, -6.6, -1.2, 1.4, 5.6, 3.6, 0.15, -side * 0.5);
+    rig.drawPart(batch, wing, 'block', scale, side * 1.6, -7.6, -1.6, 1.4, 6.4, 4.4, 0.15, -side * 0.55);
+    /* 翼膜：连在两段翼骨之间的浅色薄片 */
+    rig.drawPart(batch, wing, 'block', P.membrane, side * 3.0, -5.0, -1.4,
+      0.5, 8.6, 8.4, 0, -side * 0.62);
   }
-  /* 长尾：三节，随步伐摆动 */
+  /* 长尾：S 形三节 + 尾尖金箭簇，随步伐摆动 */
   const tailSwing = stride * 0.5;
-  rig.drawPart(batch, body, 'taper', scale, 0, 14.5, -7.4, 5.2, 9.0, 5.2, 1.15, tailSwing * 0.4);
-  rig.drawPart(batch, body, 'taper', scaleDark, 0, 8.4 - tailSwing * 0.8, -13.2,
-    3.4, 8.0, 3.4, 1.15, tailSwing * 0.8);
-  rig.drawPart(batch, body, 'taper', scaleDark, 0, 3.4 - tailSwing * 1.2, -18.6,
-    2.0, 6.4, 2.0, 1.25, tailSwing * 1.2);
-  /* 两足立地：弯折的龙腿 + 爪 */
+  rig.drawPart(batch, body, 'taper', scale, 0, 14.8, -7.2, 5.2, 9.4, 5.2, 0.95, tailSwing * 0.4);
+  rig.drawPart(batch, body, 'taper', scaleDark, 0, 8.0 - tailSwing * 0.8, -14.0,
+    3.4, 8.6, 3.4, 0.7, tailSwing * 0.8);
+  rig.drawPart(batch, body, 'taper', scaleDark, 0, 3.6 - tailSwing * 1.2, -20.4,
+    2.0, 6.8, 2.0, 0.25, tailSwing * 1.2);
+  rig.drawPart(batch, body, 'block', gold, 0, 2.6 - tailSwing * 1.2, -23.8,
+    0.6, 3.4, 2.0, 0.25);
+  /* 两足立地：弯折龙腿 + 米色爪趾 */
   for (const side of [-1, 1]) {
     const leg = rig.setPivot(side * 4.4, 12.6, 1.0, side * stride * 0.42);
-    rig.drawPart(batch, leg, 'block', scale, 0, -3.4, 1.2, 3.8, 7.0, 4.2, 0.35);   // 大腿前倾
-    rig.drawPart(batch, leg, 'block', scaleDark, 0, -8.0, -0.4, 3.0, 5.4, 3.0, -0.4); // 小腿后收
-    rig.drawPart(batch, leg, 'block', belly, 0, -11.6, 1.4, 3.4, 1.7, 4.6);        // 爪
+    rig.drawPart(batch, leg, 'block', scale, 0, -3.4, 1.2, 3.8, 7.0, 4.2, 0.35);
+    rig.drawPart(batch, leg, 'block', scaleDark, 0, -8.0, -0.4, 3.0, 5.4, 3.0, -0.4);
+    rig.drawPart(batch, leg, 'block', belly, 0, -11.6, 1.8, 3.4, 1.7, 4.8);
+    for (let t = 0; t < 3; t++) {
+      rig.drawPart(batch, leg, 'block', clawC, (t - 1) * 1.05, -11.9, 4.4, 0.7, 1.0, 1.5);
+    }
   }
 }
 

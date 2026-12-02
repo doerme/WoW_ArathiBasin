@@ -204,6 +204,14 @@ var ArathiRules = {
     const locked = [];
     const list = [];
     for (const u of all) {
+      /* 命令优先级高于调度器：受令单位直接钉在命令目标点，
+         locked 会把它计入 quota（命令目标不再重复派 AI 的人手），
+         也不参与配对 / 潜行渗透，避免「刚下令就被重排」。 */
+      if (this.orderActive(u)) {
+        this.applyOrderTask(u, u.order.node);
+        locked.push(u);
+        continue;
+      }
       const committed = !bsMine && !urgent
         && u.commitTask === NODE_BS && this.t < u.commitT;
       (u.state === 'capture' || committed ? locked : list).push(u);
@@ -719,6 +727,7 @@ var ArathiRules = {
     // 阈值放宽一点：在水里原地打架、或贴着崖壁磨的人也要赶上岸，
     // 但「正在朝沙滩游」的人净位移一直在涨，不会被误伤
     if (u.wetT > 2.6 && u.wetNet < 34 && u.state !== 'capture') {
+      this.dismount(u);
       const sh = this.shorePoint(u);
       // 上岸之后给几秒「只走桥」的承诺，否则目标还在对岸，
       // 下一帧又照原路线一脚蹚回水里，来回横跳
@@ -733,6 +742,7 @@ var ArathiRules = {
     // 旧版把开旗排在最前，开旗的人被弓手点着也站着读条。
     const tgt = this.pickEnemy(u);
     u.tgt = tgt;
+    if (tgt) this.dismount(u);
     // 守护德铁鬃：交战中怒气够就叠一层，不打断正常战斗/开旗流程
     this.tryFur(u);
     /* 站在待开的旗圈里被骚扰时怎么办，由性格决定（TRAITS.cap）：
@@ -826,6 +836,7 @@ var ArathiRules = {
 
     if (!danger && this.t >= (u.fightHoldT || 0)
         && dc <= n.r * 0.85 && needCap && this.canCapture(u, n) && this.isCapper(u, n)) {
+      this.dismount(u);
       if (u.state !== 'capture') u.capSince = this.t;
       u.state = 'capture';
       u.tgt = null;
@@ -846,6 +857,7 @@ var ArathiRules = {
       } else {
         u.state = 'loot';
         u.tgt = null;
+        if (!tgt && this.prepareMount(u, dist(u.x, u.y, c.x, c.y) - CRATE_PICK_R)) return;
         this.moveTo(u, c.x, c.y, dt, 1);
         return;
       }
@@ -874,8 +886,11 @@ var ArathiRules = {
        ① 血量 ≤ 性格 foodAt          ② 视野内没有可见敌人（foeNearby）
        ③ 不在争夺热点区域（hotZone）  ④ 没有持续伤害 DoT（hasDot）
        ⑤ 没有紧急指挥任务（hotZone 里的任务点被突袭/敌方开旗判定）
-       ②不满足时改为向安全区域撤退（下面 foeNearby 分支），不是原地坐下。 */
-    if (u.hp < u.maxHp * (TRAITS[u.trait].foodAt || 0.4)
+       ②不满足时改为向安全区域撤退（下面 foeNearby 分支），不是原地坐下。
+       勇猛性格的门槛再砍半 —— 机动进攻型极少坐下，优先保持走位待命。
+       受指挥命令约束的单位（orderBusy）不坐：任务没交回不吃饭。 */
+    const foodGate = (TRAITS[u.trait].foodAt || 0.4) * (u.trait === 'brave' ? 0.5 : 1);
+    if (!this.orderBusy(u) && u.hp < u.maxHp * foodGate
         && this.t >= u.foodCd && u.engaged <= 0
         && this.t - u.lastFightT >= FOOD_DELAY
         && !inRiver(u.x, u.y)
@@ -890,32 +905,64 @@ var ArathiRules = {
         this.moveAway(u, dx, dy, dt, u.stealth ? 0.7 : 0.4);
         return;
       }
-      if (u.stealth) this.breakStealth(u, 'food');   // 周围确实没人，坐下才现形
-      u.foodT = this.t + FOOD_TIME;
-      u.foodCd = this.t + FOOD_TIME + FOOD_CD;
-      u.state = 'food';
-      this.stat.food++;
-      this.fx.push({ kind: 'food', x: u.x, y: u.y - 14, t: 0, side: u.side });
-      if (u.side === 'p') this.pushEvent((CLASSES[u.cls] || CLASSES.warrior).name + ' 坐下吃喝');
-      return;
-    }
+      /* 地块安检：脚下是大路/桥/旗圈就别坐 —— 就近找僻静角落，
+         走过去再落座；实在找不到（四面全是路）就不吃，接着干正事。
+         找点结果缓存几秒，别每帧全图扫。 */
+      let spot = u.foodSpot;
+      if (spot && this.foodSpotBlocked(spot.x, spot.y)) spot = u.foodSpot = null;
+      if (!spot && this.t >= u.foodSpotT) {
+        spot = this.findFoodSpot(u);
+        if (spot) u.foodSpot = spot;
+        else u.foodSpotT = this.t + 2;   // 没找到：2 秒后再试，这轮先干活
+      }
+      if (spot) {
+        /* 必须真走到点上、且脚下过安检才落座 —— 只到「附近」就坐，
+           可能还差几步仍站在大路缓冲区里，等于白挪。 */
+        if (dist(u.x, u.y, spot.x, spot.y) > 4 || this.foodSpotBlocked(u.x, u.y)) {
+          u.state = 'move';
+          this.moveTo(u, spot.x, spot.y, dt, 0.85);
+          return;
+        }
+        if (u.stealth) this.breakStealth(u, 'food');   // 周围确实没人，坐下才现形
+        u.foodT = this.t + FOOD_TIME;
+        u.foodCd = this.t + FOOD_TIME + FOOD_CD;
+        u.state = 'food';
+        u.foodTask = u.task;   // 落座时记住岗位：指挥官改派就得起身
+        u.foodSpot = null;
+        this.stat.food++;
+        this.fx.push({ kind: 'food', x: u.x, y: u.y - 14, t: 0, side: u.side });
+        if (u.side === 'p') this.pushEvent((CLASSES[u.cls] || CLASSES.warrior).name + ' 坐下吃喝');
+        return;
+      }    }
 
+    const st = this.playerStyle(u);
     if (dc > n.r * 0.6) {
       u.state = 'move';
       /* 修改点（硬安全规则·大团规避）：敌方大团挡在去任务点的路上时
          不强行穿团接战，横向绕到人少的另一侧；没挡路就照常直达。 */
       const det = this.detourTo(u, n.x, n.y);
-      this.moveTo(u, det.x, det.y, dt, 1);
-      u.wx = det.x; u.wy = det.y;
+      if (!tgt && this.prepareMount(u, dc - n.r * 0.85)) return;
+      this.moveTo(u, det.x, det.y, dt, st ? st.moveMul : 1);      u.wx = det.x; u.wy = det.y;
     } else {
       u.state = 'hold';
-      this.wander(u, n, dt);
+      this.wander(u, n, dt, st ? st.hold : 1);
     }
   },
 
   /* 追人：贴身就直着上，隔着水或者隔着层就老实绕 */
   chase(u, tgt, d, dt) {
     const n = this.nodes[u.task];
+    /* 指挥命令缰绳：受令单位（且已过 2 秒生存反射）不许被风筝拉出任务区，
+       追击目标一旦跑离命令目标点太远，直接归队继续执行任务。 */
+    if (this.orderBusy(u) && n) {
+      const st = this.playerStyle(u);
+      const lim = n.r * (st ? st.leash : 1.9);
+      if (dist(tgt.x, tgt.y, n.x, n.y) > lim
+          || dist(u.x, u.y, n.x, n.y) > lim * 1.5) {
+        this.moveTo(u, n.x, n.y, dt, 1);
+        return;
+      }
+    }
     /* 守军缰绳：常驻守军不为一个人跑出旗圈太远，追丢了点等于白送。
        出了 n.r*2.4 就松手回旗，把人交给机动部队。 */
     if (n && n.owner === u.side && u.task === n.i && NODE_DEF[n.id]
@@ -1011,6 +1058,52 @@ var ArathiRules = {
   chaseLimit(u) {
     const tr = TRAITS[u.trait] || TRAITS.steady;
     return CHASE_MAX_BASE + CHASE_MAX_PER * tr.chase;
+  },
+
+  /* 吃喝地块安检：旗圈/主干道/桥面/栈道都不许坐，就近找僻静角落 */
+  foodSpotBlocked(x, y) {
+    if (inRiver(x, y)) return true;
+    for (const n of this.nodes) {
+      if (dist(x, y, n.x, n.y) < n.r + 16) return true;         // 旗圈
+    }
+    for (const r of ROADS) {
+      if (segDistTo(x, y, r[0], r[1], r[2], r[3]) < 30) return true;   // 主干道
+    }
+    for (const b of BRIDGES) {
+      if (segDistTo(x, y, b.x1, b.y1, b.x2, b.y2) < 46) return true;   // 桥面要道
+    }
+    for (const b of BRIDGE_APPROACH) {
+      if (segDistTo(x, y, b.x1, b.y1, b.x2, b.y2) < 30) return true;   // 上桥栈道
+    }
+    return false;
+  },
+  foodSpotFree(u, x, y) {
+    for (const o of this.units) {
+      if (o === u || o.dead) continue;
+      let ox = null, oy = 0;
+      if (this.t < o.foodT) { ox = o.x; oy = o.y; }
+      else if (o.foodSpot) { ox = o.foodSpot.x; oy = o.foodSpot.y; }
+      if (ox != null && dist(x, y, ox, oy) < 36) return false;
+    }
+    return true;
+  },
+  findFoodSpot(u) {
+    const h0 = heightAt(u.x, u.y);
+    if (!this.foodSpotBlocked(u.x, u.y) && this.foodSpotFree(u, u.x, u.y)) {
+      return { x: u.x, y: u.y };
+    }
+    for (let ri = 0; ri < 5; ri++) {
+      const R = 34 + ri * 32;
+      for (let k = 0; k < 12; k++) {
+        const a = (k / 12) * Math.PI * 2 + u.id * 0.9;
+        const x = clamp(u.x + Math.cos(a) * R, 42, FIELD.w - 42);
+        const y = clamp(u.y + Math.sin(a) * R, 42, FIELD.h - 42);
+        if (h0 !== 'r' && heightAt(x, y) !== h0) continue;      // 不跨层
+        if (this.foodSpotBlocked(x, y) || !this.foodSpotFree(u, x, y)) continue;
+        return { x, y };
+      }
+    }
+    return null;
   },
 
   /* 大团绕行：大团大致挡在「我 → 目标点」的连线上时，把临时路点
@@ -1611,6 +1704,7 @@ var ArathiRules = {
      stampField = 防重复戳字段名，击退走 'knockDropT' 独立戳，
                   避免和"追击放弃记忆"复用的 dropT 互相干扰。 */
   dropDown(u, intoWater, height, from, stampField) {
+    if (u.mounted || u.mountCastUntil) this.dismount(u);
     if (intoWater) {
       // 落水只是溅个水花，不扣血、不算跳崖重伤、也不占跳崖冷却
       if (this.t - (u.splashT || -99) < 0.45) return;
@@ -1675,12 +1769,7 @@ var ArathiRules = {
     // 高度层：低处爬不上去，高处掉下去要摔
     const h0 = heightAt(u.x, u.y);
     if (h0 === 'r') { const r0 = onRampAt(u.x, u.y); if (r0) u.lastRamp = r0; }
-    const sp = u.speed * (mul || 1) * (this.t < u.spdT ? CRATE_SPD : 1)
-      * (this.t < (u.hasteT || 0) ? 1 + (u.hasteMul || 0) : 1)
-      * (this.isTraveling(u) ? 1 + u.travelMul : 1)                // 旅行形态：脱战 +40%
-      * (this.t < u.slowT ? (u.slowMul || 0.78) : 1)
-      * (u.stealth && this.stealthOf(u) ? this.stealthOf(u).speed : 1)
-      * walkingSpeedFactor(u.x, u.y, dx, dy, h0);
+    const sp = this.movementSpeed(u) * (mul || 1) * walkingSpeedFactor(u.x, u.y, dx, dy, h0);
     const k = Math.min(1, (sp * dt) / d);
 
     const nx = u.x + dx * k, ny = u.y + dy * k;
@@ -1776,6 +1865,7 @@ var ArathiRules = {
 
     u.x = nx;
     u.y = ny;
+    if (u.mounted && inRiver(nx, ny)) this.dismount(u);
     u.moving = true;
     u.face = dx >= 0 ? 1 : -1;
     u.walk = (u.walk || 0) + (dt * sp) / 24;
@@ -1799,12 +1889,7 @@ var ArathiRules = {
     const wet = inRiver(u.x, u.y);
     const hpR = u.hp / u.maxHp;
     u.tryMove = true;
-    const sp = u.speed * (0.80 + 0.18 * (kite == null ? KITE_DEFAULT : kite))
-      * (this.t < u.spdT ? CRATE_SPD : 1)
-      * (this.t < (u.hasteT || 0) ? 1 + (u.hasteMul || 0) : 1)
-      * (this.isTraveling(u) ? 1 + u.travelMul : 1)                // 旅行形态：脱战 +40%
-      * (u.stealth && this.stealthOf(u) ? this.stealthOf(u).speed : 1)
-      * (this.t < u.slowT ? (u.slowMul || 0.78) : 1);
+    const sp = this.movementSpeed(u) * (0.80 + 0.18 * (kite == null ? KITE_DEFAULT : kite));
     const h0 = heightAt(u.x, u.y);
     const ux = -dx / d, uy = -dy / d;    // 「远离敌人」的单位向量
     const go = (vx, vy, a) => {
@@ -1891,12 +1976,12 @@ var ArathiRules = {
     u.face = dx >= 0 ? 1 : -1;
   },
 
-  wander(u, n, dt) {
+  wander(u, n, dt, holdMul) {
     u.wanderT -= dt;
     if (u.wanderT <= 0) {
       u.wanderT = 2.6 + Math.random() * 3.4;
       const a = Math.random() * Math.PI * 2;
-      const rr = n.r * (0.18 + Math.random() * 0.5);
+      const rr = n.r * (0.18 + Math.random() * 0.5) * (holdMul || 1);
       u.wx = n.x + Math.cos(a) * rr;
       u.wy = n.y + Math.sin(a) * rr * 0.82;
     }
@@ -2092,6 +2177,7 @@ var ArathiRules = {
         if (c.kind === 'heal' && u.hp > u.maxHp * 0.92) continue;
         if (!this.sameLevel(u.x, u.y, c.x, c.y)) continue;
         if (dist(u.x, u.y, c.x, c.y) > CRATE_PICK_R) continue;
+        if (u.mounted || u.mountCastUntil) this.dismount(u);
         c.taken = true;
         c.respawnAt = this.t + CRATE_RESPAWN;
         const ty = crateTypeOf(c.kind);
@@ -2249,6 +2335,7 @@ var ArathiRules = {
     if (!u || u.dead || u.capNode) return;
     if (n.assaultBy || n.lockT > 0) return;
     if (n.owner === u.side) return;
+    this.dismount(u);
     if (u.stealth) this.breakStealth(u, 'cap');   // 开旗当场现形
     u.capNode = n;
     u.capT = 0;

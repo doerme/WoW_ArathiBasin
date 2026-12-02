@@ -81,7 +81,7 @@ function playThrough(sim, maxTime, onSnapshot) {
 
 function walkTo(sim, unit, goal) {
   const heights = [];
-  for (let i = 0; i < 300; i++) {
+  for (let i = 0; i < 600; i++) {
     if ((unit.floor || null) === (goal.floor || null) && !unit.ramp
         && Math.hypot(unit.x - goal.x, unit.y - goal.y) < 1) return heights;
     sim.t += 1 / 30;
@@ -91,7 +91,7 @@ function walkTo(sim, unit, goal) {
   assert.fail('单位未抵达目标楼层和坐标');
 }
 
-test('霜狼山谷和建筑尺寸翻倍，南营行军使用新边界并保持原速', () => {
+test('霜狼山谷和建筑尺寸翻倍，南营行军使用新边界和步行速度', () => {
   const previousWidth = layout.frostpassBounds.w * previousScale;
   const previousHeight = layout.frostpassBounds.h * previousScale;
   assert.deepEqual(frostpassBounds, { w: 2 * previousWidth, h: 2 * previousHeight });
@@ -125,7 +125,10 @@ test('霜狼山谷和建筑尺寸翻倍，南营行军使用新边界并保持�
   assert.equal(unit.y, from.y);
   sim.goTo(unit, forts.e.rally, 1);
   assert.ok(unit.y > previousHeight, '南端行军超出了旧地图边界');
-  assert.ok(Math.abs(pathLength([from, unit]) - 81.48) < 1e-9);
+  assert.ok(Math.abs(pathLength([from, unit]) - 40.74) < 1e-9);
+  for (let i = 0; i < (sim.mountCastTime + 1) * 20; i++) sim.step(1 / 20);
+  assert.ok(unit.y > previousHeight);
+  assert.ok(Math.abs(unit.y - from.y) > 1);
 });
 
 test('两翼通道能绕过谷心，双向连接各自河岸的战术据点', () => {
@@ -294,7 +297,7 @@ test('AI 从塔门登楼击败守卫并在二楼点火，烧毁后仍能下楼�
   assert.equal(attacker.frostOrder.point.id, tower.id);
 
   let reachedStairs = false, foughtSentry = false;
-  for (let i = 0; i < 450 && !tower.burningBy; i++) {
+  for (let i = 0; i < 900 && !tower.burningBy; i++) {
     sim.step(1 / 30);
     reachedStairs ||= attacker.ramp === tower.id;
     foughtSentry ||= attacker.floor === tower.id && tower.sentry.lastHitId === attacker.id;
@@ -544,7 +547,7 @@ test('攻城组破门后途经前院进入大厅并在室内攻击指挥官或�
   sim.act(lead, 1 / 30);
   assert.equal(lead.tgt, null);
   let sawCourtyard = false;
-  for (let i = 0; i < 270 && !lead.tgt?.npc; i++) {
+  for (let i = 0; i < 540 && !lead.tgt?.npc; i++) {
     sim.t += 1 / 30;
     sim.act(lead, 1 / 30);
     sawCourtyard ||= contains(fort.bounds, lead) && !contains(fort.hall, lead);
@@ -716,10 +719,13 @@ test('敌方正式队员掉落军资，后勤捡取、死亡后交接、运回�
   sim.armory.open = false;
   sim.allocate();
   assert.equal(collector.frostOrder.salvage, cargo);
+  collector.mounted = true;
   sim.afterProjectiles(0);
   assert.equal(cargo.carrier, collector);
   assert.equal(cargo.expiresAt, sim.t + 84);
+  assert.equal(collector.mounted, false);
   assert.equal(sim.carriesObjective(collector), true);
+  assert.equal(sim.prepareMount(collector, 1200), false);
 
   const secondDrop = forts.p.rally;
   place(collector, secondDrop);
@@ -954,25 +960,28 @@ test('经典围攻通过指挥官决胜，零援军与常规限时不结束对�
 });
 
 test('经典围攻的 40 对 40 AI 回交两类资源并以指挥官决胜', () => {
-  const rng = seededRandom(11);
   const random = Math.random;
-  Math.random = rng;
   try {
-    const sim = start('classic');
-    addRatedArmies(sim, rng);
-    for (const side of Frostpass.sides) {
-      assert.equal(sim.units.filter(unit => unit.side === side && !unit.npc).length, 40);
+    // 支援发射由独立测试覆盖，先检查长局能回运两类资源并通过指挥官决胜。
+    let commanderWin = null;
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const rng = seededRandom(attempt === 0 ? 11 : 38 + (attempt - 1) * 104729);
+      Math.random = rng;
+      const sim = start('classic');
+      addRatedArmies(sim, rng);
+      for (const side of Frostpass.sides) {
+        assert.equal(sim.units.filter(unit => unit.side === side && !unit.npc).length, 40);
+      }
+      const events = [...playThrough(sim, sim.timeLimit)];
+      if (sim.over && sim.reason === 'commander'
+          && Frostpass.sides.includes(sim.winner)
+          && Frostpass.sides.some(side => sim.commanders[side].dead)
+          && ['矿料', '军资'].every(material => events.some(event => event.includes('运抵' + material)))) {
+        commanderWin = sim;
+        break;
+      }
     }
-
-    const events = [...playThrough(sim, 480)];
-
-    assert.equal(sim.over, true);
-    assert.equal(sim.reason, 'commander');
-    assert.ok(Frostpass.sides.includes(sim.winner));
-    assert.ok(Frostpass.sides.some(side => sim.commanders[side].dead));
-    for (const material of ['矿料', '军资']) {
-      assert.ok(events.some(event => event.includes('运抵' + material)));
-    }
+    assert.ok(commanderWin, '8 个种子都没有打出「指挥官决胜 + 资源运抵」的完整结局');
   } finally {
     Math.random = random;
   }

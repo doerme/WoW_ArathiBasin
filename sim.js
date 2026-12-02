@@ -5,6 +5,48 @@ function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
 
 var TRAVEL_DELAY = 2.0;  // 旅行形态：脱战多久才变旅行（真实是脱战即可，这里留一点反应时间避免边缘反复横跳）
 var TRAVEL_SAFE_R = 130; // 旅行形态：这个半径内有可见敌人就退回熊形态（同吃喝安全半径）
+var FOOT_SPEED = 0.5;
+var EPIC_MOUNT_SPEED = 2;
+var MOUNT_COMBAT_DELAY = 3;
+
+/* ---------- 指挥命令层（命令总线，AI 指挥官与未来玩家指挥共用）----------
+   指挥官只是「命令源」之一：所有命令带 source / priority 走同一条总线，
+   下游的仲裁、执行器、单位 AI 对来源完全无感 —— 以后玩家接管只需要
+   多注册一个高优先级命令源，不用改任何一行执行逻辑。
+   四级优先级：物理硬状态 > 命令 > 生存反射(2s) > 单位意愿。 */
+var CMD_PRIORITY = { player: 100, script: 90, ai_commander: 80 };
+var CMD_REFLEX = 2.0;      // 生存反射：挨打后 2 秒内允许还手/追击，之后必须归队
+var CMD_THINK_MIN = 5.5;   // 指挥官慢思考节拍下限
+var CMD_THINK_VAR = 2.5;   // 上限 = MIN + VAR（5.5~8 秒）
+var CMD_INTENT_MIN = 8;    // 意图最短存活 8 秒：8 秒内只补兵，不推翻重来
+var CMD_LIFE = 30;         // 任务单默认寿命，到期自动交还调度器
+var CMD_DELAY_MIN = 2.0;   // 通信延迟（模拟「下达后由 AI 自行执行」）
+var CMD_DELAY_VAR = 2.0;
+var PC_LIFE = 18;          // 玩家任务单寿命：短命令，绝不把人全时锁死（B1 的教训）
+
+/* ---------- 玩家文字指令表（只表达意图，不做鼠标微操） ----------
+   玩家写「谁 + 干什么 + 去哪」，解析成一条 source='player' 的普通任务单，
+   走与 AI 指挥官完全相同的命令总线。 */
+var PC_NODE_ALIAS = [
+  ['伐木场', '伐木', '木场', 'mill'],
+  ['矿洞', '金矿', '矿坑', '矿', 'mine'],
+  ['铁匠铺', '铁匠', '铁', 'bs', '中路', '中央'],
+  ['农场', '农', 'farm'],
+  ['马厩', '兽栏', '马', 'st'],
+];
+/* 别名按长度倒序匹配；组的先后决定同长度时的优先级 */
+var PC_VERB_ALIAS = [
+  ['偷点', '潜行偷', '绕后', '偷', 'steal'],
+  ['撤退', '撤回', '退守', '撤', 'retreat'],
+  ['回防', '防守', '守住', '守', '护', 'defend'],
+  ['支援', '增援', '策应', '帮', 'support'],
+  ['集结', '集合', '汇合', 'regroup'],
+  ['突击', '冲击', '进攻', '拿下', '抢', '攻', '打', '推', 'assault'],
+];
+var PC_VERB_OF = ['steal', 'retreat', 'defend', 'support', 'regroup', 'assault'];
+var PC_TRAIT_ALIAS = [['勇猛', 'brave'], ['稳重', 'steady'], ['死忠', 'loyal'],
+  ['游击', 'roam'], ['死守', 'turtle'], ['猎手', 'hunter']];
+var PC_CN_NUM = { '一': 1, '二': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9, '十': 10 };
 
 /* 法术派系表：烙印加成按伤害派系分流 —— 法术系吃魔法烙印，
    其余（物理/无标注的平砍、宠物咬）吃物理烙印。 */
@@ -47,6 +89,8 @@ var Simulation = {
   canControl() { return true; },
   respawnAtFor() { return this.nextRespawn; },
   inWater() { return false; },
+  canMountAt(u) { return !this.inWater(u.x, u.y); },
+  mountCastTime: 3,
   layerAt() { return 0; },
   canAffect() { return true; },
   distanceBetween(a, b) { return dist(a.x, a.y, b.x, b.y); },
@@ -66,6 +110,16 @@ var Simulation = {
   finishKnockback() {},
   interruptObjective() {},
   knockOffScore() { return 0; },
+
+  /* ---- 指挥命令层状态（我们的功能：B3 指挥官 + 玩家命令）----
+     默认关闭（headless 回归保持旧调度器语义），UI 开局传 commanderMode:1/2 打开。
+     2 = 双方都上。意图按 side 存，只指向当前主命令；玩家接管不残留幽灵命令。 */
+  commanderMode: 0,
+  orders: [], reports: [], cmdSeq: 1,
+  cmdThinkT: { p: 9, e: 9 },
+  cmdIntent: { p: null, e: null },
+  cmdStat: null,
+  lineMode: 1,           // 去向虚线：0 关 / 1 仅赶路（默认）/ 2 全部
 
   reset(opts) {
     opts = opts || {};
@@ -87,6 +141,15 @@ var Simulation = {
     this.uid = 1;
     this.allocTimer = 0;
     this.wave = opts.wave || 1;
+    /* 命令总线状态：每次开局彻底清空，绝不跨局残留 */
+    this.commanderMode = opts.commanderMode != null ? opts.commanderMode : 0;
+    this.orders = []; this.reports = []; this.cmdSeq = 1;
+    this.cmdThinkT = { p: 9, e: 9 };
+    this.cmdIntent = { p: null, e: null };
+    this.lineMode = opts.lineMode != null ? opts.lineMode : 1;
+    this.cmdStat = { issued: 0, activated: 0, refused: 0, achieved: 0,
+      arrived: 0, fastArrive: 0, obeySamples: 0, obeyHits: 0, expired: 0,
+      playerIssued: 0, playerAchieved: 0, playerRefused: 0, aiOverridden: 0 };
     this.stat = { drops: 0, glide: 0, softDrop: 0, hardDrop: 0, splash: 0, revenge: 0, ramp: 0, crates: 0, food: 0, skills: 0, heals: 0, casts: 0, stealthCaps: 0, spotted: 0, breakAtk: 0, breakHit: 0, breakCap: 0, breakFood: 0, knockoff: 0 };
     this.populateObjectives();
   },
@@ -128,6 +191,9 @@ var Simulation = {
       x: 0, y: 0,
       task: this.startingTask,
       state: 'move',
+      /* 指挥命令：当前受领的任务单 / 生存反射到期 / 受令时刻。
+         命令只钉「去哪、干什么」，不改战斗打法。 */
+      order: null, orderReflexT: 0, orderAt: 0,
       tgt: null,
       engaged: 0,
       dead: false, deadT: 0, respawnAt: 0,
@@ -177,6 +243,8 @@ var Simulation = {
       atkIdx: 0,        // 无 CD 技能轮转索引
       foodT: 0,         // 吃喝结束时刻，> 当前时间表示正在坐着吃
       foodCd: 0,        // 下一轮吃喝的最早时刻
+      foodSpot: null,   // 吃喝落座点：脚下是大路/旗圈时，就近找的僻静角落
+      foodSpotT: 0,     // 找不到落座点时的重试时刻（别每帧全图扫）
       dotT: 0, dotDps: 0, dotFrom: null,   // 兼容字段：非技能来源的持续伤害（时间膨胀/腐蚀之种）
       /* 技能 DoT：多 DoT 并存。每项 { key, until, dps, from, seed }。
          以前所有 DoT 共用一个 dotT，痛苦术的腐蚀术/痛苦无常互相覆盖，
@@ -262,6 +330,7 @@ var Simulation = {
       dragonMarkT: 0, dragonMarkBy: 0,
       immolateT: 0, immolateNext: 0, immolateBy: 0,
       essenceTickT: 0, chargeTier: 1,
+      timeStopT: 0, echoTgt: 0, echoTgtUntil: 0, essenceFlashT: 0, chargeBreakT: 0, slowRes: 0,
       echoT: 0, echoBy: 0, echoMul: 0,
       dilateT: 0, dilateDot: 0,
       dmgLog: [], rewindCd: 0,
@@ -325,6 +394,11 @@ var Simulation = {
       else if (p.key === 'demonspeed') u.killHaste = p.val || 0.30;
       else if (p.key === 'purge') { u.purgeEvery = p.every || 3; u.purgeCount = 0; }
       else if (p.key === 'glide') { /* fall:0 已在 data.js 生效 */ }
+      else if (p.key === 'dragonScales') u.slowRes = p.val ? 1 - p.val : 0.6;   // 龙鳞韧性：减速时长 ×0.6
+      else if (p.key === 'lifeFlux') u.hasLifeFlux = true;
+      else if (p.key === 'resonance') u.hasResonance = true;
+      else if (p.key === 'elementResonance') u.hasElementResonance = true;
+      else if (p.key === 'breathMaster') u.hasBreathMaster = true;
       else if (p.key === 'mister') { /* 织雾治疗加成已计入技能系数，这里只做面板展示 */ }
       else if (p.key === 'wrath') {
         u.wrathMul = p.val || 0.3; u.wrathDur = p.dur || 3;
@@ -396,6 +470,7 @@ var Simulation = {
        跟着吃这份伤害；自己人的攻击绝不拆自己的图腾。 */
     if (!from) return;
     for (const o of this.totems) {
+      if (!o) continue;
       if (from.side === o.side) continue;             // 自己人不拆自己的图腾
       if (this.distanceBetween(o, tgt) > (o.r + 30)) continue;
       o.hp -= dmg;
@@ -421,6 +496,7 @@ var Simulation = {
           /* 冰冻陷阱：踩中冻结 dur 秒，走 blindT —— 受击立即解除就是「受伤破冻」，
              狂野怒火期间不生效（和硬控免役一致）。只触发一次，然后陷阱失效。 */
           if (z.fired || !this.canControl(o) || this.t < (o.frenzyT || 0)) continue;
+          this.mountCombat(o);
           o.blindT = Math.max(o.blindT || 0, this.t + (z.dur || 4));
           z.fired = true; z.until = this.t;
           this.fx.push({ kind: 'stun', x: o.x, y: o.y - 18, ...this.mapPosition(o), t: 0, color: '#8ED6FF' });
@@ -443,6 +519,9 @@ var Simulation = {
   updateTotems(dt) {
     for (let i = this.totems.length - 1; i >= 0; i--) {
       const o = this.totems[i];
+      /* 本帧可能已被「伤害→击杀萨满→killUnit 清图腾」重入摘掉，i 会越过
+         新数组末尾；跳过空位即可，绝不能在这里读 o.hp。 */
+      if (!o) continue;
       if (o.hp <= 0 || this.t >= o.until) { this.totems.splice(i, 1); continue; }
       const owner = this.unitById(o.owner);
       if (o.effect === 'heal') {
@@ -523,6 +602,7 @@ var Simulation = {
      野兽掌控的两件效果在这里结算：宠物增伤 + 命中概率返还集中值。 */
   petBite(u, p, tgt) {
     if (!tgt || tgt.dead) return;
+    this.mountCombat(u);
     const pc = (CLASSES[u.cls] || {}).pet || {};
     const frenzy = this.t < (u.frenzyT || 0);
     const dance = this.t < (u.burstT || 0) ? (u.burstMul || 1) : 1;
@@ -630,6 +710,7 @@ var Simulation = {
         if (u.dead || u.side !== g.side || !u.gate) continue;
         if (u.gate !== g) continue;
         if (this.distanceBetween(u, g.a) > 30) continue;
+        this.dismount(u);
         /* 主动交互：走到 A 门半径内才触发，落到 B 门，并锁上这个人的内置 CD */
         this.displace(u, clamp(g.b.x, 26, this.field.w - 26),
           clamp(g.b.y, 26, this.field.h - 26));
@@ -739,6 +820,9 @@ var Simulation = {
     u.state = 'move';
     u.tgt = null;
     u.engaged = 0;
+    u.order = null; u.orderReflexT = 0; u.orderAt = 0;  // 复活后重新由指挥官受令
+    this.dismount(u);
+    u.mountCombatUntil = 0;
     u.nav = null;
     u.lastRamp = null;
     u.revengeT = 0; u.fightHoldT = 0;
@@ -748,7 +832,7 @@ var Simulation = {
     u.buffKind = ''; u.buffColor = '#f4ce6e'; u.crate = null; u.crateT = 0;
     u.skillCd = 0; u.healCutT = 0; u.atkCd = {};
     u.burstCd = 0; u.atkIdx = 0;
-    u.foodT = 0; u.foodCd = 0;
+    u.foodT = 0; u.foodCd = 0; u.foodSpot = null; u.foodSpotT = 0;
     u.dotT = 0; u.dotDps = 0; u.dotFrom = null;
     u.dots = [];
     u.seedT = 0; u.seedBy = 0; u.seedVisual = null;
@@ -788,6 +872,7 @@ var Simulation = {
     u.frostCount = 0; u.fingerT = 0; u.dragonMarkT = 0; u.dragonMarkBy = 0;
     u.immolateT = 0; u.immolateNext = 0; u.immolateBy = 0;
     u.essenceTickT = 0; u.chargeTier = 1;
+    u.timeStopT = 0; u.echoTgt = 0; u.echoTgtUntil = 0; u.essenceFlashT = 0; u.chargeBreakT = 0;
     u.echoT = 0; u.echoBy = 0; u.echoMul = 0;
     u.dilateT = 0; u.dilateDot = 0; u.dmgLog = []; u.rewindCd = 0;
     u.scaleT = 0; u.hoverT = 0; u.hoverSlowT = 0;
@@ -862,6 +947,10 @@ var Simulation = {
     this.updateZones(dt);   // 日光术：区域内敌人持续沉默（在 AI 决策前结算）
     this.updateBattlefieldSupplies(dt);
 
+    /* 指挥命令层：先推进命令状态机 / 慢思考产出任务单，
+       再让调度器把命令落到岗位 —— 顺序反了命令会被这一轮重排吃掉。 */
+    this.updateCommander();
+
     // 指挥官：每两秒多重新分一次岗
     this.allocTimer -= dt;
     if (this.allocTimer <= 0) {
@@ -887,10 +976,1268 @@ var Simulation = {
     this.checkEnd();
   },
 
+  /* ================= 指挥命令总线 =================
+     指挥官（AI 或未来的玩家）只往这里写任务单，绝不直接改 u.task / u.state。
+     四级优先级：物理硬状态 > 命令 > 生存反射(2s) > 单位意愿。
+     命令只决定「去哪、干什么」，怎么打仍由单位 AI 自己决定。 */
+
+  /* 结构化战报：headless 测试可断言，UI 直接渲染。 */
+  pushReport(type, text, meta) {
+    const r = Object.assign({ t: this.t, type, text, source: 'ai_commander' }, meta || {});
+    this.reports.push(r);
+    if (this.reports.length > 120) this.reports = this.reports.slice(-80);
+    /* 只有意图/结果/抗命进顶部 feed，避免「已传达」把战报刷满 */
+    if (type === 'intent' || type === 'result' || type === 'refuse') this.pushEvent(text);
+    return r;
+  },
+
+  verbText(v) {
+    return { assault: '突击', defend: '防守', steal: '偷点',
+      regroup: '集结', retreat: '撤退', support: '支援' }[v] || '前往';
+  },
+
+  /* ---------------- 玩家指挥官（文字指令 → 命令总线） ----------------
+     玩家只写「谁 × 干什么 × 去哪」，不点地图、不框选、不微操。
+     同一条命令落到不同性格 / 专精的人身上，执行风格不同（见 orderStyleFor），
+     但目标、岗位、打法决策仍全部交给单位 AI 自己。 */
+  playerHelp() {
+    return '格式：谁 + 干什么 + 去哪 ｜ 例「3人 突击 矿洞」「勇猛 防守 铁匠铺」'
+      + '「奶骑 支援 铁匠铺」「二队 偷点 农场」「全员 集结 铁匠铺」'
+      + ' ｜ 据点：伐木场/矿洞/铁匠铺/农场/马厩'
+      + ' ｜ 动词：突击/防守/偷点/支援/集结/撤退'
+      + ' ｜ 选人：N人/全员/性格名/职业名/近战·远程·治疗/一队·二队·三队/#序号';
+  },
+
+  playerRoster(side) {
+    return this.units.filter(u => u.side === (side || 'p') && !u.dead)
+      .sort((a, b) => a.id - b.id);
+  },
+
+  /* 性格 / 专精决定「怎么执行」：不改目标、不改岗位、不改攻击决策，
+     只改赶路速度、追击缰绳、到位后的站位半径和启动先后。 */
+  orderStyleFor(u) {
+    const cls = CLASSES[u.cls] || {};
+    const heal = !!(cls.skills && cls.skills.heal);
+    let s;
+    if (u.trait === 'brave')
+      s = { key: 'brave', label: '正面压上', leash: 2.3, moveMul: 1.12, hold: 0.85, lag: 0 };
+    else if (u.trait === 'turtle' || u.trait === 'steady')
+      s = { key: 'hold', label: '稳扎稳打守圈', leash: 1.5, moveMul: 0.94, hold: 1.15, lag: 0.5 };
+    else if (u.trait === 'roam' || u.trait === 'hunter')
+      s = { key: 'flank', label: '绕侧翼切入', leash: 2.1, moveMul: 1.06, hold: 0.9, lag: 0.2 };
+    else
+      s = { key: 'loyal', label: '直奔旗圈', leash: 1.9, moveMul: 1.04, hold: 1.0, lag: 0.3 };
+    if (heal || cls.role === 'ranged') {
+      s.leash = Math.min(s.leash, 1.7);
+      s.moveMul = Math.min(s.moveMul, 0.98);
+      s.label += '·保持距离';
+    }
+    return s;
+  },
+
+  playerStyle(u) {
+    const o = this.orderActive(u) ? u.order : null;
+    if (!o || o.source !== 'player') return null;
+    if (!o.style) o.style = {};
+    if (!o.style[u.id]) o.style[u.id] = this.orderStyleFor(u);
+    return o.style[u.id];
+  },
+
+  /* 解析：据点别名 / 动词别名 / 选人（人数 · 性格 · 职业 · 专精 · 小队 · 序号）。
+     纯函数式，不写任何状态，headless 测试可直接断言。 */
+  parsePlayerCommand(text, side) {
+    const raw = String(text || '').trim();
+    if (!raw) return { ok: false, message: '空指令' };
+    if (/^(help|\?|帮助|指令说明)$/i.test(raw))
+      return { ok: false, help: true, message: this.playerHelp() };
+    const low = raw.toLowerCase();
+    const mine = this.playerRoster(side || 'p');
+    let node = -1;
+    for (let i = 0; i < PC_NODE_ALIAS.length && node < 0; i++) {
+      for (const a of PC_NODE_ALIAS[i]) {
+        if (low.indexOf(a.toLowerCase()) >= 0) { node = i; break; }
+      }
+    }
+    if (node < 0) return { ok: false, message: '没听清目标据点（伐木场 / 矿洞 / 铁匠铺 / 农场 / 马厩）' };
+    let verb = '';
+    const flat = [];
+    for (let g = 0; g < PC_VERB_ALIAS.length; g++) {
+      for (const a of PC_VERB_ALIAS[g]) flat.push({ a, v: PC_VERB_OF[g] });
+    }
+    flat.sort((x, y) => y.a.length - x.a.length);
+    for (const f of flat) {
+      if (low.indexOf(f.a.toLowerCase()) >= 0) { verb = f.v; break; }
+    }
+    if (!verb) verb = this.nodes[node].owner === (side || 'p') ? 'defend' : 'assault';
+
+    let pool = mine.slice(), matched = '', squadSel = false;
+    const idxM = raw.match(/#(\d+)/);
+    if (idxM) {
+      const k = parseInt(idxM[1], 10) - 1;
+      pool = mine[k] ? [mine[k]] : [];
+      matched = '#' + idxM[1];
+    } else {
+      const squadM = raw.match(/(一队|二队|三队|1队|2队|3队|前队|中队|后队)/);
+      if (squadM) {
+        const q = { '一队': 0, '1队': 0, '前队': 0, '二队': 1, '2队': 1, '中队': 1,
+          '三队': 2, '3队': 2, '后队': 2 }[squadM[1]];
+        pool = mine.slice(q * 5, q * 5 + 5);
+        matched = squadM[1]; squadSel = true;
+      } else {
+        let tr = '';
+        for (const pair of PC_TRAIT_ALIAS) {
+          if (raw.indexOf(pair[0]) >= 0) { tr = pair[1]; matched = pair[0]; break; }
+        }
+        if (tr) pool = pool.filter(u => u.trait === tr);
+        else {
+          let clsHit = '';
+          for (const k in CLASSES) {
+            const nm = CLASSES[k].name || '';
+            if (nm.length >= 2 && raw.indexOf(nm) >= 0) { clsHit = nm; break; }
+          }
+          if (clsHit) {
+            pool = pool.filter(u => (CLASSES[u.cls] || {}).name === clsHit);
+            matched = clsHit;
+          } else {
+            const kwList = [['治疗', 'heal'], ['奶', 'heal'], ['坦克', 'tank'],
+              ['法系', 'ranged'], ['远程', 'ranged'], ['近战', 'melee'],
+              ['机动', 'scout'], ['潜行', 'scout']];
+            let kw = '';
+            for (const pair of kwList) {
+              if (raw.indexOf(pair[0]) >= 0) { kw = pair[1]; matched = pair[0]; break; }
+            }
+            if (kw) pool = pool.filter(u => {
+              const c = CLASSES[u.cls] || {};
+              if (kw === 'heal') return !!(c.skills && c.skills.heal);
+              if (kw === 'tank') return u.role === 'melee' && c.stat && c.stat.hp >= 1.15;
+              return c.role === kw || u.role === kw;
+            });
+          }
+        }
+      }
+    }
+
+    let count = 0, all = false;
+    const numM = raw.match(/(\d+)\s*人/);
+    if (numM) count = parseInt(numM[1], 10);
+    else {
+      const cnM = raw.match(/([一二三四五六七八九十]+)\s*人/);
+      if (cnM) count = cnM[1] === '十' ? 10 : (PC_CN_NUM[cnM[1]] || 0);
+    }
+    if (/全员|所有人|全部人|全体|所有/.test(raw)) {
+      all = true; count = pool.length; matched = '全员';
+    }
+    if (!count) count = squadSel ? Math.min(pool.length, 5)
+      : verb === 'steal' ? 2 : verb === 'regroup' ? 4 : 3;
+    if (all) count = pool.length;
+    count = Math.max(1, Math.min(15, count));
+    const n = this.nodes[node];
+    pool.sort((a, b) => Math.hypot(a.x - n.x, a.y - n.y) - Math.hypot(b.x - n.x, b.y - n.y));
+    let units = pool.slice(0, count).map(u => u.id);
+    if (!units.length) {
+      units = this.pickOrderUnits(side || 'p', node, count, verb).map(u => u.id);
+      matched = '就近机动部队';
+    }
+    return { ok: true, text: raw, node, verb, units, matched: matched || (count + ' 人'),
+      count: units.length, reason: '玩家指令：' + raw };
+  },
+
+  /* 玩家唯一入口：UI 输入框、快捷按钮、headless 脚本都调它。
+     失败也写一条 player 战报，绝不让指令「点了没反应」。 */
+  playerCommand(text, opts) {
+    opts = opts || {};
+    const side = opts.side || 'p';
+    const p = this.parsePlayerCommand(text, side);
+    if (!p.ok) {
+      this.pushReport('player', (p.help ? '' : '指令未执行：') + p.message,
+        { source: 'player', ok: false, text: String(text || '') });
+      return p;
+    }
+    const o = this.enqueueOrder({
+      source: 'player', side, verb: p.verb, node: p.node, units: p.units,
+      delay: opts.delay != null ? opts.delay : 0.8,
+      life: opts.life != null ? opts.life : PC_LIFE,
+      reason: p.reason, text: p.text, stagger: true,
+    });
+    if (!o) {
+      const msg = '指令未执行：可用人手为空或已被更高优先级命令占用';
+      this.pushReport('player', msg, { source: 'player', ok: false, text: p.text });
+      return { ok: false, message: msg };
+    }
+    this.cmdStat.playerIssued++;
+    const styles = {};
+    for (const id of o.units) {
+      const st = o.style && o.style[id];
+      if (st) styles[st.label] = (styles[st.label] || 0) + 1;
+    }
+    const ack = Object.keys(styles).map(k => k + '×' + styles[k]).join(' · ');
+    const msg = '已下达：' + p.matched + ' ' + this.verbText(p.verb)
+      + this.nodes[p.node].name + '（' + o.units.length + ' 人 · 优先级 100 · 覆盖 AI 命令）';
+    this.pushReport('player', msg + (ack ? ' ｜ 回执 ' + ack : ''),
+      { source: 'player', ok: true, node: p.node, verb: p.verb, units: o.units.length,
+        orderId: o.id, ack, text: p.text });
+    return Object.assign({}, p, { order: o, message: msg, ack });
+  },
+
+  /* 写命令：同单位身上优先级更低/相等的命令被覆盖；高优先级（玩家）不动。
+     玩家接管那天只改 source，执行链一行都不用动。 */
+  enqueueOrder(spec) {
+    if (!spec || spec.node == null || !this.nodes[spec.node]) return null;
+    const units = (spec.units || []).slice();
+    if (!units.length) return null;
+    const o = {
+      id: this.cmdSeq++,
+      source: spec.source || 'ai_commander',
+      priority: spec.priority != null ? spec.priority
+        : (CMD_PRIORITY[spec.source] || CMD_PRIORITY.ai_commander),
+      side: spec.side || 'p',
+      verb: spec.verb || 'assault',
+      node: spec.node,
+      units,
+      issuedAt: this.t,
+      startAt: this.t + (spec.delay != null ? spec.delay
+        : CMD_DELAY_MIN + Math.random() * CMD_DELAY_VAR),
+      until: this.t + (spec.life || CMD_LIFE),
+      status: 'pending',
+      reason: spec.reason || '',
+      intentKey: spec.intentKey || '',
+      arrived: {}, achieved: false, refused: {}, queued: {},
+    };
+    const covered = new Set(units);
+    /* 入队即剔除已被更高优先级命令占用的人：玩家命令不许被 AI 抢走 */
+    for (const prev of this.orders) {
+      if (prev.side !== o.side || prev.status === 'done' || prev.status === 'expired') continue;
+      if (prev.priority <= o.priority) continue;
+      const blocked = new Set(prev.units);
+      o.units = o.units.filter(id => !blocked.has(id));
+      for (const id of blocked) covered.delete(id);
+    }
+    if (!o.units.length) return null;
+    let overridden = 0;
+    for (const prev of this.orders) {
+      if (prev.side !== o.side || prev.status === 'done' || prev.status === 'expired') continue;
+      if (prev.priority > o.priority) continue;          // 玩家命令：AI 不许抢人
+      const keep = prev.units.filter(id => !covered.has(id));
+      if (keep.length !== prev.units.length) {
+        for (const id of prev.units) {
+          if (covered.has(id)) {
+            const u = this.unitById(id);
+            if (u && u.order === prev) u.order = null;
+          }
+        }
+        prev.units = keep;
+      }
+      if (!prev.units.length) {
+        prev.status = 'expired';
+        if (prev.source === 'ai_commander' && o.source === 'player') overridden++;
+        if (this.cmdIntent[prev.side] && this.cmdIntent[prev.side].node === prev.node) {
+          // 意图只记录引用特征，命令撤销时由下一轮思考重建
+        }
+      }
+    }
+    /* 玩家指令：记录每人因性格 / 专精略有先后的启动时刻与执行风格。
+       只作用于 player 源，AI 指挥官的命令节奏完全不变。 */
+    if (spec.stagger) {
+      o.style = {}; o.readyAt = {};
+      for (const id of o.units) {
+        const u = this.unitById(id);
+        const st = u ? this.orderStyleFor(u) : null;
+        if (st) o.style[id] = st;
+        o.readyAt[id] = o.startAt + (st ? st.lag : 0);
+      }
+    }
+    /* 玩家覆盖 AI 的次数：只算本次直接撤空的 AI 单子，不重复计历史。 */
+    if (o.source === 'player') this.cmdStat.aiOverridden += overridden;
+    this.orders.push(o);
+    this.cmdStat.issued++;
+    this.pushReport('order', '已传达：' + o.units.length + ' 人 '
+      + this.verbText(o.verb) + this.nodes[o.node].name
+      + '（约 ' + Math.round(o.startAt - this.t) + ' 秒后行动）',
+      { source: o.source, node: o.node, verb: o.verb, priority: o.priority,
+        units: o.units.length, orderId: o.id });
+    return o;
+  },
+
+  /* 意图未变时不要重新下令，只续期 + 补兵。
+     否则每 5~8 秒「撤销旧命令 → 2~4 秒通信延迟 → 再钉回来」，
+     单位在延迟窗口里被调度器重排，这正是命令层自己造出来的横跳，
+     而且旧命令会被判成 expired，意图达成率也跟着虚低。 */
+  maintainOrder(spec, want) {
+    const cur = this.orders.find(o => o.side === spec.side && o.verb === spec.verb
+      && o.node === spec.node && (o.status === 'active' || o.status === 'pending')
+      && o.source === (spec.source || 'ai_commander'));
+    if (!cur) return this.enqueueOrder(spec);
+    cur.until = Math.max(cur.until, this.t + (spec.life || CMD_LIFE) * 0.6);
+    const need = Math.max(0, (want || cur.units.length) - cur.units.length);
+    if (need > 0) {
+      for (const u of this.pickOrderUnits(spec.side, spec.node, need, spec.verb)) {
+        cur.units.push(u.id);
+        if (cur.status === 'active' && !this.orderBlock(u, cur)) {
+          u.order = cur;
+          u.orderAt = this.t;
+          this.applyOrderTask(u, cur.node);
+        }
+      }
+    }
+    return cur;
+  },
+
+  orderActive(u) {
+    const o = u && u.order;
+    return !!(o && o.status === 'active' && this.t < o.until && !u.dead);
+  },
+
+  /* 命令压过意愿：active 且不在 2 秒生存反射窗口里。
+     吃喝、捡箱、远距离追击这些「个人意愿」全部让位。 */
+  orderBusy(u) {
+    return this.orderActive(u) && this.t >= (u.orderReflexT || 0);
+  },
+
+  /* 命令落地的阻挡原因：临时物理状态（被控/读条/开旗）只排队，
+     状态一解除立刻归队；残血 / 死守性格才是真正的抗命。
+     理由一律写进战报，绝不静默不动。 */
+  orderBlock(u, o) {
+    if (this.t < (u.ccT || 0) || this.t < (u.blindT || 0)
+        || this.t < (u.cycloneT || 0) || this.t < (u.dissolveT || 0))
+      return { text: '被控', retry: true };
+    if (u.state === 'capture' || (u.capNode && u.capT > 0))
+      return { text: '正在开旗', retry: true };
+    if (u.castKind) return { text: '读条中', retry: true };
+    if (o.verb === 'assault' && u.hp < u.maxHp * 0.35)
+      return { text: '血量过低', retry: false };
+    /* 死守性格 + 命令要求离开己方据点：确定性抗命，玩家学得会规律 */
+    if (u.trait === 'turtle' && (o.verb === 'assault' || o.verb === 'steal')) {
+      const hn = this.nodes[u.task];
+      if (hn && hn.owner === u.side) return { text: '死守性格拒不离岗', retry: false };
+    }
+    return null;
+  },
+
+  /* 命令落地：钉岗位但不进 setTask 的惯性/回摆账本 ——
+     否则「刚换岗 12 秒强惯性 + 离岗回摆惩罚」会把刚下的命令顶回原岗位。 */
+  applyOrderTask(u, node) {
+    u.task = node;
+    u.lastTask = node;
+    u.lastTaskT = -999;
+    u.taskT = -999;
+    u.commitTask = null; u.commitT = 0;
+    u.crate = null; u.crateT = 0;        // 命令压过捡箱意愿
+    if (this.t < u.foodT) u.foodT = 0;  // 命令压过吃喝意愿
+  },
+
+  /* 每帧推进命令状态机：延迟 → 激活 → 完成/过期 → 交还调度器。 */
+  resolveOrders() {
+    /* 同帧多条命令一起激活时，高优先级先落地（玩家 > 脚本 > AI 指挥官） */
+    const ordered = this.orders.slice().sort((a, b) => b.priority - a.priority || a.id - b.id);
+    for (const o of ordered) {
+      if (o.status === 'pending') {
+        if (this.t < o.startAt) continue;
+        o.status = 'active';
+        this.cmdStat.activated++;
+        if (!o.queued) o.queued = {};
+        for (const id of o.units) {
+          const u = this.unitById(id);
+          if (!u || u.dead || u.side !== o.side) continue;
+          if (o.readyAt && this.t < o.readyAt[id]) continue;   // 性格启动先后
+          /* 兜底：身上已有更高优先级的 active 命令，低优先级不许抢人 */
+          if (u.order && u.order !== o && u.order.status === 'active'
+              && u.order.priority > o.priority) {
+            o.refused[id] = '已有更高优先级命令';
+            continue;
+          }
+          const blk = this.orderBlock(u, o);
+          if (blk) {
+            o.refused[id] = blk.text;
+            if (blk.retry) o.queued[id] = 1;   // 排队，状态解除后立刻归队
+            else {
+              this.cmdStat.refused++;
+              if (o.source === 'player') this.cmdStat.playerRefused++;
+              this.pushReport('refuse', (CLASSES[u.cls] || CLASSES.warrior).name
+                + ' 拒绝执行：' + blk.text,
+                { source: o.source, node: o.node, verb: o.verb, unit: id });
+            }
+            continue;
+          }
+          u.order = o;
+          u.orderAt = this.t;
+          this.applyOrderTask(u, o.node);
+        }
+      }
+      if (o.status !== 'active') continue;
+      /* 排队重试 + 复活归队：命令有效期内，只要临时物理状态解除、
+         或单位在复活波里重新站起来的，立刻重新钉到命令目标点。
+         命令优先于单位意愿，绝不因为一次 1.5 秒的读条就把人丢下。 */
+      for (const id of o.units) {
+        const u = this.unitById(id);
+        if (!u || u.dead || u.side !== o.side || u.order === o) continue;
+        if (o.readyAt && this.t < o.readyAt[id]) continue;
+        if (u.order && u.order.status === 'active' && u.order.priority > o.priority) continue;
+        if (o.refused[id] && !o.queued[id]) continue;   // 真抗命 / 被高优先级占用，不重试
+        if (this.orderBlock(u, o)) continue;
+        if (o.queued) delete o.queued[id];
+        delete o.refused[id];
+        u.order = o;
+        u.orderAt = this.t;
+        this.applyOrderTask(u, o.node);
+      }
+      const n = this.nodes[o.node];
+      for (const id of o.units) {
+        if (o.arrived[id]) continue;
+        const u = this.unitById(id);
+        if (u && !u.dead && dist(u.x, u.y, n.x, n.y) <= n.r + 12) {
+          o.arrived[id] = this.t;
+          this.cmdStat.arrived++;
+          if (this.t - o.startAt <= 12) this.cmdStat.fastArrive++;
+        }
+      }
+      const mine = n.owner === o.side && !n.assaultBy;
+      const won = mine || n.assaultBy === o.side;
+      if (won && !o.achieved && o.verb !== 'defend') {
+        o.achieved = true;
+        this.cmdStat.achieved++;
+        if (o.source === 'player') this.cmdStat.playerAchieved++;
+        this.pushReport('result', (mine ? '拿下 ' : '突袭 ') + n.name + '，命令达成',
+          { source: o.source, node: o.node, verb: o.verb });
+      }
+      if (this.t >= o.until || (o.achieved && (o.verb === 'assault' || o.verb === 'steal'))) {
+        o.status = 'done';
+        if (!o.achieved) this.cmdStat.expired++;
+        for (const id of o.units) {
+          const u = this.unitById(id);
+          if (u && u.order === o) { u.order = null; u.orderReflexT = 0; }
+        }
+        const it = this.cmdIntent[o.side];
+        if (it && it.node === o.node && it.orderId === o.id) this.cmdIntent[o.side] = null;
+      }
+    }
+    /* 每帧采样遵从率：active 且未被拒绝的单位，岗位必须等于命令目标 */
+    for (const o of this.orders) {
+      if (o.status !== 'active') continue;
+      for (const id of o.units) {
+        if (o.refused[id]) continue;
+        const u = this.unitById(id);
+        if (!u || u.dead) continue;
+        this.cmdStat.obeySamples++;
+        if (u.task === o.node) this.cmdStat.obeyHits++;
+      }
+    }
+    if (this.orders.length > 40) {
+      this.orders = this.orders.filter(o => o.status === 'pending' || o.status === 'active'
+        || this.t - (o.until || 0) < 6).slice(-30);
+    }
+  },
+
+  commanderSides() {
+    return this.commanderMode === 1 ? ['p'] : this.commanderMode === 2 ? ['p', 'e'] : [];
+  },
+
+  updateCommander() {
+    /* 命令总线常驻：即使关掉 AI 指挥官，玩家指令照样要走状态机。
+       没有命令时 resolveOrders 只是空转，对旧调度器零影响。 */
+    this.resolveOrders();
+    if (!this.commanderMode) return;
+    for (const side of this.commanderSides()) {
+      if (this.t < (this.cmdThinkT[side] || 0)) continue;
+      this.cmdThinkT[side] = this.t + CMD_THINK_MIN + Math.random() * CMD_THINK_VAR;
+      this.commanderThink(side);
+    }
+  },
+
+  /* 选人：只调机动部队（常驻守军默认不动），按「离目标近 + 性格适配」排序。
+     已受令 / 正在开旗 / 死亡的人不重复征调。 */
+  pickOrderUnits(side, node, count, verb) {
+    const n = this.nodes[node];
+    const pool = this.units.filter(u => !u.dead && u.side === side
+      && !this.orderActive(u) && u.state !== 'capture' && !(u.capNode && u.capT > 0)
+      && !this.isDefender(u, this.nodes[u.task]));
+    for (const u of pool) {
+      const tr = TRAITS[u.trait] || TRAITS.steady;
+      let fit = 0;
+      if (verb === 'defend') fit = tr.hold * 12;
+      else if (verb === 'steal') fit = (tr.sneak || 0) * 16 + (this.stealthOf(u) ? 30 : 0);
+      else fit = tr.push * 12 + (u.trait === 'brave' ? 8 : 0);
+      u._cmdFit = fit - Math.hypot(u.x - n.x, u.y - n.y) * 0.055;
+    }
+    pool.sort((a, b) => b._cmdFit - a._cmdFit);
+    return pool.slice(0, Math.max(1, count));
+  },
+
+  /* 点位期望值：产出速率 × 人数优势 − 行军成本，加上老兵的时机判断。 */
+  nodeExpect(s, ctx) {
+    const net = s.myIn - s.foeIn;
+    let sc = s.n.w * 36
+      + clamp(net, -3, 3) * 6
+      - s.dist * 0.04
+      + (s.own && s.own !== ctx.side ? 8 : 0)
+      + (s.foeCapping ? 10 : 0)
+      - Math.min(20, (s.n.stall || 0) * 2);
+    /* 老兵与新手最大的区别：卡敌方复活波，趁对方减员发起进攻 */
+    if (ctx.respSoon < 10 && net >= 0) sc += 12;
+    /* 领先 300 分以上转入收缩，不开新战场 */
+    if (ctx.lead > 300 && ctx.t > 60) sc -= 14;
+    return sc;
+  },
+
+  finishThink(side, title, node, verb, reason, order) {
+    const prev = this.cmdIntent[side];
+    /* 同一意图：只刷新时间戳 / 理由 / 当前命令，不重复发战报。
+       主攻点粘性常常让意图连续几十秒不变，横幅不能因此空白。 */
+    if (prev && prev.node === node && prev.verb === verb) {
+      prev.at = this.t;
+      prev.title = title;
+      prev.reason = reason;
+      if (order) prev.orderId = order.id;
+      return;
+    }
+    this.cmdIntent[side] = { node, verb, minUntil: this.t + CMD_INTENT_MIN,
+      at: this.t, orderId: order ? order.id : 0, title, reason };
+    const phase = this.t < 40 ? 'opening' : (this.timeLimit - this.t < 40 ? 'endgame' : 'midgame');
+    this.pushReport('intent', '意图：' + title + '（' + reason + '）',
+      { source: 'ai_commander', node, verb, phase });
+  },
+
+  /* 老兵 AI 指挥官：慢思考（5.5~8 秒），产出「谁 × 干什么 × 去哪」。
+     抢分 / 回防 / 偷点 / 末盘止损五类意图；最短存活 8 秒 + 15% 变更代价。 */
+  commanderThink(side) {
+    const foe = side === 'p' ? 'e' : 'p';
+    const mine = this.units.filter(u => !u.dead && u.side === side);
+    if (!mine.length) return;
+    /* 开局 9 秒沿用既有阵型（主力直插湖心），指挥官不抢方向盘 */
+    if (this.t < 9) {
+      this.finishThink(side, '主力直插铁匠铺，两翼抢近点', NODE_BS, 'assault',
+        '开局阵型，先拿中枢', null);
+      return;
+    }
+    const st = this.nodes.map((n, i) => {
+      const myIn = side === 'p' ? n.pIn : n.eIn;
+      const foeIn = side === 'p' ? n.eIn : n.pIn;
+      return {
+        i, n, own: n.owner, myIn, foeIn,
+        foeCapping: (side === 'p' ? n.capE : n.capP) > 0
+          || (n.owner === side && n.assaultBy === foe),
+        assault: n.assaultBy === side,
+        dist: mine.reduce((a, u) => a + Math.hypot(u.x - n.x, u.y - n.y), 0) / mine.length,
+      };
+    });
+    const left = this.timeLimit - this.t;
+    const lead = this.score[side] - this.score[foe];
+    const ctx = { side, lead, respSoon: this.nextRespawn - this.t, t: this.t };
+
+    /* 1) 紧急回防：自家点被开旗或 2 人以上集火 */
+    const threat = st.filter(s => s.own === side
+      && (s.foeCapping || (s.foeIn >= 2 && s.myIn <= s.foeIn)))
+      .sort((a, b) => (b.n.w - a.n.w) || (b.foeIn - a.foeIn));
+    if (threat.length) {
+      const t0 = threat[0];
+      const pick = this.pickOrderUnits(side, t0.i, 2, 'defend');
+      if (pick.length) {
+        const o = this.maintainOrder({ side, verb: 'defend', node: t0.i,
+          units: pick.map(u => u.id), life: 18, delay: 1.2,
+          reason: t0.n.name + ' 告急（敌 ' + t0.foeIn + ' : 我 ' + t0.myIn + '）' }, 2);
+        this.finishThink(side, '回防 ' + t0.n.name, t0.i, 'defend',
+          t0.n.name + ' 告急、圈内我方 ' + t0.myIn + ' 人', o);
+        return;
+      }
+    }
+
+    /* 2) 末盘落后：全员赌一个点（显式意图，不是把家送光） */
+    if (left < 40 && lead < 0) {
+      const c = st.filter(s => s.own !== side)
+        .sort((a, b) => this.nodeExpect(b, ctx) - this.nodeExpect(a, ctx))[0];
+      if (c) {
+        const pick = this.pickOrderUnits(side, c.i, mine.length, 'assault');
+        const o = this.enqueueOrder({ side, verb: 'assault', node: c.i,
+          units: pick.map(u => u.id), life: Math.max(12, Math.min(35, left)), delay: 0.8,
+          reason: '末盘落后 ' + Math.round(-lead) + ' 分，全力抢 ' + c.n.name });
+        this.finishThink(side, '全员抢 ' + c.n.name, c.i, 'assault',
+          '末盘落后 ' + Math.round(-lead) + ' 分，只剩 ' + Math.round(left) + ' 秒', o);
+        return;
+      }
+    }
+
+    /* 3) 主攻：只在「机会窗口」介入，其余时间把方向盘交还调度器。
+       100 局 A/B 证明：每 5~8 秒都把一批人钉在自己选的点上，
+       会锁死调度器最擅长的动态分兵（初版胜率 52%→27%、
+       开旗被打断 73.5→94.8 次/局）。老兵的价值是挑时机，
+       不是替下属走路。 */
+    const cand = st.filter(s => s.own !== side && !s.assault)
+      .map(s => ({ s, sc: this.nodeExpect(s, ctx) }))
+      .sort((a, b) => b.sc - a.sc);
+    const timing = ctx.respSoon > 0 && ctx.respSoon < 9;   // 敌方复活前趁减员
+    const softSpot = st.some(s => s.own !== side && s.foeIn === 0 && s.myIn >= 1);
+    const edge = st.some(s => s.own !== side && s.myIn > s.foeIn && s.myIn >= 2);
+    const opportunity = timing || softSpot || edge || lead < -150;
+    if (!opportunity) {
+      const hold = st.filter(s => s.own === side).sort((a, b) => b.n.w - a.n.w)[0];
+      this.finishThink(side, '稳住阵线，由战场调度自行推进',
+        hold ? hold.i : NODE_BS, 'hold',
+        '无明显机会窗口，不占用机动兵力', null);
+    } else if (cand.length) {
+      const prev = this.cmdIntent[side];
+      let target = cand[0];
+      if (prev && (prev.verb === 'assault' || prev.verb === 'steal')) {
+        const pc = cand.find(c => c.s.i === prev.node);
+        if (pc && (this.t < prev.minUntil || cand[0].sc < pc.sc * 1.15)) target = pc;
+      }
+      const s0 = target.s;
+      /* 短促的「箭头」：2~3 人、18 秒，打完立刻交还。
+         机会窗口本身只有几秒，钉太久就变成新的死蹲。 */
+      const want = (lead > 300 && this.t > 60) ? 2
+        : Math.min(3, Math.max(2, Math.round(mine.length * 0.2)));
+      const pick = this.pickOrderUnits(side, s0.i, want, 'assault');
+      if (pick.length) {
+        const why = (timing ? '距敌方复活 ' + Math.round(ctx.respSoon) + ' 秒、' : '')
+          + (softSpot ? '有无人防守的点、' : '')
+          + '圈内 ' + s0.myIn + ':' + s0.foeIn;
+        const o = this.maintainOrder({ side, verb: 'assault', node: s0.i,
+          units: pick.map(u => u.id), life: 18, reason: why }, want);
+        this.finishThink(side, '集中打 ' + s0.n.name, s0.i, 'assault', why, o);
+      }
+    }
+
+    /* 4) 偷点：有空点且有潜行单位，另派 1 人（不占主攻兵力） */
+    const targetI = this.cmdIntent[side] ? this.cmdIntent[side].node : -1;
+    const empty = st.filter(s => s.own !== side && s.foeIn === 0 && s.i !== targetI
+      && this.t >= 10).sort((a, b) => b.n.w - a.n.w)[0];
+    if (empty) {
+      const already = this.orders.some(o => o.side === side && o.verb === 'steal'
+        && o.node === empty.i && (o.status === 'active' || o.status === 'pending'));
+      const sneaks = already ? [] : this.units.filter(u => !u.dead && u.side === side
+        && this.stealthOf(u) && !this.orderActive(u) && u.state !== 'capture'
+        && !this.isDefender(u, this.nodes[u.task]));
+      if (sneaks.length) {
+        const u = sneaks[0];
+        this.enqueueOrder({ side, verb: 'steal', node: empty.i,
+          units: [u.id], life: 20, delay: 2.5,
+          reason: empty.n.name + ' 无人防守，潜行偷点' });
+      }
+    }
+
+    /* 5) 态势简报：每 15 秒一条，让玩家读得懂战场（不刷屏） */
+    if (!this._briefT) this._briefT = {};
+    if (this.t - (this._briefT[side] || -99) >= 15) {
+      this._briefT[side] = this.t;
+      const own = st.filter(s => s.own === side).length;
+      this.pushReport('brief', '态势：控 ' + own + '/5 点 · 比分 '
+        + Math.floor(this.score[side]) + ':' + Math.floor(this.score[foe])
+        + ' · 存活 ' + mine.length + ' 人', { source: 'ai_commander', phase: 'brief' });
+    }
+  },
+
+  /* 去向虚线的数据源：有命令取命令目标，没命令取当前岗位。
+     渲染层只读这个，不碰命令内部实现 —— 玩家接管后虚线自动指向玩家命令。 */
+  lineTarget(u) {
+    if (!u || u.dead) return null;
+    const o = this.orderActive(u) ? u.order : null;
+    const n = this.nodes[o ? o.node : u.task];
+    if (!n) return null;
+    return { x: n.x, y: n.y, r: n.r, node: n.i,
+      verb: o ? o.verb : (n.owner === u.side ? 'defend' : 'assault'),
+      ordered: !!o, flashAt: o ? o.startAt : 0 };
+  },
+
+  /* 当前作战意图（UI 横幅用），只取 active 命令的意图，不残留幽灵文本 */
+  intentText(side) {
+    const po = this.orders.find(o => o.side === (side || 'p') && o.source === 'player'
+      && (o.status === 'active' || o.status === 'pending') && this.t < o.until);
+    if (po) return '玩家指令 · ' + (po.text || (this.verbText(po.verb) + this.nodes[po.node].name));
+    const it = this.cmdIntent[side || 'p'];
+    if (!it || this.t - it.at > 18) return '';
+    return it.title + ' · ' + it.reason;
+  },
+
+  /* 换岗登记：所有 task 赋值走这里，留下「上次岗位 + 换岗时间」，
+     供 postScore 的惯性与回摆惩罚使用 —— 没有这两条，
+     两秒一重排的指挥官会把人像摆棋子一样来回倒手。 */
+  setTask(u, i) {
+    if (u.task === i) return;
+    u.lastTask = u.task;
+    u.lastTaskT = this.t;
+    u.task = i;
+    u.taskT = this.t;
+  },
+
+  /* ---------------- 指挥官分岗 ----------------
+     先算每个点该放几个人，再按性格把「人 × 岗位」配对。
+     正在开旗的人不参与重排，否则旗会一直被打断。 */
+  allocate() {
+    this.allocateSide('p');
+    this.allocateSide('e');
+  },
+
+  allocateSide(side) {
+    const foe = side === 'p' ? 'e' : 'p';
+    const all = [];
+    for (const u of this.units) if (!u.dead && u.side === side) all.push(u);
+    if (!all.length) return;
+
+    const st = this.nodes.map(n => ({
+      i: n.i, n,
+      own: n.owner,
+      myIn: side === 'p' ? n.pIn : n.eIn,
+      // 潜行的人对敌方「看不见」：不算进回防人数，也不暴露开旗进度
+      foeIn: Math.max(0, side === 'p' ? n.eIn - n.eHidden : n.pIn - n.pHidden),
+      capping: (side === 'p' ? n.capP : n.capE) > 0,
+      foeCapping: (side === 'p' ? n.capE : n.capP) > 0
+        || (n.owner === side && n.assaultBy === foe),   // 确认期被突袭 = 旗正被人抢
+      frac: n.assaultBy ? 1 : n.capT / n.capNeed,
+      alarm: n.alarm[side] > this.t,
+      alarmN: n.alarmN[side],
+    }));
+
+    /* 钉岗：正在开旗的人不动；还在往湖心岛路上的进攻承诺也先钉住
+       （湖心岛来回二十多秒，两秒一重排的话人永远在半路上）。
+       但点一旦打下来，承诺当场失效 —— 这就是「开完旗瞬间分流」：
+       只按守点表留人，其余全部转机动，绝不原地蹲到变色。
+       （确认期不需要全员钉死：敌方确认期内开不了旗，期满必易主，
+       留护旗的两个人就够，其余继续推进 —— 全钉死就退回「等占领」了。） */
+    const urgent = st.some(s => s.own === side && (s.foeIn > 0 || s.foeCapping || s.alarm));
+    const bsMine = st[NODE_BS].own === side;
+    const locked = [];
+    const list = [];
+    for (const u of all) {
+      /* 命令优先级高于调度器：受令单位直接钉在命令目标点，
+         locked 会把它计入 quota（命令目标不再重复派 AI 的人手），
+         也不参与配对 / 潜行渗透，避免「刚下令就被重排」。 */
+      if (this.orderActive(u)) {
+        this.applyOrderTask(u, u.order.node);
+        locked.push(u);
+        continue;
+      }
+      const committed = !bsMine && !urgent
+        && u.commitTask === NODE_BS && this.t < u.commitT;
+      (u.state === 'capture' || committed ? locked : list).push(u);
+    }
+
+    const quota = this.nodes.map(() => 0);
+    for (const u of locked) quota[u.task] += 1;
+
+    /* ---- 守点表：每个点只留固定人数，其余全部是机动部队 ----
+       铁匠铺 1–2 人（中枢，治疗/控场优先）、伐木场/金矿/农场/马厩各 1 人。
+       点一开下来就按这张表分流，多的人立刻转
+       进攻 —— 这是修「全员死蹲到变色」的根。 */
+    const defBase = this.nodes.map((n, i) => {
+      const d = NODE_DEF[n.id];
+      if (!d || st[i].own !== side || d.max <= 0) return 0;
+      let need = d.min;
+      // 铁匠铺是全图枢纽：中盘以后（或人手够、已经打起来）常驻 2 人
+      if (n.id === 'bs' && (this.t > 30 || all.length >= 12 || st[i].foeIn > 0)) need = d.max;
+      return Math.min(d.max, need);
+    });
+    /* 增援只允许三种情况，每种最多 +1，合计上限 2：
+       敌方持续强行开旗 / 敌方 2 人以上集火 / 守军已经不在圈里。
+       增援档位带迟滞：升档要敌情持续 4 秒才确认（敌人踩一下圈就走
+       的情况不值得派人跑半张图），降档后再多守 6 秒才撤 ——
+       否则守点人数在 1↔3 之间抖，每一轮重排都在换人，
+       这就是「反复横跳」的另一半来源。
+       唯一例外：敌人正在强行开旗（foeCapping）是最响的警报，
+       第一档立即生效不等确认。 */
+    if (!this.reinLvl) this.reinLvl = {};
+    const rs = this.reinLvl[side]
+      || (this.reinLvl[side] = this.nodes.map(() => ({ lvl: 0, upT: -999, dnT: -999, pend: 0 })));
+    const defTotal = this.nodes.map((n, i) => {
+      const d = NODE_DEF[n.id];
+      if (!d || st[i].own !== side) { rs[i].lvl = 0; rs[i].upT = -999; rs[i].dnT = -999; return 0; }
+      let raw = 0;
+      if (st[i].foeCapping) raw += 1;
+      if (st[i].foeIn >= 2) raw += 1;
+      if (st[i].foeIn > 0 && st[i].myIn === 0) raw += 1;
+      raw = Math.min(DEF_REINFORCE_MAX, raw);
+      const r = rs[i];
+      if (raw > r.lvl) {
+        if (st[i].foeCapping && r.lvl === 0) { r.lvl = 1; r.pend = 0; r.upT = -999; }
+        else {
+          if (r.pend !== raw) { r.pend = raw; r.upT = this.t; }
+          if (this.t - r.upT >= 4) { r.lvl = raw; r.pend = 0; r.upT = -999; r.dnT = -999; }
+        }
+      } else if (raw < r.lvl) {
+        if (r.dnT === -999) r.dnT = this.t;
+        if (this.t - r.dnT >= 6) { r.lvl = raw; r.dnT = -999; }
+      } else {
+        r.pend = 0; r.upT = -999; r.dnT = -999;
+      }
+      // 马厩已有常驻 1 人，增援照常叠加
+      return defBase[i] > 0 ? defBase[i] + r.lvl : Math.min(2, r.lvl);
+    });
+    for (let i = 0; i < this.nodes.length; i++) {
+      if (defTotal[i] > quota[i]) quota[i] = defTotal[i];
+    }
+
+    /* 4) 我方正在开的点（敌方点 / 确认期）—— 至少两个人护旗。
+       不只看 capBy：旗手一被打断 capBy 就清空，但进度还留着，
+       这时候正是最需要护旗、一口气按完的时候。
+       自家点不在这里堆人 —— 那里归守点表管。 */
+    for (const s of st) {
+      if (s.own === side) continue;
+      const opening = s.capping || (s.n.capSide === side && s.n.capT > 0.4)
+        || s.n.assaultBy === side;
+      if (opening) quota[s.i] = Math.max(quota[s.i], 2);
+    }
+
+    /* 开局部署：别让家门口的近点把主力全吸走。
+       常规抢点打分里，离基地最近的马厩 / 农场距离惩罚最小、分数最高，
+       于是开局一大堆人挤去开近点，湖心铁匠铺反倒没人冲。
+       这里开局前九秒直接按「离己方基地多远」摆阵：
+         铁匠铺(湖心) 8 人主力 · 近点(马厩/农场) 2 人 · 次近点(伐木场/矿洞) 2 人
+       余下 3 人分给对面的两个远点当骚扰。两军都用同一套规则、各自按自己的
+       基地算距离，180° 对称不会被破坏。九秒后交回常规指挥官。 */
+    if (this.t < 9) {
+      const base = BASES[side];
+      const order = this.nodes.map((n, i) => ({
+        i, d: Math.hypot(n.x - base.x, n.y - base.y),
+      })).sort((a, b) => a.d - b.d);
+      const open = [0, 0, 0, 0, 0];
+      open[NODE_BS] = 8;                 // 主力直插湖心
+      open[order[0].i] = 2;             // 家门口的近点，只留两个人开旗
+      open[order[1].i] = 2;             // 次近点（伐木场 / 矿洞）
+      open[order[3].i] = 2;
+      open[order[4].i] = 1;
+      // 已经在开旗的人别被抽走，再把这个阵型对齐到在编人数
+      for (let i = 0; i < open.length; i++) open[i] = Math.max(open[i], quota[i]);
+      /* 开局阵型同样服从守点表：已经开下来的点只留固定守军，
+         其余人立刻去压下一个点，不许蹲在旗下等人来。 */
+      for (let i = 0; i < open.length; i++) {
+        if (st[i].own === side) open[i] = Math.min(open[i], defTotal[i]);
+      }
+      let sum = open.reduce((a, b) => a + b, 0);
+      if (sum > all.length) {
+        for (const i of [order[4].i, order[3].i, order[1].i, order[0].i, NODE_BS]) {
+          while (sum > all.length && open[i] > 1) { open[i]--; sum--; }
+          if (sum <= all.length) break;
+        }
+      }
+      /* 剩下的人不塞回湖心岛（那是老版死蹲的来源），交给第 5 步
+         当机动部队去抢下一个点。 */
+      for (let i = 0; i < quota.length; i++) quota[i] = open[i];
+    }
+
+    // 5) 剩下的全去抢点：挑两个最值得打的，主力压一个
+    // 修正「等据点完全占领」：确认期（assaultBy = 我方）的点已经开完旗、
+    // 谁也不能再开，守满 12 秒自动易主 —— 那里只需要守点表留的 2 个护旗手，
+    // 机动部队必须去下一个目标，不能再把主力压在旗下干等变色。
+    let rest = all.length - quota.reduce((a, b) => a + b, 0);
+    let cand = [];
+    if (rest > 0) {
+      cand = st.filter(s => s.own !== side && s.n.assaultBy !== side).map(s => {
+        let d = 0;
+        for (const u of list) d += Math.hypot(u.x - s.n.x, u.y - s.n.y);
+        d /= Math.max(1, list.length);
+        /* 「有人守」要按净人数算：2v1 是我方占优，不该被当成软柿子之外
+           的硬骨头。以前只看 foeIn>0 就扣分、stall 一涨再扣 26，
+           结果伐木场 2 打 1 正要拿下时，分数反而低于无人守的农场，
+           主力被整批抽走，旗卡在半路。现在占优的点反过来加权，僵持惩罚
+           只在「我方没占到人数优势」时才生效。 */
+        const net = s.myIn - s.foeIn;
+        const opening = s.capping || (s.n.capSide === side && s.n.capT > 0.4)
+          || s.n.assaultBy === side;   // 确认期内：把旗守满才算拿下，继续压人
+        const sc = s.n.w * 36               // 点越肥越想打（铁匠铺是硬通货）
+          - Math.max(0, -net) * 4.6         // 真以少打多才换软柿子
+          + Math.min(3, Math.max(0, net)) * 6 // 人数占优的点压上打完
+          - d * 0.042                       // 太远不划算
+          + (s.own === foe ? 6 : 0)         // 抢敌人的点更有价值
+          + (s.foeCapping ? 12 : 0)         // 敌人正在开，赶紧去打断
+          + (opening ? 16 : 0)              // 我们正在开（有进度也算），去把旗护住
+          // 僵持久了换热点的便宜仗可以，但铁匠铺这种硬骨头不能放；
+          // 我方人数占优时不算僵持 —— 那是在推进，不是在拉锯
+          - Math.min(26, (s.n.stall || 0) * 3.2)
+            * (net > 0 ? 0.1 : (s.n.w > 1.4 ? 0.16 : 1));
+        return { s, sc };
+      }).sort((a, b) => b.sc - a.sc);
+
+      if (!cand.length) {
+        /* 五个点全是我方的：剩下的人是机动预备队，不是新的守军 ——
+           压在离敌方基地最近的两个点（那是敌人反扑必经之路），
+           每个点最多再放 4 个，多的往第三个点摊。守点表本身不变：
+           常驻还是 1–2 人，不会退化成全员死蹲。 */
+        const eb = BASES[foe];
+        const order = st.slice().sort((a, b) =>
+          Math.hypot(a.n.x - eb.x, a.n.y - eb.y) - Math.hypot(b.n.x - eb.x, b.n.y - eb.y));
+        for (const s2 of order) {
+          if (rest <= 0) break;
+          const room = Math.max(0, 4 - quota[s2.i]);
+          const take = Math.min(room, rest);
+          quota[s2.i] += take;
+          rest -= take;
+        }
+        if (rest > 0) quota[order[0].i] += rest;
+        rest = 0;
+      } else {
+        /* 主攻点粘性：第一名与上一轮主攻分差 < 10 时沿用旧目标。
+           距离分随人潮流动 —— 人往 B 走，B 的均距就变小、分数就涨，
+           两秒后整队又被吸回去，这是全队 A→B→A 的总开关。
+           只有新目标明显更值得打（领先 ≥10 分）才换。 */
+        if (!this.allocMain) this.allocMain = {};
+        let mainI = cand[0].s.i;
+        const prevMain = this.allocMain[side];
+        if (prevMain != null) {
+          const pc = cand.find(c => c.s.i === prevMain);
+          if (pc && cand[0].sc - pc.sc < 10) mainI = prevMain;
+        }
+        this.allocMain[side] = mainI;
+        const toMain = clamp(Math.round(rest * 0.55), Math.min(4, rest), rest);
+        quota[mainI] += toMain;
+        rest -= toMain;
+        if (rest > 0) {
+          const secI = cand[1] ? cand[1].s.i : mainI;
+          const toSec = Math.ceil(rest * 0.62);
+          quota[secI] += toSec;
+          rest -= toSec;
+        }
+        if (rest > 0) {
+          const thirdI = cand[2] ? cand[2].s.i : (cand[1] ? cand[1].s.i : mainI);
+          quota[thirdI] += rest;
+        }
+      }
+    } else if (quota.reduce((a, b) => a + b, 0) <= 0) {
+      // 五个点全是我方的，多余的人摊到最肥的点
+      let best = 0;
+      for (let i = 1; i < this.nodes.length; i++) if (this.nodes[i].w > this.nodes[best].w) best = i;
+      quota[best] += all.length;
+    }
+
+    // 6) 排岗：所有「人 × 岗位」按意愿排序，一个个落位
+    const assigned = quota.map(() => 0);
+    for (const u of locked) assigned[u.task] += 1;
+
+    const hasHome = st.some(s => s.own === side);
+    const taken = {};
+    for (const u of locked) taken[u.id] = 1;
+
+    /* 记住排岗前每个人的岗位：落位后做「椅子互换」还原 ——
+       u1 A→B 且 u2 B→A 的纯交换没有任何战术价值，
+       只是两个人对着跑一趟全图，这是肉眼最明显的一种横跳。 */
+    const prevTask = new Map();
+    for (const u of list) prevTask.set(u.id, u.task);
+
+    const pairs = [];
+    for (const u of list) {
+      for (let i = 0; i < this.nodes.length; i++) {
+        if (quota[i] <= assigned[i]) continue;
+        pairs.push({ u, i, sc: this.postScore(u, st[i], hasHome) });
+      }
+    }
+    pairs.sort((a, b) => b.sc - a.sc);
+
+    const commitBS = (u, i) => {
+      if (i !== NODE_BS || !bsMine) return;
+      if (dist(u.x, u.y, st[i].n.x, st[i].n.y) > st[i].n.r) {
+        u.commitTask = NODE_BS;
+        u.commitT = this.t + 26;   // 够走完整段桥，到位后还能守一会儿
+      }
+    };
+    for (const p of pairs) {
+      if (taken[p.u.id]) continue;
+      if (assigned[p.i] >= quota[p.i]) continue;
+      this.setTask(p.u, p.i);
+      commitBS(p.u, p.i);
+      assigned[p.i]++;
+      taken[p.u.id] = 1;
+    }
+    /* 椅子互换还原：互换对配额是中性的（两边计数不变），直接还原。 */
+    const moved = list.filter(u => prevTask.get(u.id) !== u.task);
+    for (let a = 0; a < moved.length; a++) {
+      for (let b = a + 1; b < moved.length; b++) {
+        const u1 = moved[a], u2 = moved[b];
+        if (!u1 || !u2) continue;
+        if (prevTask.get(u1.id) === u2.task && prevTask.get(u2.id) === u1.task) {
+          u1.task = prevTask.get(u1.id);
+          u2.task = prevTask.get(u2.id);
+          moved[a] = null; moved[b] = null;
+        }
+      }
+    }
+    /* 潜行渗透：潜行游击队（贼 ×2 + 野德）抽出来摸没人守的点。
+       阿拉希的经典配置就是「1 贼 1 德」的游击组 —— 潜行职业的价值
+       全在偷旗和骚扰，混进正面团等于白给。这里最多派两人分赴两个
+       空点，单走型（敏锐贼 / 野德）优先；只在他原岗位还有别人时才抽，
+       别把主攻点抽空。 */
+    if (this.t >= 10) {
+      const spots = st.filter(s => s.own !== side && s.foeIn === 0)
+        .sort((a, b) => b.n.w - a.n.w);
+      const stealthers = list.filter(u => this.stealthOf(u))
+        .sort((a, b) => {
+          const la = this.classTags(a).lone ? 1 : 0, lb = this.classTags(b).lone ? 1 : 0;
+          if (la !== lb) return lb - la;   // 单走型优先
+          return (TRAITS[b.trait].sneak || 0) - (TRAITS[a.trait].sneak || 0);
+        });
+      const used = {};
+      for (let si = 0; si < 2 && si < spots.length && si < stealthers.length; si++) {
+        const spot = spots[si];
+        /* 最短驻留 8 秒：敌人进圈又出圈会让 foeIn 在 0↔1 抖，
+           把贼拉出来又派回去 —— 不到 8 秒不折腾他（岗位换人除外）。 */
+        const sneaker = stealthers.find(u => !used[u.id]
+          && (assigned[u.task] || 0) > 1
+          && ((st[u.task] && st[u.task].own === side)
+            || this.t - (u.taskT || -999) > 8)
+          && !(st[u.task] && st[u.task].own !== side && st[u.task].foeIn === 0));
+        if (!sneaker) break;
+        used[sneaker.id] = 1;
+        assigned[sneaker.task] = Math.max(0, (assigned[sneaker.task] || 0) - 1);
+        this.setTask(sneaker, spot.i);
+        commitBS(sneaker, spot.i);
+        quota[spot.i] = Math.max(quota[spot.i], 1);
+        assigned[spot.i] = (assigned[spot.i] || 0) + 1;
+      }
+    }
+
+    // 还有没安排的人，一律补到主攻点
+    const extra = cand.length ? cand[0].s.i : NODE_BS;
+    for (const u of list) {
+      if (taken[u.id]) continue;
+      this.setTask(u, extra);
+      commitBS(u, extra);
+      taken[u.id] = 1;
+    }
+
+    /* 7) 捡箱子：排完岗再看谁顺路。
+       一个箱子同阵营只派一个人，派出去的人最多花八秒，走不到就回去干正事。
+       守湖心岛/正在开旗的人不参与 —— 那两件事比一个木箱值钱得多。 */
+    for (const u of all) {
+      /* 受令单位不派去捡箱子：命令压过「顺路捡点东西」的个人意愿 */
+      if (this.orderActive(u)) { u.crate = null; continue; }
+      if (u.crate && (u.crate.taken || this.crates.indexOf(u.crate) < 0)) u.crate = null;
+      if (u.crate && this.t >= u.crateT) u.crate = null;
+      if (u.crate) continue;                        // 已经在路上了，别重复派
+      if (this.isDefender(u, this.nodes[u.task]) || u.state === 'capture') continue;
+      /* 站在一面还没拿下的旗圈里，就别去捡箱子了 ——
+         旗的收益是每分钟的分数，木箱只是 15 秒的增益。 */
+      const cn = this.nodes[u.task];
+      if (cn && cn.owner !== u.side
+          && Math.hypot(u.x - cn.x, u.y - cn.y) <= cn.r * 1.15) continue;
+      if (this.t < 4) continue;                     // 开局先抢点
+      const pick = this.crateTarget(u);
+      if (!pick) continue;
+      u.crate = pick.c;
+      u.crateT = this.t + 6;
+      pick.c[u.side === 'p' ? 'claimP' : 'claimE'] = { by: u.id, t: this.t + 6 };
+    }
+  },
+
+  /* 职业定位标签（只算一次，缓存到单位上）。
+     指挥官以前只看性格，于是出现「奶妈单枪匹马去偷矿洞、刺杀贼钉在自家旗下
+     看旗、潜行贼混进铁匠铺正面团」这种错配。这里按技能表反推每个职业适合
+     干什么，再按岗位类型给适配分。 */
+  classTags(u) {
+    if (u._classTags) return u._classTags;
+    const c = CLASSES[u.cls] || {};
+    const sk = c.skills || {};
+    const hp = (c.stat && c.stat.hp) || 1;
+    const atk = (c.stat && c.stat.atk) || 1;
+    const list = [].concat(sk.attacks || [], sk.burst || [], sk.tactical || [],
+      sk.support || [], sk.mobility || [], sk.survival || []).filter(Boolean);
+    const tank = hp >= 1.08 && atk <= 0.92;
+    const stealth = !!c.stealth;
+    /* 单走型潜行（敏锐贼 / 野德）：有「潜行先手」被动，纯为偷点而生。
+       刺杀贼同样是贼 —— 阿拉希的潜行游击队就是「贼+德」标配，
+       两个贼专精都要承担偷点，只是单走型更纯粹。 */
+    const lone = stealth && (c.passive || []).some(p => p.key === 'opening');
+    const t = {
+      tank,
+      heal: !!sk.heal,
+      stealth,
+      lone,
+      /* 雷达职业（猎人鹰眼）：守点的本质是岗哨 —— 报警、拖时间、打断开旗，
+         视野加成让警报拉得更早，是最经典的守点职业。 */
+      scout: (c.passive || []).some(p => p.key === 'vision'),
+      /* 群体缠绕占 mobility 槽但不是位移 —— 分岗别把奶德当机动位派去偷点 */
+      mobile: c.role === 'scout' || (!!sk.mobility && sk.mobility.kind !== 'rootaoe'),
+      aoe: list.filter(x => x.aoe || (x.targets || 0) > 2).length >= 2,
+      caster: c.role === 'ranged',
+      duel: (c.role === 'melee' || c.role === 'scout') && atk >= 1.0 && !tank,
+      dot: list.filter(x => x.dot).length >= 2,
+    };
+    return (u._classTags = t);
+  },
+
+  /* 是不是这个点的常驻守军：点归我方、任务点就是它，且守点表里要留人。 */
+  isDefender(u, n) {
+    if (!u || !n || u.dead || n.owner !== u.side || u.task !== n.i) return false;
+    const d = NODE_DEF[n.id];
+    return !!d && d.min > 0;
+  },
+
+  /* 这个职业去这个岗位的适配分。和性格分叠加，不改性格权重。 */
+  postFit(u, s) {
+    const t = this.classTags(u);
+    const isBS = s.i === NODE_BS;
+    /* 只有伐木场 / 矿洞算「远点小队」。农场和马厩权重同为 1.0，
+       但离基地近、常年打遭遇战，用 w 判断会把它们误当远点让刺杀贼去单偷。 */
+    const small = s.n.id === 'mill' || s.n.id === 'mine';
+    const underAttack = s.foeIn > 0 || s.foeCapping || s.alarm;
+    let sc = 0;
+
+    if (s.own === u.side) {
+      /* 守自家点 = 岗哨，不是决战：坦克能扛、治疗能续航、雷达职业报警早。
+         纯近战输出守点没价值 —— 对方一转点就是空守；
+         潜行和机动型的价值全在「出去摸」，钉在旗下看旗是纯浪费。 */
+      if (t.tank) sc += 26;
+      if (t.heal) sc += 22;
+      if (t.aoe) sc += 12;
+      if (t.caster) sc += 6;
+      if (t.scout) sc += 10;
+      if (t.duel && !t.tank) sc -= 8;
+      if (t.stealth) sc -= 34;
+      if (t.mobile && !t.stealth) sc -= 8;
+      if (t.dot) sc -= 8;
+      /* 阿拉希正宗守点分工：点位不同，要的守军类型也不同。
+         铁匠铺靠续航+控制拉扯，伐木场靠打断/减速消耗，农场靠近战牵制，
+         金矿靠机动风筝拖时间 —— 纯输出脆皮单独守点等于白送一个点。 */
+      const nid = s.n.id;
+      if (nid === 'bs') {
+        if (t.heal) sc += 14;                       // 治疗第一优先
+        else if (t.aoe || t.caster) sc += 10;       // 控场远程
+        else if (t.duel) sc += 6;                   // 功能近战
+        else sc -= 10;                              // 纯输出 / 脆皮
+      } else if (nid === 'mill') {
+        if (t.scout || t.caster) sc += 14;          // 猎/法/鸟德：打断+消耗
+        if (t.mobile && !t.tank) sc += 8;
+        if (t.tank) sc -= 10;
+        if (t.heal) sc -= 8;
+      } else if (nid === 'farm') {
+        if (t.duel && !t.tank) sc += 14;            // 近战牵制、能脱战
+        if (t.caster) sc -= 6;
+        if (t.heal) sc -= 6;
+      } else if (nid === 'mine') {
+        if (t.mobile) sc += 16;                     // 高机动风筝，只求拖
+        if (t.tank) sc -= 16;
+        if (t.heal) sc -= 18;
+        if (t.caster && !t.mobile) sc -= 8;
+      }
+      // 真打起来了就别再挑职业，能扛能奶的立刻回防最值钱
+      if (underAttack) {
+        if (t.tank) sc += 18;
+        if (t.heal) sc += 16;
+        if (t.aoe) sc += 10;
+        if (t.stealth) sc += 12;
+      }
+    } else if (isBS) {
+      /* 铁匠铺 = 湖心大团：治疗 / AOE / 坦克的正面战场。
+         治疗加分不能给太狠，否则全队奶妈一窝蜂挤在湖心、别的点没人奶。
+         潜行是偷点游击队，塞进正面团等于白给 —— 阿拉希的铁律：
+         潜行职业不该出现在打团的路上。 */
+      if (t.heal) sc += 18;
+      if (t.tank) sc += 16;
+      if (t.aoe) sc += 18;
+      if (t.caster) sc += 8;
+      if (t.stealth) sc -= (t.lone ? 30 : 18);
+      if (t.mobile && !t.stealth) sc -= 6;
+      if (t.dot) sc -= 8;
+    } else if (small) {
+      if (s.foeIn === 0 && !s.foeCapping) {
+        /* 空远点：潜行游击队的主场（矿洞地形隐蔽，是偷袭最佳选择）。
+           两个贼专精 + 野德都要承担偷点；单走型（敏锐/野德）更纯粹，分更高。
+           坦克走得慢、治疗打不死人、慢热 DoT 还没叠起来旗就没了。 */
+        if (t.stealth) sc += t.lone ? 38 : 30;
+        if (t.mobile) sc += 14;
+        if (t.duel) sc += 8;
+        if (t.tank) sc -= 24;
+        if (t.heal) sc -= 30;
+        if (t.caster && !t.mobile) sc -= 6;
+      } else {
+        /* 有人守的远点变成遭遇战：能打、能奶、能扛的反而合适 */
+        if (t.duel) sc += 14;
+        if (t.aoe) sc += 12;
+        if (t.heal) sc += 12;
+        if (t.tank) sc += 8;
+        if (t.stealth) sc -= 8;
+      }
+    } else {
+      /* 农场 / 马厩近点：家门口，攻守都快。空着的近点潜行顺手就能开；
+         有人守时坦克治疗稍微优先，潜行别窝在家门口打消耗战。 */
+      if (t.tank) sc += 10;
+      if (t.heal) sc += 10;
+      if (t.caster) sc += 6;
+      if (s.foeIn === 0 && !s.foeCapping) {
+        if (t.stealth) sc += 12;
+      } else {
+        if (t.stealth) sc -= 14;
+      }
+    }
+    return sc;
+  },
+
+  /* 我这个性格，去这个岗位合不合适 */
+  postScore(u, s, hasHome) {
+    const tr = TRAITS[u.trait];
+    const d = Math.hypot(u.x - s.n.x, u.y - s.n.y);
+    const mine = s.own === u.side;
+    let sc = -d * 0.055 + this.postFit(u, s);
+
+    if (mine) {
+      sc += 11 * tr.hold;
+      // 铁匠铺是湖心岛：刚打下来时人就在岛上，先让这几位守住旗，
+      // 别在两秒一次的重排里一窝蜂散去别的点，留新兵在半路上赶
+      if (s.i === NODE_BS && d < s.n.r * 2.4 && this.t - s.n.capAt < 16) sc += 30;
+      if (s.foeIn > 0) sc += (26 + s.foeIn * 14) * tr.recall;
+      if (s.foeCapping) sc += (34 + s.frac * 40) * tr.recall;   // 旗快被开掉了，拼了
+      if (s.alarm && s.foeIn === 0) sc += (16 + s.alarmN * 3) * tr.recall;  // 守点人求援
+      if (s.foeIn > 0 && s.myIn === 0) sc += 12;
+      /* 性格 ↔ 点位硬绑定（用户规则）：
+         死守/稳重 → 金矿、伐木场；死忠 → 铁匠铺；游击/猎手 → 农场；
+         勇猛 → 绝不守点，全程机动进攻。 */
+      const pref = DEF_TRAITS[u.trait] || [];
+      if (pref.indexOf(s.n.id) >= 0) sc += 24;
+      if (u.trait === 'brave') sc -= 70;
+      /* 守军钉岗：没敌情时不要两秒一换人 —— 守点表认的是「常驻」。
+         只钉表里点名的性格，勇猛照样被赶去冲点。 */
+      if (u.task === s.i && !s.foeIn && !s.foeCapping
+          && pref.indexOf(s.n.id) >= 0) sc += 40;
+      // 单走型潜行别留在自家旗下看旗，那是浪费（刺杀贼不在此列）
+      if (this.classTags(u).lone) sc -= 16 * (tr.sneak || 0);
+    } else {
+      sc += (27 * s.n.w + 9) * tr.push;
+      if (s.foeCapping) sc += 13 * tr.recall;                   // 敌人正在开别的点
+      if (s.capping) sc += 20;                                  // 我们正在开这个点，去护旗
+      /* 有人守 + 僵持才劝退；我方人数占优时那是正在推进，别掉头 */
+      if (s.foeIn > s.myIn && s.n.stall > 5 && u.task !== s.i && s.n.w < 1.4) sc -= 22;
+
+      /* 单走型潜行按性格挑活：sneak 高的专摸空点，有人守就绕着走。
+         刺杀贼虽也潜行，但定位是团战持续伤害，跟大队推进才对。 */
+      if (this.classTags(u).lone) {
+        const sn = tr.sneak || 0;
+        if (s.foeIn === 0) sc += 10 + 34 * sn;
+        else sc -= 14 + 26 * sn;
+      }
+      /* 治疗本职是跟团奶人，不抢旗手：我方人多的点才值得跟过去，
+         独自去空点开旗既浪费奶量又容易被单杀。 */
+      if (this.isHealer(u)) {
+        sc += (s.myIn - 1) * 7;                 // 0人 -7，3人 +14
+        if (s.myIn === 0 && s.foeIn > 0) sc -= 10;
+      }
+    }
+
+    /* 惯性：已经在往这儿走的，别因为一点风吹草动就掉头。
+       基础 20 分之外，刚换岗 12 秒内再叠一份衰减奖励 ——
+       「刚到新岗位就被抽走」是最典型的横跳来源；
+       反向：从某岗位被调走 20 秒内又想回去，按剩余时间扣分，
+       A→B→A 的三连跳就断在这一条上。 */
+    if (s.i === u.task) {
+      sc += 20 + 46 * Math.max(0, (12 - (this.t - (u.taskT || 0))) / 12);
+    } else if (s.i === u.lastTask && this.t < (u.lastTaskT || -999) + 20) {
+      sc -= 34 * (1 - (this.t - (u.lastTaskT || 0)) / 20);
+    }
+
+    // 死守型绝不出自家半场 —— 但开局一个点都没有时，得先跟着去打一个
+    if (tr.home && !mine && hasHome) sc -= 140;
+
+    sc += (u.id % 5) * 0.7;
+    return sc;
+  },
+
+  /* ---------------- 单兵行为 ----------------
+     打架优先于开旗：身边有敌人、或者刚被人打着，先还手解决掉；
+     周围没威胁才轮到「离旗最近的那一个」去读条，其余人打掩护。
+     开旗的人挨打会被打断，掉一半进度，解决完敌人再接着开。 */
   updateUnit(u, dt) {
     u.cd -= dt;
     if (u.skillCd > 0) u.skillCd -= dt;
     if (u.engaged > 0) u.engaged -= dt;
+    /* 指挥命令 · 生存反射：挨打后的 2 秒允许还手 / 追击，之后必须归队。
+       命令压的是「意愿」，不是「本能」—— 这是唯一的限时例外窗口，
+       否则单位会像木桩一样从敌人身边走过去。 */
+    if (this.orderActive(u) && this.t - (u.lastHitT || -99) < 0.35) {
+      u.orderReflexT = this.t + CMD_REFLEX;
+    }
     /* 限时吸血到期（萨满之怒）：清掉，别让 6 秒变永久 */
     if (u.leechT && this.t >= u.leechT) { u.leech = 0; u.leechT = 0; }
     if (u.burstMaxHp && this.t >= u.burstT) {
@@ -916,6 +2263,7 @@ var Simulation = {
         if (this.distanceBetween(u, o) <= (spring.range || HEAL_RANGE)) { need = true; break; }
       }
       if (need) {
+        this.dismount(u);
         this.placeTotem(u, spring.totem, spring);
         u.springCd = this.t + spring.cd;
         u.lastFightT = this.t;
@@ -1034,6 +2382,7 @@ var Simulation = {
     }
 
     if (u.dead) return;
+    if ((u.mounted || u.mountCastUntil) && this.mountBlocked(u)) this.dismount(u);
 
     /* 硬控：动不了、出不了手、开不了旗。DoT/HoT 在上面已经结算过，
        所以「晕住 = 无敌」不成立；冷却照常往前走（被控不是蓄力）。
@@ -1058,9 +2407,13 @@ var Simulation = {
       // 那套索敌会放掉「路过但不在我岗位上」的敌人，坐着的就成了活靶子。
       const foe = this.foeNearby(u, FOOD_SAFE_R);
       /* 修改点（硬安全规则·喝水）：坐下之后条件仍然要持续成立 ——
-         身上跳着 DoT、或脚下变成争夺热点，也立刻起身，已回的血保留。 */
+         身上跳着 DoT、或脚下变成争夺热点，也立刻起身，已回的血保留。
+         指挥官改派岗位（开旗/支援/回防指令）同样立刻起身 —— 吃喝是
+         最低优先级的休闲动作，任何指令都无缝打断它。 */
       if (foe || u.engaged > 0 || this.t - u.lastFightT < FOOD_DELAY
-          || this.hasDot(u) || this.hotZone(u)) {
+          || this.hasDot(u) || this.hotZone(u)
+          || (u.foodTask !== undefined && u.task !== u.foodTask)
+          || this.orderBusy(u)) {          // 命令下达，吃喝立刻中断
         u.foodT = 0;
       } else {
         this.heal(u, u.maxHp * FOOD_HEAL / FOOD_TIME * (1 + (u.foodMul || 0)) * dt);
@@ -1103,11 +2456,15 @@ var Simulation = {
       // 读条照常推进，但人继续往前游，别杵在水面上。
     }
 
+    // 只有实际选择长途调动的 AI 分支会授权本帧使用坐骑速度。
+    u.mountTravel = false;
     this.act(u, dt);
+    if ((u.mounted || u.mountCastUntil) && (!u.mountTravel || !this.canMountAt(u))) this.dismount(u);
   },
 
   fightUnit(u, tgt, dt, n) {
     const role = ROLES[u.role];
+    this.mountCombat(u);
     u.engaged = 0.7;
     u.state = 'fight';
     const dx = tgt.x - u.x, dy = tgt.y - u.y;
@@ -1254,11 +2611,61 @@ var Simulation = {
     return this.t < u.dotT && u.dotDps > 0;
   },
 
-  /* 热点区判定（喝水硬规则③⑤）：
-     · 站在任何一个「正在争夺」的旗圈附近（点不是我方的、或正被突袭/开旗中）
-     · 我自己的任务点正被敌人突袭或敌方开旗 —— 这是紧急任务（回援/守点）
-     · 视野里刚探到敌方大团 —— 主干道交战热点的近似
-     命中任意一条都不许坐下吃喝。 */
+  /* 地面坐骑由长途调动分支发起，战斗和目标交互随时可以打断。 */
+  dismount(u) {
+    u.mounted = false;
+    u.mountCastUntil = 0;
+    u.mountTravel = false;
+  },
+
+  mountCombat(u) {
+    if (!u?.role || u.npc) return;
+    this.dismount(u);
+    u.mountCombatUntil = this.t + MOUNT_COMBAT_DELAY;
+  },
+
+  mountBlocked(u) {
+    return !u.role || u.npc || u.dead || u.stealth || u.capNode || u.castKind
+      || this.t < u.foodT || this.t < u.ghostWolfUntil || this.t < u.feignT
+      || this.t < u.ccT || this.t < u.blindT || this.t < u.cycloneT
+      || this.t < u.rootT || this.t < u.dissolveT || this.t < u.silenceT
+      || this.t < u.mountCombatUntil || u.engaged > 0 || this.hasDot(u)
+      || !this.canMountAt(u) || this.carriesObjective(u);
+  },
+
+  prepareMount(u, remaining) {
+    const footSpeed = u.speed * FOOT_SPEED;
+    const ridingSpeed = footSpeed * EPIC_MOUNT_SPEED;
+    // 守护德在长途徒步中会进入旅行形态，开局的短暂等待也按全程形态估算。
+    const travelSpeed = footSpeed * (1 + (u.travelMul || 0));
+    const shortTrip = !u.mounted && remaining / travelSpeed <= this.mountCastTime + remaining / ridingSpeed;
+    if (shortTrip || this.mountBlocked(u) || this.foeNearby(u, Math.max(60, u.range + 18))) {
+      if (u.mounted || u.mountCastUntil) this.dismount(u);
+      return false;
+    }
+    if (!u.mounted) {
+      if (!u.mountCastUntil) u.mountCastUntil = this.t + this.mountCastTime;
+      if (this.t >= u.mountCastUntil) {
+        u.mountCastUntil = 0;
+        u.mounted = true;
+      }
+    }
+    u.mountTravel = true;
+    return !u.mounted;
+  },
+
+  movementSpeed(u, base = u.speed) {
+    const wet = this.inWater(u.x, u.y);
+    const riding = !wet && u.mounted && u.mountTravel && this.canMountAt(u);
+    const ground = u.role && !u.npc && !wet ? FOOT_SPEED : 1;
+    const travel = !riding && u.role && this.isTraveling(u) ? 1 + u.travelMul : 1;
+    return base * ground * (riding ? EPIC_MOUNT_SPEED : travel)
+      * (this.t < u.spdT ? CRATE_SPD : 1)
+      * (this.t < u.hasteT ? 1 + (u.hasteMul || 0) : 1)
+      * (u.stealth ? this.stealthOf(u)?.speed ?? 1 : 1)
+      * (this.t < u.slowT ? u.slowMul || 0.78 : 1);
+  },
+
   isTraveling(u) {
     if (!(u.travelMul > 0)) return false;                       // 只有守护德有
     if (u.engaged > 0 || this.t - u.lastFightT < TRAVEL_DELAY) return false;
@@ -1271,7 +2678,268 @@ var Simulation = {
      普通职业 210 坐标（约 70 码）内算「看得见」；盗贼索敌本来就远，
      给到 260。开旗手站在旗圈里不隐身（开旗当场现形），所以只要过滤
      掉「还没被自己察觉的潜行者」即可。 */
-  ccDur(u, dur) { return (u && this.t < (u.moonArmorT || 0)) ? dur * 0.5 : dur; },
+  flagOpenerNear(u) {
+    const R = this.stealthOf(u) ? 260 : 210;
+    let best = null, bd = 1e9;
+    for (const n of this.nodes) {
+      if (!n.capBy) continue;
+      if (n.capSide === u.side) continue;
+      const o = this.unitById(n.capBy);
+      if (!o || o.dead || o.side === u.side) continue;
+      const d = Math.hypot(o.x - u.x, o.y - u.y);
+      if (d <= R && d < bd && !this.isHidden(o, u) && this.canHit(u, o)) { bd = d; best = o; }
+    }
+    return best;
+  },
+
+  /* 视野里正在读条的敌人。
+     守点视野只负责拉警报求援，但守军自己也该冲上去打断：
+     常规索敌按「岗位/贴脸」过滤，站桩读条的法系正好两头不沾，
+     于是守军站在圈里眼看敌人读条却不上前。半径与守点视野对齐。 */
+  casterNear(u) {
+    // 潜行者只顺手打断身边的读条：半径给太大会把它从偷点/绕后路上钓走
+    const R = this.stealthOf(u) ? 150 : 210;
+    const n = this.nodes[u.task] || this.nodes[NODE_BS];
+    let best = null, bd = 1e9;
+    for (const o of this.units) {
+      if (o.dead || o.side === u.side) continue;
+      if (!o.castKind) continue;
+      const d = Math.hypot(o.x - u.x, o.y - u.y);
+      if (d > R || d >= bd) continue;
+      const dn = Math.hypot(o.x - n.x, o.y - n.y);
+      if (dn > n.r + R + 40 || this.isHidden(o, u) || !this.canHit(u, o)) continue;
+      bd = d;
+      best = o;
+    }
+    return best;
+  },
+
+  /* 找敌人：只打「跟我任务有关」的，路上不随便停下 */
+  pickEnemy(u) {
+    const role = ROLES[u.role];
+    const n = this.nodes[u.task] || this.nodes[NODE_BS];
+    const tr = TRAITS[u.trait];
+
+    /* 被嘲讽：这几秒强制打嘲讽自己的人，后面所有判断都让路。
+       只写一句 o.tgt = u 是不够的 —— 下一帧就会被「保持旧目标」
+       的距离条件换回去，远程尤其明显，嘲讽等于白放。 */
+    if (this.t < (u.tauntT || 0)) {
+      const by = this.unitById(u.tauntBy);
+      if (by && !by.dead && Math.hypot(by.x - u.x, by.y - u.y) < 420) return by;
+    }
+
+    /* 站在要开的旗圈里、性格是「顶着开 / 先驱逐」的人，眼睛只盯圈内：
+       圈里的人赶出去（或顶着挨）就回去接着开，绝不追出圈外。
+       追杀型不受这个限制 —— 谁动手就追谁。 */
+    let ringR = 0;
+    if ((tr.cap || 'drive') !== 'chase' && n.owner !== u.side
+        && Math.hypot(u.x - n.x, u.y - n.y) <= n.r * 0.95 && this.canCapture(u, n)) {
+      ringR = n.r + 14;
+    }
+
+    /* 守点铁律：敌人进旗圈，第一优先级是冲脸打断开旗，不是追着人打。
+       守军被引走一次，旗就没了 —— 所以这里不看能不能打到、也不看距离
+       （追出去的上限由 chase 里的缰绳管），只认「谁在开我的旗」。 */
+    if (n.owner === u.side && u.task === n.i && NODE_DEF[n.id]) {
+      let ic = null, icd = 1e9;
+      for (const o of this.units) {
+        if (o.dead || o.side === u.side) continue;
+        if (o.capNode !== n || this.isHidden(o, u)) continue;
+        const d = Math.hypot(o.x - u.x, o.y - u.y);
+        if (d < icd) { icd = d; ic = o; }
+      }
+      if (ic) return ic;
+    }
+
+    // 我要守的点正被人开旗 —— 放下手里的事也得冲过去打断。
+    // 但潜行偷点看不见，远处的人不会凭空收到「旗被开了」的消息。
+    if (n.capSide && n.capSide !== u.side && n.capBy) {
+      const cu = this.unitById(n.capBy);
+      if (cu && !cu.dead && this.canHit(u, cu) && Math.hypot(cu.x - u.x, cu.y - u.y) < 320) return cu;
+    }
+
+    /* 视野里有人在开旗（不管是哪个点），先打他。
+       打断一次进度掉一半多，比在原地多砍两下前排有价值得多；
+       以前只认「自己任务点的那面旗」，所以路过看到别人开旗基本不理会。 */
+    const opener = ringR ? null : this.flagOpenerNear(u);
+    if (opener) return opener;
+
+    /* 守点视野看到敌人站桩读条：自己去打断，别光拉警报等队友。
+       眼前已经有贴脸敌人时先还手，免得被远处的读条钓走岗位。 */
+    if (!ringR) {
+      const caster = this.casterNear(u);
+      if (caster) {
+        const closeFoe = this.foeNearby(u, u.range + 16);
+        if (!closeFoe || closeFoe === caster) return caster;
+      }
+    }
+
+    // 刚被谁射了：守旗的人不能等着被风筝死，得还手打回去。
+    // 盗贼例外——只对贴脸的挑衅还手，别被前排一路牵着走，忘了后排。
+    // 修改点：刚被硬规则放手的目标（超出追击上限）这几秒不接回来，
+    // 否则「放弃追击 → 记仇再锁」等于追击上限白设。
+    if (this.t < u.revengeT) {
+      const av = this.unitById(u.lastHitId);
+      if (av && !av.dead && !(this.t < (u.dropT || 0) && u.dropId === av.id)
+          && !this.isHidden(av, u) && this.canHit(u, av)) {
+        const d = Math.hypot(av.x - u.x, av.y - u.y);
+        const dn = Math.hypot(av.x - n.x, av.y - n.y);
+        // 追出去可以，但不能被一路引到地图另一头，把自己点位丢了
+        // 修「开旗人被圈外射手点着却永远不还手」：仇恨目标允许追到
+        // 旗圈外一小段（ringR+55），否则站在圈里无限复读读条
+        if (d < (this.stealthOf(u) ? 110 : 380) && dn < 380
+            && (!ringR || dn <= ringR + 55)) return av;   // 守旗时只回手圈内的挑衅
+      }
+    }
+
+    /* 坐着吃喝的人 = 白给的靶子：只要看得见、离得近，路过也得顺手打。
+       不能走下面那套「按岗位/据点距离过滤」的索敌 —— 吃喝的人多半不在
+       我任务点附近，按那套算就会被当成「跟我无关」直接放过去。 */
+    let duck = null, dd = 1e9;
+    for (const o of this.units) {
+      if (o.dead || o.side === u.side) continue;
+      if (this.t >= o.foodT) continue;   // 只在真坐下的那 6 秒窗口内
+      const d = Math.hypot(o.x - u.x, o.y - u.y);
+      if (d <= 100 && d < dd && !this.isHidden(o, u) && this.canHit(u, o)) { dd = d; duck = o; }
+    }
+    if (duck) return duck;
+
+    /* 修改点（硬安全规则·视野交战）：赶路/守位途中撞见敌人不许擦肩而过。
+       先扫视野，再区分两种情况：
+       · 少量落单敌人（视野内 <BLOB_SIZE 个）→ 交战判定：追杀意愿由
+         chase 权重决定接敌距离，接了就打，防「路过不打」；
+       · 敌方大团（视野内聚够 BLOB_SIZE 个）→ 不强行接团：记下团心，
+         本帧不接战，移动层会绕开，喝水判定也会把它当热点。
+       潜行中的例外：潜行是在执行偷点任务（紧急指挥任务），不打、
+       也不现身交战，保持原路线。正在开旗圈里（ringR）的也不走这条，
+       那里有圈内的既定规则。 */
+    if (!ringR && !this.stealthOf(u)) {
+      const vis = this.visionFoes(u, VISION_R);
+      if (vis.length) {
+        const blob = this.enemyBlob(vis, BLOB_SIZE, BLOB_R);
+        if (blob) {
+          u.blob = { x: blob.x, y: blob.y, t: this.t + 2 };   // 移动/喝水层共用
+        } else {
+          const engageR = Math.max(u.range + 60, 110 + 70 * tr.chase);
+          let near = null, nd = 1e9;
+          for (const o of vis) {
+            const d = dist(o.x, o.y, u.x, u.y);
+            if (d < nd) { nd = d; near = o; }
+          }
+          if (near && nd <= engageR && !(this.t < (u.dropT || 0) && u.dropId === near.id)) {
+            return near;   // 落单敌人在接敌距离内：交战，禁止无视
+          }
+        }
+      }
+    }
+
+    /* 补刀优先：能几下收掉的人，先收掉再去后排。
+       残血近战、被集火的治疗、正在往后退的远程都算。
+       这条不按职业权重打分 —— 一个人头等于对面躺 5 秒，
+       比在满血治疗身上多砍两刀值钱，也是「路上遇到残血」该有的反应。 */
+    if (this.stealthOf(u)) {
+      const prey = this.pickPrey(u, n, 150, 300);
+      if (prey) return prey;
+    }
+
+    /* 盗贼不恋战前排：目标是个没治疗能力的近战，就每帧重新挑，
+       好让他一看到后排的治疗/远程就换过去。 */
+    let huntBack = false;
+    if (u.tgt && !u.tgt.dead) {
+      const tc = CLASSES[u.tgt.cls] || {};
+      huntBack = !!this.stealthOf(u) && u.tgt.role === 'melee'
+        && !(tc.skills && tc.skills.heal);
+    }
+    if (!huntBack && u.tgt && !u.tgt.dead && this.t >= (u.tgt.feignT || 0)
+        && !(this.t < (u.dropT || 0) && u.dropId === u.tgt.id)   // 修改点：刚放手的目标不回接
+        && !this.isHidden(u.tgt, u) && this.canHit(u, u.tgt)) {
+      const d = Math.hypot(u.tgt.x - u.x, u.tgt.y - u.y);
+      // 别被风筝一路引到地图边上，把岗位丢了；但正在点射我的人要追到
+      const dn = Math.hypot(u.tgt.x - n.x, u.tgt.y - n.y);
+      const shooter = this.t < u.revengeT && u.tgt.id === u.lastHitId;
+      if (ringR && dn > ringR) return null;      // 目标跑出圈了：放下，回去开旗
+      if (d < Math.max(u.range + 42, 96) && dn < (shooter ? 380 : 300)) return u.tgt;
+    }
+
+    /* 盗贼的索敌半径比别人大：他要绕开前排去咬后排的治疗/远程，
+       只盯身前 118 的话永远只能跟前排对砍。 */
+    const reach = role.key === 'ranged' ? u.range + 40
+      : this.stealthOf(u) ? 235
+      : role.range + 26;
+    const chaseR = 46 + 44 * tr.chase;
+
+    let best = null, bd = 1e9;
+    for (const o of this.units) {
+      if (o.dead || o.side === u.side) continue;
+      if (this.t < (o.feignT || 0)) continue;   // 假死期间没人锁得了他
+      if (this.t < (u.dropT || 0) && o.id === u.dropId) continue;   // 修改点：刚放手的目标不回接
+      if (ringR && Math.hypot(o.x - n.x, o.y - n.y) > ringR) continue;
+      const d = Math.hypot(o.x - u.x, o.y - u.y);
+      const capN = this.capNodeOf(o);       // 正在开旗的人：放宽距离，评分大幅加分
+      if (d > reach + (capN ? 90 : 60)) continue;
+
+      const dn = Math.hypot(o.x - n.x, o.y - n.y);
+      const atPost = dn <= n.r + 40;
+      const close = d <= chaseR;
+
+      if (dn > 300 && !capN) continue;   // 追出据点太远就没必要了
+      if (!atPost && !close && !capN) continue;
+      if (!atPost && d > reach && !capN) continue;
+      if (this.isHidden(o, u) || !this.canHit(u, o)) continue;
+
+      const hpR = o.hp / o.maxHp;
+      let score = d - (hpR < 0.4 ? 30 : 0);   // 普通职业保持原样，不折腾
+      if (capN) score -= 150;   // 开旗手压过治疗和残血
+      /* 盗贼的活儿是切后排：治疗最优先，其次远程，正面肉盾往后放。
+         只按「谁近打谁」的话，贼一出门就跟战士对砍，完全不像刺客。
+         另外他的残血偏好是连续的——35% 和 5% 不该是一个价，
+         越接近死越值钱，这样才会顺手把眼前的人收掉再去后排。 */
+      if (this.stealthOf(u)) {
+        const oc = CLASSES[o.cls] || CLASSES.warrior;
+        if (oc.skills && oc.skills.heal) score -= 85;
+        else if (o.role === 'ranged') score -= 60;
+        else if (o.role === 'melee') score += 18;
+        if (hpR < 0.5) score -= 45 * Math.pow((0.5 - hpR) / 0.5, 1.2);
+      }
+      if (score < bd) { bd = score; best = o; }
+    }
+    return best;
+  },
+
+  /* 补刀名单：几秒内打得死、且人就在附近（离自己点位也不远）的敌人。
+     血线用绝对值和比例双闸——只看比例会把满血脆皮也算进来，
+     只看绝对值又会盯着一个血厚的前排磨。 */
+  pickPrey(u, n, r, dnMax) {
+    const killHp = u.atk * 2.6;          // 约 3 秒的输出量
+    const ok = (o) => {
+      if (!o || o.dead || o.side === u.side) return false;
+      if (o.hp > killHp) return false;
+      if (o.hp / o.maxHp > 0.45) return false;
+      if (Math.hypot(o.x - u.x, o.y - u.y) > r) return false;
+      if (Math.hypot(o.x - n.x, o.y - n.y) > dnMax) return false;
+      return !this.isHidden(o, u) && this.canHit(u, o);
+    };
+    if (ok(u.tgt)) return u.tgt;         // 已经咬着就别换，免得来回横跳
+    let best = null, bd = 1e9;
+    for (const o of this.units) {
+      if (!ok(o)) continue;
+      const d = Math.hypot(o.x - u.x, o.y - u.y);
+      if (d < bd) { bd = d; best = o; }
+    }
+    return best;
+  },
+
+  nearFlag(u) {
+    for (const n of this.nodes) {
+      if (dist(u.x, u.y, n.x, n.y) <= n.r + 60) return true;
+    }
+    return false;
+  },
+
+  /* 选技能：大招 CD 好了就放，否则轮转无 CD 攻击替代普攻 */
+  /* 月神铠甲（平衡德）：护甲窗口内「受到的」减速时长、击退距离减半。
+     所有施加减速/击退的点都过这两个函数，以后别的减控被动也能复用。 */
+  ccDur(u, dur) { let d = (u && this.t < (u.moonArmorT || 0)) ? dur * 0.5 : dur; if (u && u.slowRes) d *= u.slowRes; return d; },
   ccDist(u, d) { return (u && this.t < (u.moonArmorT || 0)) ? d * 0.5 : d; },
 
   /* 击退落差判定（台风/雷霆风暴共用）：目标 o 被从施法者 u 沿 o-u 方向推开 kn。
@@ -1465,6 +3133,24 @@ var Simulation = {
     }
     const school = s?.fxSchool || s?.style || (u.role === 'ranged' ? 'physical' : 'slash');
     if (!s?.aoe) this.fx.push({ kind: 'hit', ...skillVisualEvent(u, s), school, x: t.x, y: t.y, ...this.mapPosition(t), t: 0, flip: u.x > t.x });
+    /* 恩护·活化烈焰：瞬发填充技 —— 25 码内有掉血队友时改为治疗那名队友 */
+    if (s && s.allyHeal) {
+      let best = null, worst = 0.9;
+      for (const o of this.units) {
+        if (o.dead || o.side !== u.side) continue;
+        if (dist(u.x, u.y, o.x, o.y) > (s.allyRange || 25 * YARD)) continue;
+        const r = o.hp / o.maxHp;
+        if (r < worst) { worst = r; best = o; }
+      }
+      if (best) {
+        let amt = best.maxHp * (s.allyHeal || 0.10);
+        /* 生机流转：移动施法（导航目标未到）治疗 +15% */
+        if (u.hasLifeFlux && u.nav) amt *= 1.15;
+        this.heal(best, amt, u);
+        this.fx.push({ kind: 'heal', school: 'nature', x: best.x, y: best.y - 14, worldY: best.y, t: 0, side: u.side });
+        return;
+      }
+    }
     if (!s) { this.hitTotems(t, dmg, u); this.hurt(t, dmg, u, school); return; }
     const cls = CLASSES[u.cls] || CLASSES.warrior;
     const immune = this.t < (t.immuneT || 0);   // 圣盾术期间负面效果一律不挂
@@ -1541,7 +3227,7 @@ var Simulation = {
     if (s.petMark && !immune) { t.petMarkT = this.t + s.petMark; t.petMarkMul = s.petMarkMul || 0.30; t.petMarkBy = u.id; }
     if (s.silence && !immune) {
       t.silenceT = Math.max(t.silenceT || 0, this.t + s.silence);
-      if (t.castKind) { t.castKind = ''; t.castSkill = null; t.castTgt = null; t.castFriends = null; }
+      this.breakCast(u, t, '沉默');
       this.pushEvent(cls.name + '·' + s.name + ' · 沉默 ' + s.silence + 's');
     }
     if (s.healCut && !immune) {
@@ -1632,11 +3318,26 @@ var Simulation = {
     /* 血魔之握：把人拽到面前 + 短定身。定身走 rootT（走位兜底那个字段），
        不占 stun 的递减窗口 —— 0.8 秒的定身不该把后面的真晕抗掉。 */
     if (s.pull && !immune) this.pullTo(u, t, s.pull);
-    if (s.root && !immune) t.rootT = Math.max(t.rootT || 0, this.t + s.root);
+    if (s.root && !immune) {
+      this.mountCombat(t);
+      t.rootT = Math.max(t.rootT || 0, this.t + s.root);
+    }
     if (s.dodgeT) u.dodgeT = this.t + s.dodgeT;
     if (s.burstT) {
       u.burstT = this.t + s.burstT; u.burstMul = s.burstMul || 1;
       u.burstName = s.name || '爆发';
+      /* 永恒之涌：窗口内蓄力直接视为满蓄力、不可打断，裂解自动溅射（channelHit 读 burstT） */
+      if (s.eternal) {
+        u.chargeTier = 3;
+        this.fx.push({ kind: 'aura', x: u.x, y: u.y, t: 0.8, r: 46, color: '#7C5CFF' });
+        this.pushEvent((CLASSES[u.cls] || {}).name + '·永恒之涌 · 满蓄必发 5 秒');
+      }
+      /* 时光停滞：窗口内回响/梦境吐息双倍目标，所有治疗附带时光回溯护盾 */
+      if (s.timeStop) {
+        u.timeStopT = this.t + s.burstT;
+        this.fx.push({ kind: 'aura', x: u.x, y: u.y, t: 1.0, r: 52, color: '#C8A84B' });
+        this.pushEvent((CLASSES[u.cls] || {}).name + '·时光停滞 · 双倍目标 6 秒');
+      }
     }
     /* 狂野怒火：frenzy 字段把免硬控窗口也写上（与 burstT 同长），宠物增伤
        读同一个 burstT/burstMul，杀戮命令免消耗也读 frenzyT。 */
@@ -1761,6 +3462,7 @@ var Simulation = {
     // 抗性在递减之后再打折：钢铁意志这种被动只影响时长，不影响「被控几次会免疫」
     const real = dur * mul * (1 - (t.ccRes || 0));
     if (real < 0.12) return 0;
+    this.mountCombat(t);
     t.ccT = Math.max(t.ccT || 0, this.t + real);
     /* 眩晕当场打断读条：这一条是硬控真正的价值，
        不然「晕 1.2 秒」只等于让对方少走两步。
@@ -1772,7 +3474,7 @@ var Simulation = {
         t.castGuardCd = this.t + t.castGuardCdVal;
         this.fx.push({ kind: 'imm', x: t.x, y: t.y - 26, ...this.mapPosition(t), t: 0 });
       } else {
-        t.castKind = ''; t.castSkill = null; t.castTgt = null; t.castFriends = null;
+        this.breakCast(null, t, '眩晕');
         t.cd = Math.max(t.cd, 0.25);
         this.fx.push({ kind: 'kick', x: t.x, y: t.y - 22, ...this.mapPosition(t), t: 0 });
         this.pushEvent((CLASSES[t.cls] || {}).name + ' 读条被打断');
@@ -1782,10 +3484,28 @@ var Simulation = {
     return real;
   },
 
+  /* 硬控打断读条的统一入口：蓄力类技能（charge/chargeHeal）被打断时 ——
+     技能立刻进冷却、不产生任何效果（CD 在这里补记，避免打断后 AI 立刻重读），
+     蓄力条进入 0.5 秒红色闪烁；大招窗口内蓄力不可打断（满蓄必发）。 */
+  breakCast(u, t, why) {
+    if (!t || !t.castKind) return false;
+    const s = t.castSkill;
+    if (s && (s.charge || s.chargeHeal)) {
+      if (this.t < (t.burstT || 0)) return false;   // 永恒之涌/时光停滞窗口：满蓄不可打断
+      t.chargeBreakT = this.t + 0.5;
+      if (s.cd) t.atkCd[s.name] = this.t + s.cd;
+      this.pushEvent((CLASSES[t.cls] || {}).name + '·' + s.name + ' 蓄力被打断');
+    }
+    t.castKind = ''; t.castSkill = null; t.castTgt = null; t.castFriends = null;
+    t.channelSkill = null; t.channelNext = 0;
+    return true;
+  },
+
   beginCast(u, kind, skill, burst, tgt, friends, dmg) {
     const cls = CLASSES[u.cls] || CLASSES.warrior;
     /* 窒息：沉默期间起不了新条，也不会偷偷把旧条读下去 */
     if (this.t < (u.silenceT || 0)) { u.cd = Math.max(u.cd, 0.6); return; }
+    this.dismount(u);
     /* 激活（恢复德功能槽）：目标 6 秒窗口内所有读条瞬发。
        在统一入口把读条时长抹成 0，攻击/治疗/带 cast 的战术技能一并覆盖；
        castDmg 的站桩加成随 dur=0 自然消失（和炎爆瞬发同一规则）。 */
@@ -1804,6 +3524,13 @@ var Simulation = {
         x: u.x, y: u.y, ...this.mapPosition(u), t: 0 });
     }
     u.castBurst = !!burst;
+    /* 通用蓄力机制：蓄力技能按下即开始蓄力（上限 1.5 秒）。AI 的「按住时长」
+       由安全程度决定 —— 贴脸（45 内有敌）低蓄 60%，附近（110 内）中蓄 100%，
+       无威胁满蓄 150%；大招窗口内强制满蓄。伤害不打断，硬控打断（见 breakCast）。 */
+    if (skill.charge || skill.chargeHeal) {
+      u.chargeTier = (burst || this.t < (u.burstT || 0)) ? 3
+        : this.foesNear(u, 45) ? 1 : this.foesNear(u, 110) ? 2 : 3;
+    }
     if (skill.channel) {
       u.channelSkill = skill;
       u.channelNext = this.t + (skill.tick || 0.4);
@@ -1830,22 +3557,29 @@ var Simulation = {
     if (u.side === 'p') this.pushEvent(cls.name + ' 读条 ' + skill.name);
   },
 
-  /* 引导逐跳：眼棱朝锁定目标方向打锥形，每 tick 独立结算伤害与光束特效。 */
+  /* 引导逐跳：眼棱朝锁定目标方向打锥形，每 tick 独立结算伤害与光束特效。
+     湮灭·裂解没有 cone —— 单体蓝紫光束；精华攒满或大招窗口时向目标周围
+     4 码溅射（大招窗口自动溅射最多 3 个目标）。 */
   channelHit(u) {
     const s = u.channelSkill;
     const t = u.castTgt;
     if (!s || !t || t.dead || !this.canAffect(u, t)) return;
+    const burstOn = this.t < (u.burstT || 0);
     const dx = t.x - u.x, dy = t.y - u.y;
     const d = Math.hypot(dx, dy) || 1;
     const ux = dx / d, uy = dy / d;
     const hits = [];
-    for (const o of this.units) {
-      if (o.dead || o.side === u.side || !this.canAffect(u, o)) continue;
-      const ox = o.x - u.x, oy = o.y - u.y;
-      const od = Math.hypot(ox, oy);
-      if (od > (s.cone || 20 * YARD) || od < 1) continue;
-      if ((ox * ux + oy * uy) / od < 0.64) continue;   // 约 ±50° 锥形
-      hits.push({ o, od });
+    if (s.cone) {
+      for (const o of this.units) {
+        if (o.dead || o.side === u.side || !this.canAffect(u, o)) continue;
+        const ox = o.x - u.x, oy = o.y - u.y;
+        const od = Math.hypot(ox, oy);
+        if (od > (s.cone || 20 * YARD) || od < 1) continue;
+        if ((ox * ux + oy * uy) / od < 0.64) continue;   // 约 ±50° 锥形
+        hits.push({ o, od });
+      }
+    } else {
+      hits.push({ o: t, od: d });
     }
     hits.sort((a, b) => a.od - b.od);
     const picked = hits.slice(0, s.targets || 5);
@@ -1855,6 +3589,22 @@ var Simulation = {
       t: 0, color: (CLASSES[u.cls] || {}).color || '#A330C9',
     });
     for (const h of picked) this.hurt(h.o, u.castDmg, u);
+    /* 精华迸发溅射：裂解在精华满仓 / 大招窗口时，向目标周围溅射 */
+    if (s.splash && (u.rage >= u.rageMax || burstOn)) {
+      const maxS = burstOn ? (s.splashTargets || 3) : 3;
+      let n = 0;
+      for (const o of this.units) {
+        if (o.dead || o.side === u.side || o === t) continue;
+        if (dist(o.x, o.y, t.x, t.y) > s.splash) continue;
+        if (++n > maxS) break;
+        this.hurt(o, u.castDmg * 0.4, u);
+        this.fx.push({ kind: 'hit', school: s.fxSchool || s.style, x: o.x, y: o.y, t: 0 });
+      }
+      if (n) {
+        u.essenceFlashT = this.t + 0.8;
+        this.fx.push({ kind: 'skill', soft: true, x: t.x, y: t.y - 26, t: 0, text: '精华迸发', color: '#67E8C8' });
+      }
+    }
   },
 
   /* 读条完成：伤害/治疗在这一刻才真正落地 */
@@ -1888,18 +3638,36 @@ var Simulation = {
          治疗链按跳跃距离逐节重算，第一跳仍受 40 码施法距离约束。 */
       const R = s.range || HEAL_RANGE;
       const alive = (lockedFriends || []).filter(o => !o.dead && o.hp < o.maxHp);
-      const friends = (s.targets || 1) > 1
-        ? this.chainPick(u, alive, s)
-        : alive.filter(o => this.distanceBetween(u, o) <= R);
+      let friends;
+      if (s.coneHeal) {
+        /* 恩护·梦境吐息：朝血量最低的队友方向喷 60° 锥形（18 码），锥内队友全吃 */
+        const anchor = alive.slice().sort((a, b) => a.hp / a.maxHp - b.hp / b.maxHp)[0];
+        const dx = anchor.x - u.x, dy = anchor.y - u.y;
+        const dd = Math.hypot(dx, dy) || 1;
+        const ux = dx / dd, uy = dy / dd;
+        friends = alive.filter(o => {
+          const ox = o.x - u.x, oy = o.y - u.y;
+          const od = Math.hypot(ox, oy);
+          return od > 0 && od <= s.coneHeal && (ox * ux + oy * uy) / od >= 0.5;
+        });
+        this.fx.push({ kind: 'breath', school: 'nature', x: u.x, y: u.y, ang: Math.atan2(dy, dx),
+          len: s.coneHeal, t: 0, full: (u.chargeTier || 1) >= 3, heal: true });
+      } else {
+        friends = (s.targets || 1) > 1 ? this.chainPick(u, alive, s)
+          : alive.filter(o => dist(u.x, u.y, o.x, o.y) <= R);
+      }
       if (!friends.length) return;
-      const cnt = Math.min(s.targets || 1, friends.length);
+      let cnt = Math.min(s.targets || 1, friends.length);
+      /* 时光停滞：回响 / 梦境吐息同时作用双倍目标 */
+      if (this.t < (u.timeStopT || 0)) cnt = Math.min(cnt * 2, friends.length);
       const chainHit = [];
       for (let i = 0; i < cnt; i++) {
         const o = friends[i];
-        const tierMul = s.chargeHeal ? [1, 1, 1.33, 1.66][u.chargeTier || 1] : 1;
+        const tierMul = s.chargeHeal ? [0.6, 1, 1.5][Math.min(3, Math.max(1, u.chargeTier || 1)) - 1] : 1;
         const pct = s.pct * Math.pow(s.falloff || 1, i) * tierMul;
         this.heal(o, o.maxHp * pct, u);
-        if (s.echo) { o.echoT = this.t + 15; o.echoBy = u.id; o.echoMul = 0.5; }
+        if (s.echoMark) { u.echoTgt = o.id; u.echoTgtUntil = this.t + 15;
+          this.fx.push({ kind: 'skill', soft: true, x: o.x, y: o.y - 28, t: 0, text: '回响', color: '#7CE0B8' }); }
         if (s.mist && u.mistDur > 0) {
           o.mistT = this.t + (s.mist.dur || u.mistDur);
           o.mistBy = u.id; o.mistMul = s.mist.mul || 0.35;
@@ -1932,7 +3700,48 @@ var Simulation = {
         u.rage = Math.min(u.rageMax, u.rage + (u.eclipseGain || s.dotGain || 0));
       }
       if (s.cd) u.atkCd[s.name] = this.t + s.cd;
-      if (u.role === 'ranged') {
+      /* 通用蓄力资源联动：释放蓄力技能时若有精华，消耗 1 精华缩短冷却（固定值，
+         不受蓄力档位影响）。 */
+      if (s.essReduce && u.rage >= 1) {
+        u.rage -= 1;
+        u.atkCd[s.name] = Math.max(this.t + 2, (u.atkCd[s.name] || this.t) - s.essReduce);
+        u.essenceFlashT = this.t + 0.8;
+        this.fx.push({ kind: 'skill', soft: true, x: u.x, y: u.y - 30, t: 0, text: '精华 −1 · CD −' + s.essReduce + 's', color: '#67E8C8' });
+      }
+      if (s.charge) {
+        /* 蓄力吐息释放：60° 锥形（18 码），档位倍率已在 skillMul 乘入 castDmg */
+        const dx = t.x - u.x, dy = t.y - u.y;
+        const dd = Math.hypot(dx, dy) || 1;
+        const ux2 = dx / dd, uy2 = dy / dd;
+        const coneLen = s.cone || 18 * YARD;
+        const hits = [];
+        for (const o of this.units) {
+          if (o.dead || o.side === u.side) continue;
+          const ox = o.x - u.x, oy = o.y - u.y;
+          const od = Math.hypot(ox, oy);
+          if (od > coneLen || od < 1) continue;
+          if ((ox * ux2 + oy * uy2) / od < 0.5) continue;
+          hits.push(o);
+        }
+        if (!hits.includes(t)) hits.push(t);
+        const tier = Math.min(3, Math.max(1, u.chargeTier || 1));
+        this.fx.push({ kind: 'breath', school: s.fxSchool || s.style, x: u.x, y: u.y,
+          ang: Math.atan2(dy, dx), len: coneLen, t: 0, full: tier >= 3 });
+        for (const o of hits) {
+          this.applySkillHit(u, o, s, dmg);
+          /* 吐息专精：满蓄力吐息命中附带减速 */
+          if (tier >= 3 && u.hasBreathMaster && this.t >= (o.immuneT || 0)) {
+            o.slowT = Math.max(o.slowT || 0, this.t + this.ccDur(o, 3));
+            o.slowMul = 0.70;
+          }
+        }
+        /* 元素共鸣：吐息命中 2 个及以上敌人，额外产出 1 精华 */
+        if (u.hasElementResonance && hits.length >= 2 && u.rage < u.rageMax) {
+          u.rage = Math.min(u.rageMax, u.rage + 1);
+          u.essenceFlashT = this.t + 0.8;
+          this.fx.push({ kind: 'skill', soft: true, x: u.x, y: u.y - 34, t: 0, text: '精华迸发', color: '#67E8C8' });
+        }
+      } else if (u.role === 'ranged') {
         // 弹速放到能看清的档位：620 时飞完 118 只要 0.19 秒，火球一闪就没了
         this.shots.push({
           x: u.x, y: u.y - 6, tgt: t, dmg,
@@ -1988,6 +3797,28 @@ var Simulation = {
     if (this.t < (u.silenceT || 0)) return false;
     const h = cls.skills && cls.skills.heal;
     if (!h) return false;
+    /* 回响：核心治疗有独立 CD 与精华消耗 —— 攒不到精华就回头打活化烈焰攒资源 */
+    if (h.cd && this.t < (u.atkCd[h.name] || 0)) return false;
+    if (h.cost && u.rage < h.cost) return false;
+    /* 恩护·梦境吐息（蓄力锥形群疗）：≥2 名队友掉血且自身 45 内无敌（蓄得满）
+       才放 —— 贴脸时 AI 蓄不满，宁可读回响。 */
+    const br = cls.skills && cls.skills.breath;
+    if (br && !u.castKind && this.t >= (u.atkCd[br.name] || 0)
+        && u.rage >= (br.cost || 0) && this.foesNear(u, 45) === 0) {
+      const inR = [];
+      for (const o of this.units) {
+        if (o.dead || o.side !== u.side || o.hp >= o.maxHp * 0.95) continue;
+        if (dist(u.x, u.y, o.x, o.y) > (br.range || HEAL_RANGE)) continue;
+        inR.push(o);
+      }
+      if (inR.length >= (br.minTargets || 2)) {
+        if (br.cost) u.rage -= br.cost;
+        u.atkCd[br.name] = this.t + br.cd;
+        inR.sort((a, b) => a.hp / a.maxHp - b.hp / b.maxHp);
+        this.beginCast(u, 'heal', br, false, null, inR);
+        return true;
+      }
+    }
     const friends = [];
     for (const o of this.units) {
       if (o.dead || o.side !== u.side || o.hp >= o.maxHp) continue;
@@ -2011,6 +3842,7 @@ var Simulation = {
         return (a.hp / a.maxHp + cov(a) * 0.25) - (b.hp / b.maxHp + cov(b) * 0.25);
       });
       if (friends[0].hp / friends[0].maxHp > (h.at || 0.92)) return false;
+      this.dismount(u);
       const t = friends[0];
       if (h.pct) this.heal(t, t.maxHp * h.pct, u);
       for (const cfg of h.hots) this.addHot(t, cfg, u, h);
@@ -2033,16 +3865,22 @@ var Simulation = {
        在上一个目标 jump（12.5 码）内找。以前是三个人各自只要离萨满 40 码就算，
        结果第二三跳最远能甩到 43 码外，链子横跨半个战场，跟链子没关系。 */
     const chain = (h.targets || 1) > 1;
-    const picks = chain
+    let picks = chain
       ? this.chainPick(u, friends, h)
       : friends.slice(0, Math.min(h.targets || 1, friends.length));
     if (!picks.length) return false;
+    /* 时光停滞：回响双倍目标 */
+    if (this.t < (u.timeStopT || 0)) {
+      const extra = friends.filter(o => picks.indexOf(o) < 0);
+      picks = picks.concat(extra.slice(0, picks.length));
+    }
     /* 只奶自己的时候，血还没掉到 selfAt 就先还手。
        治疗本身不设冷却（独自面对输出时血线要撑得住），但「每帧都先满足
        自愈」会让混合职业一刀不出：被贴着打就全程读条，别人也打不死它，
        它也不打人。留一个自愈阈值，血线在阈值上方时正常输出。 */
     if (picks.length === 1 && picks[0] === u
         && u.hp / u.maxHp > (h.selfAt != null ? h.selfAt : 0.55)) return false;
+    this.dismount(u);
     const cnt = picks.length;
     /* 雷光聚神茶：下一次治疗瞬发且 ×1.5。趁还没读条把 h 换成一个临时副本，
        不污染 CLASSES 里的数据。用完即清，CD 15 秒不能连发。 */
@@ -2051,6 +3889,8 @@ var Simulation = {
       hh = Object.assign({}, h, { cast: 0, pct: h.pct * (u.teaMul || 1.5) });
       u.teaT = 0;
     }
+    if (hh.cost) u.rage -= hh.cost;
+    if (hh.cd) u.atkCd[hh.name] = this.t + hh.cd;
     if (hh.cast) {
       this.beginCast(u, 'heal', hh, false, null, picks);
       return true;
@@ -2061,7 +3901,8 @@ var Simulation = {
       // 链子逐跳递减（falloff），自己那一跳不打折：自愈不设冷却也不降价
       const pct = hh.pct * Math.pow(hh.falloff || 1, i);
       this.heal(o, o.maxHp * pct, u);
-      if (hh.echo) { o.echoT = this.t + 15; o.echoBy = u.id; o.echoMul = 0.5; }
+      if (hh.echoMark) { u.echoTgt = o.id; u.echoTgtUntil = this.t + 15;
+        this.fx.push({ kind: 'skill', soft: true, x: o.x, y: o.y - 28, t: 0, text: '回响', color: '#7CE0B8' }); }
       /* 复苏之雾：给目标挂雾。标记数限制 mist.max，超过就把最老的挤掉 ——
          用 mistT 最早到期当"最老"的判据。 */
       if (hh.mist && u.mistDur > 0) {
@@ -2142,14 +3983,12 @@ var Simulation = {
     if (s.immolateBonus && this.t < (t.immolateT || 0)) m *= 1 + (s.immolateBonus || 0.15);
     if (s.markBonus && this.t < (t.dragonMarkT || 0) && t.dragonMarkBy === u) m *= 1 + (s.markBonus || 0.40);
     if (s.consumeImmolate && this.t < (t.immolateT || 0)) m *= 1 + (s.consumeImmolate || 0.30);
-    if (s.charge) {
-      const near = this.foesNear(u, 90);
-      u.chargeTier = near >= 3 ? 3 : near >= 2 ? 2 : 1;
-      m *= [1, 1.5, 2][u.chargeTier - 1];
-    }
-    if (s.chargeHeal) {
-      const hurtAllies = this.units.filter(o => !o.dead && o.side === u.side && o.hp < o.maxHp * 0.9).length;
-      u.chargeTier = hurtAllies >= 3 ? 3 : hurtAllies >= 2 ? 2 : 1;
+    if (s.charge || s.chargeHeal) {
+      /* 通用蓄力档位：低 60% / 中 100% / 满 150%（beginCast 按安全程度定档，
+         大招窗口内强制满蓄）。范围、持续时间、数值全部按倍率同步。 */
+      const tier = Math.min(3, Math.max(1, u.chargeTier || 1));
+      u.chargeTier = tier;
+      m *= [0.6, 1, 1.5][tier - 1];
     }
     return m;
   },
@@ -2287,6 +4126,19 @@ var Simulation = {
       u.survCd = this.t + sv.cd;
       u.cd = Math.max(u.cd, 0.55);
       this.fx.push({ kind: 'skill', x: u.x, y: u.y - 18, ...this.mapPosition(u), t: 0, text: sv.name, color: (CLASSES[u.cls] || {}).color });
+      return true;
+    }
+    /* 鳞片屏障（恩护）：高额护盾；护盾存续期间蓄力吐息不会被伤害打断
+       （伤害本来就不打断蓄力，护盾的真实价值是硬吃爆发保住读条）。 */
+    if (sv.kind === 'scaleshield') {
+      if (u.hp / u.maxHp > (sv.at || 0.50)) return false;
+      u.shieldHp = Math.max(u.shieldHp, u.maxHp * (sv.shield || 0.30));
+      u.shieldT = this.t + (sv.shieldT || 8);
+      u.survCd = this.t + sv.cd;
+      u.cd = Math.max(u.cd, 0.55);
+      u.lastFightT = this.t;
+      this.stat.skills = (this.stat.skills || 0) + 1;
+      this.fx.push({ kind: 'skill', x: u.x, y: u.y - 18, t: 0, text: sv.name, color: (CLASSES[u.cls] || {}).color });
       return true;
     }
     if (sv.kind === 'guard') {
@@ -2985,7 +4837,10 @@ var Simulation = {
         picks.push(o);
       }
       if (picks.length >= 2) {
-        for (const o of picks) o.rootT = Math.max(o.rootT || 0, this.t + (mb.root || 3));
+        for (const o of picks) {
+          this.mountCombat(o);
+          o.rootT = Math.max(o.rootT || 0, this.t + (mb.root || 3));
+        }
         this.fx.push({ kind: 'aoe', ...skillVisualEvent(u, mb), x: u.x, y: u.y, ...this.mapPosition(u), t: 0, r: R, color: (CLASSES[u.cls] || {}).color });
         this.fx.push({ kind: 'skill', x: u.x, y: u.y - 18, ...this.mapPosition(u), t: 0, text: mb.name, color: (CLASSES[u.cls] || {}).color });
         if (u.side === 'p') this.pushEvent((CLASSES[u.cls] || {}).name + '·' + mb.name + ' · 定身 ' + picks.length + ' 人');
@@ -3028,6 +4883,7 @@ var Simulation = {
 
   castTactical(u, tgt, s) {
     if (tgt && !this.canAffect(u, tgt)) return;
+    this.mountCombat(u);
     const cls = CLASSES[u.cls] || CLASSES.warrior;
     const role = ROLES[u.role];
     u.lastFightT = this.t;
@@ -3107,6 +4963,7 @@ var Simulation = {
     }
     if (s.dodgeT) u.dodgeT = this.t + s.dodgeT;
     if (s.fear && tgt && !tgt.dead && this.canControl(tgt) && this.t >= (tgt.immuneT || 0) && this.t >= (tgt.frenzyT || 0)) {
+      this.mountCombat(tgt);
       tgt.blindT = this.t + s.fear;
       if (s.selfHealPct) this.heal(u, u.maxHp * s.selfHealPct, u);
       this.fx.push({ kind: 'stun', x: tgt.x, y: tgt.y - 18, ...this.mapPosition(tgt), t: 0, color: '#8B4AE0' });
@@ -3155,6 +5012,7 @@ var Simulation = {
       u.brandSpellBy = 0; u.brandPhysBy = 0;
     }
     if (s.blind && tgt && !tgt.dead && this.canControl(tgt) && this.t >= (tgt.immuneT || 0) && this.t >= (tgt.frenzyT || 0)) {
+      this.mountCombat(tgt);
       tgt.blindT = this.t + s.blind;
     }
     if (s.vanish && this.stealthOf(u)
@@ -3191,6 +5049,8 @@ var Simulation = {
       }
       u.tgt = null;
     }
+    /* 熔鳞护壳：清掉自身减速（被近战贴脸的反制窗口） */
+    if (s.cleanseSlow) { u.slowT = 0; }
     if (s.reflect) { u.reflectT = this.t + (s.drT || 5); u.reflectMul = s.reflect; }
     if (s.leech) { u.leech = s.leech; u.leechT = this.t + (s.drT || 6); }
     /* 风剪：打断目标读条并锁系 2 秒。读条当场清空、进度作废；锁系期间起不了新条。 */
@@ -3203,6 +5063,8 @@ var Simulation = {
         this.fx.push({ kind: 'kick', x: tgt.x, y: tgt.y - 22, ...this.mapPosition(tgt), t: 0 });
         this.pushEvent((CLASSES[u.cls] || {}).name + '·' + (s.name || '打断') + ' · 打断读条');
       }
+      /* 瓦解冲击：打断之外附带短暂眩晕 */
+      if (s.stun && this.t >= (tgt.immuneT || 0)) this.stun(tgt, s.stun, u);
     }
     /* 旋风（恢复德，官方 Cyclone）：吹上天 dur 秒 ——
        · 无法行动：updateUnit 硬控段拦 cycloneT（state='cyclone'）
@@ -3214,6 +5076,7 @@ var Simulation = {
     if (s.kind === 'cyclone' && tgt && !tgt.dead && this.canControl(tgt) && this.t >= (tgt.immuneT || 0) && this.t >= (tgt.scaleT || 0)) {
       const had = !!tgt.castKind;
       tgt.castKind = ''; tgt.castSkill = null; tgt.castTgt = null; tgt.castFriends = null;
+      this.mountCombat(tgt);
       tgt.cycloneT = this.t + (s.dur || 4);
       tgt.cd = Math.max(tgt.cd, 0.3);
       if (had) this.fx.push({ kind: 'kick', x: tgt.x, y: tgt.y - 22, ...this.mapPosition(tgt), t: 0 });
@@ -3291,6 +5154,7 @@ var Simulation = {
 
   melee(u, t) {
     if (!this.canAffect(u, t)) return;
+    this.mountCombat(u);
     const role = ROLES[u.role];
     const cls = CLASSES[u.cls] || CLASSES.warrior;
     u.lastFightT = this.t;
@@ -3393,6 +5257,7 @@ var Simulation = {
 
   shoot(u, t) {
     if (!this.canAffect(u, t)) return;
+    this.mountCombat(u);
     const role = ROLES[u.role];
     const cls = CLASSES[u.cls] || CLASSES.warrior;
     u.lastFightT = this.t;
@@ -3552,12 +5417,24 @@ var Simulation = {
     // 治疗量按「实际回上去的血」算，不按名义值；溢出部分不计
     const healed = t.hp - before;
     if (healed > 0) (from || t).healDone += healed;
-    /* 回响：目标身上带着恩护的标记时，下一次治疗额外复制一次。
-       先清标记再递归，避免自己复制自己无限套娃。 */
-    if (from && from !== t && t.echoBy === from.id && this.t < (t.echoT || 0) && !this._echoing) {
-      t.echoT = 0; t.echoBy = 0;
-      this._echoing = true;
-      try { this.heal(t, amount * 0.5, from); } finally { this._echoing = false; }
+    /* 时光停滞（恩护大招）：持续期间所有治疗附带时光回溯 ——
+       治疗量的 40% 转成 3 秒护盾，抵消目标后续受到的伤害。 */
+    if (from && !from.dead && this.t < (from.timeStopT || 0) && t && !t.dead && amount > 0) {
+      t.shieldHp = Math.min(t.maxHp * 0.6, (t.shieldHp || 0) + amount * 0.4);
+      t.shieldT = Math.max(t.shieldT || 0, this.t + 3);
+    }
+    /* 恩护·回响（新语义）：标记挂在施法者身上 —— 标记一名队友后，接下来
+       释放的治疗法术复制一份给回响目标（一次性，15 秒窗口）。
+       共鸣：回响目标血量低于 30% 时复制治疗 ×1.5。 */
+    if (from && from !== t && from.echoTgt && this.t < (from.echoTgtUntil || 0) && !this._echoing) {
+      const eo = this.units.find(o => o && o.id === from.echoTgt && !o.dead && o !== t);
+      from.echoTgt = 0; from.echoTgtUntil = 0;
+      if (eo) {
+        const boost = (eo.hp / eo.maxHp < 0.30 && from.hasResonance) ? 1.5 : 1;
+        this._echoing = true;
+        try { this.heal(eo, amount * 0.5 * boost, from); } finally { this._echoing = false; }
+        this.fx.push({ kind: 'heal', school: 'nature', x: eo.x, y: eo.y - 14, worldY: eo.y, t: 0, side: from.side });
+      }
     }
     /* 圣光道标：奶队友时把同一笔治疗的 50% 复制给自己。
        走回 heal() 是为了让复制量也吃自己身上的减疗；from===t 不会递归。 */
@@ -3578,6 +5455,7 @@ var Simulation = {
       this.fx.push({ kind: 'dodge', x: t.x, y: t.y - 12, ...this.mapPosition(t), t: 0 });
       return;
     }
+    if (dmg > 0) this.mountCombat(t);
     // 被伤害打中（单体或范围）立刻现形；闪避掉的不算
     if (t.stealth) this.breakStealth(t, 'hit');
     /* 致盲：任何伤害立刻醒。放在减伤之前，哪怕这一刀被盾吃掉也算打破。 */
@@ -3726,6 +5604,7 @@ var Simulation = {
   },
 
   kill(u, by) {
+    this.dismount(u);
     this.onDeath(u, by);
     u.dead = true;
     /* 死亡直接中断自己的开旗读条（不算「被打断」，不记 capBreak） */
@@ -3743,6 +5622,7 @@ var Simulation = {
        复活后也不会回来：只删实体，不做延迟重建。 */
     for (let i = this.totems.length - 1; i >= 0; i--) {
       const o = this.totems[i];
+      if (!o) continue;
       if (o.owner !== u.id) continue;
       this.fx.push({ kind: 'totemDown', x: o.x, y: o.y, ...this.mapPosition(o), t: 0, color: o.color });
       this.totems.splice(i, 1);
@@ -3781,8 +5661,8 @@ var Simulation = {
     }
   },
 
-  /* ---------------- 移动 ---------------- */
-  /* 纯水路部分：默认直线，遇水绕桥，绕得太远才蹚水 */
+  /* ---------------- 移动 ----------------
+     （水路导航 waterNav 已随战场结构移入 arathi.js / arathi-terrain.js） */
   clampBounds() {
     for (const u of this.units) {
       if (u.dead) continue;
@@ -3841,7 +5721,7 @@ var Simulation = {
       const sd = this.stealthOf(u);
       if (!sd) { u.stealth = false; continue; }
       if (u.dead) { u.stealth = false; continue; }
-      if (this.carriesObjective(u)) continue;
+      if (u.mounted || u.mountCastUntil || this.carriesObjective(u)) continue;
 
       if (!u.stealth) {
         // 脱战、没读条、没开旗、没吃喝，安静 wait 秒才潜得下去；水里藏不住
@@ -3952,6 +5832,13 @@ var Simulation = {
   /* ---------------- 查询：给 UI 用 ---------------- */
   taskText(u) {
     if (u.dead) return '阵亡 ' + Math.max(0, Math.ceil(u.respawnAt - this.t)) + 's';
+    /* 受令状态优先显示：指令有没有真的落到人头上，侧栏一眼可查 */
+    if (this.orderActive(u)) {
+      const o = u.order;
+      return '令·' + this.verbText(o.verb) + this.nodes[o.node].name
+        + (o.source === 'player' ? '(你)' : '')
+        + ' ' + Math.max(0, Math.ceil(o.until - this.t)) + 's';
+    }
     if (this.t < (u.immuneT || 0)) return '圣盾 ' + Math.ceil(u.immuneT - this.t) + 's';
     if (this.t < (u.silenceT || 0)) return '沉默 ' + Math.ceil(u.silenceT - this.t) + 's';
     if (this.t < (u.ccT || 0)) return '被控 ' + Math.ceil(u.ccT - this.t) + 's';
@@ -3960,6 +5847,8 @@ var Simulation = {
     if (this.t < (u.procT || 0)) return '杀戮机器 ' + Math.ceil(u.procT - this.t) + 's';
     if (this.t < (u.wrathT || 0)) return '复仇之怒 ' + Math.ceil(u.wrathT - this.t) + 's';
     if (u.castKind) return '读条·' + u.castName + ' ' + Math.max(0, u.castT - this.t).toFixed(1) + 's';
+    if (u.mountCastUntil > this.t) return '召唤坐骑 ' + (u.mountCastUntil - this.t).toFixed(1) + 's';
+    if (u.mounted) return '骑乘';
     if (this.t < u.foodT) return '进食中 ' + Math.ceil(u.foodT - this.t) + 's';
     if (this.t < u.healT) return '疗愈 ' + Math.ceil(u.healT - this.t) + 's';
     if (this.t < u.dmgT) return '锋锐 ' + Math.ceil(u.dmgT - this.t) + 's';

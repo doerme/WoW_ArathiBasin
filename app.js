@@ -141,6 +141,8 @@ function startBattle() {
   Sim.reset({
     wave: run.wave,
     headP: 0,
+    respawnEvery: RESPAWN_WAVE,   // 灵魂医者 10 秒一波（6 秒太短，丢了铁匠铺根本抢不回来）
+    commanderMode: 1,          // AI 指挥官（老兵）：先单边，只给我方上
   });
   Sim.capMul = { p: 1, e: 1 };
 
@@ -404,6 +406,8 @@ function refreshSquad() {
     el.title = txt;
     el.className = 'ss' +
       (u.dead ? ' dead' :
+        (Sim.orderActive(u) && u.order.source === 'player') ? ' pc-order' :
+        txt.indexOf('令·') === 0 ? ' order' :
         /^(开旗|扛旗|持旗)/.test(txt) ? ' flag' :
           txt === '交战' ? ' fight' :
             txt.indexOf('夺点') === 0 || txt.indexOf('进攻') === 0 || txt.indexOf('打断') === 0 ? ' push' :
@@ -483,6 +487,7 @@ function refreshSide() {
   refreshObjectives();
   refreshSquad();
   renderBottom();
+  refreshCommander();
 }
 
 function fmtComp(c) {
@@ -582,7 +587,100 @@ function resetRestartButton() {
   button.classList.remove('arm');
 }
 
+/* ---------------- AI 指挥官：意图横幅 + 结构化战报 ---------------- */
+function refreshCommander() {
+  refreshPlayerCmd();
+  const bar = $('cmdbar');
+  if (!bar) return;
+  const txt = Sim.commanderMode && Sim.intentText ? Sim.intentText('p') : '';
+  bar.classList.toggle('hidden', !txt);
+  const it = $('cmd-intent');
+  if (it) it.textContent = txt || '—';
+  const feed = $('cmd-feed');
+  if (!feed) return;
+  const list = (Sim.reports || []).filter(r =>
+    r.type === 'intent' || r.type === 'result' || r.type === 'refuse' || r.type === 'order')
+    .slice(-5).reverse();
+  let html = '';
+  for (const r of list) {
+    html += '<div class="' + r.type + '">' + Math.floor(r.t) + 's · ' + r.text + '</div>';
+  }
+  if (feed.dataset.sig !== html) { feed.innerHTML = html; feed.dataset.sig = html; }
+}
+
+/* ---------------- 玩家指挥官：文字指令 ----------------
+   只接收「谁 + 干什么 + 去哪」的一句话，解析与下令全在 Sim.playerCommand。
+   玩家给的是意图，不是微操：不做鼠标框选、不点地图、不直接改单位状态。 */
+function refreshPlayerCmd() {
+  const feed = $('pc-feed');
+  if (!feed) return;
+  const list = (Sim.reports || []).filter(r =>
+    r.type === 'player' || (r.source === 'player' &&
+      (r.type === 'result' || r.type === 'refuse' || r.type === 'order')))
+    .slice(-4).reverse();
+  let html = '';
+  for (const r of list) {
+    const cls = r.type === 'player' ? (r.ok === false ? 'bad' : 'ack')
+      : r.type === 'refuse' ? 'bad' : r.type === 'result' ? 'ack' : '';
+    html += '<div class="' + cls + '">' + Math.floor(r.t) + 's · ' + r.text + '</div>';
+  }
+  if (feed.dataset.sig !== html) { feed.innerHTML = html; feed.dataset.sig = html; }
+}
+
+function bindPlayerCommand() {
+  const inp = $('pc-input'), btn = $('pc-send'), quick = $('pc-quick');
+  if (!inp || !btn) return;
+  const send = () => {
+    const text = inp.value.trim();
+    if (!text) return;
+    const res = Sim.playerCommand ? Sim.playerCommand(text)
+      : { ok: false, message: '本版没有玩家指挥' };
+    inp.value = '';
+    /* 立即回执：help 说明与失败原因也当场给，别让玩家以为没点上 */
+    const feed = $('pc-feed');
+    if (feed && res && res.message) {
+      const line = document.createElement('div');
+      line.className = res.ok ? 'ack' : 'bad';
+      line.textContent = Math.floor(Sim.t) + 's · ' + res.message;
+      feed.insertBefore(line, feed.firstChild);
+      while (feed.children.length > 4) feed.removeChild(feed.lastChild);
+      feed.dataset.sig = '';
+    }
+    inp.focus();
+  };
+  btn.addEventListener('click', send);
+  inp.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); send(); }
+  });
+  if (quick) quick.addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-cmd]');
+    if (!b) return;
+    inp.value = b.dataset.cmd;
+    send();
+  });
+}
+
+/* H 键：去向虚线三档 —— 关 / 仅赶路（默认）/ 全部 */
+function bindLineMode() {
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'h' && e.key !== 'H') return;
+    const tag = (e.target && e.target.tagName || '').toLowerCase();
+    if (tag === 'input' || tag === 'textarea' || (e.target && e.target.isContentEditable)) return;
+    const names = ['关', '仅赶路', '全部'];
+    const objs = [window.V3, window.Cv].filter(Boolean);
+    let m = 1;
+    for (const o of objs) {
+      o.orderLineMode = ((o.orderLineMode == null ? 1 : o.orderLineMode) + 1) % 3;
+      m = o.orderLineMode;
+    }
+    const hint = $('viewhint');
+    if (hint) hint.textContent = '左键旋转 · 右键平移 · 滚轮缩放 · H 去向虚线：' + names[m];
+  });
+}
+
 function bind() {
+  bindLineMode();
+  bindPlayerCommand();
   $('battlefield').addEventListener('change', e => selectBattlefield(e.target.value));
   $('camera-overview').addEventListener('click', () => window.V3?.overview());
   $('camera-release').addEventListener('click', () => {

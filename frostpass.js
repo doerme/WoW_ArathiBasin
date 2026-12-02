@@ -151,6 +151,7 @@ function updateCapture(sim, node, dt) {
   const side = pressure.p > 0 ? 'p' : pressure.e > 0 ? 'e' : candidates.p.length > 0 ? 'p' : 'e';
   const nearest = candidates[side].sort((a, b) => distance(a, node) - distance(b, node) || a.id - b.id)[0];
   if (!nearest) return;
+  sim.dismount(nearest);
   sim.breakStealth(nearest, 'cap');
   nearest.capNode = node;
   nearest.capT = 0;
@@ -354,6 +355,7 @@ function updateSalvage(sim) {
       sim.salvage.push(cargo);
       sim.allocTimer = 0;
     }
+    sim.dismount(unit);
     sim.breakStealth(unit, 'cargo');
     cargo.carrier = unit;
     cargo.expiresAt = sim.t + Frostpass.salvageCarryTime;
@@ -699,6 +701,7 @@ export function createFrostpassRules(profile = 'standard') {
       this.over = !!this.winner;
     },
 
+    canMountAt(unit) { return !unit.floor && !unit.ramp; },
     sight(x, y, height, tx, ty, targetHeight) { return sight(x, y, height, tx, ty, targetHeight, this.fortGates); },
     canAffect(a, b) {
       return sameLevel(a, b) && this.sight(a.x, a.y, elevationAt(a.x, a.y, a) + 12,
@@ -790,6 +793,7 @@ export function createFrostpassRules(profile = 'standard') {
           if (threat && this.trySurvival(unit, threat, distance(unit, threat))) return;
         }
         unit.state = 'move';
+        if (gap > 0.65 && this.prepareMount(unit, gap)) return;
         this.goTo(unit, goal, dt);
         return;
       }
@@ -797,6 +801,7 @@ export function createFrostpassRules(profile = 'standard') {
       const reach = gap > 225 ? unit.range + 18 : unit.range + 54;
       const target = pickEnemy(this, unit, reach, onDefense && gap < 195 ? goal : null, assaultHall);
       unit.tgt = target;
+      if (target) this.dismount(unit);
       if (unit.cd <= 0) {
         if (target && this.trySurvival(unit, target, distance(unit, target))) return;
         if (this.castHeal(unit)) return;
@@ -804,7 +809,9 @@ export function createFrostpassRules(profile = 'standard') {
       if (target) return this.fightUnit(unit, target, dt);
       const spot = formation(goal, unit.frostSlot || 0);
       const destination = goal.floor && !canWalk(goal, spot, this.fortGates) ? goal : spot;
-      unit.state = sameLevel(unit, destination) && distance(unit, destination) <= 1 ? 'hold' : 'move';
+      const remaining = distance(unit, destination);
+      unit.state = sameLevel(unit, destination) && remaining <= 1 ? 'hold' : 'move';
+      if (unit.state === 'move' && this.prepareMount(unit, remaining)) return;
       this.goTo(unit, destination, dt);
     },
 
@@ -860,6 +867,7 @@ export function createFrostpassRules(profile = 'standard') {
         const from = unit.floor ? stair.b : stair.a;
         unit.x = from.x;
         unit.y = from.y;
+        this.dismount(unit);
         unit.ramp = stair.id;
         unit.transit = next;
       }
@@ -876,12 +884,7 @@ export function createFrostpassRules(profile = 'standard') {
         unit.ramp = unit.transit = null;
       }
       if (length < 0.01 || dt <= 0) return;
-      const speed = (unit.speed || 84) * multiplier
-        * (this.t < unit.spdT ? 2 : 1)
-        * (this.t < unit.hasteT ? 1 + (unit.hasteMul || 0) : 1)
-        * (unit.role && this.isTraveling(unit) ? 1 + unit.travelMul : 1)
-        * (unit.stealth ? this.stealthOf(unit).speed : 1)
-        * (this.t < unit.slowT ? unit.slowMul || 0.78 : 1);
+      const speed = this.movementSpeed(unit, unit.speed || 84) * multiplier;
       const fraction = Math.min(1, speed * dt / length);
       const next = { x: unit.x + dx * fraction, y: unit.y + dy * fraction, floor: unit.floor };
       if (!onStairs && !canWalk(unit, next, this.fortGates)) {

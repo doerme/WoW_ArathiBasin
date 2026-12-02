@@ -33,6 +33,11 @@ function disposeObjects(root, retainedGeometry) {
 
 const MAX_PIXEL_EFFECTS = 40;
 const PROJECTILE_UP = new THREE.Vector3(0, 1, 0);
+/* 去向虚线配色：命令类型着色，玩家一眼分得出「突击 / 防守 / 偷点」 */
+const ORDER_COLORS = {
+  assault: 0xe0664a, defend: 0x6fa8dc, steal: 0xc9a6ff,
+  support: 0x8fd2b0, regroup: 0xd8c27a, retreat: 0xb9b0a0,
+};
 
 function fitView(camera, target, direction, samples, near, far, margin, bottomInset = 0) {
   const probe = camera.clone();
@@ -149,6 +154,9 @@ var V3 = {
     this.spellLinks.length = 0;
     this.charges = [];
     this.wingsFx = [];
+    this.breaths = [];                // 蓄力吐息：60° 锥形洪流（恩护/湮灭）
+    this.orderLines = new Map();      // 我方去向虚线：unitId → { line, geo, mat }
+    this.orderLineMode = 1;           // 0 关 / 1 仅赶路（默认）/ 2 全部（H 键切换）
   },
 
   showBattle(mode, sim) {
@@ -446,6 +454,8 @@ var V3 = {
     const totems = sim.totems.filter(totem => this.canSee(totem));
     this.figures.sync(units, sim.t, sim.elevationAt, totems);
 
+    this.syncOrderLines();
+
     /* --- 物资箱 --- */
     this.syncCrates(now);
 
@@ -456,6 +466,7 @@ var V3 = {
     this.syncPets(now);
 
     this.updateCharges();
+    this.updateBreaths();
     this.updateWingsFx();
 
     this.dispatchFx();
@@ -490,6 +501,8 @@ var V3 = {
       if (!(event.pts ? event.pts.every(point => this.canSee(point)) : this.canSee(event))) continue;
       if (event.kind === 'chain' || event.kind === 'healchain' || event.kind === 'beam') {
         this.spawnSpellLink(event);
+      } else if (event.kind === 'breath') {
+        this.spawnBreathFx(event);
       } else if (event.kind === 'typhoon') {
         const effect = sceneEffectFor(event);
         if (effect) this.sceneCasts.push({
@@ -503,6 +516,44 @@ var V3 = {
       } else {
         this.spawnPixelFx(event);
       }
+    }
+  },
+
+  /* --- 蓄力吐息：60° 锥形洪流（湮灭熔岩 / 恩护翡翠），满蓄更宽更亮 --- */
+  spawnBreathFx(event) {
+    const heal = !!event.heal;
+    const color = heal ? 0x67e8c8 : (event.full ? 0xff7a3c : 0xe0664a);
+    const len = event.len || 18 * 2.5;
+    const spread = (event.full ? 0.62 : 0.52);
+    const cone = new THREE.Mesh(
+      new THREE.ConeGeometry(Math.tan(spread) * len * 0.55, len, 24, 1, true),
+      new THREE.MeshBasicMaterial({
+        color, transparent: true, opacity: heal ? 0.30 : 0.42,
+        side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending,
+      })
+    );
+    cone.renderOrder = 17;
+    cone.rotation.order = 'YXZ';
+    cone.rotation.y = -event.ang + Math.PI / 2;
+    cone.rotation.x = Math.PI / 2;
+    cone.position.set(event.x, this.sim.elevationAt(event.x, event.y, event) + 5, event.y);
+    this.dynamicRoot.add(cone);
+    this.breaths.push({ cone, t0: this.sim.t, dur: 0.6, heal, base: heal ? 0.30 : 0.42 });
+  },
+
+  updateBreaths() {
+    for (let i = this.breaths.length - 1; i >= 0; i--) {
+      const b = this.breaths[i];
+      const p = (this.sim.t - b.t0) / b.dur;
+      if (!(p >= 0) || p >= 1) {
+        b.cone.removeFromParent();
+        b.cone.geometry.dispose();
+        b.cone.material.dispose();
+        this.breaths.splice(i, 1);
+        continue;
+      }
+      b.cone.material.opacity = b.base * Math.max(0, 1 - p);
+      b.cone.scale.setScalar(0.55 + 0.45 * Math.min(1, p * 3));
     }
   },
 
@@ -619,6 +670,79 @@ var V3 = {
       w.grp.position.y = this.sim.elevationAt(w.grp.position.x, w.grp.position.z, w.point) + 20 + lift;
       w.grp.rotation.x = -(1 - spread) * 0.5;
       w.mat.opacity = 0.62 * spread;
+    }
+  },
+
+  /* ================= 我方去向虚线 =================
+     每个在编单位一条 LineSegments（14 段虚线 + 2 段箭头），几何体预分配、
+     只更新 position，绝不每帧新建；按地形高度采样贴地，桥面/高台不会穿模。
+     有命令 = 命令色高亮 + 下发 0.6 秒瞬闪；没命令 = 淡灰（AI 日常分岗）。
+     三档：0 关 / 1 仅赶路（默认，防糊屏）/ 2 全部。 */
+  syncOrderLines() {
+    if (!this.orderLines) this.orderLines = new Map();
+    let mode = this.orderLineMode == null ? 1 : this.orderLineMode;
+    if (this.sim.lineMode === 0) mode = 0;       // sim 层总开关（headless 也能关）
+    const SEG = 14, PTS = (SEG + 2) * 2;
+    const alive = new Set();
+    if (mode !== 0) {
+      for (const u of this.sim.units) {
+        if (u.dead || u.side !== 'p' || !this.canSee(u)) continue;
+        const t = this.sim.lineTarget(u);
+        if (!t) continue;
+        const len = Math.hypot(t.x - u.x, t.y - u.y);
+        if (mode === 1 && len <= t.r + 40) continue;
+        let rec = this.orderLines.get(u.id);
+        if (!rec) {
+          const geo = new THREE.BufferGeometry();
+          geo.setAttribute('position',
+            new THREE.BufferAttribute(new Float32Array(PTS * 3), 3));
+          const mat = new THREE.LineBasicMaterial({
+            transparent: true, opacity: 0.4, depthWrite: false,
+          });
+          const line = new THREE.LineSegments(geo, mat);
+          line.frustumCulled = false;
+          this.dynamicRoot.add(line);
+          rec = { line, geo, mat };
+          this.orderLines.set(u.id, rec);
+        }
+        alive.add(u.id);
+        const pos = rec.geo.attributes.position.array;
+        rec.mat.color.setHex(t.ordered
+          ? (ORDER_COLORS[t.verb] || 0xe0d2a0) : 0x93a88f);
+        const since = this.sim.t - t.flashAt;
+        rec.mat.opacity = (t.ordered && since >= 0 && since < 0.6)
+          ? 0.95 - since * 0.7
+          : (t.ordered ? 0.52 : 0.19);
+        let k = 0;
+        const put = (x, y) => {
+          pos[k++] = x;
+          pos[k++] = this.sim.elevationAt(x, y, u) + 3.2;
+          pos[k++] = y;
+        };
+        for (let s = 0; s < SEG; s++) {
+          const a0 = s / SEG, a1 = a0 + 0.56 / SEG;
+          put(u.x + (t.x - u.x) * a0, u.y + (t.y - u.y) * a0);
+          put(u.x + (t.x - u.x) * a1, u.y + (t.y - u.y) * a1);
+        }
+        /* 末端小箭头：从目标圈边往回画两翼，指出「往哪去」 */
+        const ang = Math.atan2(t.y - u.y, t.x - u.x);
+        const ax = t.x - Math.cos(ang) * t.r * 0.55;
+        const ay = t.y - Math.sin(ang) * t.r * 0.55;
+        for (const side of [-1, 1]) {
+          put(ax, ay);
+          const wa = ang + Math.PI + side * 0.42;
+          put(ax + Math.cos(wa) * 15, ay + Math.sin(wa) * 15);
+        }
+        rec.geo.attributes.position.needsUpdate = true;
+        rec.geo.setDrawRange(0, PTS);
+      }
+    }
+    /* 死亡 / 复活传送 / 命令取消 / 切换模式 → 清掉幽灵虚线 */
+    for (const [id, rec] of this.orderLines) {
+      if (alive.has(id)) continue;
+      rec.line.removeFromParent();
+      rec.geo.dispose(); rec.mat.dispose();
+      this.orderLines.delete(id);
     }
   },
 
