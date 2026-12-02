@@ -204,6 +204,14 @@ var ArathiRules = {
     const locked = [];
     const list = [];
     for (const u of all) {
+      /* 命令优先级高于调度器：受令单位直接钉在命令目标点，
+         locked 会把它计入 quota（命令目标不再重复派 AI 的人手），
+         也不参与配对 / 潜行渗透，避免「刚下令就被重排」。 */
+      if (this.orderActive(u)) {
+        this.applyOrderTask(u, u.order.node);
+        locked.push(u);
+        continue;
+      }
       const committed = !bsMine && !urgent
         && u.commitTask === NODE_BS && this.t < u.commitT;
       (u.state === 'capture' || committed ? locked : list).push(u);

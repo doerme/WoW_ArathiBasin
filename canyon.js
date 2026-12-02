@@ -5,6 +5,8 @@ import { headquarters, groundAt, elevationAt, sight, canWalk, onSameFloor,
 const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
 const dist = (ax, ay, bx, by) => Math.hypot(ax - bx, ay - by);
 const distance = (a, b) => dist(a.x, a.y, b.x, b.y);
+/* 自己是不是扛着敌旗（旗手身份判定，供「不主动接战」用） */
+const enemyFlagOf = (sim, unit) => sim.flags[Canyon.other(unit.side)].carrier === unit;
 
 const Canyon = {
   time: 300,
@@ -197,13 +199,26 @@ const Canyon = {
     for (const side of this.sides) {
       const team = sim.units.filter(u => u.side === side);
       if (team.every(u => u.canyonRole)) continue;
-      const bySpeed = team.slice().sort((a, b) => b.speed - a.speed || a.id - b.id);
-      const attackers = bySpeed.slice(0, 3);
-      const support = bySpeed.slice(3).find(u => sim.isHealer(u));
+      /* 专精分工优先于速度排序（战歌传统）：
+         潜行职业（敏锐贼/猫德/浩劫）= 偷旗位，突击组前排；
+         治疗 = 护旗保人（最多 1 名跟突击组，其余跟守备组）；
+         其余按速度排：快的进突击组当护旗/拦截追兵，血厚的守家。 */
+      const bySpeed = list => list.slice().sort((a, b) => b.speed - a.speed || a.id - b.id);
+      const stealthers = bySpeed(team.filter(u => sim.stealthOf(u)));
+      const healers = bySpeed(team.filter(u => sim.isHealer(u)));
+      const others = bySpeed(team.filter(u => !stealthers.includes(u) && !healers.includes(u)));
+      const attackers = stealthers.slice(0, 2);
+      for (const unit of others) {
+        if (attackers.length === 4) break;
+        attackers.push(unit);
+      }
+      const support = healers.find(u => !attackers.includes(u));
       if (support) attackers.push(support);
-      for (const unit of bySpeed) {
-        if (attackers.length === 5) break;
-        if (!attackers.includes(unit)) attackers.push(unit);
+      while (attackers.length < 5) {
+        const next = others.find(u => !attackers.includes(u))
+          || healers.find(u => !attackers.includes(u));
+        if (!next) break;
+        attackers.push(next);
       }
       const defenders = team.filter(u => !attackers.includes(u))
         .sort((a, b) => b.maxHp - a.maxHp || a.id - b.id);
@@ -229,6 +244,12 @@ const Canyon = {
     const enemyFlag = sim.flags[this.other(side)];
     const direction = side === 'p' ? 1 : -1;
     const slot = unit.canyonLane || 0;
+    /* 优势判断：可用人数差 ≥2 才算明确的优/劣。
+       劣势收缩防守（突击组压回中场，不强行进攻）；优势全军压上冲旗。 */
+    const alive = s => sim.units.filter(u => !u.dead && u.side === s).length;
+    const ours = alive(side), theirs = alive(this.other(side));
+    const outnumbered = ours + 2 <= theirs;
+    const advantage = theirs + 2 <= ours;
     if (enemyFlag.carrier === unit) {
       const base = this.bases[side];
       const wait = home.status !== 'home';
@@ -261,8 +282,14 @@ const Canyon = {
       }
       const runner = !sim.units.some(u => !u.dead && u.side === side
         && u.canyonRole === 'attack' && u.canyonPriority < unit.canyonPriority);
+      /* 劣势收缩：压后沿的突击成员改守中场；先锋（潜行偷旗位）仍伺机拿旗。
+         优势压上：全军 rush 直奔敌旗。 */
+      if (enemyFlag.status !== 'dropped' && enemyFlag.status !== 'carried'
+          && outnumbered && unit.canyonPriority >= 1) {
+        return { kind: 'intercept', point: { x: midfield[slot].x - 102 * direction, y: midfield[slot].y } };
+      }
       const point = enemyFlag.status === 'dropped' ? enemyFlag : this.routePoint(unit, false, slot);
-      return { kind: 'attack', point, rush: runner };
+      return { kind: 'attack', point, rush: runner || advantage };
     }
 
     if (unit.canyonRole !== 'guard') {
@@ -288,16 +315,22 @@ const Canyon = {
     if (order.rush) return null;
 
     const carrier = sim.flags[unit.side].carrier;
+    /* 旗手不主动接战（战歌规则）：只有贴脸威胁（110 码内）才允许还手，
+       其余精力全部留给赶路和脱身。 */
+    const carrying = enemyFlagOf(sim, unit);
     let best = null, bestScore = Infinity;
     for (const target of sim.units) {
       if (target.dead || target.side === unit.side || sim.t < (target.feignT || 0)) continue;
       const distance = dist(unit.x, unit.y, target.x, target.y);
       const priority = target === carrier;
-      const reach = priority ? 200 : unit.range + 48;
+      const reach = priority ? 200 : carrying ? 110 : unit.range + 48;
       if (distance > reach || (order.kind === 'guard'
           && (!onSameFloor(order.point, target) || dist(order.point.x, order.point.y, target.x, target.y) > 160))) continue;
       if (sim.isHidden(target, unit) || !sim.canHit(unit, target)) continue;
-      const score = distance - (priority ? 150 : 0) - (target.hp / target.maxHp < 0.4 ? 25 : 0);
+      /* 控制纪律：旗手 > 治疗 > 残血 > 其他；别把火力浪费在无关前排上 */
+      const score = distance - (priority ? 150 : 0)
+        - (sim.isHealer(target) ? 45 : 0)
+        - (target.hp / target.maxHp < 0.4 ? 25 : 0);
       if (score >= bestScore) continue;
       best = target;
       bestScore = score;
