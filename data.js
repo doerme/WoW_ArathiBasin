@@ -460,8 +460,10 @@ var CLASSES = {
     skills: {
       resource: { name: '连击点', max: 5, start: 0, color: '#FFF468' },
       attacks: [
-        { name: '背刺', dmg: 0.85, gain: 1 },
-        { name: '出血', dmg: 0.60, gain: 1, dot: 8, dotMul: 0.045 },
+        /* 背刺 0.85→0.95：双敏锐裸打惩戒骑 10 局输 1 局、还有 1 局 180s 磨不死，
+           平伤全近战最低连击点又没终结技可花，续航磨不动骑士的减伤+自愈。 */
+        { name: '背刺', dmg: 0.95, gain: 1 },
+        { name: '出血', dmg: 0.70, gain: 1, dot: 8, dotMul: 0.045 },
       ],
       /* 暗影之舞：无 dmg 字段，靠 burstT/burstMul 给自己开增伤窗口。
          CD 25s / 窗口 6s ≈ 24% 覆盖率，不能常驻。 */
@@ -882,8 +884,8 @@ var CLASSES = {
         knock: 20 * YARD, slow: 3, slowMul: 0.60,
         desc: '前方 30 码锥形击退 20 码并减速 40% 持续 3 秒' },
       interrupt: { kind: 'silencezone', name: '日光术', visualScene: 'model/solar-beam', cd: 30, range: 30 * YARD,
-        dur: 5, r: 20 * YARD,
-        desc: '目标位置生成 5 秒 20 码日光区域，立刻打断正在施放的法术，区域内敌人无法施法' },
+        dur: 5, r: 10 * YARD,
+        desc: '目标位置生成 5 秒 10 码日光区域，立刻打断正在施放的法术，区域内敌人无法施法' },
     },
   },
   dk: {

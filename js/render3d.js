@@ -148,6 +148,7 @@ var V3 = {
       (x, y, point) => this.sim.elevationAt(x, y, point), point => this.canSee(point));
     this.sceneCasts = [];
     this.crateMeshes = new Map();
+    this.gateMeshes = new Map();      // 恶魔之门：gate 对象 → { aGrp, bGrp, anim... }
     this.totemMeshes = new Map();
     this.petMeshes = new Map();
     this.projectiles.clear();
@@ -474,6 +475,9 @@ var V3 = {
 
     /* --- 物资箱 --- */
     this.syncCrates(now);
+
+    /* --- 恶魔之门 --- */
+    this.syncGates(now);
 
     /* --- 图腾 --- */
     this.syncTotems();
@@ -1034,6 +1038,136 @@ var V3 = {
         child.material?.dispose();
       });
       this.crateMeshes.delete(c);
+    }
+  },
+
+  /* --- 恶魔之门：邪能石门框 + 漩涡门面 + 上升邪能粒子（参考魔兽恶魔传送门） --- */
+  makeGatePortal(colorHex) {
+    const col = new THREE.Color(colorHex || '#8B4AE0');
+    const colLight = col.clone().lerp(new THREE.Color('#ffffff'), 0.55);
+    const colDark = col.clone().lerp(new THREE.Color('#0a0512'), 0.55);
+    const grp = new THREE.Group();
+    const anim = { spin: [], parts: [], mats: [] };
+
+    /* 地座：碎石圆台 + 邪能光晕 */
+    const base = new THREE.Mesh(
+      new THREE.CylinderGeometry(13, 15, 2.2, 8),
+      new THREE.MeshLambertMaterial({ color: 0x3a3244 })
+    );
+    base.position.y = 1.1; base.castShadow = true;
+    grp.add(base);
+    const halo = new THREE.Mesh(
+      new THREE.CircleGeometry(15, 22),
+      new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.30 })
+    );
+    halo.rotation.x = -Math.PI / 2; halo.position.y = 0.35;
+    grp.add(halo);
+    anim.mats.push({ m: halo.material, base: halo.material.opacity });
+
+    /* 门框：两根歪斜石柱 + 顶部碎裂拱石（恶魔风格的锯齿感） */
+    const rockMat = new THREE.MeshLambertMaterial({ color: 0x453b55 });
+    const rockMatDark = new THREE.MeshLambertMaterial({ color: 0x2e2738 });
+    const pillar = (sx, rz) => {
+      const p = new THREE.Mesh(new THREE.CylinderGeometry(3.2, 4.4, 22, 5), rockMat);
+      p.position.set(sx, 12, 0);
+      p.rotation.z = rz; p.castShadow = true;
+      grp.add(p);
+      const claw = new THREE.Mesh(new THREE.ConeGeometry(2.0, 5.5, 5), rockMatDark);
+      claw.position.set(sx * 0.92, 24, 0.4); claw.rotation.z = rz * 1.6 + sx * 0.06;
+      grp.add(claw);
+    };
+    pillar(-11, -0.06); pillar(11, 0.06);
+    /* 3 块拱石，中间缺一块 → 裂口感，能量从缺口涌出 */
+    for (const [tx, ty, tz, rot] of [[-7.5, 27.5, -1, -0.18], [7.5, 27.5, 1, 0.18], [0, 30.5, 0, 0.06]]) {
+      const slab = new THREE.Mesh(new THREE.BoxGeometry(8.5, 3.4, 4.2), rockMat);
+      slab.position.set(tx, ty, tz); slab.rotation.z = rot; slab.rotation.y = rot * 2;
+      slab.castShadow = true;
+      grp.add(slab);
+    }
+
+    /* 漩涡门面：3 层双面圆盘，反向旋转 + 中央亮核 */
+    const disc = (r, color, opacity) => {
+      const m = new THREE.Mesh(
+        new THREE.CircleGeometry(r, 24, 0, Math.PI * 1.72),  // 缺 50° 扇口 → 漩涡感
+        new THREE.MeshBasicMaterial({ color, transparent: true, opacity, side: THREE.DoubleSide, depthWrite: false })
+      );
+      m.position.set(0, 14, 0);
+      grp.add(m); anim.spin.push(m);
+      anim.mats.push({ m: m.material, base: m.material.opacity });
+      return m;
+    };
+    disc(10.5, colDark, 0.62);
+    disc(8.5, col, 0.55);
+    disc(5.2, colLight, 0.5);
+    /* 门口能量环 */
+    const ring = new THREE.Mesh(
+      new THREE.TorusGeometry(10.8, 0.55, 8, 28),
+      new THREE.MeshBasicMaterial({ color: colLight, transparent: true, opacity: 0.85 })
+    );
+    ring.position.set(0, 14, 0);
+    grp.add(ring);
+    anim.mats.push({ m: ring.material, base: ring.material.opacity });
+
+    /* 上升邪能粒子：8 片小光羽从地座飘向拱顶，循环 */
+    const partMat = new THREE.MeshBasicMaterial({ color: colLight, transparent: true, opacity: 0.8, depthWrite: false });
+    anim.mats.push({ m: partMat, base: partMat.opacity });
+    for (let i = 0; i < 8; i++) {
+      const p = new THREE.Mesh(new THREE.PlaneGeometry(1.5, 3.2), partMat);
+      const ang = (i / 8) * Math.PI * 2;
+      const seed = i * 1.37;
+      p.position.set(Math.cos(ang) * 7.5, 4 + (i % 4) * 6, Math.sin(ang) * 7.5);
+      grp.add(p);
+      anim.parts.push({ mesh: p, seed, ang });
+    }
+
+    return { grp, anim };
+  },
+
+  /* --- 恶魔之门同步：A/B 两座门 + 朝向互指 + 到期前闪烁 --- */
+  syncGates(now) {
+    const seen = new Set();
+    for (const gate of (this.sim.gates || [])) {
+      seen.add(gate);
+      let rec = this.gateMeshes.get(gate);
+      if (!rec) {
+        const aGrp = this.makeGatePortal(gate.color);
+        const bGrp = this.makeGatePortal(gate.color);
+        this.dynamicRoot.add(aGrp.grp);
+        this.dynamicRoot.add(bGrp.grp);
+        rec = this.gateMeshes.set(gate, { aGrp, bGrp }).get(gate);
+      }
+      /* 摆位：贴地 + 门面正对 A→B 连线（从门里穿过即奔向另一端） */
+      const dx = gate.b.x - gate.a.x, dy = gate.b.y - gate.a.y;
+      const yaw = Math.atan2(dx, dy);
+      const left = Math.max(0, gate.until - this.sim.t);
+      const flicker = left < 4 ? 0.45 + Math.abs(Math.sin(now / 160)) * 0.55 : 1;
+      for (const [pt, r] of [[gate.a, rec.aGrp], [gate.b, rec.bGrp]]) {
+        r.grp.position.set(pt.x, this.sim.elevationAt(pt.x, pt.y, pt), pt.y);
+        r.grp.rotation.y = yaw;
+        r.grp.visible = this.canSee(pt);
+        /* 动画：三层漩涡反向旋转 + 粒子上升循环 + 快过期闪烁 */
+        for (let i = 0; i < r.anim.spin.length; i++)
+          r.anim.spin[i].rotation.z = (i % 2 ? -1 : 1) * now / (520 + i * 190);
+        for (const pr of r.anim.parts) {
+          const cyc = ((now / 1000) * 0.55 + pr.seed) % 1;
+          pr.mesh.position.y = 3 + cyc * 26;
+          pr.mesh.rotation.y = Math.PI / 2;
+          pr.mesh.position.x = Math.cos(pr.ang + cyc * 2.2) * (7.5 - cyc * 3);
+          pr.mesh.position.z = Math.sin(pr.ang + cyc * 2.2) * (7.5 - cyc * 3);
+        }
+        for (const m of r.anim.mats) m.m.opacity = m.base * flicker;
+      }
+    }
+    for (const [gate, rec] of this.gateMeshes) {
+      if (seen.has(gate)) continue;
+      for (const r of [rec.aGrp, rec.bGrp]) {
+        this.dynamicRoot.remove(r.grp);
+        r.grp.traverse(child => {
+          child.geometry?.dispose();
+          child.material?.dispose();
+        });
+      }
+      this.gateMeshes.delete(gate);
     }
   },
 

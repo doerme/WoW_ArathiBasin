@@ -141,7 +141,7 @@ function startBattle() {
     wave: run.wave,
     headP: 0,
     respawnEvery: RESPAWN_WAVE,   // 灵魂医者 10 秒一波（6 秒太短，丢了铁匠铺根本抢不回来）
-    commanderMode: 1,          // AI 指挥官（老兵）：先单边，只给我方上
+    commanderMode: 2,          // AI 指挥官（老兵）：双边开战 —— 我方与敌方各一名
   });
   Sim.capMul = { p: 1, e: 1 };
   refreshCommandPad();
@@ -674,6 +674,29 @@ function bindPlayerCommand() {
     send(b.dataset.cmd);
   });
   bindPlayerCmdPad(send);
+  bindDelegateToggle();
+}
+
+/* 指挥托管开关：开 = 我方 AI 指挥官全权调度 + 指挥面板禁用；
+   关 = 我方回旧调度器自由发挥 + 指挥恢复。敌方指挥官不受影响。 */
+function bindDelegateToggle() {
+  const btn = $('pc-delegate');
+  if (!btn || !Sim.setDelegate) return;
+  const pad = $('pc-pad'), row = $('pc-delegate-row');
+  const render = () => {
+    const on = !!Sim.delegate;
+    btn.textContent = '指挥托管：' + (on ? '开' : '关');
+    btn.style.borderColor = on ? 'var(--gold)' : 'var(--line2)';
+    btn.style.color = on ? 'var(--gold)' : '';
+    if (pad) pad.style.opacity = on ? '0.35' : '1';
+    if (pad) pad.style.pointerEvents = on ? 'none' : '';
+    if (row) row.nextElementSibling && (row.nextElementSibling.style.opacity = on ? '0.35' : '1');
+    const sendBtn = $('pc-send'), inp = $('pc-input');
+    if (sendBtn) sendBtn.disabled = on;
+    if (inp) inp.disabled = on;
+  };
+  btn.addEventListener('click', () => { Sim.setDelegate(!Sim.delegate); render(); });
+  render();
 }
 
 /* 据点按键随战场动态重建：阿拉希=静态五点默认；峡谷/霜狼=commandTargets() 词表 */

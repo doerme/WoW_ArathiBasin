@@ -31,7 +31,7 @@ function mount(sim, unit) {
   assert.equal(unit.mounted, true);
 }
 
-test('三张图的平地步行减半，史诗骑乘恢复原速，减速与技能移速仍可叠加', () => {
+test('三张图的平地步行减半，史诗骑乘恢复原速，加速不叠加骑乘、减速照常生效', () => {
   const maps = [
     [ArathiRules, BASES.p, (sim, u, goal) => sim.moveTo(u, goal.x, goal.y, step, 1, true)],
     [createCanyonRules(), { x: 750, y: 570 }, (sim, u, goal) => sim.advance(u, goal, step, 1)],
@@ -47,11 +47,20 @@ test('三张图的平地步行减半，史诗骑乘恢复原速，减速与技�
     assert.ok(footDistance > 0);
     Object.assign(u, { x: point.x, y: point.y });
     mount(sim, u);
-    assert.equal(sim.movementSpeed(u), u.speed, sim.battlefield);
+    /* 坐骑速度全职业一致：统一 MOUNT_SPEED=84，不随职业脚程缩放 */
+    const MOUNT = 84;
+    assert.equal(sim.movementSpeed(u), MOUNT, sim.battlefield);
+    /* 坐骑速度恒定：技能急速/物资箱疾行不叠加到骑乘 */
+    Object.assign(u, { hasteT: sim.t + 1, hasteMul: 0.25, spdT: sim.t + 1 });
+    assert.equal(sim.movementSpeed(u), MOUNT, sim.battlefield);
     walk(sim, u, goal);
-    assert.ok(Math.abs(Math.hypot(u.x - point.x, u.y - point.y) - 2 * footDistance) < 1e-8, sim.battlefield);
-    Object.assign(u, { hasteT: sim.t + 1, hasteMul: 0.25, slowT: sim.t + 1, slowMul: 0.6 });
-    assert.equal(sim.movementSpeed(u), u.speed * 1.25 * 0.6);
+    assert.ok(Math.abs(Math.hypot(u.x - point.x, u.y - point.y) - footDistance * MOUNT / (u.speed * 0.5)) < 1e-8, sim.battlefield);
+    /* 骑乘时减速照常生效 */
+    Object.assign(u, { x: point.x, y: point.y, slowT: sim.t + 1, slowMul: 0.6 });
+    assert.equal(sim.movementSpeed(u), MOUNT * 0.6, sim.battlefield);
+    /* 徒步时加速照常生效 */
+    u.mounted = false; u.mountTravel = false;
+    assert.equal(sim.movementSpeed(u), u.speed * 1.25 * 0.6, sim.battlefield);
   }
 });
 
@@ -126,7 +135,7 @@ test('潜行、游泳、NPC 与旅行形态采用各自的移动规则', () => {
   sim.t = 4;
   assert.equal(sim.movementSpeed(guardian), guardian.speed * 0.5 * 1.4);
   mount(sim, guardian);
-  assert.equal(sim.movementSpeed(guardian), guardian.speed);
+  assert.equal(sim.movementSpeed(guardian), 84);   // 坐骑全职业一致
   Object.assign(guardian, { x: 932, y: 490 });
   assert.equal(inRiver(guardian.x, guardian.y), false);
   sim.moveTo(guardian, 947, 490, 0.065, 1, true);

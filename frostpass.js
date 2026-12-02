@@ -1032,7 +1032,7 @@ export function createFrostpassRules(profile = 'standard') {
       if (target) this.dismount(unit);
       if (unit.cd <= 0) {
         if (target && this.trySurvival(unit, target, distance(unit, target))) return;
-        if (this.castHeal(unit)) return;
+        if (!this.healerKiteOrHeal(unit, dt) && this.castHeal(unit)) return;
       }
       if (target) return this.fightUnit(unit, target, dt);
       const spot = formation(goal, unit.frostSlot || 0);

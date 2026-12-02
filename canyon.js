@@ -490,7 +490,7 @@ export function createCanyonRules() {
       if (unit.cd <= 0) {
         const threat = target || (carrying && this.foeNearby(unit, 125));
         if (threat && this.trySurvival(unit, threat, distance(unit, threat))) return;
-        if (!carrying && this.castHeal(unit)) return;
+        if (!carrying && !this.healerKiteOrHeal(unit, dt) && this.castHeal(unit)) return;
       }
       if (target) return this.fightUnit(unit, target, dt);
       if (onSameFloor(unit, order.point) && distance(unit, order.point) < 0.65) {
