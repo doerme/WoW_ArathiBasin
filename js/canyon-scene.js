@@ -22,8 +22,30 @@ function box(root, mat, x, y, z, w, h, d) {
 }
 
 function buildTerrain(root, width, depth) {
-  const geometry = new THREE.PlaneGeometry(width, depth, 152, 114);
-  geometry.rotateX(-Math.PI / 2);
+  // 将旗厅边界纳入地形网格，只在楼板覆盖的范围内挖空地面。
+  // 旗厅楼板和原地面同高，叠画会在镜头移动时争抢深度。
+  const columns = 152, rows = 114;
+  const flagHalls = Object.values(headquarters).map(camp => camp.decks[0]);
+  const xs = [...new Set([
+    ...Array.from({ length: columns + 1 }, (_, i) => width * i / columns),
+    ...flagHalls.flatMap(hall => [hall.left, hall.right]),
+  ])].sort((a, b) => a - b);
+  const zs = [...new Set([
+    ...Array.from({ length: rows + 1 }, (_, i) => depth * i / rows),
+    ...flagHalls.flatMap(hall => [hall.top, hall.bottom]),
+  ])].sort((a, b) => a - b);
+  const geometry = new THREE.PlaneGeometry(width, depth, xs.length - 1, zs.length - 1);
+  const cells = geometry.index.array;
+  const indices = [];
+  for (let row = 0; row < zs.length - 1; row++) {
+    for (let col = 0; col < xs.length - 1; col++) {
+      if (flagHalls.some(hall => xs[col] >= hall.left && xs[col + 1] <= hall.right
+        && zs[row] >= hall.top && zs[row + 1] <= hall.bottom)) continue;
+      const index = (row * (xs.length - 1) + col) * 6;
+      for (let vertex = 0; vertex < 6; vertex++) indices.push(cells[index + vertex]);
+    }
+  }
+  geometry.setIndex(indices);
   const position = geometry.attributes.position;
   const colors = new Float32Array(position.count * 3);
   const grass = new THREE.Color(0x526d3e), moss = new THREE.Color(0x83934f);
@@ -33,8 +55,8 @@ function buildTerrain(root, width, depth) {
     !end.floor && !path[index].floor ? [{ a: path[index], b: end, width: lane === 0 ? 58 : 38 }] : []));
   const point = { x: 0, y: 0 };
   for (let i = 0; i < position.count; i++) {
-    const x = position.getX(i) + width / 2;
-    const z = position.getZ(i) + depth / 2;
+    const x = xs[i % xs.length];
+    const z = zs[Math.floor(i / xs.length)];
     point.x = x; point.y = z;
     const height = groundAt(x, z);
     const variation = 0.49 + 0.24 * Math.sin(x * 0.018 + z * 0.012) + 0.24 * Math.cos(z * 0.026 - x * 0.015);
@@ -44,7 +66,7 @@ function buildTerrain(root, width, depth) {
     color.lerp(soil, road * road * 0.8);
     color.lerp(rock, Math.min(1, Math.max(0, (height - 15) / 80)));
     color.multiplyScalar(1 + 0.1 * Math.sin(height * 0.34 + x * 0.032) * Math.min(1, Math.abs(height) / 40));
-    position.setY(i, height);
+    position.setXYZ(i, x - width / 2, height, z - depth / 2);
     color.toArray(colors, i * 3);
   }
   geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
@@ -165,7 +187,7 @@ function buildStair(root, link, surface, trim) {
       const step = (i + 0.5) / 10;
       const y = (high - low) * step;
       box(structure, surface, 0, y - 2.8, length * step, width, 5.6, length / 10 + 0.9);
-      box(structure, trim, 0, y + 0.1, length * (i + 1) / 10 - 1.6, width, 1.4, 2.5);
+      box(structure, trim, 0, y + 0.1, length * (i + 1) / 10 - 1.6, width - 0.8, 1.4, 2.5);
     }
   }
   return structure;
