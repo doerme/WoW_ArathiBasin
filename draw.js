@@ -4,6 +4,7 @@
 
 var Cv = {
   cv: null, ctx: null, bg: null, W: FIELD.w, H: FIELD.h,
+  orderLineMode: 1,          // 去向虚线：0 关 / 1 仅赶路 / 2 全部（H 键切换）
 
   init(canvas) {
     this.cv = canvas;
@@ -779,6 +780,7 @@ var Cv = {
     this.drawPets(now);
     this.drawGates(now);
     this.drawHealRange(now);
+    this.drawOrderLines(now);   // 我方去向虚线（画在单位下面，不挡人）
 
     const list = Sim.units.slice().sort((a, b) => a.y - b.y);
     for (const u of list) this.drawUnit(u, now);
@@ -789,6 +791,44 @@ var Cv = {
 
   /* 治疗射程：官方 40 码（=120 坐标）。常驻一圈极淡的虚线标出治疗职业
      够得着的范围，正在读条治疗时加亮并标出实际码数，谁也别想隔半张图奶人。 */
+  /* 我方去向虚线：和 3D 同一套语义 —— 赶路才画 / 命令色 / 下发瞬闪。
+     2D 用 setLineDash，末端画小箭头，脚下画一个小圆点。 */
+  drawOrderLines(now) {
+    const g = this.ctx;
+    const mode = this.orderLineMode == null ? 1 : this.orderLineMode;
+    if (mode === 0 || Sim.lineMode === 0 || !Sim.lineTarget) return;
+    const COL = {
+      assault: '#e0664a', defend: '#6fa8dc', steal: '#c9a6ff',
+      support: '#8fd2b0', regroup: '#d8c27a', retreat: '#b9b0a0',
+    };
+    g.save();
+    g.lineWidth = 1.2;
+    for (const u of Sim.units) {
+      if (u.dead || u.side !== 'p') continue;
+      const t = Sim.lineTarget(u);
+      if (!t) continue;
+      const ang = Math.atan2(t.y - u.y, t.x - u.x);
+      const len = Math.hypot(t.x - u.x, t.y - u.y);
+      if (mode === 1 && len <= t.r + 40) continue;
+      const ax = t.x - Math.cos(ang) * t.r * 0.55;
+      const ay = t.y - Math.sin(ang) * t.r * 0.55;
+      const since = Sim.t - t.flashAt;
+      g.globalAlpha = (t.ordered && since >= 0 && since < 0.6)
+        ? 0.95 : (t.ordered ? 0.5 : 0.2);
+      g.strokeStyle = t.ordered ? (COL[t.verb] || '#e0d2a0') : '#93a88f';
+      g.setLineDash([6, 5]);
+      g.beginPath(); g.moveTo(u.x, u.y - 2); g.lineTo(ax, ay); g.stroke();
+      g.setLineDash([]);
+      g.beginPath(); g.arc(u.x, u.y - 2, 2, 0, 6.283);
+      g.fillStyle = g.strokeStyle; g.fill();
+      for (const side of [-1, 1]) {
+        const wa = ang + Math.PI + side * 0.42;
+        g.beginPath(); g.moveTo(ax, ay);
+        g.lineTo(ax + Math.cos(wa) * 13, ay + Math.sin(wa) * 13); g.stroke();
+      }
+    }
+    g.restore();
+  },
   drawHealRange(now) {
     const g = this.ctx;
     const t = now / 1000;
@@ -1524,17 +1564,48 @@ var Cv = {
       g.restore();
     }
 
-    // 读条：技能名 + 金色进度条，一眼看出谁在施法
+    // 读条：技能名 + 金色进度条；蓄力技能换成三段蓄力条（0.5/1.0 刻度，
+    // 低/中/满三档配色，满蓄段发光；大招窗口直接填满显示【满蓄力】；
+    // 被打断红闪 0.5 秒）—— 与 3D 端蓄力条同一套视觉语言。
     if (u.castKind) {
+      const csk = u.castSkill;
+      const isCharge = csk && (csk.charge || csk.chargeHeal);
       const done = Math.max(0, Math.min(1, 1 - (u.castT - Sim.t) / (u.castDur || 1)));
       const w = 34 * this.uiK, h = 3.2 * (this.uiK > 1.2 ? 1.3 : 1);
       const bx = u.x - w / 2, by = cy - r - (u.hp < u.maxHp - 0.5 ? 18 : 11);
       g.save();
       g.fillStyle = 'rgba(6,9,7,.8)';
       g.fillRect(bx - 1, by - 1, w + 2, h + 2);
-      g.fillStyle = u.castKind === 'heal' ? '#8fe4a6'
-        : u.castKind === 'channel' ? '#C084FC' : '#f0c96a';
-      g.fillRect(bx, by, w * done, h);
+      if (isCharge) {
+        const burstOn = Sim.t < (u.burstT || 0);
+        const broken = Sim.t < (u.chargeBreakT || 0);
+        const fire = u.castStyle === 'fire';
+        const cols = broken ? ['#ff5544', '#ff5544', '#ff5544']
+          : ['#9adfca', fire ? '#ffb35c' : '#67E8C8', fire ? '#ff7a3c' : '#aef2c9'];
+        for (let i = 0; i < 3; i++) {
+          const segFull = burstOn || done >= (i + 1) / 3;
+          g.globalAlpha = i === 2 ? (burstOn || segFull ? 1 : 0.35) : (segFull ? (i === 0 ? 0.55 : 0.85) : 0.3);
+          g.fillStyle = cols[i];
+          const sw = (w - 4) / 3;
+          if (segFull) g.fillRect(bx + 2 + i * sw, by + 0.6, sw - 1, h - 1.2);
+          else if (done > i / 3) g.fillRect(bx + 2 + i * sw, by + 0.6, Math.max(1, (done - i / 3) * (w - 4)), h - 1.2);
+        }
+        g.globalAlpha = 1;
+        g.fillStyle = 'rgba(255,255,255,.5)';
+        g.fillRect(bx + w / 3, by + 0.6, 0.8, h - 1.2);
+        g.fillRect(bx + w * 2 / 3, by + 0.6, 0.8, h - 1.2);
+        if (broken) { g.globalAlpha = 0.45; g.fillStyle = '#ff5544'; g.fillRect(bx - 1, by - 1, w + 2, h + 2); g.globalAlpha = 1; }
+        if (burstOn) {
+          g.fillStyle = '#ffe98a';
+          g.font = 'bold 9px ui-monospace,monospace';
+          g.textAlign = 'center';
+          g.fillText('满蓄力', u.x, by + h + 8);
+        }
+      } else {
+        g.fillStyle = u.castKind === 'heal' ? '#8fe4a6'
+          : u.castKind === 'channel' ? '#C084FC' : '#f0c96a';
+        g.fillRect(bx, by, w * done, h);
+      }
       g.strokeStyle = 'rgba(255,255,255,.28)';
       g.lineWidth = 0.6;
       g.strokeRect(bx - 1, by - 1, w + 2, h + 2);
@@ -1589,8 +1660,27 @@ var Cv = {
       const rf = Math.max(0, Math.min(1, u.rage / u.rageMax));
       g.fillStyle = 'rgba(0,0,0,.55)';
       g.fillRect(rbx - 0.6, rby - 0.6, rw + 1.2, 2.2);
-      g.fillStyle = u.rage >= 40 ? '#ef5a42' : '#8d3327';
+      const res = (typeof CLASSES !== 'undefined' && CLASSES[u.cls]?.skills?.resource) || null;
+      if (res && res.color2) {
+        const grad = g.createLinearGradient(rbx, 0, rbx + rw, 0);
+        grad.addColorStop(0, res.color);
+        grad.addColorStop(1, res.color2);
+        g.fillStyle = grad;
+      } else {
+        g.fillStyle = res ? (rf >= 0.5 ? res.color : '#6d5a50') : (u.rage >= 40 ? '#ef5a42' : '#8d3327');
+      }
       g.fillRect(rbx, rby, rw * rf, 1.6);
+      /* 精华迸发：整条闪光 + 满仓末端高亮 */
+      if (res && Sim.t < (u.essenceFlashT || 0)) {
+        g.save(); g.globalAlpha = 0.55; g.fillStyle = '#ffffff';
+        g.fillRect(rbx, rby, rw * rf, 1.6); g.restore();
+      } else if (res && u.rage >= u.rageMax) {
+        g.save();
+        g.globalAlpha = 0.4 + 0.3 * Math.abs(Math.sin(Sim.t * 9));
+        g.fillStyle = '#ffffff';
+        g.fillRect(rbx + rw * rf - 2, rby, 2, 1.6);
+        g.restore();
+      }
     }
 
     // 击杀多的点个小星
@@ -1918,6 +2008,27 @@ var Cv = {
         g.textAlign = 'center';
         g.fillText('吃喝', p.x, p.y - k * 13);
         g.restore();
+      } else if (p.kind === 'breath') {
+        /* 蓄力吐息：60° 锥形洪流（湮灭红黑 / 恩护翡翠），满蓄时更宽更亮 */
+        if (p.t < 0.6) {
+          const k = p.t / 0.6;
+          const alpha = Math.max(0, 1 - k);
+          const len = (p.len || 18 * 2.5) * (0.55 + 0.45 * Math.min(1, k * 3));
+          const spread = (p.full ? 0.62 : 0.52) * (1 + k * 0.35);
+          const grad = g.createRadialGradient(p.x, p.y, 4, p.x, p.y, len);
+          if (p.heal) { grad.addColorStop(0, 'rgba(160,255,200,.9)'); grad.addColorStop(1, 'rgba(103,232,200,0)'); }
+          else if (p.full) { grad.addColorStop(0, 'rgba(255,140,60,.95)'); grad.addColorStop(1, 'rgba(60,10,10,0)'); }
+          else { grad.addColorStop(0, 'rgba(255,120,70,.75)'); grad.addColorStop(1, 'rgba(80,20,15,0)'); }
+          g.save();
+          g.globalAlpha = alpha;
+          g.fillStyle = grad;
+          g.beginPath();
+          g.moveTo(p.x, p.y);
+          g.arc(p.x, p.y, len, p.ang - spread, p.ang + spread);
+          g.closePath();
+          g.fill();
+          g.restore();
+        }
       } else if (p.kind === 'beam') {
         /* 眼棱：从施法者眼睛射出的邪能锯齿光束，每跳闪一次 */
         const pts = p.pts || [];

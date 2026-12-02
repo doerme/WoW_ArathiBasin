@@ -93,17 +93,91 @@ function updateResBar(bar, unit, floor, height) {
   bar.sprite.visible = !!active;
   if (!active) return;
   bar.sprite.position.set(unit.x, floor + height + 2.6, unit.y);
-  const fill = Math.round(62 * THREE.MathUtils.clamp(unit.rage / unit.rageMax, 0, 1));
-  const color = unit.rage / unit.rageMax >= 0.5 ? (res.color || '#ef5a42') : '#6d5a50';
-  if (fill === bar.lastFill && color === bar.lastColor) return;
-  bar.lastFill = fill;
-  bar.lastColor = color;
+  const frac = unit.rage / unit.rageMax;
+  const fill = Math.round(62 * THREE.MathUtils.clamp(frac, 0, 1));
+  const full = unit.rage >= unit.rageMax;
+  const flash = typeof Sim !== 'undefined' && Sim.t < (unit.essenceFlashT || 0);
+  /* 满仓末端高亮闪烁；迸发瞬间整条闪光 */
+  const pulse = full ? 0.72 + 0.28 * Math.abs(Math.sin((typeof Sim !== 'undefined' ? Sim.t : 0) * 9)) : 1;
+  const key = fill + '|' + (flash ? 1 : 0) + '|' + Math.round(pulse * 10);
+  if (key === bar.lastKey && res.color === bar.lastColor) return;
+  bar.lastKey = key;
+  bar.lastColor = res.color;
   const ctx = bar.context;
   ctx.clearRect(0, 0, 64, 6);
   ctx.fillStyle = 'rgba(0,0,0,.62)';
   ctx.fillRect(0, 0, 64, 6);
-  ctx.fillStyle = color;
+  if (res.color2) {
+    const grad = ctx.createLinearGradient(0, 0, 64, 0);
+    grad.addColorStop(0, res.color);
+    grad.addColorStop(1, res.color2);
+    ctx.fillStyle = grad;
+  } else {
+    ctx.fillStyle = res.color || '#ef5a42';
+  }
+  ctx.globalAlpha = frac >= 0.5 ? pulse : 0.5;
   ctx.fillRect(1, 1, fill, 4);
+  ctx.globalAlpha = 1;
+  if (flash) { ctx.globalAlpha = 0.55; ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, 64, 6); ctx.globalAlpha = 1; }
+  bar.texture.needsUpdate = true;
+}
+
+/* 蓄力进度条（触发式）：只对正在蓄力（charge/chargeHeal）的人显示。
+   三段颜色对应低/中/满三档（0.5s / 1.0s 两个刻度），满蓄段高亮发光；
+   大招窗口内直接填满并显示【满蓄力】；被打断时红闪 0.5 秒再消失。 */
+function makeChargeBar() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 64;
+  canvas.height = 12;
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.minFilter = THREE.LinearFilter;
+  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture, depthTest: false }));
+  sprite.scale.set(30, 5.6, 1);
+  sprite.renderOrder = 12;
+  sprite.visible = false;
+  return { sprite, texture, context: canvas.getContext('2d'), lastKey: '' };
+}
+
+function updateChargeBar(bar, unit, floor, height) {
+  const s = unit.castSkill;
+  const active = !unit.dead && unit.castKind && s && (s.charge || s.chargeHeal);
+  bar.sprite.visible = !!active;
+  if (!active) return;
+  bar.sprite.position.set(unit.x, floor + height + 17, unit.y);
+  const simT = typeof Sim !== 'undefined' ? Sim.t : 0;
+  const tier = Math.min(3, Math.max(1, unit.chargeTier || 1));
+  const burstOn = simT < (unit.burstT || 0);
+  const broken = simT < (unit.chargeBreakT || 0);
+  const prog = burstOn ? 1 : Math.max(0, Math.min(1, 1 - (unit.castT - simT) / (unit.castDur || 1.5)));
+  const key = Math.round(prog * 24) + '|' + tier + '|' + (burstOn ? 1 : 0) + '|' + (broken ? 1 : 0);
+  if (key === bar.lastKey) return;
+  bar.lastKey = key;
+  const ctx = bar.context;
+  ctx.clearRect(0, 0, 64, 12);
+  ctx.fillStyle = 'rgba(0,0,0,.74)';
+  ctx.fillRect(0, 0, 64, 12);
+  const fire = unit.castStyle === 'fire';
+  const cols = broken ? ['#ff5544', '#ff5544', '#ff5544']
+    : ['#9adfca', fire ? '#ffb35c' : '#67E8C8', fire ? '#ff7a3c' : '#aef2c9'];
+  for (let i = 0; i < 3; i++) {
+    const segFull = burstOn || prog >= (i + 1) / 3;
+    ctx.globalAlpha = i === 2 ? (burstOn || segFull ? 1 : 0.35) : (segFull ? (i === 0 ? 0.55 : 0.85) : 0.3);
+    ctx.fillStyle = cols[i];
+    if (segFull) ctx.fillRect(2 + i * 20, 2, 19, 8);
+    else if (prog > i / 3) ctx.fillRect(2 + i * 20, 2, Math.max(1, Math.round((prog - i / 3) * 60)), 8);
+  }
+  ctx.globalAlpha = 1;
+  /* 0.5s / 1.0s 两个档位刻度 */
+  ctx.fillStyle = 'rgba(255,255,255,.5)';
+  ctx.fillRect(21, 2, 1, 8);
+  ctx.fillRect(41, 2, 1, 8);
+  if (broken) { ctx.globalAlpha = 0.45; ctx.fillStyle = '#ff5544'; ctx.fillRect(0, 0, 64, 12); ctx.globalAlpha = 1; }
+  if (burstOn) {
+    ctx.fillStyle = '#ffe98a';
+    ctx.font = 'bold 9px ui-monospace,monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText('满蓄力', 32, 10);
+  }
   bar.texture.needsUpdate = true;
 }
 
@@ -251,6 +325,10 @@ export class UnitFigures {
     const revive = THREE.MathUtils.smoothstep(time - state.revivedAt, 0, 0.22);
     const stride = unit.dead ? 0 : Math.sin(state.stride) * state.gait;
     const casting = !unit.dead && unit.castKind;
+    /* 坐姿吃喝：state='food' 时强制原地坐姿 —— 禁止站立进食，
+       并绑定轻微休闲动画（呼吸起伏），杜绝僵硬静止。
+       任何战斗/位移/开旗都会让 unit.state 变掉，姿态下一帧自动切走。 */
+    const eating = !unit.dead && unit.state === 'food';
     const loadout = meleeLoadout(unit);
     const strike = unit.dead || casting ? null : unit.weaponStrike;
     const motion = strikeMotion(strike, time, loadout.grip);
@@ -259,6 +337,14 @@ export class UnitFigures {
     this.root.position.set(unit.x, floor + fall * 3.6, unit.y);
     const yaw = motion.force > 0 ? strike.yaw : state.yaw;
     this.root.rotation.set(-fall * Math.PI / 2, yaw, -0.15 * motion.sweep, 'YXZ');
+    if (eating) {
+      /* 重心下坐 + 轻微呼吸起伏；人形坐得深（腿折向前），异形浅坐趴歇 */
+      const breathe = Math.sin(time * 2.1 + unit.id * 1.7) * 0.45;
+      const sitDepth = form === 'bear' || form === 'cat' || form === 'wolf'
+        || form === 'moonkin' || form === 'dracthyr' || form === 'tree' ? 3.2 : 7.4;
+      this.root.position.y -= sitDepth - breathe * 0.4;
+      this.root.rotation.set(-0.14, yaw, 0, 'YXZ');
+    }
     this.root.scale.set(1, 0.72 + 0.28 * revive, 1);
     this.root.updateMatrix();
     switch (form) {
@@ -274,25 +360,30 @@ export class UnitFigures {
         break;
       }
       case 'dracthyr':
-        drawDracthyr(this, batch, stride, casting, team);
+        drawDracthyr(this, batch, stride, casting, team,
+          unit.cls === 'devastation' ? 'red' : 'teal');
         break;
       case 'tree':
         drawTree(this, batch, stride, casting, team);
         break;
       default:
-        this.drawHumanoid(unit, batch, stride, casting, loadout, motion, team, form === 'robe');
+        this.drawHumanoid(unit, batch, stride, casting, loadout, motion, team,
+          form === 'robe', eating ? time : 0);
     }
     if (!unit.dead) this.drawTeamRing(unit, floor, team, elevationAt);
   }
 
-  drawHumanoid(unit, batch, stride, casting, loadout, motion, team, robe) {
+  drawHumanoid(unit, batch, stride, casting, loadout, motion, team, robe, eatingTime) {
+    const eating = eatingTime > 0;
+    const eatLift = eating ? Math.max(0, Math.sin(eatingTime * 2.4 + unit.id * 0.9)) : 0;
     const role = unit.role;
     const width = robe ? 8.6 : role === 'melee' ? 10.8 : role === 'scout' ? 7.8 : 9.2;
     const armor = CLASSES[unit.cls]?.color ?? CLASSES.warrior.color;
     const body = this.root.matrix;
     this.drawPart(batch, body, 'block', armor, 0, 18.4, 0, width, 10.6, 6.6);
     this.drawPart(batch, body, 'block', BELT, 0, 12.6, 0, width * 0.88, 2.4, 7.25);
-    this.drawPart(batch, body, 'head', FACE, 0, 26.4, 0.2, 3.7, 4.1, 3.7);
+    /* 低头小口吃/喝：头随进食节奏轻轻点两下，不再是木头人 */
+    this.drawPart(batch, body, 'head', FACE, 0, 26.4 - eatLift * 1.1, 0.2 + eatLift * 0.75, 3.7, 4.1, 3.7);
     this.drawPart(batch, body, 'block', LEATHER, 0, 27.1, 3.32, 4.2, 1.15, 0.55);
     if (robe) {
       this.drawPart(batch, body, 'taper', armor, 0, 7.4, 0, 7.2, 13.7, 5.9, stride * 0.06);
@@ -309,14 +400,20 @@ export class UnitFigures {
       this.drawWeapon(batch, this.weapon.matrixWorld, loadout.weapon, true);
     }
     for (const side of [-1, 1]) {
-      const leg = this.setPivot(side * 2.9, 11.8, 0, side * stride * 0.47);
+      /* 坐姿：双腿折向前方（近似盘坐），随呼吸轻轻晃 —— 不再是站立直腿 */
+      const legSwing = eating ? -1.32 + Math.sin(eatingTime * 1.6 + unit.id) * 0.05
+        : side * stride * 0.47;
+      const leg = this.setPivot(side * 2.9, 11.8, 0, legSwing);
       if (!robe) this.drawPart(batch, leg, 'block', armor, 0, -4.2, 0, 4, 8.8, 4.1);
       this.drawPart(batch, leg, 'block', LEATHER, 0, -10.25, 1.0, 4.2, 2.9, 5.5);
 
       const shoulderX = side * (width / 2 + 0.72);
       const striking = side === (loadout.grip === 'shield' ? 1 : motion.hand);
       const attack = striking ? motion.force : motion.force * (loadout.grip === 'shield' ? 0.45 : 0.23);
-      const armPitch = casting ? -1.02 : -side * stride * 0.38 - attack * 1.42;
+      /* 进食手（右手）周期性举到嘴边：手部进食动作；左手搭在腿上放松 */
+      const armPitch = casting ? -1.02
+        : eating ? (side === 1 ? -0.5 - eatLift * 1.05 : -0.24 + Math.sin(eatingTime * 1.3) * 0.05)
+        : -side * stride * 0.38 - attack * 1.42;
       const arm = twoHanded ? this.setGripArm(shoulderX, side) :
         this.setPivot(shoulderX, 22, attack * 1.6, armPitch, side * (0.12 - attack * 0.41), side * motion.sweep * 0.36);
       const shoulder = !robe && role === 'melee' ? 4.6 : 3.7;
@@ -324,7 +421,7 @@ export class UnitFigures {
       if (robe) this.drawPart(batch, arm, 'taper', armor, 0, -4.35, 0, 2.25, 7, 2.3);
       else this.drawPart(batch, arm, 'block', LEATHER, 0, -4.25, 0, 3.1, 6.25, 3.55);
       this.drawPart(batch, arm, 'block', FACE, 0, -8.15, 0, 2.6, 2.15, 2.6);
-      if (!twoHanded) this.drawEquipment(unit, batch, arm, side, team, robe, loadout);
+      if (!twoHanded) this.drawEquipment(unit, batch, arm, side, team, robe, loadout, eating);
     }
   }
 
@@ -338,7 +435,7 @@ export class UnitFigures {
     return this.pivot.matrixWorld;
   }
 
-  drawEquipment(unit, batch, arm, side, team, robe, loadout) {
+  drawEquipment(unit, batch, arm, side, team, robe, loadout, eating) {
     if (unit.role === 'ranged' || robe) {
       if (side === 1 && HUNTERS.has(unit.cls)) {
         this.drawPart(batch, arm, 'block', 0xb57b46, 1.9, -7.5, 1.9, 1.25, 6.3, 1.55);
@@ -352,7 +449,8 @@ export class UnitFigures {
     } else if (loadout.grip === 'shield' && side === -1) {
       this.drawPart(batch, arm, 'shield', STEEL, -0.8, -5.3, 2.9, 5.0, 1.6, 6.4, Math.PI / 2);
       this.drawPart(batch, arm, 'shield', team, -0.8, -5.3, 3.8, 3.85, 0.55, 5.15, Math.PI / 2);
-    } else if (loadout.weapon) {
+    } else if (loadout.weapon && !eating) {
+      /* 吃喝时手里的武器先收起来，别举着剑往嘴里塞 */
       this.weapon.position.set(side * 0.5, -8.15, 0.9);
       this.weapon.rotation.set(-2.65, 0, side * 0.21);
       this.weapon.updateMatrix();
@@ -460,6 +558,11 @@ export class UnitFigures {
         view.resBar.texture.dispose();
         view.resBar.sprite.material.dispose();
       }
+      if (view.chargeBar) {
+        this.scene.remove(view.chargeBar.sprite);
+        view.chargeBar.texture.dispose();
+        view.chargeBar.sprite.material.dispose();
+      }
       for (const key of ['healRing', 'atkRing']) {
         const ring = view[key];
         if (ring) {
@@ -473,10 +576,11 @@ export class UnitFigures {
     for (const unit of units) {
       let view = this.views.get(unit);
       if (!view) {
-        view = { state: poseState(unit, time), bar: makeHealthBar(), capBar: makeCapBar(), resBar: makeResBar() };
+        view = { state: poseState(unit, time), bar: makeHealthBar(), capBar: makeCapBar(), resBar: makeResBar(), chargeBar: makeChargeBar() };
         this.scene.add(view.bar.sprite);
         this.scene.add(view.capBar.sprite);
         this.scene.add(view.resBar.sprite);
+        this.scene.add(view.chargeBar.sprite);
         this.views.set(unit, view);
       }
       const floor = elevationAt(unit.x, unit.y);
@@ -486,6 +590,7 @@ export class UnitFigures {
       updateHealthBar(view.bar, unit, floor, formHeight(view.state.form));
       updateCapBar(view.capBar, unit, floor, formHeight(view.state.form));
       updateResBar(view.resBar, unit, floor, formHeight(view.state.form));
+      updateChargeBar(view.chargeBar, unit, floor, formHeight(view.state.form));
       this.updateRangeRings(view, unit, floor, time);
     }
     for (const pack of wolfPacks) this.drawWolfPack(pack, time, elevationAt);
