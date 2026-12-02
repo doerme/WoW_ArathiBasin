@@ -56,6 +56,12 @@ function segDist(px, py, ax, ay, bx, by) {
   return Math.hypot(px - (ax + dx * t), py - (ay + dy * t));
 }
 function walkingSpeedFactor(x, y, dx, dy, layer) {
+  if (activeCanyon) {
+    const length = Math.hypot(dx, dy) || 1;
+    const elevation = terrainElevationAt(x, y);
+    const ahead = terrainElevationAt(x + dx * HG_CELL / length, y + dy * HG_CELL / length);
+    return rampSpeedForGrade((ahead - elevation) / HG_CELL);
+  }
   if (inRiver(x, y)) return WATER_SPEED;
   const ramp = layer === 'r' && onRampAt(x, y);
   if (ramp) return ramp.speedFactor;
@@ -102,7 +108,7 @@ function fallDamageAtHeight(cls, height) {
 
 var Sim = {
   units: [], shots: [], fx: [], zones: [],
-  nodes: [],
+  nodes: [], flags: null, battlefield: 'arathi',
   t: 0, over: false, winner: null, reason: '',
   score: { p: 0, e: 0 },
   scoreTarget: 2000, timeLimit: 200,
@@ -116,6 +122,10 @@ var Sim = {
 
   reset(opts) {
     opts = opts || {};
+    this.battlefield = opts.battlefield === 'canyon' ? 'canyon' : 'arathi';
+    activeCanyon = this.battlefield === 'canyon' ? Canyon : null;
+    this.flags = activeCanyon ? activeCanyon.createFlags() : null;
+    this.flagEvents = [];
     this.units = []; this.shots = []; this.fx = []; this.events = [];
     this.zones = [];    // 日光术：定点沉默区域，逐帧给区内敌人续沉默
     this.crates = [];
@@ -123,8 +133,8 @@ var Sim = {
     this.pets = [];     // 兽王猎宠物：猎人的附属战斗单元，不进 units、不跑完整 AI
     this.gates = [];    // 恶魔之门：成对实体，A 进 B 出，友方有独立内置 CD
     this.t = 0; this.over = false; this.winner = null; this.reason = '';
-    this.score = { p: opts.headP || 0, e: 0 };
-    this.nodes = NODES.map((n, i) => ({
+    this.score = { p: activeCanyon ? 0 : (opts.headP || 0), e: 0 };
+    this.nodes = activeCanyon ? [] : NODES.map((n, i) => ({
       i, id: n.id, name: n.name, x: n.x, y: n.y, r: n.r, w: n.w,
       owner: null,
       /* capBy / capT / capNeed 现在只是「领先者聚合」，给 AI 和侧栏看；
@@ -141,10 +151,10 @@ var Sim = {
       // 守点人视野里发现敌人时拉响的警报（到期时刻），指挥官据此提前调人回防
       alarm: { p: 0, e: 0 }, alarmN: { p: 0, e: 0 }, alarmAt: { p: 0, e: 0 },
     }));
-    this.scoreTarget = opts.target || 2000;
-    this.timeLimit = opts.time || 200;
-    this.respawnEvery = opts.respawnEvery || RESPAWN_WAVE;
-    this.nextRespawn = 3;
+    this.scoreTarget = opts.target || (activeCanyon ? activeCanyon.target : 2000);
+    this.timeLimit = opts.time || (activeCanyon ? activeCanyon.time : 200);
+    this.respawnEvery = opts.respawnEvery || (activeCanyon ? 8 : RESPAWN_WAVE);
+    this.nextRespawn = activeCanyon ? 4 : 3;
     this.resTick = 0.5;
     this.capMul = { p: 1, e: 1 };
     this.uid = 1;
@@ -668,7 +678,7 @@ var Sim = {
      不是踩上去就走 —— AI 必须被分派 gate 意图并走到 A 门主动交互才传送；
      每个友方有独立内置 CD，门本身 20 秒后消失。 */
   placeGate(u, cfg) {
-    const home = BASES[u.side] || { x: FIELD.w / 2, y: FIELD.h / 2 };
+    const home = (activeCanyon ? activeCanyon.bases : BASES)[u.side];
     let dx = home.x - u.x, dy = home.y - u.y;
     const d = Math.hypot(dx, dy) || 1;
     const reach = Math.min(cfg.maxDist || 100, d);
@@ -802,7 +812,7 @@ var Sim = {
   },
 
   spawn(u) {
-    const base = this.graveyardAt(u.side, u.deathX, u.deathY);
+    const base = activeCanyon ? activeCanyon.spawns[u.side] : this.graveyardAt(u.side, u.deathX, u.deathY);
     const a = Math.random() * Math.PI * 2;
     const r = 12 + Math.random() * 38;
     u.x = clamp(base.x + Math.cos(a) * r, 26, FIELD.w - 26);
@@ -811,6 +821,8 @@ var Sim = {
     u.dead = false;
     u.deadT = 0;
     u.weaponStrike = null;
+    u.canyonJourney = null;
+    u.canyonOrder = null;
     u.cd = Math.random() * 0.6;
     u.stealth = false;
     u.seenBy = {};
@@ -959,8 +971,9 @@ var Sim = {
 
     this.clampBounds();
     this.trackStuck();
-    this.updateNodes(dt);
+    if (!activeCanyon) this.updateNodes(dt);
     this.updateShots(dt);
+    if (activeCanyon) activeCanyon.updateFlags(this);
     this.updateFx(dt);
     this.checkEnd();
   },
@@ -980,6 +993,7 @@ var Sim = {
      先算每个点该放几个人，再按性格把「人 × 岗位」配对。
      正在开旗的人不参与重排，否则旗会一直被打断。 */
   allocate() {
+    if (activeCanyon) return activeCanyon.allocate(this);
     this.allocateSide('p');
     this.allocateSide('e');
   },
@@ -1684,6 +1698,8 @@ var Sim = {
       this.heal(u, u.maxHp * CRATE_HEAL * dt);
     }
 
+    if (u.dead) return;
+
     /* 硬控：动不了、出不了手、开不了旗。DoT/HoT 在上面已经结算过，
        所以「晕住 = 无敌」不成立；冷却照常往前走（被控不是蓄力）。
        旋风例外：吹上天的人同时免疫伤害/治疗（hurt/heal 单独拦）。 */
@@ -1751,6 +1767,8 @@ var Sim = {
       // 泡在水里还定住两秒不动，看着就像「在崖边迷路了」：
       // 读条照常推进，但人继续往前游，别杵在水面上。
     }
+
+    if (activeCanyon) return this.updateCanyonUnit(u, dt);
 
     /* 泡水计时：走水路的时间要算在每一帧上，而不只是移动时。
        光记「泡了多久」不够 —— 从岸边游到湖心岛的沙滩要七八秒，
@@ -1924,105 +1942,7 @@ var Sim = {
       }
     }
 
-    if (tgt) {
-      u.engaged = 0.7;
-      u.state = 'fight';
-      const dx = tgt.x - u.x, dy = tgt.y - u.y;
-      const d = Math.hypot(dx, dy);
-      /* 修改点（硬安全规则·追击上限）：chase 权重只决定追击意愿，
-         距离上限由硬规则钉死 —— 目标把我拉出 chaseLimit 就放手，
-         回到任务点。记 dropId/dropT 短期不再锁同一个人，
-         防止「放手 → 立刻又锁定」原地抽风被无限风筝。 */
-      if (d > this.chaseLimit(u)) {
-        u.dropId = tgt.id;
-        u.dropT = this.t + CHASE_GIVEUP;
-        u.tgt = null;
-        u.state = 'move';
-        this.moveTo(u, n.x, n.y, dt, 1);
-        return;
-      }
-      u.face = dx >= 0 ? 1 : -1;
-      /* 站定状态：连着三次换方向都走不动，就别再挪了 ——
-         眼前这个够得着就先打完，够不着才继续想办法绕。 */
-      const rooted = this.t < (u.rootT || 0) && d <= u.range + 10;
-
-      /* 战术技能通道：生存 → 控制 → 位移。条件不成立就落到普攻。
-         放在远近分支之前，因为近战和远程都可能带战术技能。 */
-      if (u.cd <= 0 && this.tryTactical(u, tgt, d)) return;
-
-      if (role.key === 'ranged') {
-        /* 远程站位重构（修「只会跑打不出」死循环）：
-           老逻辑把 panic 后撤放在出手前面，近战一贴脸（d<backAt≈44）就每帧
-           命中后撤分支、出手分支永远走不到；而后撤速度又追不上近战，距离
-           锁死 27px，于是整局 panic 却 0 输出。打断 CD 其实完全正常——
-           根本不是「一直被打断」，是自己把自己饿死了。
-           新顺序：① 能出手先出手（读条中上面已 return，天然屏蔽 panic，护栏A）；
-                   ② 只有 CD 空窗/够不着才处理 panic，且校验后撤是否真能拉开；
-                   ③ 跑不动就别傻跑，站住用瞬发/控制反制。 */
-        const kite = u.kite == null ? KITE_DEFAULT : u.kite;
-        const backAt = Math.max(44, u.keep * (0.32 + 0.38 * kite));
-        const runAt = u.range * (0.55 + 0.30 * kite);
-        let meleeNear = false;
-        for (const o of this.units) {
-          if (o.dead || o.side === u.side || o.role !== 'melee') continue;
-          if (dist(o.x, o.y, u.x, u.y) < u.range * 0.9) { meleeNear = true; break; }
-        }
-        const wantRun = tgt.role === 'melee' ? d < runAt : meleeNear;
-        u.kiting = false;
-        u.kiteMode = '';
-        const capTgt = !!this.capNodeOf(tgt);
-        const castTgt = !!tgt.castKind;   // 站桩读条的人也别风筝掉，冲上去打断
-        /* 护栏：正在开旗读条的人不进入 panic 后撤（和读条中 return 同一条规则），
-           否则被贴脸时 panic 会抢走 state，自己的开旗条直接被清掉。 */
-        const panic = d < backAt && !u.capNode && !((capTgt || castTgt) && d > 34);
-
-        /* 第一优先：射程内 + CD 好 + 打得到 → 先出手。
-           正在开旗/读条的敌人即使贴脸也打（下面 panic 判定已排除这种情况）。
-           shoot() 内部若选到读条技能会 beginCast，下一帧在 1360 段直接
-           return，整段读条不触发 panic —— 这就是护栏A，读条一旦启动就读完。 */
-        if (d <= u.range && u.cd <= 0 && this.canHit(u, tgt)) {
-          u.panicFrames = 0;   // 能出手就不算 panic 死循环
-          this.shoot(u, tgt);
-        } else if (panic && !rooted) {
-          /* 第二优先：当前没法出手才处理贴脸恐慌。
-             有效性校验：连着 panic 却没拉开距离 = 追兵比我快，硬跑只会继续
-             饿死出手。累计到阈值就放弃后撤，站住让瞬发/控制技能接管。 */
-          if (u.panicFrames === 0) u.panicD0 = d;
-          u.panicFrames++;
-          const stalled = u.panicFrames > 22 && d - u.panicD0 < 8;
-          if (!stalled) {
-            u.kiting = true; u.kiteMode = 'panic';
-            this.moveAway(u, dx, dy, dt, kite);
-          } else {
-            /* 跑不动：不再原地傻跑，站住用瞬发/控制反制。
-               1587 的战术通道有 u.cd<=0 门槛，CD 空窗时放不出控制；
-               这里补一次不带普攻 CD 门槛的调用（各战术槽内部有自己的
-               tacCd/intCd/survCd，不会重复放），让贴脸时也能甩控制/盾/打断。
-               性格味道保留：kite 越高越能跑（stalled 阈值更晚到），
-               勇猛/死守贴脸本就不怕（backAt 小），快进反制=站桩对轰。 */
-            u.kiteMode = 'counter';
-            if (this.tryTactical(u, tgt, d)) return;
-          }
-        } else if (d > u.range && !rooted) {
-          u.panicFrames = 0;
-          this.chase(u, tgt, d, dt);
-        } else if (!u.castKind && kite >= 0.45 && wantRun) {
-          // 打带跑：趁下一发冷却，退回射程边缘等机会
-          u.panicFrames = 0;
-          u.kiting = true; u.kiteMode = 'run';
-          this.moveAway(u, dx, dy, dt, kite);
-        } else {
-          u.panicFrames = 0;
-        }
-      } else {
-        if (d > role.range * 0.9 && !rooted) {
-          this.chase(u, tgt, d, dt);
-        } else if (u.cd <= 0 && this.canHit(u, tgt)) {
-          this.melee(u, tgt);
-        }
-      }
-      return;
-    }
+    if (tgt) return this.fightUnit(u, tgt, dt, n);
 
     // 脱战吃喝：坐下就现形，所以必须先在周围没人的地方坐。
     // 之前只看「自己没在打/挨打」，结果跑敌人跟前潜行一下就坐下了 —— 那等于送人头。
@@ -2068,6 +1988,128 @@ var Sim = {
     } else {
       u.state = 'hold';
       this.wander(u, n, dt);
+    }
+  },
+
+  updateCanyonUnit(u, dt) {
+    const order = activeCanyon.order(this, u);
+    u.canyonOrder = order.kind;
+    const tgt = activeCanyon.pickEnemy(this, u, order);
+    u.tgt = tgt;
+    const carrying = this.flags[activeCanyon.other(u.side)].carrier === u;
+    if (u.cd <= 0) {
+      const threat = tgt || (carrying && this.foeNearby(u, 125));
+      if (threat && this.trySurvival(u, threat, dist(u.x, u.y, threat.x, threat.y))) return;
+      if (!carrying && this.castHeal(u)) return;
+    }
+    if (tgt) return this.fightUnit(u, tgt, dt);
+
+    const point = order.point;
+    if (dist(u.x, u.y, point.x, point.y) < 4) {
+      u.state = 'hold';
+      return;
+    }
+    u.state = 'move';
+    this.moveTo(u, point.x, point.y, dt, 1, true);
+  },
+
+  fightUnit(u, tgt, dt, n) {
+    const role = ROLES[u.role];
+    u.engaged = 0.7;
+    u.state = 'fight';
+    const dx = tgt.x - u.x, dy = tgt.y - u.y;
+    const d = Math.hypot(dx, dy);
+    /* 修改点（硬安全规则·追击上限）：chase 权重只决定追击意愿，
+       距离上限由硬规则钉死 —— 目标把我拉出 chaseLimit 就放手，
+       回到任务点。记 dropId/dropT 短期不再锁同一个人，
+       防止「放手 → 立刻又锁定」原地抽风被无限风筝。 */
+    if (n && d > this.chaseLimit(u)) {
+      u.dropId = tgt.id;
+      u.dropT = this.t + CHASE_GIVEUP;
+      u.tgt = null;
+      u.state = 'move';
+      this.moveTo(u, n.x, n.y, dt, 1);
+      return;
+    }
+    u.face = dx >= 0 ? 1 : -1;
+    /* 站定状态：连着三次换方向都走不动，就别再挪了 ——
+       眼前这个够得着就先打完，够不着才继续想办法绕。 */
+    const rooted = this.t < (u.rootT || 0) && d <= u.range + 10;
+
+    /* 战术技能通道：生存 → 控制 → 位移。条件不成立就落到普攻。
+       放在远近分支之前，因为近战和远程都可能带战术技能。 */
+    if (u.cd <= 0 && this.tryTactical(u, tgt, d)) return;
+
+    if (role.key === 'ranged') {
+      /* 远程站位重构（修「只会跑打不出」死循环）：
+         老逻辑把 panic 后撤放在出手前面，近战一贴脸（d<backAt≈44）就每帧
+         命中后撤分支、出手分支永远走不到；而后撤速度又追不上近战，距离
+         锁死 27px，于是整局 panic 却 0 输出。打断 CD 其实完全正常——
+         根本不是「一直被打断」，是自己把自己饿死了。
+         新顺序：① 能出手先出手（读条中上面已 return，天然屏蔽 panic，护栏A）；
+                 ② 只有 CD 空窗/够不着才处理 panic，且校验后撤是否真能拉开；
+                 ③ 跑不动就别傻跑，站住用瞬发/控制反制。 */
+      const kite = u.kite == null ? KITE_DEFAULT : u.kite;
+      const backAt = Math.max(44, u.keep * (0.32 + 0.38 * kite));
+      const runAt = u.range * (0.55 + 0.30 * kite);
+      let meleeNear = false;
+      for (const o of this.units) {
+        if (o.dead || o.side === u.side || o.role !== 'melee') continue;
+        if (dist(o.x, o.y, u.x, u.y) < u.range * 0.9) { meleeNear = true; break; }
+      }
+      const wantRun = tgt.role === 'melee' ? d < runAt : meleeNear;
+      u.kiting = false;
+      u.kiteMode = '';
+      const capTgt = !!this.capNodeOf(tgt);
+      const castTgt = !!tgt.castKind;   // 站桩读条的人也别风筝掉，冲上去打断
+      /* 护栏：正在开旗读条的人不进入 panic 后撤（和读条中 return 同一条规则），
+         否则被贴脸时 panic 会抢走 state，自己的开旗条直接被清掉。 */
+      const panic = d < backAt && !u.capNode && !((capTgt || castTgt) && d > 34);
+
+      /* 第一优先：射程内 + CD 好 + 打得到 → 先出手。
+         正在开旗/读条的敌人即使贴脸也打（下面 panic 判定已排除这种情况）。
+         shoot() 内部若选到读条技能会 beginCast，下一帧在 1360 段直接
+         return，整段读条不触发 panic —— 这就是护栏A，读条一旦启动就读完。 */
+      if (d <= u.range && u.cd <= 0 && this.canHit(u, tgt)) {
+        u.panicFrames = 0;   // 能出手就不算 panic 死循环
+        this.shoot(u, tgt);
+      } else if (panic && !rooted) {
+        /* 第二优先：当前没法出手才处理贴脸恐慌。
+           有效性校验：连着 panic 却没拉开距离 = 追兵比我快，硬跑只会继续
+           饿死出手。累计到阈值就放弃后撤，站住让瞬发/控制技能接管。 */
+        if (u.panicFrames === 0) u.panicD0 = d;
+        u.panicFrames++;
+        const stalled = u.panicFrames > 22 && d - u.panicD0 < 8;
+        if (!stalled) {
+          u.kiting = true; u.kiteMode = 'panic';
+          this.moveAway(u, dx, dy, dt, kite);
+        } else {
+          /* 跑不动：不再原地傻跑，站住用瞬发/控制反制。
+             1587 的战术通道有 u.cd<=0 门槛，CD 空窗时放不出控制；
+             这里补一次不带普攻 CD 门槛的调用（各战术槽内部有自己的
+             tacCd/intCd/survCd，不会重复放），让贴脸时也能甩控制/盾/打断。
+             性格味道保留：kite 越高越能跑（stalled 阈值更晚到），
+             勇猛/死守贴脸本就不怕（backAt 小），快进反制=站桩对轰。 */
+          u.kiteMode = 'counter';
+          if (this.tryTactical(u, tgt, d)) return;
+        }
+      } else if (d > u.range && !rooted) {
+        u.panicFrames = 0;
+        this.chase(u, tgt, d, dt);
+      } else if (!u.castKind && kite >= 0.45 && wantRun) {
+        // 打带跑：趁下一发冷却，退回射程边缘等机会
+        u.panicFrames = 0;
+        u.kiting = true; u.kiteMode = 'run';
+        this.moveAway(u, dx, dy, dt, kite);
+      } else {
+        u.panicFrames = 0;
+      }
+    } else {
+      if (d > role.range * 0.9 && !rooted) {
+        this.chase(u, tgt, d, dt);
+      } else if (u.cd <= 0 && this.canHit(u, tgt)) {
+        this.melee(u, tgt);
+      }
     }
   },
 
@@ -4351,7 +4393,7 @@ var Sim = {
     }
     /* 恶魔法阵：朝己方基地瞬移一段并解减速 */
     if (s.kind === 'homestep') {
-      const home = BASES[u.side] || { x: u.x, y: u.y };
+      const home = (activeCanyon ? activeCanyon.bases : BASES)[u.side];
       const dx = home.x - u.x, dy = home.y - u.y, d = Math.hypot(dx, dy) || 1;
       u.x = clamp(u.x + dx / d * (s.dash || 100), 26, FIELD.w - 26);
       u.y = clamp(u.y + dy / d * (s.dash || 100), 26, FIELD.h - 26);
@@ -4395,7 +4437,8 @@ var Sim = {
     if (s.blind && tgt && !tgt.dead && this.t >= (tgt.immuneT || 0) && this.t >= (tgt.frenzyT || 0)) {
       tgt.blindT = this.t + s.blind;
     }
-    if (s.vanish && this.stealthOf(u)) {
+    if (s.vanish && this.stealthOf(u)
+        && (!activeCanyon || this.flags[activeCanyon.other(u.side)].carrier !== u)) {
       /* 消失：立刻重新隐身，清掉所有人的察觉。
          低血时 AI 会自己吃喝，坐下一现形是 WoW 行为，不额外拦。 */
       u.stealth = true;
@@ -4960,6 +5003,7 @@ var Sim = {
   },
 
   kill(u, by) {
+    if (activeCanyon) activeCanyon.drop(this, u);
     u.dead = true;
     /* 死亡直接中断自己的开旗读条（不算「被打断」，不记 capBreak） */
     if (u.capNode) this.cancelUnitCap(u, false);
@@ -5358,7 +5402,7 @@ var Sim = {
 
   moveTo(u, tx, ty, dt, mul, noNav) {
     let gx = tx, gy = ty, dropOK = false;
-    if (!noNav) {
+    if (!noNav && !activeCanyon) {
       const c = u.nav;
       if (c && Math.abs(c.tx - tx) < 26 && Math.abs(c.ty - ty) < 26 && this.t - c.t < 0.9) {
         gx = c.gx; gy = c.gy; dropOK = !!c.drop;
@@ -5396,7 +5440,7 @@ var Sim = {
        导航在「在岛上」和「在水里」两套判断之间来回翻，磨到比赛结束都不动。
        按精确边界卡一下，台地的边就真是一条墙，想上去只能走坡道。 */
     const climb = h0 !== 'r' && h1 !== 'r' && h0 !== h1 && h1 > h0;
-    const wallIn = h0 !== 'r' && h1 !== 'r'
+    const wallIn = !activeCanyon && h0 !== 'r' && h1 !== 'r'
       && terrainK(u.x, u.y, TERRAIN_BS) > 1 && terrainK(nx, ny, TERRAIN_BS) <= 1;
     const fall = h0 !== 'r' && h1 !== 'r' && h0 !== h1 && h1 < h0;
     /* 跳崖只有在两种情况下才真的往下跃：
@@ -5861,7 +5905,7 @@ var Sim = {
     u.stealthT = this.t;
     u.seenBy = {};
     if (why === 'hit') this.stat.breakHit++;
-    else if (why === 'cap') this.stat.breakCap++;
+    else if (why === 'cap' || why === 'flag') this.stat.breakCap++;
     else if (why === 'food') this.stat.breakFood++;
     else this.stat.breakAtk++;
     this.fx.push({ kind: 'unstealth', x: u.x, y: u.y - 14, t: 0, side: u.side });
@@ -5876,6 +5920,7 @@ var Sim = {
       const sd = this.stealthOf(u);
       if (!sd) { u.stealth = false; continue; }
       if (u.dead) { u.stealth = false; continue; }
+      if (activeCanyon && this.flags[activeCanyon.other(u.side)].carrier === u) continue;
 
       if (!u.stealth) {
         // 脱战、没读条、没开旗、没吃喝，安静 wait 秒才潜得下去；水里藏不住
@@ -6221,6 +6266,7 @@ var Sim = {
     if (this.t < u.dmgT) return '锋锐 ' + Math.ceil(u.dmgT - this.t) + 's';
     if (this.t < u.spdT) return '疾行 ' + Math.ceil(u.spdT - this.t) + 's';
     if (u.crate && !u.crate.taken) return '去捡' + crateNameOf(u.crate.kind);
+    if (activeCanyon) return activeCanyon.orderNames[u.canyonOrder] || '就位';
     const n = this.nodes[u.task] || this.nodes[NODE_BS];
     if (u.side !== 'p') return '';
 

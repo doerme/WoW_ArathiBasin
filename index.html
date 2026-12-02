@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
-<title>阿拉希 · 十五人对十五人</title>
+<title>阿拉希盆地 · 战场模拟</title>
 <link rel="icon" href="data:,">   <!-- 避免浏览器自动请求 /favicon.ico 造成 404 -->
 <style>
   :root{
@@ -58,11 +58,13 @@
   .obar #bar-e{background:linear-gradient(90deg,#8f3626,#e6a68e)}
   .tgt{font:700 9.5px ui-monospace,monospace; color:#6f775f; letter-spacing:.04em}
 
-  #btn-restart, #btn-fair, #btn-lineup, #btn-mode{
+  #btn-restart, #btn-fair, #btn-lineup, #btn-mode, #battlefield{
     background:transparent; border:1px solid var(--line2); color:#9aa287;
     padding:6px 12px; font-size:11px; letter-spacing:.08em; cursor:pointer; transition:.15s;
   }
   #btn-restart:hover, #btn-fair:hover, #btn-lineup:hover, #btn-mode:hover{border-color:#6d7a5c; color:var(--gold)}
+  #battlefield{color:var(--gold); background:var(--panel); font-family:inherit; max-width:100%}
+  #battlefield:focus-visible{outline:1px solid var(--gold); outline-offset:2px}
   #btn-fair.on{color:#9fd4a8; border-color:#4d6a4a; background:rgba(110,170,120,.10)}
   #btn-fair i, #btn-mode i{font-style:normal; opacity:.6; font-size:9.5px; letter-spacing:0; margin-left:4px}
   #btn-mode.on{color:#d8b878; border-color:#6a5c3a; background:rgba(220,190,106,.10)}
@@ -112,6 +114,15 @@
   .fh-card ol{margin:8px 0 0 18px; padding:0; font-size:12px; line-height:1.95; color:#c4cab2}
   .fh-card b{color:#f0e6c8}
   .fh-note{margin-top:12px; font-size:11px; line-height:1.6; color:#77806a}
+  #viewhint{
+    position:absolute; right:8px; bottom:8px; font-size:9px; letter-spacing:.08em;
+    color:rgba(230,228,210,.55); pointer-events:none; text-shadow:0 1px 2px #000;
+  }
+  .touch-viewhint{display:none}
+  @media (pointer:coarse){
+    .touch-viewhint{display:inline}
+    .mouse-viewhint{display:none}
+  }
   .ov{
     position:absolute; top:9px; display:flex; align-items:center; gap:5px;
     font:800 12px/1 ui-monospace,monospace; letter-spacing:.04em;
@@ -143,6 +154,9 @@
   .nc{font:700 9.5px ui-monospace,monospace; color:#7c8469; width:30px; text-align:right; flex:0 0 auto}
   .nc.p{color:#8ec4ef}
   .nc.e{color:#e39a80}
+  .flag-status{flex:1; text-align:right; font-size:10.5px; color:#b9bda8}
+  .flag-status[data-status="carried"]{color:#ffe08a}
+  .flag-status[data-status="dropped"]{color:#e39a80; font-variant-numeric:tabular-nums}
 
   /* 名单行 */
   .srow{display:grid; grid-template-columns:13px 4.25em 2.4em minmax(0,1fr);
@@ -187,7 +201,7 @@
   }
   #result.hidden{display:none}
   .rbox{
-    width:min(640px,100%); padding:22px 22px 20px;
+    width:min(640px,100%); max-height:100%; overflow:auto; padding:22px 22px 20px;
     background:linear-gradient(180deg,#1c2319,#12170f);
     border:1px solid #4a553f;
     box-shadow:0 30px 80px rgba(0,0,0,.8), inset 0 0 0 1px rgba(220,190,106,.08);
@@ -203,7 +217,7 @@
   .rrow b{font-variant-numeric:tabular-nums; color:#e6e4d2}
   /* 赛后逐人统计：两栏并排，栏内可滚动，不把结算框撑到屏幕外 */
   #r-detail{margin-top:12px; border-top:1px solid rgba(220,190,106,.18); padding-top:10px}
-  .rd-cols{display:grid; grid-template-columns:1fr 1fr; gap:12px}
+  .rd-cols{display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px}
   .rd-side h4{
     margin:0 0 6px; font-size:11px; letter-spacing:.12em; font-weight:700;
     display:flex; justify-content:space-between; align-items:center;
@@ -277,7 +291,21 @@
     .brand span{display:none}
     .lu-grid{grid-template-columns:repeat(2,1fr)}
     .feed{display:none}
+    .fightbar:has(.ctf-feed){flex-wrap:wrap}
+    .ctf-feed{display:flex; order:1; flex:1 1 100%}
+    .ctf-feed:empty{display:none}
+    .wrap[data-battlefield="canyon"]{display:flex; flex-direction:column}
+    .wrap[data-battlefield="canyon"] .main{display:contents}
+    .wrap[data-battlefield="canyon"] .stagewrap{order:1}
+    .wrap[data-battlefield="canyon"] .side{order:3}
+    .wrap[data-battlefield="canyon"] #stage3d{min-height:0; aspect-ratio:4/3}
+    .wrap[data-battlefield="canyon"] #bottom{order:2; margin:8px 0 10px}
+    .ctf-feed span:not(:first-child){display:none}
     .scorebox .obar{width:60px}
+  }
+  @media (max-width:540px){
+    .rd-cols{grid-template-columns:minmax(0,1fr)}
+    .rd-scroll{max-height:144px}
   }
 </style>
 </head>
@@ -285,12 +313,16 @@
 <div class="wrap">
 
   <div class="top">
-    <div class="brand"><b>阿 拉 希</b><span>15 v 15 · 开旗战</span></div>
+    <div class="brand"><b>战场模拟</b><span id="battle-subtitle">15 对 15 · 开旗战</span></div>
+    <select id="battlefield" aria-label="战场">
+      <option value="arathi">阿拉希盆地</option>
+      <option value="canyon">峡谷夺旗</option>
+    </select>
     <div class="stat"><i>战 次</i><b id="wave">1</b></div>
     <div class="scorebox">
       <b class="sp" id="sc-p">0</b>
       <span class="obar"><i id="bar-p"></i></span>
-      <span class="tgt">2000</span>
+      <span class="tgt" id="score-target">2000</span>
       <span class="obar"><i id="bar-e"></i></span>
       <b class="se" id="sc-e">0</b>
     </div>
@@ -319,16 +351,19 @@
       </div>
       <div class="ov ov-l" id="hud-p">15</div>
       <div class="ov ov-r" id="hud-e">15</div>
-      <div id="viewhint" style="position:absolute; right:8px; bottom:8px; font-size:9px; letter-spacing:.08em; color:rgba(230,228,210,.4); pointer-events:none; text-shadow:0 1px 2px #000">左键旋转 · 右键平移 · 滚轮缩放</div>
+      <div id="viewhint">
+        <span class="mouse-viewhint">左键旋转 · 右键平移 · 滚轮缩放</span>
+        <span class="touch-viewhint">单指旋转 · 双指缩放和平移</span>
+      </div>
     </div>
 
     <div class="side">
       <div class="panel">
-        <div class="ph">据 点<span class="sub">我方·敌方</span></div>
+        <div class="ph"><span id="objective-label">据 点</span><span class="sub" id="objective-hint">我方·敌方</span></div>
         <div id="node-list"></div>
       </div>
       <div class="panel">
-        <div class="ph">我 方 十 五 人<span class="sub">性格 · 指令</span></div>
+        <div class="ph"><span id="squad-label">我 方 十 五 人</span><span class="sub">性格 · 指令</span></div>
         <div id="squad"></div>
         <div class="meta">
           <b>阵容</b> <span id="mine-comp">—</span><br>
@@ -375,6 +410,7 @@
 }
 </script>
 <script src="data.js"></script>
+<script src="canyon.js"></script>
 <script src="sim.js"></script>
 <script src="icons.js"></script>
 <script type="module" src="js/render3d.js"></script>

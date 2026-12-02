@@ -13,6 +13,7 @@
    ========================================================== */
 
 var FIELD = { w: 1520, h: 1140 };
+var activeCanyon = null;
 
 /* ---------- 中央水域 ----------
    铁匠铺所在的岛被一圈宽阔的水包住，只有正北、正南两座桥能进。
@@ -325,6 +326,7 @@ function onBridgePad(x, y) {
 
 /* 这里是不是水面（桥面和岛不算） */
 function inRiver(x, y) {
+  if (activeCanyon) return false;
   if (Math.abs(x - WATER.cx) >= WATER.oa * 1.16 || Math.abs(y - WATER.cy) >= WATER.ob * 1.16) return false;
   if (waterK(x, y) >= 1) return false;
   if (inIsland(x, y)) return false;
@@ -470,6 +472,7 @@ function buildHeightGrid() {
 }
 
 function heightAt(x, y) {
+  if (activeCanyon) return 0;
   const g = HG_GRID;
   if (!g) return heightAtRaw(x, y);
   let i = (x / HG_CELL) | 0, j = (y / HG_CELL) | 0;
@@ -549,6 +552,7 @@ function buildElevationGrid() {
 var ELEVATION_GRID = buildElevationGrid();
 
 function terrainElevationAt(x, y) {
+  if (activeCanyon) return activeCanyon.elevation(x, y);
   const { cols, rows, dx, dy, values } = ELEVATION_GRID;
   const gx = Math.max(0, Math.min(cols, x / dx)), gy = Math.max(0, Math.min(rows, y / dy));
   const i = Math.min(cols - 1, gx | 0), j = Math.min(rows - 1, gy | 0);
@@ -565,6 +569,7 @@ function bridgeDeckAt(b, t) {
 }
 
 function surfaceElevationAt(x, y) {
+  if (activeCanyon) return activeCanyon.elevation(x, y);
   // 两座主桥都沿南北轴，桥板只占桥段内的矩形；桥头的干岸仍取地面高度。
   if (Math.abs(x - WATER.cx) <= BRIDGE_HALF) {
     for (const b of BRIDGES) {
@@ -1792,6 +1797,11 @@ function classColor(key) {
 }
 
 var SQUAD_SIZE = 15;
+var CANYON_SQUAD_SIZE = 10;
+var CANYON_DEFAULT_LINEUP = [
+  'hpal', 'rdruid', 'discpriest', 'pwar', 'subtlety', 'fdruid',
+  'firemage', 'elsham', 'warrior', 'survhunter',
+];
 
 /* ---------- 阵容模式：两种打法生态 ----------
    rated  —— 评级阵容。参照评级战场（10 人常规：3 治疗 + 1 扛旗 + 2 潜行 +
@@ -1824,27 +1834,29 @@ function shuffleArr(a, rnd) {
   return a;
 }
 
-function randomLineup(rnd) {
+function randomLineup(rnd, size = SQUAD_SIZE) {
   rnd = rnd || Math.random;
   const out = [];
-  for (let i = 0; i < SQUAD_SIZE; i++) {
+  for (let i = 0; i < size; i++) {
     out.push(CLASS_ORDER[Math.floor(rnd() * CLASS_ORDER.length)]);
   }
   return out;
 }
 
-function ratedLineup(rnd) {
+function ratedLineup(rnd, size = SQUAD_SIZE) {
   rnd = rnd || Math.random;
   const out = [];
-  for (const g of RATED_SLOTS) {
+  const canyonCounts = [3, 1, 2, 2, 2];
+  for (const [i, g] of RATED_SLOTS.entries()) {
+    const count = size === CANYON_SQUAD_SIZE ? canyonCounts[i] : g.n;
     const pool = shuffleArr(g.pool.slice(), rnd);
-    for (let i = 0; i < g.n; i++) out.push(pool[i % pool.length]);
+    for (let i = 0; i < count; i++) out.push(pool[i % pool.length]);
   }
   return shuffleArr(out, rnd);
 }
 
-function lineupForMode(mode, rnd) {
-  return mode === 'random' ? randomLineup(rnd) : ratedLineup(rnd);
+function lineupForMode(mode, rnd, size = SQUAD_SIZE) {
+  return mode === 'random' ? randomLineup(rnd, size) : ratedLineup(rnd, size);
 }
 
 function compModeOf(key) {
@@ -2017,10 +2029,11 @@ function balanceTraits(list, rnd) {
   return list;
 }
 
-/* 生成 15 个人：{ cls, role, trait }；没传名单时用覆盖全职业的默认名单 */
-function makeSquad(comp, rnd, lineup) {
+/* 按战场人数生成队伍。没有有效名单时用该战场的默认阵容。 */
+function makeSquad(comp, rnd, lineup, size = SQUAD_SIZE) {
   rnd = rnd || Math.random;
-  const list = (lineup && lineup.length === SQUAD_SIZE) ? lineup.slice() : DEFAULT_CLASS_LINEUP.slice();
+  const fallback = size === CANYON_SQUAD_SIZE ? CANYON_DEFAULT_LINEUP : DEFAULT_CLASS_LINEUP;
+  const list = (lineup && lineup.length === size ? lineup : fallback).slice();
   // 打乱职业顺序，别让性格和职业绑死
   for (let i = list.length - 1; i > 0; i--) {
     const j = Math.floor(rnd() * (i + 1));

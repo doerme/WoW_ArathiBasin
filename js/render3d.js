@@ -15,6 +15,8 @@ import { CastHud } from './cast-hud.js';
 import { createFrame, clearFrame, createFx, composite } from '../lib/pixelfx/core/fx.js';
 import { pixelEffectFor, projectileColors, spellSchool } from './combat-fx.js';
 
+import { buildCanyonScene, updateCanyonFlags } from './canyon-scene.js';
+
 const MAX_PIXEL_EFFECTS = 40;
 const PROJECTILE_UP = new THREE.Vector3(0, 1, 0);
 
@@ -76,8 +78,7 @@ var V3 = {
     this.spellLinks = [];
     this.projectiles = new Map();
     this.projectileGeometry = new THREE.OctahedronGeometry(1);
-    this.flagMeshes = new Map();      // node.id → 旗杆组
-    this.baseMeshes = {};
+    this.maps = new Map();
     this.crateMeshes = new Map();
     this.totemMeshes = new Map();
     this.petMeshes = new Map();       // 兽王猎宠物：猎人的附属战斗单元
@@ -88,12 +89,47 @@ var V3 = {
     this.charges = [];                // 冲锋：起点→落点的渐隐残影带
     this.wingsFx = [];                // 跳落差展翅：DH/龙人/鸟德的缓慢飘落
 
-    this.buildTerrain();
-    this.buildStatics();
+    this.showMap();
 
     this.resizeObserver = new ResizeObserver(() => this.resize());
     this.resizeObserver.observe(container);
     this.resize();
+  },
+
+  showMap() {
+    const id = Sim.battlefield;
+    if (this.mapId === id) return;
+    if (this.mapRoot) this.mapRoot.visible = false;
+    let map = this.maps.get(id);
+    if (!map) {
+      this.mapRoot = new THREE.Group();
+      this.mapRoot.name = id + '-map';
+      this.scene.add(this.mapRoot);
+      this.flagMeshes = new Map();
+      this.nodeRings = null;
+      const banners = id === 'canyon'
+        ? buildCanyonScene(this.mapRoot, Canyon, this.W, this.H, this.placeGroundRing.bind(this))
+        : null;
+      if (!banners) {
+        this.buildTerrain();
+        this.buildStatics();
+        this.updateNodeRings(0);
+      }
+      map = { root: this.mapRoot, flagMeshes: this.flagMeshes, nodeRings: this.nodeRings, banners };
+      this.maps.set(id, map);
+    }
+    this.mapId = id;
+    this.mapRoot = map.root;
+    this.mapRoot.visible = true;
+    this.flagMeshes = map.flagMeshes;
+    this.nodeRings = map.nodeRings;
+    this.canyonBanners = map.banners;
+    this.scene.background.set(id === 'canyon' ? 0x131a19 : 0x0a0d09);
+    this.scene.fog.color.copy(this.scene.background);
+    this.controls.target.set(this.W / 2, 0, this.H / 2);
+    this.camera.position.set(this.W / 2, 900, this.H + 380);
+    this.controls.update();
+    this.fitCamera();
   },
 
   resize() {
@@ -120,7 +156,7 @@ var V3 = {
     for (const x of [0, this.W]) {
       for (const z of [0, this.H]) samples.push(new THREE.Vector3(x, this.groundY(x, z), z));
     }
-    for (const region of TERRAIN) {
+    for (const region of this.mapId === 'canyon' ? [] : TERRAIN) {
       const top = region.elevation + (region.h > 0 ? 62 : 0);
       for (const x of [region.cx - region.ra, region.cx + region.ra]) {
         for (const z of [region.cy - region.rb, region.cy + region.rb]) samples.push(new THREE.Vector3(x, top, z));
@@ -197,7 +233,7 @@ var V3 = {
     /* PlaneGeometry 以原点为中心，而战场坐标是 0..W / 0..H，平移对齐 */
     mesh.position.set(this.W / 2, 0, this.H / 2);
     mesh.receiveShadow = true;
-    this.scene.add(mesh);
+    this.mapRoot.add(mesh);
 
     this.buildWater();
     this.buildBridges();
@@ -221,7 +257,7 @@ var V3 = {
     const material = new THREE.MeshLambertMaterial({ color: 0x2e5a66, transparent: true, opacity: 0.72 });
     this.water = new THREE.Mesh(geometry, material);
     this.water.position.set(WATER.cx, WATER_LEVEL, WATER.cy);
-    this.scene.add(this.water);
+    this.mapRoot.add(this.water);
   },
 
   buildBridges() {
@@ -270,7 +306,7 @@ var V3 = {
           bridge.add(rail);
         }
       }
-      this.scene.add(bridge);
+      this.mapRoot.add(bridge);
     }
   },
 
@@ -352,7 +388,7 @@ var V3 = {
     mine.traverse(mesh => {
       if (mesh.isMesh && mesh.material.isMeshLambertMaterial) mesh.castShadow = mesh.receiveShadow = true;
     });
-    this.scene.add(mine);
+    this.mapRoot.add(mine);
   },
 
   buildStatics() {
@@ -363,7 +399,7 @@ var V3 = {
       else LANDMARKS[node.id](landmarks, node, sampleGround);
     }
     const buildingBounds = landmarks.children.map(group => new THREE.Box3().setFromObject(group).expandByScalar(12));
-    this.scene.add(landmarks);
+    this.mapRoot.add(landmarks);
 
     /* 树：2D 时代有 20 片林子，3D 里在空地上撒锥形树。随机但要避开
        据点 / 基地 / 河道 / 道路，否则把战场糊住。 */
@@ -395,7 +431,7 @@ var V3 = {
       cone.castShadow = true;
       g.add(cone);
       g.position.set(x, this.groundY(x, y), y);
-      this.scene.add(g);
+      this.mapRoot.add(g);
       placed++;
     }
 
@@ -412,7 +448,7 @@ var V3 = {
       g.add(flag);
       const x = n.x + n.r * 0.55, z = n.y - n.r * 0.55;
       g.position.set(x, this.groundY(x, z), z);
-      this.scene.add(g);
+      this.mapRoot.add(g);
       this.flagMeshes.set(n.id, { group: g, flag, mat: flagMat });
     }
 
@@ -420,30 +456,23 @@ var V3 = {
     for (const side of ['p', 'e']) {
       const b = BASES[side];
       const col = side === 'p' ? 0x5b9bd8 : 0xc4553c;
-      const c = this.color(side);
       const ring = new THREE.Mesh(
         new THREE.RingGeometry(b.r * 0.86, b.r, 48),
         new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.4, side: THREE.DoubleSide })
       );
       this.placeGroundRing(ring, b.x, b.y);
-      this.scene.add(ring);
+      this.mapRoot.add(ring);
 
       const pole = new THREE.Mesh(new THREE.CylinderGeometry(1.6, 2, 44, 6), poleMat);
       const baseY = this.groundY(b.x, b.y);
       pole.position.set(b.x, baseY + 22, b.y);
       pole.castShadow = true;
-      this.scene.add(pole);
+      this.mapRoot.add(pole);
       const flagMat = new THREE.MeshLambertMaterial({ color: col, side: THREE.DoubleSide });
       const flag = new THREE.Mesh(new THREE.PlaneGeometry(26, 16), flagMat);
       flag.position.set(b.x + 13, baseY + 38, b.y);
-      this.scene.add(flag);
-      this.baseMeshes[side] = { ring, flag, mat: flagMat, c };
+      this.mapRoot.add(flag);
     }
-  },
-
-  color(side) {
-    return side === 'p' ? { main: '#5b9bd8', lt: '#a6d0f2', dk: '#2f5f8e', rgb: '91,155,216' }
-                        : { main: '#c4553c', lt: '#efa894', dk: '#7d2c1d', rgb: '196,85,60' };
   },
 
   /* ================= 单位 ================= */
@@ -606,6 +635,13 @@ var V3 = {
     /* init 没跑完（或 WebGL 起不来）时不渲染，主循环照常推进 sim */
     if (!this.renderer || !this.figures) return;
 
+    this.showMap();
+    if (this.lastUnits !== Sim.units) {
+      while (this.fxSprites.length) this.removePixelFx(this.fxSprites.length - 1);
+      this.updateSpellLinks(Infinity);
+      this.lastUnits = Sim.units;
+    }
+
     this.figures.sync(Sim.units, Sim.t, surfaceElevationAt, Sim.totems);
 
     /* --- 据点圈 + 旗帜颜色 --- */
@@ -631,7 +667,8 @@ var V3 = {
     }
 
     /* --- 据点占领圈：2D 的椭圆改 3D 贴地环，含进度 --- */
-    this.updateNodeRings(now);
+    if (this.canyonBanners) updateCanyonFlags(this.canyonBanners, Sim.flags, Canyon, now);
+    else this.updateNodeRings(now);
 
     /* --- 物资箱 --- */
     this.syncCrates(now);
@@ -983,7 +1020,7 @@ var V3 = {
         );
         this.placeGroundRing(inner, n.x, n.y);
         grp.add(inner);
-        this.scene.add(grp);
+        this.mapRoot.add(grp);
         this.nodeRings.set(n.id, { grp, ring, inner });
       }
     }
@@ -1254,7 +1291,13 @@ var V3 = {
       m.box.rotation.y = now / 1400;
     }
     for (const [c, m] of this.crateMeshes) {
-      if (!seen.has(c)) { this.scene.remove(m.grp); this.crateMeshes.delete(c); }
+      if (seen.has(c)) continue;
+      this.scene.remove(m.grp);
+      m.grp.traverse(child => {
+        child.geometry?.dispose();
+        child.material?.dispose();
+      });
+      this.crateMeshes.delete(c);
     }
   },
 
@@ -1286,7 +1329,13 @@ var V3 = {
       m.grp.position.set(o.x, surfaceElevationAt(o.x, o.y), o.y);
     }
     for (const [o, m] of this.totemMeshes) {
-      if (!seen.has(o)) { this.scene.remove(m.grp); this.totemMeshes.delete(o); }
+      if (seen.has(o)) continue;
+      this.scene.remove(m.grp);
+      m.grp.traverse(child => {
+        child.geometry?.dispose();
+        child.material?.dispose();
+      });
+      this.totemMeshes.delete(o);
     }
   },
 };
