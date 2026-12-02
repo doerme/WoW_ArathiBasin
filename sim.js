@@ -28,11 +28,11 @@ var PC_LIFE = 18;          // 玩家任务单寿命：短命令，绝不把人�
    玩家写「谁 + 干什么 + 去哪」，解析成一条 source='player' 的普通任务单，
    走与 AI 指挥官完全相同的命令总线。 */
 var PC_NODE_ALIAS = [
-  ['伐木场', '伐木', '木场', 'mill'],
-  ['矿洞', '金矿', '矿坑', '矿', 'mine'],
-  ['铁匠铺', '铁匠', '铁', 'bs', '中路', '中央'],
-  ['农场', '农', 'farm'],
-  ['马厩', '兽栏', '马', 'st'],
+  ['伐木场', '伐木', '木场', 'fm', 'mill'],
+  ['矿洞', '金矿', '矿坑', 'kd', '矿', 'mine'],
+  ['铁匠铺', '铁匠', 't', '铁', 'bs', '中路', '中央'],
+  ['农场', '农', 'nc', 'farm'],
+  ['马厩', '兽栏', 'sl', '马', 'st'],
 ];
 /* 别名按长度倒序匹配；组的先后决定同长度时的优先级 */
 var PC_VERB_ALIAS = [
@@ -1053,10 +1053,14 @@ var Simulation = {
     const low = raw.toLowerCase();
     const mine = this.playerRoster(side || 'p');
     let node = -1;
-    for (let i = 0; i < PC_NODE_ALIAS.length && node < 0; i++) {
-      for (const a of PC_NODE_ALIAS[i]) {
-        if (low.indexOf(a.toLowerCase()) >= 0) { node = i; break; }
-      }
+    /* 所有据点别名摊平后按长度倒序匹配：单词母缩写（t/fm/sl）不抢长词（st/铁匠/farm） */
+    let nodeFlat = [];
+    for (let i = 0; i < PC_NODE_ALIAS.length; i++) {
+      for (const a of PC_NODE_ALIAS[i]) nodeFlat.push({ a: a.toLowerCase(), i });
+    }
+    nodeFlat.sort((x, y) => y.a.length - x.a.length);
+    for (const f of nodeFlat) {
+      if (low.indexOf(f.a) >= 0) { node = f.i; break; }
     }
     if (node < 0) return { ok: false, message: '没听清目标据点（伐木场 / 矿洞 / 铁匠铺 / 农场 / 马厩）' };
     let verb = '';
