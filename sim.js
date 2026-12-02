@@ -996,6 +996,57 @@ var Simulation = {
       regroup: '集结', retreat: '撤退', support: '支援' }[v] || '前往';
   },
 
+  /* ---------------- 命令目标点抽象 ----------------
+     阿拉希：node 是 nodes[i] 索引（默认实现）。
+     其他战场：提供 commandTargets()（动态目标点词表，坐标每次实时解析，
+     支持旗/矿车这类移动实体）覆盖下面几个钩子即可接入命令总线。 */
+  commandTargetOf(node) {
+    if (typeof node === 'number') {
+      const n = this.nodes && this.nodes[node];
+      return n ? { ...n, r: n.r ?? n.radius ?? 24 } : null;
+    }
+    const t = (this.commandTargets ? this.commandTargets() : [])
+      .find(t => t.id === node);
+    return t ? { x: t.x, y: t.y, r: t.r || 26, name: t.name } : null;
+  },
+
+  /* 命令达成判定：阿拉希=占点语义（拿下/突袭）。defend 永不自动达成，守到期满。 */
+  orderAchieved(o, n) {
+    if (!n || n.owner == null) return null;
+    const mine = n.owner === o.side && !n.assaultBy;
+    const won = mine || n.assaultBy === o.side;
+    if (won && o.verb !== 'defend') return (mine ? '拿下 ' : '突袭 ') + n.name;
+    return null;
+  },
+
+  /* 遵从率采样：阿拉希=岗位等于命令目标；其他战场自行定义（如峡谷=覆盖生效中） */
+  orderObeyHit(u, o) {
+    return u.task === o.node;
+  },
+
+  /* 目标词表匹配：战场提供 commandNodeAliases 则用之（动态实体目标），
+     否则用阿拉希五据点别名。一律最长别名优先。返回目标 id 或 -1。 */
+  matchCommandTarget(raw, low) {
+    const vocab = this.commandNodeAliases
+      ? this.commandNodeAliases()
+      : PC_NODE_ALIAS.map((aliases, id) => ({ id, aliases }));
+    const flat = [];
+    for (const entry of vocab) {
+      for (const a of entry.aliases) flat.push({ a: String(a).toLowerCase(), id: entry.id });
+    }
+    flat.sort((x, y) => y.a.length - x.a.length);
+    for (const f of flat) {
+      if (low.indexOf(f.a) >= 0) return f.id;
+    }
+    return -1;
+  },
+
+  /* 未写动词时的默认动作：阿拉希=己方点守/敌方点攻 */
+  defaultCommandVerb(node, side) {
+    const n = this.nodes && this.nodes[node];
+    return n && n.owner === (side || 'p') ? 'defend' : 'assault';
+  },
+
   /* ---------------- 玩家指挥官（文字指令 → 命令总线） ----------------
      玩家只写「谁 × 干什么 × 去哪」，不点地图、不框选、不微操。
      同一条命令落到不同性格 / 专精的人身上，执行风格不同（见 orderStyleFor），
@@ -1052,17 +1103,13 @@ var Simulation = {
       return { ok: false, help: true, message: this.playerHelp() };
     const low = raw.toLowerCase();
     const mine = this.playerRoster(side || 'p');
-    let node = -1;
-    /* 所有据点别名摊平后按长度倒序匹配：单词母缩写（t/fm/sl）不抢长词（st/铁匠/farm） */
-    let nodeFlat = [];
-    for (let i = 0; i < PC_NODE_ALIAS.length; i++) {
-      for (const a of PC_NODE_ALIAS[i]) nodeFlat.push({ a: a.toLowerCase(), i });
+    const node = this.matchCommandTarget(raw, low);
+    if (node == null || node === -1) {
+      const names = this.commandTargets
+        ? this.commandTargets().map(t => t.name).join(' / ')
+        : '伐木场 / 矿洞 / 铁匠铺 / 农场 / 马厩';
+      return { ok: false, message: '没听清目标据点（' + names + '）' };
     }
-    nodeFlat.sort((x, y) => y.a.length - x.a.length);
-    for (const f of nodeFlat) {
-      if (low.indexOf(f.a) >= 0) { node = f.i; break; }
-    }
-    if (node < 0) return { ok: false, message: '没听清目标据点（伐木场 / 矿洞 / 铁匠铺 / 农场 / 马厩）' };
     let verb = '';
     const flat = [];
     for (let g = 0; g < PC_VERB_ALIAS.length; g++) {
@@ -1072,7 +1119,7 @@ var Simulation = {
     for (const f of flat) {
       if (low.indexOf(f.a.toLowerCase()) >= 0) { verb = f.v; break; }
     }
-    if (!verb) verb = this.nodes[node].owner === (side || 'p') ? 'defend' : 'assault';
+    if (!verb) verb = this.defaultCommandVerb(node, side || 'p');
 
     let pool = mine.slice(), matched = '', squadSel = false;
     const idxM = raw.match(/#(\d+)/);
@@ -1135,8 +1182,10 @@ var Simulation = {
       : verb === 'steal' ? 2 : verb === 'regroup' ? 4 : 3;
     if (all) count = pool.length;
     count = Math.max(1, Math.min(15, count));
-    const n = this.nodes[node];
-    pool.sort((a, b) => Math.hypot(a.x - n.x, a.y - n.y) - Math.hypot(b.x - n.x, b.y - n.y));
+    const n = this.commandTargetOf(node);
+    if (n) {
+      pool.sort((a, b) => Math.hypot(a.x - n.x, a.y - n.y) - Math.hypot(b.x - n.x, b.y - n.y));
+    }
     let units = pool.slice(0, count).map(u => u.id);
     if (!units.length) {
       units = this.pickOrderUnits(side || 'p', node, count, verb).map(u => u.id);
@@ -1176,7 +1225,7 @@ var Simulation = {
     }
     const ack = Object.keys(styles).map(k => k + '×' + styles[k]).join(' · ');
     const msg = '已下达：' + p.matched + ' ' + this.verbText(p.verb)
-      + this.nodes[p.node].name + '（' + o.units.length + ' 人 · 优先级 100 · 覆盖 AI 命令）';
+      + ((this.commandTargetOf(p.node) || {}).name || '') + '（' + o.units.length + ' 人 · 优先级 100 · 覆盖 AI 命令）';
     this.pushReport('player', msg + (ack ? ' ｜ 回执 ' + ack : ''),
       { source: 'player', ok: true, node: p.node, verb: p.verb, units: o.units.length,
         orderId: o.id, ack, text: p.text });
@@ -1186,7 +1235,7 @@ var Simulation = {
   /* 写命令：同单位身上优先级更低/相等的命令被覆盖；高优先级（玩家）不动。
      玩家接管那天只改 source，执行链一行都不用动。 */
   enqueueOrder(spec) {
-    if (!spec || spec.node == null || !this.nodes[spec.node]) return null;
+    if (!spec || spec.node == null || !this.commandTargetOf(spec.node)) return null;
     const units = (spec.units || []).slice();
     if (!units.length) return null;
     const o = {
@@ -1255,7 +1304,7 @@ var Simulation = {
     this.orders.push(o);
     this.cmdStat.issued++;
     this.pushReport('order', '已传达：' + o.units.length + ' 人 '
-      + this.verbText(o.verb) + this.nodes[o.node].name
+      + this.verbText(o.verb) + ((this.commandTargetOf(o.node) || {}).name || '')
       + '（约 ' + Math.round(o.startAt - this.t) + ' 秒后行动）',
       { source: o.source, node: o.node, verb: o.verb, priority: o.priority,
         units: o.units.length, orderId: o.id });
@@ -1311,7 +1360,7 @@ var Simulation = {
       return { text: '血量过低', retry: false };
     /* 死守性格 + 命令要求离开己方据点：确定性抗命，玩家学得会规律 */
     if (u.trait === 'turtle' && (o.verb === 'assault' || o.verb === 'steal')) {
-      const hn = this.nodes[u.task];
+      const hn = this.nodes && this.nodes[u.task];
       if (hn && hn.owner === u.side) return { text: '死守性格拒不离岗', retry: false };
     }
     return null;
@@ -1384,24 +1433,25 @@ var Simulation = {
         u.orderAt = this.t;
         this.applyOrderTask(u, o.node);
       }
-      const n = this.nodes[o.node];
-      for (const id of o.units) {
-        if (o.arrived[id]) continue;
-        const u = this.unitById(id);
-        if (u && !u.dead && dist(u.x, u.y, n.x, n.y) <= n.r + 12) {
-          o.arrived[id] = this.t;
-          this.cmdStat.arrived++;
-          if (this.t - o.startAt <= 12) this.cmdStat.fastArrive++;
+      const n = this.commandTargetOf(o.node);
+      if (n) {
+        for (const id of o.units) {
+          if (o.arrived[id]) continue;
+          const u = this.unitById(id);
+          if (u && !u.dead && dist(u.x, u.y, n.x, n.y) <= n.r + 12) {
+            o.arrived[id] = this.t;
+            this.cmdStat.arrived++;
+            if (this.t - o.startAt <= 12) this.cmdStat.fastArrive++;
+          }
         }
-      }
-      const mine = n.owner === o.side && !n.assaultBy;
-      const won = mine || n.assaultBy === o.side;
-      if (won && !o.achieved && o.verb !== 'defend') {
-        o.achieved = true;
-        this.cmdStat.achieved++;
-        if (o.source === 'player') this.cmdStat.playerAchieved++;
-        this.pushReport('result', (mine ? '拿下 ' : '突袭 ') + n.name + '，命令达成',
-          { source: o.source, node: o.node, verb: o.verb });
+        const verdict = this.orderAchieved(o, n);
+        if (verdict && !o.achieved && o.verb !== 'defend') {
+          o.achieved = true;
+          this.cmdStat.achieved++;
+          if (o.source === 'player') this.cmdStat.playerAchieved++;
+          this.pushReport('result', verdict + '，命令达成',
+            { source: o.source, node: o.node, verb: o.verb });
+        }
       }
       if (this.t >= o.until || (o.achieved && (o.verb === 'assault' || o.verb === 'steal'))) {
         o.status = 'done';
@@ -1422,7 +1472,7 @@ var Simulation = {
         const u = this.unitById(id);
         if (!u || u.dead) continue;
         this.cmdStat.obeySamples++;
-        if (u.task === o.node) this.cmdStat.obeyHits++;
+        if (this.orderObeyHit(u, o)) this.cmdStat.obeyHits++;
       }
     }
     if (this.orders.length > 40) {
@@ -1450,10 +1500,12 @@ var Simulation = {
   /* 选人：只调机动部队（常驻守军默认不动），按「离目标近 + 性格适配」排序。
      已受令 / 正在开旗 / 死亡的人不重复征调。 */
   pickOrderUnits(side, node, count, verb) {
-    const n = this.nodes[node];
+    const n = this.commandTargetOf(node);
+    if (!n) return [];
     const pool = this.units.filter(u => !u.dead && u.side === side
       && !this.orderActive(u) && u.state !== 'capture' && !(u.capNode && u.capT > 0)
-      && !this.isDefender(u, this.nodes[u.task]));
+      && !(this.nodes && this.isDefender && this.nodes[u.task]
+        && this.isDefender(u, this.nodes[u.task])));
     for (const u of pool) {
       const tr = TRAITS[u.trait] || TRAITS.steady;
       let fit = 0;
@@ -1628,23 +1680,29 @@ var Simulation = {
     }
   },
 
-  /* 去向虚线的数据源：有命令取命令目标，没命令取当前岗位。
-     渲染层只读这个，不碰命令内部实现 —— 玩家接管后虚线自动指向玩家命令。 */
+  /* 去向虚线的数据源：有命令取命令目标（动态解析，跟随旗/矿车移动），
+     没命令取当前岗位。渲染层只读这个，不碰命令内部实现。 */
   lineTarget(u) {
     if (!u || u.dead) return null;
     const o = this.orderActive(u) ? u.order : null;
-    const n = this.nodes[o ? o.node : u.task];
+    if (o) {
+      const t = this.commandTargetOf(o.node);
+      if (t) return { x: t.x, y: t.y, r: t.r, node: o.node,
+        verb: o.verb, ordered: true, flashAt: o.startAt };
+    }
+    const n = this.nodes && this.nodes[u.task];
     if (!n) return null;
     return { x: n.x, y: n.y, r: n.r ?? n.radius ?? 0, node: n.i,
-      verb: o ? o.verb : (n.owner === u.side ? 'defend' : 'assault'),
-      ordered: !!o, flashAt: o ? o.startAt : 0 };
+      verb: n.owner === u.side ? 'defend' : 'assault',
+      ordered: false, flashAt: 0 };
   },
 
   /* 当前作战意图（UI 横幅用），只取 active 命令的意图，不残留幽灵文本 */
   intentText(side) {
     const po = this.orders.find(o => o.side === (side || 'p') && o.source === 'player'
       && (o.status === 'active' || o.status === 'pending') && this.t < o.until);
-    if (po) return '玩家指令 · ' + (po.text || (this.verbText(po.verb) + this.nodes[po.node].name));
+    if (po) return '玩家指令 · ' + (po.text || (this.verbText(po.verb)
+      + ((this.commandTargetOf(po.node) || {}).name || '')));
     const it = this.cmdIntent[side || 'p'];
     if (!it || this.t - it.at > 18) return '';
     return it.title + ' · ' + it.reason;
@@ -5839,7 +5897,7 @@ var Simulation = {
     /* 受令状态优先显示：指令有没有真的落到人头上，侧栏一眼可查 */
     if (this.orderActive(u)) {
       const o = u.order;
-      return '令·' + this.verbText(o.verb) + this.nodes[o.node].name
+      return '令·' + this.verbText(o.verb) + ((this.commandTargetOf(o.node) || {}).name || '')
         + (o.source === 'player' ? '(你)' : '')
         + ' ' + Math.max(0, Math.ceil(o.until - this.t)) + 's';
     }

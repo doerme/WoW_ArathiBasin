@@ -253,7 +253,56 @@ const Canyon = {
     }
   },
 
+  /* 玩家/AI 指挥官命令覆盖：命令总线 active 时压过传统分工。
+     旗手例外——送旗回家高于一切命令，绝不在敌阵里听指挥晃悠。
+     命令语义映射：
+       敌旗 + 突击/偷点/支援 → 夺旗（敌旗掉落直奔落点；己方已拿旗则贴身护送）
+       己旗 + 防守           → 己旗被扛走=追击、掉落=回收、在营=守旗座（自动切换姿态）
+       中场                  → 中场集结拦截
+       旗座 / 撤退           → 回营守座 */
+  commandOverride(sim, unit) {
+    if (!sim.orderActive || !sim.orderActive(unit)) return null;
+    if (enemyFlagOf(sim, unit)) return null;
+    const side = unit.side;
+    const ef = sim.flags[this.other(side)], hf = sim.flags[side];
+    const base = this.bases[side];
+    const slot = unit.canyonLane || 0;
+    const mid = midfield[slot] || midfield[0];
+    const direction = side === 'p' ? 1 : -1;
+    const verb = unit.order.verb, node = unit.order.node;
+    if (verb === 'retreat' || node === 'base') return { kind: 'guard', point: base };
+    if (verb === 'regroup' || node === 'mid') {
+      return { kind: 'intercept', point: { x: mid.x - 102 * direction, y: mid.y, floor: mid.floor } };
+    }
+    if (node === 'hf') {
+      if (hf.status === 'dropped') return { kind: 'recover', point: hf, rush: true };
+      if (hf.carrier) {
+        return { kind: 'pursue', point: hf.carrier,
+          rush: dist(unit.x, unit.y, hf.carrier.x, hf.carrier.y) > 190 };
+      }
+      return { kind: 'guard', point: base };
+    }
+    /* node === 'ef'：突击 / 偷点 / 支援 → 夺敌旗 */
+    if (ef.carrier && ef.carrier.side === side) {
+      const c = ef.carrier;
+      const point = {
+        x: c.x + (unit.id % 2 ? 22 : -22) * direction,
+        y: c.y + (unit.id % 3 - 1) * 15,
+        floor: c.floor,
+      };
+      return { kind: 'escort', point, rush: distance(unit, c) > 126 };
+    }
+    if (ef.status === 'dropped') return { kind: 'attack', point: ef, rush: true };
+    return { kind: 'attack', point: this.routePoint(unit, false, slot), rush: false };
+  },
+
   order(sim, unit) {
+    const cmd = this.commandOverride(sim, unit);
+    if (cmd) {
+      unit.canyonCmd = unit.order ? unit.order.id : null;
+      return cmd;
+    }
+    unit.canyonCmd = null;
     const side = unit.side;
     const home = sim.flags[side];
     const enemyFlag = sim.flags[this.other(side)];
@@ -546,6 +595,142 @@ export function createCanyonRules() {
         pet.y = y;
       } else {
         this.goTo(pet, anchor, dt, 1);
+      }
+    },
+
+    /* ---------------- 指挥官玩法接入：命令目标词表 ----------------
+       目标是动态实体：敌旗/己旗坐标每次实时解析（旗会移动、会掉落）。
+       id：ef=敌旗 hf=己旗 mid=中场 base=旗座 */
+    commandTargets() {
+      const ef = this.flags[Canyon.other('p')], hf = this.flags.p;
+      const mid = midfield[1] || midfield[0];
+      const base = Canyon.bases.p;
+      return [
+        { id: 'ef', name: '敌旗', x: ef.x, y: ef.y, r: 30 },
+        { id: 'hf', name: '己旗', x: hf.x, y: hf.y, r: 30 },
+        { id: 'mid', name: '中场', x: mid.x, y: mid.y, r: 60 },
+        { id: 'base', name: '旗座', x: base.x, y: base.y, r: 44 },
+      ];
+    },
+
+    commandNodeAliases() {
+      return [
+        { id: 'ef', aliases: ['敌旗', '夺旗', '抢旗', '偷旗', 'ef'] },
+        { id: 'hf', aliases: ['己旗', '我方旗', '守旗位', 'hf'] },
+        { id: 'mid', aliases: ['中场', 'mid'] },
+        { id: 'base', aliases: ['旗座', '回营', '基地', 'base'] },
+      ];
+    },
+
+    defaultCommandVerb(node) {
+      return node === 'hf' || node === 'base' ? 'defend' : 'assault';
+    },
+
+    /* 遵从率采样：命令覆盖生效中即算遵从（canyonCmd = 命令 id） */
+    orderObeyHit(u, o) {
+      return u.canyonCmd === o.id;
+    },
+
+    /* 达成判定：夺旗命令在己方把敌旗扛起来的一刻即达成；防守守到期满 */
+    orderAchieved(o) {
+      if (o.node !== 'ef' || o.verb === 'defend') return null;
+      const ef = this.flags[Canyon.other(o.side)];
+      if (ef.carrier && ef.carrier.side === o.side) return '敌旗到手';
+      return null;
+    },
+
+    playerHelp() {
+      return '格式：谁 + 干什么 + 去哪 ｜ 例「3人 突击 敌旗」「勇猛 防守 己旗」'
+        + '「治疗 支援 敌旗」「全员 集结 中场」「3人 撤回 旗座」'
+        + ' ｜ 目标：敌旗/己旗/中场/旗座'
+        + ' ｜ 动词：突击/防守/偷点/支援/集结/撤退'
+        + ' ｜ 选人：N人/全员/性格名/近战·远程·治疗/一队·二队·三队/#序号';
+    },
+
+    /* ---------------- AI 指挥官（峡谷 · 老兵）----------------
+       慢思考 5.5~8s，挑时机不抢方向盘：传统分工仍是主力，
+       指挥官只在「己旗危机 / 旗手护送 / 夺旗窗口 / 末盘赌旗」时介入。 */
+    commanderThink(side) {
+      const foe = Canyon.other(side);
+      const mine = this.units.filter(u => !u.dead && u.side === side);
+      if (!mine.length) return;
+      const ef = this.flags[foe], hf = this.flags[side];
+      const ours = mine.length;
+      const theirs = this.units.filter(u => !u.dead && u.side === foe).length;
+      const lead = this.score[side] - this.score[foe];
+      const left = this.timeLimit - this.t;
+      if (this.t < 9) {
+        this.finishThink(side, '开局传统分工：先锋寻机拿旗，主力控中场', 'ef', 'assault',
+          '开局阵型，先分兵', null);
+        return;
+      }
+      /* 1) 末盘落后：全员赌旗 */
+      if (left < 40 && lead < 0) {
+        const pick = this.pickOrderUnits(side, 'ef', ours, 'assault');
+        if (pick.length) {
+          const o = this.enqueueOrder({ side, verb: 'assault', node: 'ef',
+            units: pick.map(u => u.id), life: Math.max(12, Math.min(35, left)), delay: 0.8,
+            reason: '末盘落后 ' + Math.round(-lead) + ' 分，全员夺旗' });
+          this.finishThink(side, '全员夺旗', 'ef', 'assault',
+            '落后 ' + Math.round(-lead) + ' 分，只剩 ' + Math.round(left) + ' 秒', o);
+          return;
+        }
+      }
+      /* 2) 己旗危机：被扛走=追击、掉落=回收（defend/hf 覆盖自动切姿态） */
+      if (hf.carrier || hf.status === 'dropped') {
+        const want = Math.min(3, Math.max(2, theirs - ours + 2));
+        const pick = this.pickOrderUnits(side, 'hf', want, 'defend');
+        if (pick.length) {
+          const o = this.maintainOrder({ side, verb: 'defend', node: 'hf',
+            units: pick.map(u => u.id), life: 16, delay: 1.0,
+            reason: hf.carrier ? '己旗被扛走，追击旗手' : '己旗掉落，立即回收' }, want);
+          this.finishThink(side, hf.carrier ? '追击敌旗手' : '回收己旗', 'hf', 'defend',
+            hf.carrier ? '己旗在敌方手里，需要拦截' : '己旗掉落，就近回收', o);
+          return;
+        }
+      }
+      /* 3) 我方旗手护送：抽 1 名治疗贴身保 */
+      if (ef.carrier && ef.carrier.side === side) {
+        const healer = this.units.find(u => !u.dead && u.side === side
+          && this.isHealer && this.isHealer(u) && !this.orderActive(u));
+        if (healer) {
+          const o = this.enqueueOrder({ side, verb: 'support', node: 'ef',
+            units: [healer.id], life: 25, delay: 0.6, reason: '护送旗手回营' });
+          this.finishThink(side, '护送旗手回营', 'ef', 'support',
+            '旗手扛旗推进，治疗贴身保', o);
+          return;
+        }
+      }
+      /* 4) 夺旗窗口：敌复活前减员 / 敌旗掉落 / 兵力不劣 */
+      const foeRespawnIn = Math.max(0, this.respawnPulse[foe] + this.respawnEvery - this.t);
+      const timing = foeRespawnIn > 0 && foeRespawnIn < 6;
+      const dropped = ef.status === 'dropped';
+      const soft = !ef.carrier && ours >= theirs;
+      if (timing || dropped || soft || lead < -1) {
+        const want = Math.min(4, Math.max(2, Math.round(ours * 0.35)));
+        const pick = this.pickOrderUnits(side, 'ef', want, 'assault');
+        if (pick.length) {
+          const why = (timing ? '距敌复活 ' + Math.round(foeRespawnIn) + ' 秒、' : '')
+            + (dropped ? '敌旗掉落、' : '') + '兵力 ' + ours + ':' + theirs;
+          const o = this.maintainOrder({ side, verb: 'assault', node: 'ef',
+            units: pick.map(u => u.id), life: 18, reason: why }, want);
+          this.finishThink(side, dropped ? '抢夺掉落的敌旗' : '集中夺旗', 'ef', 'assault', why, o);
+          return;
+        }
+      }
+      /* 5) 没有窗口：交还传统分工 */
+      this.finishThink(side, '稳住阵线，由战场分工自行推进', 'mid', 'hold',
+        '无明显机会窗口，不占用机动兵力', null);
+      /* 6) 态势简报：每 15 秒一条 */
+      if (!this._briefT) this._briefT = {};
+      if (this.t - (this._briefT[side] || -99) >= 15) {
+        this._briefT[side] = this.t;
+        const flagText = f => f.carrier
+          ? (f.carrier.side === side ? '我方扛着' : '被对方扛走')
+          : f.status === 'home' ? '在营' : '掉落';
+        this.pushReport('brief', '态势：比分 ' + this.score[side] + ':' + this.score[foe]
+          + ' · 己旗' + flagText(hf) + ' · 敌旗' + flagText(ef)
+          + ' · 存活 ' + ours + ':' + theirs, { source: 'ai_commander', phase: 'brief' });
       }
     },
   };

@@ -145,6 +145,7 @@ function startBattle() {
     commanderMode: 1,          // AI 指挥官（老兵）：先单边，只给我方上
   });
   Sim.capMul = { p: 1, e: 1 };
+  refreshCommandPad();
 
   /* 对手阵容按模式现抽：评级模式配比恒定、人选有浮动；随机模式纯看运气。
      每一战重抽一次，所以「继续」进下一战时会看到不同的对手。 */
@@ -658,6 +659,15 @@ function bindPlayerCommand() {
     send(b.dataset.cmd);
   });
   bindPlayerCmdPad(send);
+}
+
+/* 据点按键随战场动态重建：阿拉希=静态五点默认；峡谷/霜狼=commandTargets() 词表 */
+function refreshCommandPad() {
+  const host = $('pc-pad-nodes');
+  if (!host || typeof Sim.commandTargets !== 'function') return;
+  host.innerHTML = (Sim.commandTargets() || []).map(t =>
+    '<button type="button" data-k="node" data-v="' + t.id + '">' + t.name + '</button>'
+  ).join('');
 }
 
 /* 三段式按键拼指令：数量/小队/人选 → 动作 → 据点。
