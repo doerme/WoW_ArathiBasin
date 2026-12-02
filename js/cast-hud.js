@@ -1,5 +1,5 @@
 import { Vector3 } from '../lib/three/three.module.min.js';
-import { formHeight, unitForm } from './unit-forms.js';
+import { unitModelHeight } from './unit-forms.js';
 
 const CAST_COLORS = { attack: '#f0c96a', heal: '#8fe4a6', channel: '#c9a2ff' };
 const CAST_OFFSETS = [[0, 0], [0, -21], [0, -42], [-38, -21], [38, -21], [-38, -42], [38, -42]];
@@ -28,7 +28,13 @@ export class CastHud {
     this.context.setTransform(this.canvas.width / width, 0, 0, this.canvas.height / height, 0, 0);
   }
 
-  render(sim, camera, now, elevationAt) {
+  reset() {
+    this.recent.length = 0;
+    this.seen = new WeakSet();
+    this.context.clearRect(0, 0, this.width, this.height);
+  }
+
+  render(sim, camera, now, elevationAt, visible) {
     const ctx = this.context;
     ctx.clearRect(0, 0, this.width, this.height);
     this.occupied = [];
@@ -49,12 +55,12 @@ export class CastHud {
       this.recent.push({ event, until: now + SKILL_LABEL_MS });
     }
     // 活跃的读条优先占用空间，其次是刚结算的技能名。
-    const casters = sim.units.filter(unit => !unit.dead && unit.castKind && unit.castName);
+    const casters = sim.units.filter(unit => visible(unit) && !unit.dead && unit.castKind && unit.castName);
     casters.sort((a, b) => a.castT - b.castT);
     for (const unit of casters) {
       const progress = 1 - (unit.castT - sim.t) / (unit.castDur || 1);
-      const height = formHeight(unitForm(unit, sim.t)) + (unit.hp < unit.maxHp - 0.5 ? 17 : 7);
-      const point = this.project(unit.x, elevationAt(unit.x, unit.y) + height, unit.y, camera);
+      const height = unitModelHeight(unit, sim.t) + (unit.hp < unit.maxHp - 0.5 ? 17 : 7);
+      const point = this.project(unit.x, elevationAt(unit.x, unit.y, unit) + height, unit.y, camera);
       const bounds = point && this.place(unit.castName, point, 19, CAST_OFFSETS);
       if (!bounds) continue;
       const { x, y, w } = bounds;
@@ -77,10 +83,11 @@ export class CastHud {
     }
     for (let i = this.recent.length - 1; i >= 0; i--) {
       const { event, until } = this.recent[i];
+      if (!visible(event)) continue;
       // 旧的技能飘字 y 已带平面画布偏移，3D 需要从地面位置单独抬高。
       const z = event.worldY ?? event.y + 18;
       if (casters.some(unit => unit.castName === event.text && Math.hypot(unit.x - event.x, unit.y - z) < 10)) continue;
-      const point = this.project(event.x, elevationAt(event.x, z) + 45, z, camera);
+      const point = this.project(event.x, elevationAt(event.x, z, event) + 45, z, camera);
       const bounds = point && this.place(event.text, point, 15, SKILL_OFFSETS);
       if (!bounds) continue;
       const { x, y, w } = bounds;

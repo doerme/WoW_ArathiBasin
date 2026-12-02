@@ -220,7 +220,7 @@ var Cv = {
     const W = WATER, N = 132;
     for (let i = 0; i <= N; i++) {
       const t = (i / N) * Math.PI * 2;
-      const w = wobble(t, seed);
+      const w = seed === 0.7 ? waterOutline(t) : wobble(t, seed, 0.42);
       const x = W.cx + Math.cos(t) * a * w;
       const y = W.cy + Math.sin(t) * b * w;
       if (i === 0) g.moveTo(x, y); else g.lineTo(x, y);
@@ -241,11 +241,9 @@ var Cv = {
         // 以前混了个 7.3 倍频，内轮廓会拉出尖角和缺口，看着像被啃掉一块
         k = sc * (1 + 0.055 * Math.cos(t * 4 + h.seed * 1.7) + 0.03 * Math.cos(t * 6 + h.seed));
       }
-      // 带缺口的地形（铁匠铺岛）：崖线在 9 点、3 点往里收，
-      // 收出来的那块在逻辑上就是平地，画面上必须同步收，否则看着有崖、其实能走
-      const dip = h.bays ? 1 - BAY_DEEP * bayDip(t) : 1;
-      const x = h.cx + Math.cos(t) * h.ra * w * k * dip;
-      const y = h.cy + Math.sin(t) * h.rb * w * k * dip;
+      const radius = w * k * terrainRimScale(t, h);
+      const x = h.cx + Math.cos(t) * h.ra * radius;
+      const y = h.cy + Math.sin(t) * h.rb * radius;
       if (i === 0) g.moveTo(x, y); else g.lineTo(x, y);
     }
     g.closePath();

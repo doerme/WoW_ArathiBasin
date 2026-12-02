@@ -13,6 +13,7 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const { handleConfig } = require('./config-api.cjs');
 
 const ROOT = __dirname;
 const PORT = Number(process.argv[2] || process.env.PORT || 8123);
@@ -50,13 +51,14 @@ function send(res, code, body, type) {
   res.end(body);
 }
 
-const server = http.createServer((req, res) => {
+const server = http.createServer(async (req, res) => {
   let pathname;
   try {
     pathname = decodeURIComponent(new URL(req.url, 'http://x').pathname);
   } catch (e) {
     return send(res, 400, 'Bad Request');
   }
+  if (await handleConfig(req, res, pathname, HOST)) return;
   if (pathname.endsWith('/')) pathname += 'index.html';
 
   const file = path.resolve(ROOT, '.' + pathname);

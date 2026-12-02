@@ -1,251 +1,5 @@
-/* ==========================================================
-   《阿拉希 · 十五人对十五人》
-   数据层：地图 / 水域 / 据点 / 兵种 / 性格 / 战术卡（暂未启用）
-
-   按真实阿拉希盆地排布（俯视，北在上）：
-     联盟基地 · 托尔贝恩大厅 —— 西北
-     部落基地 · 污染者之穴   —— 东南
-     马厩（兽栏） —— 西北，联盟基地脚下
-     农场         —— 东南，部落基地脚下
-     矿洞         —— 东北
-     伐木场       —— 西南
-     铁匠铺       —— 正中，一圈水围着，南北两座木桥进出
-   ========================================================== */
-
+/* 共用战场尺寸、阵容和职业数据。 */
 var FIELD = { w: 1520, h: 1140 };
-
-/* ---------- 中央水域 ----------
-   铁匠铺所在的岛被一圈宽阔的水包住，只有正北、正南两座桥能进。
-   水面不是正圆：边界带一点起伏，看着像天然河湾而不是护城河。
-   判定和绘制用同一套 wobble，保证「看着在水里」和「真的在水里」一致。 */
-var WATER = {
-  cx: 760, cy: 570,
-  ia: 190, ib: 180,    // 内圈（岛）—— 和伐木场 / 矿洞的地块一样大
-  oa: 278, ob: 258,    // 外圈（岸）—— 跟着内圈外扩，水带宽度维持 88 / 78
-};
-
-/* 只用偶次谐波（cos 4θ / 6θ / 8θ）：
-   偶次谐波在 θ → θ+π 下不变，所以每块地形都严格关于自己的中心点对称，
-   整张地图在 180° 旋转下才真正对等 —— 联盟和部落走的是同一张图，
-   不会出现「水面往东鼓一点、部落多绕三步」这种隐性偏差。 */
-function wobble(ang, seed, amp) {
-  const k = amp === undefined ? 1 : amp;
-  return 1
-    + k * 0.082 * Math.cos(ang * 4 + seed)
-    + k * 0.048 * Math.cos(ang * 6 - seed * 1.7)
-    + k * 0.026 * Math.cos(ang * 8 + seed * 0.6);
-}
-
-/* ---------- 铁匠铺岛的两个缺口（9 点 / 3 点） ----------
-   岛不整圈都是崖。东、西两个方向上，崖线往里收进去一块，收出来的那片就是沙滩：
-   人从水面直接走上来，再顺着一条短坡爬上铁匠铺。
-   收多少只看「到 ±x 轴的角距」，所以东西两口严格对称，
-   180° 旋转下也仍然对等（联盟走东口和部落走西口，路况一模一样）。 */
-var BAY_SPAN = 0.62;   // 缺口半角（弧度），约 ±35°
-var BAY_DEEP = 0.30;   // 崖线往里收掉半径的多少
-
-function bayDip(ang) {
-  const a = Math.atan2(Math.sin(ang), Math.cos(ang));            // 折回 [-π, π]
-  const d = Math.min(Math.abs(a), Math.abs(Math.abs(a) - Math.PI));  // 到东口 / 西口的角距
-  if (d >= BAY_SPAN) return 0;
-  const c = Math.cos((d / BAY_SPAN) * Math.PI * 0.5);
-  return c * c;          // 中心 1，边缘平滑收到 0
-}
-
-/* 桥：线段 + 半宽，线段两侧 BRIDGE_HALF 以内都算桥面
-   跨水主桥仍在正北（12 点）/ 正南（6 点），保持南北中轴。
-   岸上的「上桥点」另接一段短栈道，北桥朝马厩、南桥朝农场各偏 15°。
-   把偏斜放在干岸那一截而不是跨水段：实测整座桥斜着搭会明显改变
-   双方抢铁匠铺的先后手（联盟胜率 50% → 41%），纯粹是寻路层面的偏差，
-   栈道方案视觉效果一样，但桥上的攻防路线不变。 */
-/* 岛扩到 190×180 后，崖线外推到 y≈397 / 743、岸线到 y≈322 / 818：
-   主桥往南北各探出去一截，跨水段仍是完整的一段木桥。 */
-var BRIDGES = [
-  { x1: 760, y1: 250, x2: 760, y2: 430 },   // 正北 · 12 点，跨水主桥
-  { x1: 760, y1: 710, x2: 760, y2: 890 },   // 正南 · 6 点，与北桥严格点对称
-];
-var BRIDGE_HALF = 28;
-/* 岸上的上桥栈道：绕岛心从正北/正南各偏 15°，两端严格点对称。
-   (677,261) 朝马厩，(843,879) 朝农场，waterK≈1.10，都在干岸上。 */
-var BRIDGE_APPROACH = [
-  { x1: 677, y1: 261, x2: 760, y2: 300 },
-  { x1: 843, y1: 879, x2: 760, y2: 840 },
-];
-
-/* ---------- 高低地形 ----------
-   pit  矿坑（h = -1）—— 东北的矿洞是在地底挖出来的坑，四周是陡壁，下去就摔
-   hill 台地（h = 1）—— 西南的伐木场架在一片台地上
-   bs   铁匠铺的高台（h = 1）—— 湖心岛整块隆起，和伐木场台地一样大；
-        南北两座桥的后半段都是引桥，顺着桥面就能爬上旗边；
-        东西两侧收出沙滩缺口，可以从水里直接上岸走短坡
-   h 是寻路和占领使用的层编号。连续高度单独保存在高度场中。 */
-var TERRAIN = [
-  // 湖心岛整块都是高台：台地边界和岛岸基本重合（同 ia/ib、同 seed），
-  // 岛边直接是崖壁。只有东（3 点）、西（9 点）两个方向例外 ——
-  // 崖线在那儿往里收了一口，留出能下水、能上岸的沙滩（见 bayDip）。
-  { id: 'bs',   kind: 'hill', cx: 760,  cy: 570, ra: 190, rb: 180, seed: 2.9, amp: 0.42, h: 1, elevation: 32, bays: true },
-  // 矿坑与台地是同一块形状转 180°：同心、同尺寸、同一个 seed。
-  // 形状一致 = 双方从各自据点爬到旗子面前的路况完全对等。
-  { id: 'pit',  kind: 'pit',  cx: 1275, cy: 350, ra: 190, rb: 180, seed: 3.1, h: -1, elevation: -52 },
-  { id: 'hill', kind: 'hill', cx: 245,  cy: 790, ra: 190, rb: 180, seed: 3.1, h: 1, elevation: 96 },
-];
-
-/* 坡道：两端各自的高度 z1 / z2，half 是半宽。
-   刻意做得又长又陡（140～160px），从台地下到平地要真走一段，
-   跳下去就是一下，这样「跳落差」和「老实绕坡道」才有明显差别。 */
-var RAMPS = [
-  { x1: 760,  y1: 470, z1: 1,  x2: 760,  y2: 395, z2: 0, half: 28, bridge: true },   // 铁匠铺 · 北桥引桥
-  { x1: 760,  y1: 670, z1: 1,  x2: 760,  y2: 745, z2: 0, half: 28, bridge: true },   // 铁匠铺 · 南桥引桥
-  // 9 点 / 3 点的沙滩口：从水面走上来，再爬这段短坡上台地（两端会被 snapRamps 贴到崖线）
-  { x1: 832,  y1: 570, z1: 1,  x2: 890,  y2: 570, z2: 0, half: 16, bay: true },   // 铁匠铺 · 东口（3 点）
-  { x1: 688,  y1: 570, z1: 1,  x2: 630,  y2: 570, z2: 0, half: 16, bay: true },   // 铁匠铺 · 西口（9 点）
-  { x1: 1275, y1: 520, z1: -1, x2: 1275, y2: 690, z2: 0, half: 30 },   // 矿坑 · 南口（通农场、部落）
-  { x1: 1120, y1: 320, z1: -1, x2: 975,  y2: 310, z2: 0, half: 30 },   // 矿坑 · 西口（通马厩、北线）
-  { x1: 245,  y1: 620, z1: 1,  x2: 245,  y2: 450, z2: 0, half: 30 },   // 台地 · 北口（通马厩、联盟）
-  { x1: 400,  y1: 820, z1: 1,  x2: 545,  y2: 830, z2: 0, half: 30 },   // 台地 · 东口，正对农场
-];
-
-/* ---------- 坡道自动贴合 ----------
-   地形边缘是 wobble 抖动出来的，手写坐标很容易正好落在一段「凹」进去的崖线上：
-   坡道顶悬在崖外，人爬到顶发现脚下是平地，然后又想爬上去，于是在坡道口来回磨。
-   以前「马厩绕上伐木场」卡死就是这个原因。
-   这里沿坡道轴线把两端贴回地形本身：
-     · 台地/坑那头（z≠0）贴到 terrainK ≈ 0.62 —— 稳稳踩在地形里侧
-     · 平地那头（z=0）保证在 terrainK ≥ 1.32 —— 明确在崖外
-   轴线不动，只改长度，所以画出来的坡道照样是斜的、看着就陡。 */
-var RAMP_IN_K = 0.72, RAMP_OUT_K = 1.22;
-
-function rampBlobOf(x, y, h) {
-  let best = null, bd = 1e9;
-  for (const t of TERRAIN) {
-    if (t.h !== h) continue;
-    const d = Math.hypot(x - t.cx, y - t.cy);
-    if (d < bd) { bd = d; best = t; }
-  }
-  return best;
-}
-
-/* 从 (x0,y0) 沿 (ux,uy) 一直走，直到 terrainK 进到 wantBelow 那一侧 */
-function walkUntilK(blob, x0, y0, ux, uy, k, wantBelow) {
-  for (let s = 0; s <= 340; s += 1) {
-    const x = x0 + ux * s, y = y0 + uy * s;
-    const kv = terrainK(x, y, blob);
-    if (wantBelow ? kv <= k : kv >= k) return { x: x, y: y };
-  }
-  return null;
-}
-
-function snapRamps() {
-  for (const r of RAMPS) {
-    // 哪一头是台地/坑那头（z≠0）
-    const aTop = r.z1 !== 0;
-    const ax = aTop ? r.x1 : r.x2, ay = aTop ? r.y1 : r.y2, az = aTop ? r.z1 : r.z2;
-    const bx = aTop ? r.x2 : r.x1, by = aTop ? r.y2 : r.y1;
-
-    const blob = rampBlobOf(ax, ay, az);
-    if (!blob) continue;
-
-    let ux = ax - bx, uy = ay - by;
-    const L = Math.hypot(ux, uy);
-    if (L < 1) continue;
-    ux /= L; uy /= L;
-
-    /* 两头都按地形重新定，长度就只跨崖壁和坡脚那一小段。
-       以前只有里头那头是算的、外头用死坐标，坡道会拖出两百多像素，
-       变成一大片趴在草地上的浅色色块。 */
-    const inner = walkUntilK(blob, ax, ay, ux, uy, RAMP_IN_K, true);
-    // 引桥要沿着桥面多爬一段（桥本身就在水上方），台地/矿坑的坡道贴着崖壁就够
-    let outer = walkUntilK(blob, ax, ay, -ux, -uy, r.bridge ? 1.32 : RAMP_OUT_K, false);
-    if (r.bridge) {
-      /* 引桥外端必须正好接到桥面外端，中间不能留缝。
-         8px 高度栅格把整段桥面判成坡道，可精确判定一脱离坡道，
-         waterNav 的桥轴投影就会把人往回送 —— 在引桥口来回折返出不来。 */
-      let nearB = null, nearD = 1e9;
-      for (const b of BRIDGES) {
-        const d1 = Math.hypot(b.x1 - ax, b.y1 - ay), d2 = Math.hypot(b.x2 - ax, b.y2 - ay);
-        if (Math.min(d1, d2) < nearD) { nearD = Math.min(d1, d2); nearB = { b: b, end1: d1 < d2 }; }
-      }
-      if (nearB) outer = nearB.end1
-        ? { x: nearB.b.x2, y: nearB.b.y2 }
-        : { x: nearB.b.x1, y: nearB.b.y1 };
-    }
-
-    if (inner) { if (aTop) { r.x1 = inner.x; r.y1 = inner.y; } else { r.x2 = inner.x; r.y2 = inner.y; } }
-    if (outer) { if (aTop) { r.x2 = outer.x; r.y2 = outer.y; } else { r.x1 = outer.x; r.y1 = outer.y; } }
-  }
-}
-snapRamps();
-
-
-/* ---------- 据点 ---------- */
-var NODES = [
-  { id: 'mill', name: '伐木场', x: 330,  y: 780, r: 64, w: 1.0 },
-  { id: 'mine', name: '矿洞',   x: 1190, y: 360, r: 64, w: 1.0 },
-  { id: 'bs',   name: '铁匠铺', x: 760,  y: 570, r: 66, w: 1.8 },
-  { id: 'farm', name: '农场',   x: 1125, y: 805, r: 64, w: 1.0 },
-  { id: 'st',   name: '马厩',   x: 395,  y: 335, r: 64, w: 1.0 },
-];
-
-
-var NODE_BS = 2;          // 铁匠铺下标
-
-var BASES = {
-  p: { x: 210,  y: 125, r: 48 },    // 联盟 · 托尔贝恩大厅（西北）
-  e: { x: 1310, y: 1015, r: 48 },   // 部落 · 污染者之穴（东南）
-};
-
-/* 道路（渲染用）：只在平地走，跨水靠南北两座桥，上山下坑靠坡道。
-   只手写联盟半场，另一半按 180° 旋转自动补出来 —— 两边的引导线必须是同一张图，
-   否则修路的人会不自觉地把自己那半修得顺一点。 */
-var ROADS_HALF = [
-  [210, 125, 395, 335],        // 营地 → 马厩
-  [210, 125, 245, 450],        // 营地 → 台地北坡顶
-  [395, 335, 677, 261],        // 马厩 → 北桥头（岸端朝马厩偏了 15°）
-  [395, 335, 245, 450],        // 马厩 → 台地北坡顶
-  [677, 261, 830, 205],        // 北桥头 → 北线
-  [830, 288, 975, 310],        // 北线 → 矿坑西口
-  [245, 450, 245, 620],        // 台地北口坡道
-  [245, 620, 330, 780],        // 台上：北口 → 伐木场
-  [330, 780, 400, 820],        // 台上：伐木场 → 东口
-  [400, 820, 545, 830],        // 东口 → 坡底
-  [545, 830, 843, 879],        // 坡底 → 南桥头（旋转后即矿坑线 → 北桥头）
-];
-var ROADS = [];
-for (const r of ROADS_HALF) {
-  ROADS.push(r);
-  ROADS.push([FIELD.w - r[0], FIELD.h - r[1], FIELD.w - r[2], FIELD.h - r[3]]);
-}
-
-/* 把首尾相接的路段串成整条路再画：
-   一段段单独描边，接头处会各留一个圆头，看着像地上散着一堆木板。 */
-var ROAD_PATHS = (function () {
-  const key = (x, y) => Math.round(x) + ',' + Math.round(y);
-  const segs = ROADS.map(r => ({ a: [r[0], r[1]], b: [r[2], r[3]], used: false }));
-  const paths = [];
-  for (let i = 0; i < segs.length; i++) {
-    if (segs[i].used) continue;
-    segs[i].used = true;
-    const pts = [segs[i].a, segs[i].b];
-    let grew = true;
-    while (grew) {
-      grew = false;
-      for (const s2 of segs) {
-        if (s2.used) continue;
-        const tail = pts[pts.length - 1], head = pts[0];
-        if (key(s2.a[0], s2.a[1]) === key(tail[0], tail[1])) { pts.push(s2.b); s2.used = true; grew = true; }
-        else if (key(s2.b[0], s2.b[1]) === key(tail[0], tail[1])) { pts.push(s2.a); s2.used = true; grew = true; }
-        else if (key(s2.a[0], s2.a[1]) === key(head[0], head[1])) { pts.unshift(s2.b); s2.used = true; grew = true; }
-        else if (key(s2.b[0], s2.b[1]) === key(head[0], head[1])) { pts.unshift(s2.a); s2.used = true; grew = true; }
-      }
-    }
-    paths.push(pts);
-  }
-  return paths;
-})();
-
-/* ==========================================================
-   水域几何
-   ========================================================== */
 
 function segDistTo(px, py, x1, y1, x2, y2) {
   const dx = x2 - x1, dy = y2 - y1;
@@ -256,348 +10,13 @@ function segDistTo(px, py, x1, y1, x2, y2) {
   return Math.hypot(px - (x1 + dx * t), py - (y1 + dy * t));
 }
 
-/* 归一化半径：<1 在内圈（岛），1~外圈之间是水带，>1 是岸 */
-function waterK(x, y) {
-  const dx = (x - WATER.cx) / WATER.oa;
-  const dy = (y - WATER.cy) / WATER.ob;
-  return Math.hypot(dx, dy) / wobble(Math.atan2(dy, dx), 0.7);
-}
-function islandK(x, y) {
-  const dx = (x - WATER.cx) / WATER.ia;
-  const dy = (y - WATER.cy) / WATER.ib;
-  return Math.hypot(dx, dy) / wobble(Math.atan2(dy, dx), 2.9, 0.42);
-}
-function inIsland(x, y) { return islandK(x, y) <= 1; }
-
-/* 这里是沙滩吗：在岛上、但不在铁匠铺那块台地上。
-   只有这一圈能从水面直接走上来，岛的其余几面都是直接立在水里的崖。 */
-function beachAt(x, y) {
-  if (!inIsland(x, y)) return false;
-  return terrainK(x, y, TERRAIN_BS) > 1;
-}
-
-/* 岛的东西两个缺口。沿 ±x 轴从岛心往外扫：
-   先扫到崖线（台地边界），再扫到岛岸，中间那段就是沙滩。
-   算出来的点给寻路用 —— 水里上岛就往这儿游，别一头撞在崖壁上。 */
-var TERRAIN_BS = TERRAIN.filter(t => t.id === 'bs')[0];
-
-var BAYS = (function () {
-  const bs = TERRAIN_BS;
-  const out = [];
-  for (const dir of [1, -1]) {
-    let cliffS = 0, shoreS = 0;
-    for (let s = 40; s < WATER.ia + 60; s += 1) {
-      const x = WATER.cx + dir * s, y = WATER.cy;
-      if (!cliffS && terrainK(x, y, bs) > 1) cliffS = s;
-      if (cliffS && islandK(x, y) > 1) { shoreS = s; break; }
-    }
-    out.push({
-      ang: dir > 0 ? 0 : Math.PI,
-      dir: dir,
-      cliffS: cliffS, shoreS: shoreS,
-      // 沙滩正中的落脚点：从水面走上来的第一块干地
-      x: WATER.cx + dir * (cliffS + (shoreS - cliffS) * 0.55),
-      y: WATER.cy,
-    });
-  }
-  return out;
-})();
-
-function onBridgeAt(x, y) {
-  for (const b of BRIDGES) {
-    if (segDistTo(x, y, b.x1, b.y1, b.x2, b.y2) <= BRIDGE_HALF) return b;
-  }
-  return null;
-}
-
-/* 桥头铺一小块干地（当成木栈台画）。
-   水位是 wobble 抖出来的，桥头常常正好压在一个浅湾边上：从侧面过来差一步就下水，
-   绕桥的整条路线会被判成「还得蹚水」然后作废，人只好硬游过去。
-   有了这块栈台，四座桥头都是干的，绕桥的判定才站得住。 */
-var BRIDGE_PAD = 44;
-function onBridgePad(x, y) {
-  for (const b of BRIDGES) {
-    if (Math.hypot(x - b.x1, y - b.y1) <= BRIDGE_PAD) return true;
-    if (Math.hypot(x - b.x2, y - b.y2) <= BRIDGE_PAD) return true;
-  }
-  return false;
-}
-
-/* 这里是不是水面（桥面和岛不算） */
-function inRiver(x, y) {
-  if (Math.abs(x - WATER.cx) >= WATER.oa * 1.16 || Math.abs(y - WATER.cy) >= WATER.ob * 1.16) return false;
-  if (waterK(x, y) >= 1) return false;
-  if (inIsland(x, y)) return false;
-  if (onBridgePad(x, y)) return false;
-  return !onBridgeAt(x, y);
-}
-
-/* 这条直线会不会蹚水 */
-function segCrossRiver(x1, y1, x2, y2) {  if (inIsland(x1, y1) && inIsland(x2, y2)) return false;
-  const d = Math.hypot(x2 - x1, y2 - y1);
-  if (d < 1) return inRiver(x1, y1);
-  const n = Math.max(3, Math.ceil(d / 22));
-  for (let i = 1; i < n; i++) {
-    const t = i / n;
-    if (inRiver(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t)) return true;
-  }
-  return false;
-}
-
-/* 这条直线会不会横穿湖心岛。
-   湖水可以蹚，岛不能硬穿：岛上大半是铁匠铺那块高台，从水里游上来的人
-   会卡在台地脚下那圈窄岸上，上不去也出不来，然后整局都站在那儿。
-   所以只要航线横穿岛，就老老实实绕桥。 */
-function segCrossIsland(x1, y1, x2, y2) {
-  if (inIsland(x1, y1) || inIsland(x2, y2)) return false;
-  const d = Math.hypot(x2 - x1, y2 - y1);
-  if (d < 1) return false;
-  const n = Math.max(4, Math.ceil(d / 16));
-  for (let i = 1; i < n; i++) {
-    const t = i / n;
-    if (inIsland(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t)) return true;
-  }
-  return false;
-}
-
-/* 从 (ux,uy) 去 (tx,ty)，走哪座桥：返回进桥点、出桥点、总绕行距离
-   两座桥都搭在湖心岛上，跨到对岸要连着走两座，所以单桥走不通时要试「两桥串联」 */
-function bridgeRoute(ux, uy, tx, ty) {
-  let best = null;
-  const legs = [];
-  for (const b of BRIDGES) {
-    const ramp = RAMPS.find(r => r.bridge && (r.y1 < WATER.cy) === (b.y1 < WATER.cy));
-    const cost = Math.hypot(b.x2 - b.x1, b.y2 - b.y1) / ramp.speedFactor;
-    legs.push({ ax: b.x1, ay: b.y1, bx: b.x2, by: b.y2, cost });
-    legs.push({ ax: b.x2, ay: b.y2, bx: b.x1, by: b.y1, cost });
-  }
-
-  // 单桥
-  for (const e of legs) {
-    if (segCrossRiver(ux, uy, e.ax, e.ay)) continue;   // 走到桥头还得下水，这条不通
-    if (segCrossRiver(e.bx, e.by, tx, ty)) continue;   // 出桥后还得下水，这条不通
-    const cost = Math.hypot(ux - e.ax, uy - e.ay) + e.cost + Math.hypot(e.bx - tx, e.by - ty);
-    if (!best || cost < best.cost) best = { cost: cost, ax: e.ax, ay: e.ay, bx: e.bx, by: e.by };
-  }
-  if (best) return best;
-
-  // 两桥：中间踩着湖心岛过去，岛不是水面，不算蹚水
-  for (const e1 of legs) {
-    if (segCrossRiver(ux, uy, e1.ax, e1.ay)) continue;
-    if (!inIsland(e1.bx, e1.by)) continue;
-    for (const e2 of legs) {
-      if (e1 === e2) continue;
-      if (e1.bx === e2.bx && e1.by === e2.by) continue;          // 原路退回没意义
-      if (!inIsland(e2.ax, e2.ay)) continue;
-      if (segCrossRiver(e1.bx, e1.by, e2.ax, e2.ay)) continue;    // 岛上走不过去
-      if (segCrossRiver(e2.bx, e2.by, tx, ty)) continue;
-      const cost = Math.hypot(ux - e1.ax, uy - e1.ay)
-        + Math.hypot(e1.bx - e2.ax, e1.by - e2.ay)
-        + Math.hypot(e2.bx - tx, e2.by - ty) + e1.cost + e2.cost;
-      if (!best || cost < best.cost) best = { cost: cost, ax: e1.ax, ay: e1.ay, bx: e2.bx, by: e2.by };
-    }
-  }
-  return best;
-}
-
-/* ==========================================================
-   高度：0 平地，-1 矿坑，1 台地，'r' 坡道
-   ========================================================== */
-
-function terrainK(x, y, t) {
-  const dx = (x - t.cx) / t.ra;
-  const dy = (y - t.cy) / t.rb;
-  const ang = Math.atan2(dy, dx);
-  const k = Math.hypot(dx, dy) / wobble(ang, t.seed, t.amp);
-  /* 带缺口的地形（只有铁匠铺岛）：崖线在东西两个方向上往里收，
-     收出来的那一块高度是 0 —— 就是能下水、能上岸的沙滩。 */
-  return t.bays ? k / (1 - BAY_DEEP * bayDip(ang)) : k;
-}
-
-/* 站在哪块特殊地形上；不在任何一块上就是平地 0 */
-function terrainAt(x, y) {
-  for (let i = 0; i < TERRAIN.length; i++) {
-    if (terrainK(x, y, TERRAIN[i]) <= 1) return TERRAIN[i].h;
-  }
-  return 0;
-}
-
-/* 站在哪一块特殊地形上（返回 id，平地返回 null）。
-   两块高地高度都是 1，但隔着湖，不能当成同一层来走。 */
-function blobIdAt(x, y) {
-  for (let i = 0; i < TERRAIN.length; i++) {
-    if (terrainK(x, y, TERRAIN[i]) <= 1) return TERRAIN[i].id;
-  }
-  return null;
-}
-
-/* 坡道判定用「长方形」而不是「圆头线段」：
-   圆头会在两端各多顶出一个半径 30 的圆，把旁边的台地、桥面也吞进去，
-   结果旗子底下被判成坡道、开旗开不了。 */
-function onRampAt(x, y) {
-  for (const r of RAMPS) {
-    const dx = r.x2 - r.x1, dy = r.y2 - r.y1;
-    const L2 = dx * dx + dy * dy;
-    if (L2 < 1) continue;
-    const t = ((x - r.x1) * dx + (y - r.y1) * dy) / L2;
-    if (t < -0.015 || t > 1.015) continue;
-    const px = r.x1 + dx * t, py = r.y1 + dy * t;
-    if (Math.hypot(x - px, y - py) <= r.half) return r;
-  }
-  return null;
-}
-
-/* 每帧要算上百次，实时求椭圆太贵，先铺一张 8px 的高度栅格，运行时直接查表 */
-var HG_CELL = 8;
-var HG_GRID = null;
-
-function heightAtRaw(x, y) {
-  if (onRampAt(x, y)) return 'r';
-  return terrainAt(x, y);
-}
-
-function buildHeightGrid() {
-  const w = Math.ceil(FIELD.w / HG_CELL);
-  const h = Math.ceil(FIELD.h / HG_CELL);
-  const arr = new Int8Array(w * h);
-  for (let j = 0; j < h; j++) {
-    for (let i = 0; i < w; i++) {
-      const x = (i + 0.5) * HG_CELL, y = (j + 0.5) * HG_CELL;
-      arr[j * w + i] = onRampAt(x, y) ? 9 : terrainAt(x, y);
-    }
-  }
-  HG_GRID = { w: w, h: h, arr: arr };
-}
-
-function heightAt(x, y) {
-  const g = HG_GRID;
-  if (!g) return heightAtRaw(x, y);
-  let i = (x / HG_CELL) | 0, j = (y / HG_CELL) | 0;
-  if (i < 0) i = 0; else if (i >= g.w) i = g.w - 1;
-  if (j < 0) j = 0; else if (j >= g.h) j = g.h - 1;
-  const v = g.arr[j * g.w + i];
-  return v === 9 ? 'r' : v;
-}
-
-buildHeightGrid();
-
-/* 连续高度和逻辑层共享地形轮廓。网格的对角线与 Three.js PlaneGeometry 一致。 */
-var WATER_LEVEL = -4;
-var BRIDGE_DECK = 4;
-
 function smoothElevation(t) {
   t = Math.max(0, Math.min(1, t));
   return t * t * (3 - 2 * t);
 }
 
-function landElevation(x, y) {
-  for (const region of TERRAIN) {
-    const k = terrainK(x, y, region);
-    // 崖壁在逻辑边界内落下，外侧仍接平地；坡口在下面单独切入。
-    if (k < 1) return region.elevation * smoothElevation((1 - k) / 0.10);
-  }
-  let relief = 0;
-  for (const site of [NODES[3], NODES[4], BASES.p, BASES.e]) {
-    const distance = Math.hypot(x - site.x, y - site.y);
-    relief = Math.max(relief, 12 * smoothElevation((150 - distance) / 80));
-  }
-  return relief;
-}
-
-function rampElevation(r, t) {
-  return r.elevation1 + (r.elevation2 - r.elevation1) * t;
-}
-
 function rampSpeedForGrade(grade) {
   return Math.max(0.55, 1 - 0.85 * Math.abs(grade));
-}
-
-function buildElevationGrid() {
-  for (const r of RAMPS) {
-    r.elevation1 = landElevation(r.x1, r.y1);
-    r.elevation2 = landElevation(r.x2, r.y2);
-    r.length = Math.hypot(r.x2 - r.x1, r.y2 - r.y1);
-    r.speedFactor = rampSpeedForGrade((r.elevation2 - r.elevation1) / r.length);
-  }
-  // 每对坡道共享较慢的速度，保持双方镜像开局路线的通行时间接近。
-  for (const [a, b] of [[0, 1], [2, 3], [4, 6], [5, 7]]) {
-    RAMPS[a].speedFactor = RAMPS[b].speedFactor = Math.min(RAMPS[a].speedFactor, RAMPS[b].speedFactor);
-  }
-
-  const cols = Math.ceil(FIELD.w / HG_CELL), rows = Math.ceil(FIELD.h / HG_CELL);
-  const dx = FIELD.w / cols, dy = FIELD.h / rows;
-  const values = new Float32Array((cols + 1) * (rows + 1));
-  for (let j = 0; j <= rows; j++) {
-    for (let i = 0; i <= cols; i++) {
-      const x = i * dx, y = j * dy;
-      let elevation = landElevation(x, y);
-      const r = onRampAt(x, y);
-      if (r) {
-        const rx = r.x2 - r.x1, ry = r.y2 - r.y1;
-        const t = Math.max(0, Math.min(1, ((x - r.x1) * rx + (y - r.y1) * ry) / (r.length * r.length)));
-        const offset = Math.abs((x - r.x1) * ry - (y - r.y1) * rx) / r.length;
-        const blend = smoothElevation((r.half - offset) / 9);
-        elevation += (rampElevation(r, t) - elevation) * blend;
-      }
-      if (inRiver(x, y)) elevation = WATER_LEVEL - 4 - 12 * (1 - waterK(x, y));
-      values[j * (cols + 1) + i] = elevation;
-    }
-  }
-  return { cols, rows, dx, dy, values };
-}
-
-var ELEVATION_GRID = buildElevationGrid();
-
-function terrainElevationAt(x, y) {
-  const { cols, rows, dx, dy, values } = ELEVATION_GRID;
-  const gx = Math.max(0, Math.min(cols, x / dx)), gy = Math.max(0, Math.min(rows, y / dy));
-  const i = Math.min(cols - 1, gx | 0), j = Math.min(rows - 1, gy | 0);
-  const fx = gx - i, fy = gy - j;
-  const index = j * (cols + 1) + i;
-  const a = values[index], b = values[index + 1];
-  const c = values[index + cols + 1], d = values[index + cols + 2];
-  if (fx + fy <= 1) return a + (b - a) * fx + (c - a) * fy;
-  return d + (c - d) * (1 - fx) + (b - d) * (1 - fy);
-}
-
-function bridgeDeckAt(b, t) {
-  return terrainElevationAt(b.x1 + (b.x2 - b.x1) * t, b.y1 + (b.y2 - b.y1) * t) + BRIDGE_DECK;
-}
-
-function surfaceElevationAt(x, y) {
-  // 两座主桥都沿南北轴，桥板只占桥段内的矩形；桥头的干岸仍取地面高度。
-  if (Math.abs(x - WATER.cx) <= BRIDGE_HALF) {
-    for (const b of BRIDGES) {
-      const t = (y - b.y1) / (b.y2 - b.y1);
-      if (t >= 0 && t <= 1) return Math.max(terrainElevationAt(x, y), bridgeDeckAt(b, t));
-    }
-  }
-  const elevation = terrainElevationAt(x, y);
-  return elevation < WATER_LEVEL && inRiver(x, y) ? WATER_LEVEL : elevation;
-}
-
-function hasTerrainSight(x, y, elevation, tx, ty, targetElevation) {
-  const dx = tx - x, dy = ty - y;
-  const steps = Math.ceil(Math.hypot(dx, dy) / HG_CELL);
-  for (let i = 1; i < steps; i++) {
-    const t = i / steps;
-    const ray = elevation + (targetElevation - elevation) * t;
-    if (surfaceElevationAt(x + dx * t, y + dy * t) > ray) return false;
-  }
-  return true;
-}
-
-/* 连通 z=a 与 z=b 两层的坡道 */
-function rampBetween(a, b) {
-  for (const r of RAMPS) {
-    if ((r.z1 === a && r.z2 === b) || (r.z1 === b && r.z2 === a)) return r;
-  }
-  return null;
-}
-
-/* 坡道位于高度 z 的那一头 */
-function rampEnd(r, z) {
-  return r.z1 === z ? { x: r.x1, y: r.y1 } : { x: r.x2, y: r.y2 };
 }
 
 /* ---------- 兵种：全部用圆点表示，只有大小和标记的差别 ---------- */
@@ -1759,6 +1178,20 @@ var CLASSES = {
   },
 };
 
+/* 攻击用技能名区分，同一槽的多项技能可调整顺序。普通字段让临时技能副本继承标识。 */
+for (const cls of CLASS_ORDER) {
+  for (const [slot, value] of Object.entries(CLASSES[cls].skills || {})) {
+    if (slot === 'resource' || slot === 'form') continue;
+    if (Array.isArray(value)) {
+      for (const skill of value) {
+        if (skill.name) skill.visualId = slot + ':' + skill.name;
+      }
+    } else if (value?.name) {
+      value.visualId = slot;
+    }
+  }
+}
+
 /* ---------- 跳落差（落到硬地）伤害 ----------
    基础摔掉 50% 最大生命，按职业减免：
      · 恶魔猎手 / 唤魔师：滑翔展翼 → fall:0，完全无伤
@@ -1828,27 +1261,28 @@ function shuffleArr(a, rnd) {
   return a;
 }
 
-function randomLineup(rnd) {
+function randomLineup(rnd, size = SQUAD_SIZE) {
   rnd = rnd || Math.random;
   const out = [];
-  for (let i = 0; i < SQUAD_SIZE; i++) {
+  for (let i = 0; i < size; i++) {
     out.push(CLASS_ORDER[Math.floor(rnd() * CLASS_ORDER.length)]);
   }
   return out;
 }
 
-function ratedLineup(rnd) {
+function ratedLineup(rnd, counts = RATED_SLOTS.map(slot => slot.n)) {
   rnd = rnd || Math.random;
   const out = [];
-  for (const g of RATED_SLOTS) {
+  for (const [i, g] of RATED_SLOTS.entries()) {
+    const count = counts[i];
     const pool = shuffleArr(g.pool.slice(), rnd);
-    for (let i = 0; i < g.n; i++) out.push(pool[i % pool.length]);
+    for (let i = 0; i < count; i++) out.push(pool[i % pool.length]);
   }
   return shuffleArr(out, rnd);
 }
 
-function lineupForMode(mode, rnd) {
-  return mode === 'random' ? randomLineup(rnd) : ratedLineup(rnd);
+function lineupForMode(mode, rnd, size = SQUAD_SIZE, counts) {
+  return mode === 'random' ? randomLineup(rnd, size) : ratedLineup(rnd, counts);
 }
 
 function compModeOf(key) {
@@ -2021,10 +1455,10 @@ function balanceTraits(list, rnd) {
   return list;
 }
 
-/* 生成 15 个人：{ cls, role, trait }；没传名单时用覆盖全职业的默认名单 */
-function makeSquad(comp, rnd, lineup) {
+/* 按战场人数生成队伍。没有有效名单时用该战场的默认阵容。 */
+function makeSquad(comp, rnd, lineup, size = SQUAD_SIZE, fallback = DEFAULT_CLASS_LINEUP) {
   rnd = rnd || Math.random;
-  const list = (lineup && lineup.length === SQUAD_SIZE) ? lineup.slice() : DEFAULT_CLASS_LINEUP.slice();
+  const list = (lineup && lineup.length === size ? lineup : fallback).slice();
   // 打乱职业顺序，别让性格和职业绑死
   for (let i = list.length - 1; i > 0; i--) {
     const j = Math.floor(rnd() * (i + 1));
@@ -2071,3 +1505,5 @@ function applyCard(run, card) {
   run.picks = run.picks || [];
   run.picks.push(card.id);
 }
+
+if (typeof module === 'object' && module.exports) module.exports = { CLASSES, CLASS_ORDER, CLASS_FAMILY };

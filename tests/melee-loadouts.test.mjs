@@ -3,8 +3,8 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { meleeLoadout, strikeMotion } from '../js/melee-loadouts.js';
 
-const scripts = ['data.js', 'sim.js'].map(file => readFileSync(new URL(`../${file}`, import.meta.url), 'utf8'));
-const { Sim, CLASSES } = new Function(scripts.join('\n') + '\nreturn { Sim, CLASSES };')();
+const scripts = ['data.js', 'arathi-terrain.js', 'sim.js', 'arathi.js'].map(file => readFileSync(new URL(`../${file}`, import.meta.url), 'utf8'));
+const { Sim, CLASSES } = new Function(scripts.join('\n') + '\nconst Sim = createSimulation(ArathiRules); return { Sim, CLASSES };')();
 
 test('近战专精使用对应的武器和握法', () => {
   const grips = {
