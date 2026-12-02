@@ -1,5 +1,5 @@
 /* 峡谷夺旗规则。旗帜、AI、路线和楼层状态属于当前对局。 */
-import { headquarters, groundAt, elevationAt, sight, canWalk, onSameFloor,
+import { headquarters, groundAt, elevationAt, sight, canMountAt, canWalk, onSameFloor,
   routes, midfield, findLink, routeBetween, segmentDistance, canyonBounds as FIELD } from './js/canyon-map.js';
 
 const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
@@ -96,6 +96,7 @@ const Canyon = {
       const expired = sim.t >= flag.returnAt;
       const defender = this.nearest(sim, flag, side);
       if (!expired && !defender) continue;
+      if (defender && !expired) sim.dismount(defender);
       this.sendHome(flag);
       this.log(sim, this.teamNames[side] + '旗帜' + (expired ? '自动归位' : '已归还'));
     }
@@ -121,6 +122,7 @@ const Canyon = {
       const unit = this.nearest(sim, flag, this.other(side));
       if (!unit) continue;
       const action = flag.status === 'dropped' ? '接力拾起' : '夺走';
+      sim.dismount(unit);
       sim.breakStealth(unit, 'flag');
       unit.foodT = 0;
       unit.canyonReturnLane = this.safeLane(sim, unit);
@@ -167,6 +169,19 @@ const Canyon = {
       journey.next++;
     }
     return points[journey.next];
+  },
+
+  remainingDistance(unit, goal) {
+    let previous = goal;
+    let remaining = distance(unit, goal);
+    const journey = unit.canyonJourney;
+    if (journey?.points[journey.next] !== goal) return remaining;
+    for (let i = journey.next + 1; i < journey.points.length; i++) {
+      const next = journey.points[i];
+      remaining += distance(previous, next);
+      previous = next;
+    }
+    return remaining;
   },
 
   safeLane(sim, carrier) {
@@ -384,6 +399,7 @@ export function createCanyonRules() {
     onDeath(unit) { Canyon.drop(this, unit); },
     afterProjectiles() { Canyon.updateFlags(this); },
     carriesObjective(unit) { return this.flags[Canyon.other(unit.side)].carrier === unit; },
+    canMountAt,
     allocate() { Canyon.allocate(this); },
     objectiveTaskText(unit) { return Canyon.orderNames[unit.canyonOrder] || '就位'; },
 
@@ -412,6 +428,7 @@ export function createCanyonRules() {
     act(unit, dt) {
       if (this.t < unit.riseUntil) return;
       if (unit.transit) {
+        if (unit.mounted) this.prepareMount(unit, distance(unit, unit.transit.to));
         this.advance(unit, unit.transit.to, dt, 1);
         return;
       }
@@ -419,6 +436,7 @@ export function createCanyonRules() {
       unit.canyonOrder = order.kind;
       const target = Canyon.pickEnemy(this, unit, order);
       unit.tgt = target;
+      if (target) this.dismount(unit);
       const carrying = this.carriesObjective(unit);
       if (unit.cd <= 0) {
         const threat = target || (carrying && this.foeNearby(unit, 125));
@@ -431,6 +449,7 @@ export function createCanyonRules() {
         return;
       }
       unit.state = 'move';
+      if (order.kind !== 'pursue' && !carrying && this.prepareMount(unit, Canyon.remainingDistance(unit, order.point))) return;
       this.goTo(unit, order.point, dt, 1);
     },
 
@@ -492,12 +511,7 @@ export function createCanyonRules() {
       const current = elevationAt(unit.x, unit.y, unit);
       const ahead = Math.min(8, length) / length;
       const rise = elevationAt(unit.x + dx * ahead, unit.y + dy * ahead, unit) - current;
-      const speed = (unit.speed || 260) * multiplier
-        * (this.t < unit.spdT ? 2 : 1)
-        * (this.t < unit.hasteT ? 1 + (unit.hasteMul || 0) : 1)
-        * (unit.role && this.isTraveling(unit) ? 1 + unit.travelMul : 1)
-        * (unit.stealth ? this.stealthOf(unit).speed : 1)
-        * (this.t < unit.slowT ? unit.slowMul || 0.78 : 1)
+      const speed = this.movementSpeed(unit, unit.speed || 260) * multiplier
         * clamp(1 - rise / Math.min(8, length) * 0.55, 0.48, 1.12);
       const fraction = Math.min(1, speed * dt / length);
       unit.x += dx * fraction;
@@ -509,6 +523,7 @@ export function createCanyonRules() {
         unit.floor = goal.floor;
         unit.transit = unit.ramp = null;
       }
+      if (unit.mounted && !this.canMountAt(unit)) this.dismount(unit);
     },
 
     displace(unit, x, y) {

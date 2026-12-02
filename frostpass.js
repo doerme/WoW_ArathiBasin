@@ -1,0 +1,859 @@
+import { canWalk, forts, frostpassBounds, groundAt, objectives, routeBetween, sight } from './js/frostpass-map.js';
+import { startRecon, updateRecon } from './js/frostpass-recon.js';
+
+export const Frostpass = {
+  size: 40,
+  time: 900,
+  reinforcements: 400,
+  respawn: 12,
+  captureTime: 5,
+  burnTime: 30,
+  towerLoss: 50,
+  towerProtection: 0.30,
+  wagonInterval: 45,
+  mineStockSize: 4,
+  wagonSupply: 12,
+  interceptTime: 3,
+  armoryInterval: 90,
+  armoryWindow: 45,
+  supportCost: 3,
+  supportDuration: 58,
+  salvageCost: 4,
+  salvageLifetime: 26,
+  salvageCarryTime: 42,
+  sides: ['p', 'e'],
+  teamNames: { p: '霜石守军', e: '黑松战团' },
+};
+
+const commanderNames = { p: '砾盾指挥官', e: '松影指挥官' };
+const other = side => side === 'p' ? 'e' : 'p';
+const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
+const nameOf = side => Frostpass.teamNames[side];
+const supportRoster = [
+  ['melee', 'pwar', '先锋盾卫'],
+  ['melee', 'warrior', '突击步兵'],
+  ['ranged', 'markhunter', '山地弩手'],
+];
+const guardRoster = [['melee', 'pwar'], ['ranged', 'markhunter']];
+const reconWaypoint = objectives.find(node => node.kind === 'armory');
+
+function record(sim, text) {
+  sim.pushEvent(text);
+  sim.frostEvents.push({ t: sim.t, text });
+  if (sim.frostEvents.length > 36) sim.frostEvents.shift();
+}
+
+function canContest(sim, unit) {
+  return !unit.npc && !unit.dead && sim.t >= (unit.cycloneT || 0)
+    && sim.t >= (unit.feignT || 0) && (!unit.stealth || sim.seenBySide(unit, other(unit.side)));
+}
+
+function canChannel(sim, unit) {
+  return !unit.npc && !unit.dead && sim.t >= (unit.ccT || 0) && sim.t >= (unit.blindT || 0)
+    && sim.t >= (unit.cycloneT || 0) && sim.t >= (unit.feignT || 0)
+    && sim.t >= (unit.dissolveT || 0) && sim.t >= (unit.immuneT || 0)
+    && sim.t >= (unit.capLockT || 0) && !unit.castKind;
+}
+
+function inObjective(sim, unit, node) {
+  return distance(unit, node) <= node.radius && canWalk(unit, node, sim.fortGates);
+}
+
+function canTake(node, side) {
+  if (node.destroyed) return false;
+  if (node.kind === 'armory') return node.open;
+  if (node.kind === 'tower' && node.burningBy) return side === node.owner;
+  return side !== node.owner;
+}
+
+function clearCapture(node, lockUntil = 0) {
+  const unit = node.channeler;
+  if (unit) {
+    unit.capNode = null;
+    unit.capT = 0;
+    unit.capNeed = 0;
+    unit.capLockT = Math.max(unit.capLockT || 0, lockUntil);
+    if (unit.state === 'capture') unit.state = 'hold';
+  }
+  node.channeler = null;
+  node.capturing = null;
+  node.progress = 0;
+}
+
+function finishCapture(sim, node, side) {
+  clearCapture(node);
+  sim.allocTimer = 0;
+  if (node.kind === 'tower') {
+    if (node.burningBy) {
+      node.burningBy = null;
+      node.burningUntil = 0;
+      record(sim, nameOf(side) + '扑灭' + node.name + '的引火物');
+    } else {
+      node.burningBy = side;
+      node.burningUntil = sim.t + Frostpass.burnTime;
+      record(sim, nameOf(side) + '点燃' + node.name + '，30 秒后焚毁');
+    }
+  } else {
+    node.owner = side;
+    if (node.kind === 'mine') {
+      node.dispatchAt = sim.t + Frostpass.wagonInterval;
+      if (sim.isClassic) node.stock = 0;
+    }
+    if (node.kind === 'armory') {
+      node.open = false;
+      node.closesAt = 0;
+      node.opensAt = sim.t + Frostpass.armoryInterval;
+      sim.readiness[side] += 2;
+      startRecon(sim, side, node);
+      record(sim, nameOf(side) + '放飞侦察机');
+    }
+    record(sim, nameOf(side) + '夺取' + node.name);
+  }
+  sim.fx.push({ kind: 'cap', x: node.x, y: node.y, t: 0, side, r: node.radius });
+}
+
+function updateCapture(sim, node, dt) {
+  if (node.destroyed || (node.kind === 'armory' && !node.open)) {
+    node.contested = false;
+    clearCapture(node);
+    return;
+  }
+
+  const pressure = { p: 0, e: 0 };
+  const candidates = { p: [], e: [] };
+  for (const unit of sim.units) {
+    if (!inObjective(sim, unit, node)) continue;
+    if (canContest(sim, unit)) pressure[unit.side]++;
+    if (!unit.capNode && canTake(node, unit.side) && canChannel(sim, unit)) {
+      candidates[unit.side].push(unit);
+    }
+  }
+  node.pressure = pressure;
+  node.contested = pressure.p > 0 && pressure.e > 0;
+
+  const channeler = node.channeler;
+  if (channeler && (!canChannel(sim, channeler) || !inObjective(sim, channeler, node)
+      || pressure[other(channeler.side)] || !canTake(node, channeler.side))) {
+    clearCapture(node, sim.t + 0.4);
+  }
+  if (node.channeler) {
+    node.channeler.capT += dt;
+    node.progress = Math.min(1, node.channeler.capT / Frostpass.captureTime);
+    if (node.progress >= 1) finishCapture(sim, node, node.channeler.side);
+    return;
+  }
+  if (node.contested || (!pressure.p && !pressure.e && candidates.p.length && candidates.e.length)) return;
+  const side = pressure.p > 0 ? 'p' : pressure.e > 0 ? 'e' : candidates.p.length > 0 ? 'p' : 'e';
+  const nearest = candidates[side].sort((a, b) => distance(a, node) - distance(b, node) || a.id - b.id)[0];
+  if (!nearest) return;
+  sim.dismount(nearest);
+  sim.breakStealth(nearest, 'cap');
+  nearest.capNode = node;
+  nearest.capT = 0;
+  nearest.capNeed = Frostpass.captureTime;
+  nearest.state = 'capture';
+  node.channeler = nearest;
+  node.capturing = side;
+}
+
+function updateTower(sim, node) {
+  if (!node.burningBy || sim.t < node.burningUntil) return;
+  const side = node.owner;
+  const opensGate = !node.supplyTower && !sim.fortGates[side];
+  node.destroyed = true;
+  node.burningBy = null;
+  node.burningUntil = 0;
+  clearCapture(node);
+  if (!node.supplyTower) sim.commanders[side].pDr -= Frostpass.towerProtection;
+  if (opensGate) {
+    sim.fortGates[side] = true;
+    sim.fortVersion++;
+  }
+  sim.allocTimer = 0;
+  if (sim.isClassic) {
+    record(sim, node.name + '焚毁');
+    if (node.guard && !node.guard.dead) {
+      retireNpc(node.guard);
+      record(sim, node.guard.npcName + '因' + node.name + '失守撤离');
+    }
+  } else {
+    sim.score[side] = Math.max(0, sim.score[side] - Frostpass.towerLoss);
+    record(sim, node.name + '焚毁，' + nameOf(side) + '损失 50 兵力');
+  }
+  if (opensGate) record(sim, forts[side].name + '大门失守');
+}
+
+function updateArmory(sim) {
+  const node = sim.armory;
+  if (!node.open && sim.t >= node.opensAt) {
+    node.owner = null;
+    node.open = true;
+    node.closesAt = sim.t + Frostpass.armoryWindow;
+    sim.allocTimer = 0;
+    record(sim, node.name + '开放争夺');
+  } else if (node.open && sim.t >= node.closesAt) {
+    node.open = false;
+    node.closesAt = 0;
+    node.opensAt = sim.t + Frostpass.armoryInterval;
+    clearCapture(node);
+    sim.allocTimer = 0;
+    record(sim, node.name + '关闭');
+  }
+}
+
+function dispatchWagon(sim, mine) {
+  const side = mine.owner;
+  const home = forts[side].spawn;
+  const path = routeBetween(objectives.find(node => node.id === mine.id), home, sim.fortGates, true);
+  sim.wagons.push({
+    id: sim.wagonId++, mineId: mine.id, side, x: mine.x, y: mine.y, path,
+    next: 0, interceptProgress: 0, contested: false, escorted: false,
+  });
+  mine.dispatchAt = sim.t + Frostpass.wagonInterval;
+  sim.allocTimer = 0;
+  record(sim, nameOf(side) + '发出' + mine.name + '的矿车');
+}
+
+function updateWagons(sim, dt) {
+  for (const mine of sim.mines) {
+    if (mine.owner && sim.t >= mine.dispatchAt && !sim.wagons.some(wagon => wagon.mineId === mine.id)) {
+      dispatchWagon(sim, mine);
+    }
+  }
+  sim.wagons = sim.wagons.filter(wagon => {
+    let allies = 0, enemies = 0;
+    for (const unit of sim.units) {
+      if (!canContest(sim, unit) || distance(unit, wagon) > 62 || !canWalk(unit, wagon, sim.fortGates)) continue;
+      if (unit.side === wagon.side) allies++;
+      else enemies++;
+    }
+    wagon.contested = enemies > 0;
+    wagon.escorted = allies > 0;
+    if (enemies && !allies) {
+      wagon.interceptProgress = Math.min(1, wagon.interceptProgress + dt / Frostpass.interceptTime);
+      if (wagon.interceptProgress < 1) return true;
+      sim.allocTimer = 0;
+      record(sim, nameOf(other(wagon.side)) + '截毁矿车');
+      return false;
+    }
+
+    wagon.interceptProgress = 0;
+    if (!allies) return true;
+    let move = 53 * dt;
+    while (move > 0 && wagon.next < wagon.path.length) {
+      const target = wagon.path[wagon.next];
+      const remaining = distance(wagon, target);
+      if (move >= remaining) {
+        wagon.x = target.x;
+        wagon.y = target.y;
+        wagon.next++;
+        move -= remaining;
+      } else {
+        wagon.x += (target.x - wagon.x) * move / remaining;
+        wagon.y += (target.y - wagon.y) * move / remaining;
+        break;
+      }
+    }
+    if (wagon.next < wagon.path.length) return true;
+    sim.score[wagon.side] = Math.min(sim.scoreTarget, sim.score[wagon.side] + Frostpass.wagonSupply);
+    sim.readiness[wagon.side]++;
+    sim.allocTimer = 0;
+    record(sim, nameOf(wagon.side) + '矿车到站，补充 12 兵力、1 战备');
+    return false;
+  });
+}
+
+function updateMineStock(sim) {
+  for (const mine of sim.mines) {
+    if (!mine.owner || mine.stock || sim.t < mine.dispatchAt) continue;
+    mine.stock = Frostpass.mineStockSize;
+    mine.dispatchAt = sim.t + Frostpass.wagonInterval;
+    sim.allocTimer = 0;
+    record(sim, mine.name + '产出 ' + mine.stock + ' 份矿料');
+  }
+}
+
+function dropSalvage(sim, unit, killer) {
+  if (unit.salvageCargo) {
+    const cargo = unit.salvageCargo;
+    cargo.carrier = null;
+    cargo.x = unit.x;
+    cargo.y = unit.y;
+    cargo.expiresAt = Math.min(cargo.expiresAt, sim.t + 16);
+    unit.salvageCargo = null;
+  }
+  if (!killer || unit.npc || killer.side === unit.side) return;
+
+  const side = killer.side;
+  const nearby = sim.salvage.find(cargo => cargo.kind !== 'ore' && cargo.side === side && !cargo.carrier
+    && cargo.expiresAt > sim.t && distance(unit, cargo) <= 28);
+  if (nearby) {
+    nearby.amount++;
+    nearby.expiresAt = sim.t + Frostpass.salvageLifetime;
+  } else {
+    sim.salvage.push({ id: sim.salvageId++, side, x: unit.x, y: unit.y, amount: 1,
+      expiresAt: sim.t + Frostpass.salvageLifetime, carrier: null });
+  }
+}
+
+function updateSalvage(sim) {
+  sim.salvage = sim.salvage.filter(cargo => {
+    const unit = cargo.carrier;
+    if (sim.t >= cargo.expiresAt) {
+      if (unit) unit.salvageCargo = null;
+      return false;
+    }
+    if (!unit) return true;
+    cargo.x = unit.x;
+    cargo.y = unit.y;
+    const depot = forts[cargo.side].supply;
+    if (distance(unit, depot) > depot.radius || !canWalk(unit, depot, sim.fortGates)) return true;
+
+    unit.salvageCargo = null;
+    sim.salvageDelivered[cargo.side] += cargo.amount;
+    const reserve = sim.salvageReserve[cargo.side] + cargo.amount;
+    const rewards = Math.floor(reserve / Frostpass.salvageCost);
+    sim.salvageReserve[cargo.side] = reserve % Frostpass.salvageCost;
+    sim.readiness[cargo.side] += rewards;
+    sim.allocTimer = 0;
+    const material = cargo.kind === 'ore' ? '矿料' : '军资';
+    record(sim, nameOf(cargo.side) + '运抵' + material + ' ' + cargo.amount + ' 份' + (rewards ? '，+' + rewards + ' 战备' : ''));
+    return false;
+  });
+
+  if (sim.wagons.length || sim.armory?.open) return;
+  for (const unit of sim.units) {
+    let cargo = unit.frostOrder?.salvage;
+    const mine = sim.isClassic ? unit.frostOrder?.mine : null;
+    const source = cargo || mine;
+    if (!source || unit.salvageCargo || unit.capNode || !canChannel(sim, unit)
+        || distance(unit, source) > 28 || !canWalk(unit, source, sim.fortGates)) continue;
+    if (cargo) {
+      if (cargo.carrier || cargo.side !== unit.side || !sim.salvage.includes(cargo)) continue;
+    } else {
+      if (mine.owner !== unit.side || mine.contested || !mine.stock) continue;
+      cargo = {
+        id: sim.salvageId++, kind: 'ore', mineId: mine.id, side: unit.side,
+        x: unit.x, y: unit.y, amount: mine.stock,
+      };
+      mine.stock = 0;
+      mine.dispatchAt = sim.t + Frostpass.wagonInterval;
+      sim.salvage.push(cargo);
+      sim.allocTimer = 0;
+    }
+    sim.dismount(unit);
+    sim.breakStealth(unit, 'cargo');
+    cargo.carrier = unit;
+    cargo.expiresAt = sim.t + Frostpass.salvageCarryTime;
+    unit.salvageCargo = cargo;
+  }
+}
+
+function salvageFor(sim, unit, reserved) {
+  let best = null, gap = 360;
+  for (const cargo of sim.salvage) {
+    if (cargo.side !== unit.side || cargo.carrier || reserved.has(cargo) || cargo.expiresAt <= sim.t) continue;
+    const nearby = distance(unit, cargo);
+    if (nearby >= gap) continue;
+    best = cargo;
+    gap = nearby;
+  }
+  if (best) reserved.add(best);
+  return best;
+}
+
+function mineStockFor(sim, unit, reserved) {
+  let best = null, gap = Infinity;
+  for (const mine of sim.mines) {
+    if (!mine.stock || mine.owner !== unit.side || mine.contested || reserved.has(mine)) continue;
+    const nearby = distance(unit, mine);
+    if (nearby >= gap) continue;
+    best = mine;
+    gap = nearby;
+  }
+  if (best) reserved.add(best);
+  return best;
+}
+
+function addNpc(sim, side, role, cls, label, kind, position, buffs) {
+  const unit = sim.add(side, role, 'steady', buffs, cls);
+  unit.npc = kind;
+  unit.npcName = label;
+  unit.x = unit.wx = position.x;
+  unit.y = unit.wy = position.y;
+  return unit;
+}
+
+function retireNpc(unit) {
+  unit.dead = true;
+  unit.deadT = 1;
+  unit.hp = 0;
+  unit.respawnAt = Infinity;
+  unit.tgt = null;
+}
+
+function launchGroundSupport(sim, side) {
+  const fort = forts[side];
+  for (const [i, [role, cls, label]] of supportRoster.entries()) {
+    const position = { x: fort.spawn.x + (i - 1) * 14, y: fort.spawn.y };
+    const unit = addNpc(sim, side, role, cls, label, 'support', position, { hp: 1.28, atk: 1.12 });
+    unit.departAt = sim.t + Frostpass.supportDuration;
+    unit.frostSlot = i;
+  }
+  record(sim, nameOf(side) + '派出前线支援队');
+}
+
+function updateSupport(sim) {
+  if (sim.units.some(unit => unit.npc === 'support' && unit.dead && unit.deadT > 0.9)) {
+    sim.units = sim.units.filter(unit => unit.npc !== 'support' || !unit.dead || unit.deadT <= 0.9);
+  }
+  for (const unit of sim.units) {
+    if (unit.npc === 'support' && !unit.dead && sim.t >= unit.departAt) {
+      retireNpc(unit);
+    }
+  }
+  for (const side of Frostpass.sides) {
+    if (sim.readiness[side] < Frostpass.supportCost) continue;
+    const next = sim.isClassic ? sim.nextSupport[side] : 'ground';
+    const active = next === 'air'
+      ? sim.reconFlights.some(flight => flight.side === side && flight.endAt > sim.t)
+      : sim.units.some(unit => unit.npc === 'support' && unit.side === side && !unit.dead);
+    if (active) continue;
+    sim.readiness[side] -= Frostpass.supportCost;
+    if (next === 'air') {
+      startRecon(sim, side, reconWaypoint);
+      record(sim, nameOf(side) + '派出空中侦察');
+    } else {
+      launchGroundSupport(sim, side);
+    }
+    if (sim.isClassic) {
+      sim.supportLaunches[side][next]++;
+      sim.nextSupport[side] = next === 'air' ? 'ground' : 'air';
+    }
+    sim.allocTimer = 0;
+  }
+}
+
+function order(label, point) {
+  return { label, point };
+}
+
+function enemyPressure(node, side) {
+  return node.pressure[other(side)] - (node.pressure[side] || 0)
+    + (node.burningBy === other(side) ? 12 : 0);
+}
+
+function teamOrders(sim, side) {
+  const opponent = other(side);
+  const fort = forts[side], targetFort = forts[opponent];
+  const ownGraves = sim.graveyards.filter(node => node.owner === side);
+  const ownTowers = sim.towers.filter(node => node.owner === side && !node.destroyed);
+  const breach = sim.fortGates[opponent];
+  const targets = sim.towers.filter(node => node.owner === opponent && !node.destroyed
+    && (!node.supplyTower || (breach && !sim.isClassic)))
+    .sort((a, b) => distance(fort.spawn, a) - distance(fort.spawn, b));
+  const defend = [...ownTowers, ...ownGraves]
+    .filter(node => node.burningBy || node.capturing === opponent || enemyPressure(node, side) >= 2)
+    .sort((a, b) => enemyPressure(b, side) - enemyPressure(a, side))[0];
+  const front = ownGraves.filter(node => (node.frontline || node.stagingFor) && !node.contested && !node.capturing)
+    .sort((a, b) => distance(targetFort.rally, a) - distance(targetFort.rally, b))[0];
+  const enemyGraves = sim.graveyards.filter(node => node.owner !== side)
+    .sort((a, b) => distance(fort.spawn, a) - distance(fort.spawn, b));
+  const centralCamp = enemyGraves.find(node => node.id === 'bridge-camp');
+  const stagingCamp = enemyGraves.find(node => node.stagingFor === side);
+  const mines = sim.mines.filter(node => node.owner !== side)
+    .sort((a, b) => distance(fort.spawn, a) - distance(fort.spawn, b));
+  const mine = mines[0];
+  const logistics = sim.wagons.slice().sort((a, b) => Number(b.side === side) - Number(a.side === side))
+    .map(wagon => order(wagon.side === side ? '护送 · 矿车' : '截击 · 矿车', wagon));
+  const entry = breach
+    ? { ...order('突入 · ' + targetFort.name, targetFort.commander), siegeFort: targetFort }
+    : order('进攻 · ' + targetFort.name, targetFort.rally);
+  const attack = target => target ? order('进攻 · ' + target.name, target) : entry;
+  const siege = target => target?.burningBy === side ? order('驻守 · ' + target.name, target) : attack(target);
+  const advance = stagingCamp ? attack(stagingCamp) : siege(targets[1]);
+  const aid = breach ? entry : attack(targets[0] || enemyGraves[0]);
+  const armory = sim.armory?.open ? attack(sim.armory) : null;
+  const reserve = breach && targets.length && !armory ? attack(enemyGraves[0] || targets[0]) : null;
+  return {
+    groups: [
+      defend ? order('驻守 · ' + defend.name, defend)
+        : sim.fortGates[side] ? order('死守 · ' + fort.name, fort.rally)
+          : front ? order('驻守 · ' + front.name, front) : order('死守 · ' + fort.name, fort.rally),
+      siege(targets[0]), breach ? entry : advance,
+      logistics[0] || (mine ? attack(mine) : armory || aid),
+      armory || (enemyGraves.length && !breach ? attack(centralCamp || enemyGraves[0]) : aid),
+    ],
+    split: logistics[1], reserve, support: breach ? entry : siege(targets[1] || targets[0]),
+  };
+}
+
+function formation(point, slot) {
+  if (!point.radius) return point;
+  const angle = slot * 2.39996;
+  const radius = 10 + slot % 4 * 5;
+  return { x: point.x + Math.cos(angle) * radius, y: point.y + Math.sin(angle) * radius };
+}
+
+function insideFort(point, fort) {
+  return Math.abs(point.x - fort.x) < fort.width / 2 - 4 && Math.abs(point.y - fort.y) < fort.depth / 2 - 4;
+}
+
+function actGuard(sim, unit, dt) {
+  const post = unit.guardPost;
+  const fort = forts[unit.side];
+  const target = pickEnemy(sim, unit, post.range, post);
+  unit.tgt = target;
+  if (target && distance(unit, target) <= unit.range) {
+    unit.state = 'fight';
+    if (unit.cd > 0) return;
+    unit.face = target.x >= unit.x ? 1 : -1;
+    if (unit.role === 'ranged') sim.shoot(unit, target);
+    else sim.melee(unit, target);
+    return;
+  }
+  const destination = target && insideFort(target, fort) ? target : post;
+  unit.state = distance(unit, destination) <= 1 ? 'hold' : 'move';
+  sim.goTo(unit, destination, dt);
+}
+
+function pickEnemy(sim, unit, sightRange, defensePoint, assaultFort) {
+  const taunter = sim.canControl(unit) && unit.tauntT > sim.t ? sim.unitById(unit.tauntBy) : null;
+  if (taunter && !taunter.dead && (!assaultFort || insideFort(taunter, assaultFort))
+      && distance(taunter, unit) <= sightRange && sim.canHit(unit, taunter)) return taunter;
+  let best = null, bestScore = Infinity;
+  for (const target of sim.units) {
+    if (target.side === unit.side || target.dead || (assaultFort && !insideFort(target, assaultFort))) continue;
+    const gap = distance(target, unit);
+    if (gap > sightRange || (defensePoint && distance(defensePoint, target) > sightRange)
+        || sim.isHidden(target, unit)) continue;
+    const score = gap - (target.capNode ? 35 : 0) - (target.npc === 'commander' ? (assaultFort ? 48 : 24) : 0)
+      - (target.hp < target.maxHp * 0.3 ? 17 : 0);
+    if (score < bestScore && sim.canHit(unit, target)) {
+      best = target;
+      bestScore = score;
+    }
+  }
+  return best;
+}
+
+export function createFrostpassRules(profile = 'standard') {
+  const isClassic = profile === 'classic';
+  return {
+    battlefield: 'frostpass',
+    field: frostpassBounds,
+    isClassic,
+    defaultTarget: Frostpass.reinforcements,
+    defaultTime: isClassic ? Infinity : Frostpass.time,
+    defaultRespawn: Frostpass.respawn,
+    firstRespawn: Frostpass.respawn,
+    startingTask: null,
+    groundAt,
+    elevationAt: groundAt,
+
+    startingScore() { return isClassic ? 0 : Frostpass.reinforcements; },
+    home(side) { return forts[side].spawn; },
+    spawnPoint(unit) {
+      const home = this.home(unit.side);
+      if (!unit.dead) return home;
+      const location = { x: unit.deathX, y: unit.deathY };
+      let nearest = home, best = distance(home, location);
+      for (const node of this.graveyards) {
+        if (node.owner !== unit.side || node.contested || node.capturing) continue;
+        const gap = distance(location, node);
+        if (gap < best) { nearest = node; best = gap; }
+      }
+      return nearest === home ? home : { ...nearest, spread: 15 };
+    },
+
+    resetObjectives() {
+      this.score.e = this.score.p;
+      this.nodes = objectives.filter(node => !isClassic || node.kind !== 'armory').map(node => ({
+        ...node, capturing: null, channeler: null, progress: 0, contested: false, destroyed: false,
+        pressure: { p: 0, e: 0 }, burningBy: null, burningUntil: 0,
+      }));
+      this.towers = this.nodes.filter(node => node.kind === 'tower');
+      this.graveyards = this.nodes.filter(node => node.kind === 'graveyard');
+      this.mines = this.nodes.filter(node => node.kind === 'mine');
+      this.armory = this.nodes.find(node => node.kind === 'armory') ?? null;
+      if (this.armory) Object.assign(this.armory, { open: false, opensAt: Frostpass.armoryInterval, closesAt: 0 });
+      if (isClassic) {
+        for (const mine of this.mines) Object.assign(mine, { stock: 0, dispatchAt: Infinity });
+        this.nextSupport = { p: 'ground', e: 'ground' };
+        this.supportLaunches = { p: { ground: 0, air: 0 }, e: { ground: 0, air: 0 } };
+      }
+      this.fortGates = { p: false, e: false };
+      this.fortVersion = 0;
+      this.commanders = {};
+      this.guards = {};
+      this.wagons = [];
+      this.wagonId = 1;
+      this.salvage = [];
+      this.salvageId = 1;
+      this.salvageDelivered = { p: 0, e: 0 };
+      this.salvageReserve = { p: 0, e: 0 };
+      this.reconFlights = [];
+      this.frostEvents = [];
+      this.readiness = { p: 0, e: 0 };
+    },
+
+    populateObjectives() {
+      for (const side of Frostpass.sides) {
+        const commander = addNpc(this, side, 'melee', 'pwar', commanderNames[side], 'commander',
+          forts[side].commander, { hp: 12, atk: 1.95 });
+        commander.pDr = Frostpass.towerProtection * 2;
+        commander.healTaken = -0.85;
+        this.commanders[side] = commander;
+        this.guards[side] = forts[side].guardPosts.map((post, i) => {
+          const [role, cls] = guardRoster[i];
+          const guard = addNpc(this, side, role, cls, post.name, 'guard', post, { hp: 1.85, atk: 1.15 });
+          guard.guardPost = post;
+          return guard;
+        });
+        if (isClassic) {
+          const towers = this.towers.filter(tower => tower.owner === side && !tower.supplyTower);
+          for (const [i, tower] of towers.entries()) tower.guard = this.guards[side][i];
+        }
+      }
+    },
+
+    onSpawn(unit, point) {
+      if (!canWalk(point, unit, this.fortGates)) {
+        unit.x = point.x;
+        unit.y = point.y;
+      }
+      unit.face = unit.side === 'p' ? 1 : -1;
+      unit.frostRoute = null;
+      unit.frostOrder = null;
+      unit.salvageCargo = null;
+    },
+
+    onDeath(unit, killer) {
+      dropSalvage(this, unit, killer);
+      if (unit.npc === 'commander') {
+        record(this, unit.npcName + '阵亡');
+      } else if (unit.npc === 'guard') {
+        const fort = forts[unit.side];
+        record(this, killer?.side === other(unit.side)
+          ? nameOf(killer.side) + '击败' + fort.name + '的' + unit.npcName : fort.name + '的' + unit.npcName + '阵亡');
+      } else if (!unit.npc && !isClassic) {
+        this.score[unit.side] = Math.max(0, this.score[unit.side] - 1);
+      }
+    },
+
+    respawnAtFor(unit) { return unit.npc ? Infinity : this.nextRespawn; },
+    canControl(unit) { return unit.npc !== 'commander'; },
+    carriesObjective(unit) { return !!unit.salvageCargo; },
+
+    interruptObjective(unit, byHit) {
+      if (!unit.capNode) return;
+      const node = unit.capNode;
+      clearCapture(node, this.t + (byHit ? 1.2 : 0.4));
+      if (byHit) this.fx.push({ kind: 'break', x: node.x, y: node.y, t: 0 });
+    },
+
+    afterProjectiles(dt) {
+      if (!isClassic) updateArmory(this);
+      for (const node of this.nodes) updateCapture(this, node, dt);
+      for (const tower of this.towers) updateTower(this, tower);
+      if (isClassic) updateMineStock(this);
+      else updateWagons(this, dt);
+      updateSalvage(this);
+      updateSupport(this);
+      updateRecon(this);
+    },
+
+    checkEnd() {
+      if (this.over) return;
+      const p = this.commanders.p.dead, e = this.commanders.e.dead;
+      if (isClassic && !p && !e) return;
+      const pEmpty = this.score.p <= 0, eEmpty = this.score.e <= 0;
+      if (p || e) {
+        this.reason = 'commander';
+        this.winner = p && e ? 'draw' : p ? 'e' : 'p';
+      } else if (pEmpty || eEmpty) {
+        this.reason = 'reinforcements';
+        this.winner = pEmpty && eEmpty ? 'draw' : pEmpty ? 'e' : 'p';
+      } else if (this.t >= this.timeLimit) {
+        this.reason = 'time';
+        this.winner = this.score.p === this.score.e ? 'draw' : this.score.p > this.score.e ? 'p' : 'e';
+      }
+      this.over = !!this.winner;
+    },
+
+    sight(x, y, height, tx, ty, targetHeight) { return sight(x, y, height, tx, ty, targetHeight, this.fortGates); },
+    canAffect(a, b) { return this.sight(a.x, a.y, groundAt(a.x, a.y) + 12, b.x, b.y, groundAt(b.x, b.y) + 12); },
+    distanceBetween(a, b) {
+      const gap = distance(a, b);
+      return gap <= 260 && !this.canAffect(a, b) ? Infinity : gap;
+    },
+
+    allocate() {
+      const findSalvage = !this.wagons.length && !this.armory?.open;
+      for (const side of Frostpass.sides) {
+        const { groups, split, reserve, support } = teamOrders(this, side);
+        const reserved = new Set();
+        let i = 0;
+        for (const unit of this.units) {
+          if (unit.side !== side) continue;
+          if (unit.npc === 'support') {
+            unit.frostOrder = support;
+            continue;
+          }
+          if (unit.npc) continue;
+          unit.frostSlot = i % 8;
+          const group = Math.min(Math.floor(i / 8), groups.length - 1);
+          unit.frostOrder = group === 3 && unit.frostSlot >= 4 && split ? split : groups[group];
+          if (group === 4 && unit.frostSlot < 5 && reserve) unit.frostOrder = reserve;
+          if (findSalvage && group === 3 && unit.frostSlot < (isClassic ? 4 : 2) && !unit.dead && !unit.salvageCargo) {
+            const mine = isClassic && unit.frostSlot < 2 ? mineStockFor(this, unit, reserved) : null;
+            if (mine) {
+              unit.frostOrder = { ...order('拾取 · 矿料', mine), mine };
+            } else {
+              const salvage = salvageFor(this, unit, reserved);
+              if (salvage) {
+                const material = salvage.kind === 'ore' ? '矿料' : '军资';
+                unit.frostOrder = { ...order('拾取 · ' + material, salvage), salvage };
+              }
+            }
+          }
+          i++;
+        }
+      }
+    },
+
+    objectiveTaskText(unit) {
+      if (unit.capNode) return '开旗 · ' + unit.capNode.name + ' ' + Math.floor(unit.capT / unit.capNeed * 100) + '%';
+      if (unit.salvageCargo) return '回运 · ' + (unit.salvageCargo.kind === 'ore' ? '矿料' : '军资');
+      if (unit.tgt && !unit.tgt.dead) return '交战';
+      return unit.frostOrder?.label || '就位';
+    },
+
+    act(unit, dt) {
+      if (unit.npc === 'guard') return actGuard(this, unit, dt);
+      if (unit.npc === 'commander') {
+        const target = pickEnemy(this, unit, unit.range, forts[unit.side].commander);
+        unit.tgt = target;
+        unit.state = target ? 'fight' : 'hold';
+        if (target && unit.cd <= 0) this.melee(unit, target);
+        return;
+      }
+      if (unit.capNode) {
+        unit.tgt = null;
+        unit.state = 'capture';
+        return;
+      }
+
+      const job = unit.salvageCargo ? order('回运 · 军资', forts[unit.side].supply) : unit.frostOrder;
+      const goal = job?.point || this.home(unit.side);
+      const gap = distance(unit, goal);
+      const siegeFort = job?.siegeFort;
+      if ((siegeFort && !insideFort(unit, siegeFort)) || (isClassic && unit.salvageCargo)) {
+        unit.tgt = null;
+        if (unit.cd <= 0 && unit.hp < unit.maxHp * 0.38) {
+          const threat = this.foeNearby(unit, unit.range + 20);
+          if (threat && this.trySurvival(unit, threat, distance(unit, threat))) return;
+        }
+        unit.state = 'move';
+        if (gap > 0.65 && this.prepareMount(unit, gap)) return;
+        this.goTo(unit, goal, dt);
+        return;
+      }
+      const onDefense = job?.label.startsWith('驻守') || job?.label.startsWith('死守');
+      const reach = gap > 225 ? unit.range + 18 : unit.range + 54;
+      const target = pickEnemy(this, unit, reach, onDefense && gap < 195 ? goal : null, siegeFort);
+      unit.tgt = target;
+      if (target) this.dismount(unit);
+      if (unit.cd <= 0) {
+        if (target && this.trySurvival(unit, target, distance(unit, target))) return;
+        if (this.castHeal(unit)) return;
+      }
+      if (target) return this.fightUnit(unit, target, dt);
+      const destination = formation(goal, unit.frostSlot || 0);
+      const remaining = distance(unit, destination);
+      unit.state = remaining <= 1 ? 'hold' : 'move';
+      if (unit.state === 'move' && this.prepareMount(unit, remaining)) return;
+      this.goTo(unit, destination, dt);
+    },
+
+    chase(unit, target, gap, dt) { this.goTo(unit, target, dt); },
+    moveTo(unit, x, y, dt, multiplier, noNav, goal) { this.goTo(unit, goal || { x, y }, dt, multiplier); },
+
+    moveAway(unit, dx, dy, dt, kite) {
+      const length = Math.hypot(dx, dy) || 1;
+      const siegeFort = unit.frostOrder?.siegeFort;
+      for (const turn of [0, 0.8, -0.8, 1.5, -1.5]) {
+        const x = unit.x + (-dx * Math.cos(turn) + dy * Math.sin(turn)) * 34 / length;
+        const y = unit.y + (-dy * Math.cos(turn) - dx * Math.sin(turn)) * 34 / length;
+        const point = { x: clamp(x, 26, frostpassBounds.w - 26), y: clamp(y, 84, frostpassBounds.h - 84) };
+        if (siegeFort && insideFort(unit, siegeFort) && !insideFort(point, siegeFort)) continue;
+        if (!canWalk(unit, point, this.fortGates)) continue;
+        this.advance(unit, point, dt, 0.8 + 0.18 * kite);
+        unit.face = dx >= 0 ? 1 : -1;
+        return;
+      }
+    },
+
+    goTo(unit, goal, dt, multiplier = 1) {
+      if (this.t < (unit.rootT || 0) || distance(unit, goal) <= 0.65) return;
+      let route = unit.frostRoute;
+      if (!route || route.version !== this.fortVersion
+          || (this.t >= route.retryAt && (distance(route.goal, goal) > 25 || !route.points[route.next]))) {
+        route = {
+          version: this.fortVersion, goal: { x: goal.x, y: goal.y }, next: 0,
+          retryAt: this.t + 0.46 + (unit.id % 13) * 0.024,
+          points: routeBetween(unit, goal, this.fortGates),
+        };
+        unit.frostRoute = route;
+      }
+      while (route.points[route.next] && distance(unit, route.points[route.next]) <= 0.65) route.next++;
+      const next = route.points[route.next];
+      if (!next) return;
+      this.advance(unit, next, dt, multiplier);
+    },
+
+    advance(unit, goal, dt, multiplier) {
+      if (unit.npc === 'commander') return;
+      const dx = goal.x - unit.x, dy = goal.y - unit.y;
+      const length = Math.hypot(dx, dy);
+      if (length < 0.01 || dt <= 0) return;
+      const speed = this.movementSpeed(unit, unit.speed || 84) * multiplier;
+      const fraction = Math.min(1, speed * dt / length);
+      const next = { x: unit.x + dx * fraction, y: unit.y + dy * fraction };
+      if (!canWalk(unit, next, this.fortGates)) {
+        if (unit.frostRoute) unit.frostRoute.points.length = 0;
+        return;
+      }
+      unit.x = next.x;
+      unit.y = next.y;
+      unit.face = dx >= 0 ? 1 : -1;
+      unit.tryMove = unit.moving = true;
+      unit.walk = (unit.walk || 0) + dt * speed / 24;
+    },
+
+    displace(unit, x, y) {
+      if (unit.npc === 'commander') return;
+      const dx = x - unit.x, dy = y - unit.y;
+      const steps = Math.ceil(Math.hypot(dx, dy) / 5);
+      const origin = { x: unit.x, y: unit.y };
+      for (let i = 1; i <= steps; i++) {
+        const next = { x: origin.x + dx * i / steps, y: origin.y + dy * i / steps };
+        if (unit.npc === 'guard' && !insideFort(next, forts[unit.side])) break;
+        if (!canWalk(unit, next, this.fortGates)) break;
+        unit.x = next.x;
+        unit.y = next.y;
+      }
+      unit.frostRoute = null;
+    },
+
+    movePet(pet, anchor, x, y, dt) {
+      if (canWalk(pet, { x, y }, this.fortGates)) {
+        pet.x = x;
+        pet.y = y;
+      } else {
+        this.goTo(pet, anchor, dt);
+      }
+    },
+  };
+}

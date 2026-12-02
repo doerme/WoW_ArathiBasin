@@ -5,6 +5,9 @@ function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
 
 var TRAVEL_DELAY = 2.0;  // 旅行形态：脱战多久才变旅行（真实是脱战即可，这里留一点反应时间避免边缘反复横跳）
 var TRAVEL_SAFE_R = 130; // 旅行形态：这个半径内有可见敌人就退回熊形态（同吃喝安全半径）
+var FOOT_SPEED = 0.5;
+var EPIC_MOUNT_SPEED = 2;
+var MOUNT_COMBAT_DELAY = 3;
 
 /* ---------- 指挥命令层（命令总线，AI 指挥官与未来玩家指挥共用）----------
    指挥官只是「命令源」之一：所有命令带 source / priority 走同一条总线，
@@ -73,6 +76,7 @@ function segDist(px, py, ax, ay, bx, by) {
   return Math.hypot(px - (ax + dx * t), py - (ay + dy * t));
 }
 var Simulation = {
+  field: FIELD,
   onSpawn() {},
   onRespawn() {},
   onDeath() {},
@@ -82,7 +86,11 @@ var Simulation = {
   beforeProjectiles() {},
   afterProjectiles() {},
   carriesObjective() { return false; },
+  canControl() { return true; },
+  respawnAtFor() { return this.nextRespawn; },
   inWater() { return false; },
+  canMountAt(u) { return !this.inWater(u.x, u.y); },
+  mountCastTime: 3,
   layerAt() { return 0; },
   canAffect() { return true; },
   distanceBetween(a, b) { return dist(a.x, a.y, b.x, b.y); },
@@ -484,7 +492,8 @@ var Simulation = {
         if (z.kind === 'freeze') {
           /* 冰冻陷阱：踩中冻结 dur 秒，走 blindT —— 受击立即解除就是「受伤破冻」，
              狂野怒火期间不生效（和硬控免役一致）。只触发一次，然后陷阱失效。 */
-          if (z.fired || this.t < (o.frenzyT || 0)) continue;
+          if (z.fired || !this.canControl(o) || this.t < (o.frenzyT || 0)) continue;
+          this.mountCombat(o);
           o.blindT = Math.max(o.blindT || 0, this.t + (z.dur || 4));
           z.fired = true; z.until = this.t;
           this.fx.push({ kind: 'stun', x: o.x, y: o.y - 18, ...this.mapPosition(o), t: 0, color: '#8ED6FF' });
@@ -590,6 +599,7 @@ var Simulation = {
      野兽掌控的两件效果在这里结算：宠物增伤 + 命中概率返还集中值。 */
   petBite(u, p, tgt) {
     if (!tgt || tgt.dead) return;
+    this.mountCombat(u);
     const pc = (CLASSES[u.cls] || {}).pet || {};
     const frenzy = this.t < (u.frenzyT || 0);
     const dance = this.t < (u.burstT || 0) ? (u.burstMul || 1) : 1;
@@ -677,8 +687,8 @@ var Simulation = {
     const reach = Math.min(cfg.maxDist || 100, d);
     const a = { x: u.x, y: u.y, ...this.mapPosition(u) };
     const b = {
-      x: clamp(u.x + dx / d * reach, 26, FIELD.w - 26),
-      y: clamp(u.y + dy / d * reach, 26, FIELD.h - 26), ...this.mapPosition(u),
+      x: clamp(u.x + dx / d * reach, 26, this.field.w - 26),
+      y: clamp(u.y + dy / d * reach, 26, this.field.h - 26), ...this.mapPosition(u),
     };
     const pair = {
       id: this.uid++, side: u.side, owner: u.id, a, b,
@@ -697,9 +707,10 @@ var Simulation = {
         if (u.dead || u.side !== g.side || !u.gate) continue;
         if (u.gate !== g) continue;
         if (this.distanceBetween(u, g.a) > 30) continue;
+        this.dismount(u);
         /* 主动交互：走到 A 门半径内才触发，落到 B 门，并锁上这个人的内置 CD */
-        this.displace(u, clamp(g.b.x, 26, FIELD.w - 26),
-          clamp(g.b.y, 26, FIELD.h - 26));
+        this.displace(u, clamp(g.b.x, 26, this.field.w - 26),
+          clamp(g.b.y, 26, this.field.h - 26));
         u.h = this.layerAt(u.x, u.y, u);
         u.nav = null; u.lastRamp = null;
         u.gateCd[g.id] = this.t + g.allyCd;
@@ -791,8 +802,8 @@ var Simulation = {
     const base = this.spawnPoint(u);
     const a = Math.random() * Math.PI * 2;
     const r = 12 + Math.random() * (base.spread ?? 38);
-    u.x = clamp(base.x + Math.cos(a) * r, 26, FIELD.w - 26);
-    u.y = clamp(base.y + Math.sin(a) * r, 26, FIELD.h - 26);
+    u.x = clamp(base.x + Math.cos(a) * r, 26, this.field.w - 26);
+    u.y = clamp(base.y + Math.sin(a) * r, 26, this.field.h - 26);
     u.hp = u.maxHp;
     u.dead = false;
     u.deadT = 0;
@@ -807,6 +818,8 @@ var Simulation = {
     u.tgt = null;
     u.engaged = 0;
     u.order = null; u.orderReflexT = 0; u.orderAt = 0;  // 复活后重新由指挥官受令
+    this.dismount(u);
+    u.mountCombatUntil = 0;
     u.nav = null;
     u.lastRamp = null;
     u.revengeT = 0; u.fightHoldT = 0;
@@ -2247,6 +2260,7 @@ var Simulation = {
         if (this.distanceBetween(u, o) <= (spring.range || HEAL_RANGE)) { need = true; break; }
       }
       if (need) {
+        this.dismount(u);
         this.placeTotem(u, spring.totem, spring);
         u.springCd = this.t + spring.cd;
         u.lastFightT = this.t;
@@ -2365,6 +2379,7 @@ var Simulation = {
     }
 
     if (u.dead) return;
+    if ((u.mounted || u.mountCastUntil) && this.mountBlocked(u)) this.dismount(u);
 
     /* 硬控：动不了、出不了手、开不了旗。DoT/HoT 在上面已经结算过，
        所以「晕住 = 无敌」不成立；冷却照常往前走（被控不是蓄力）。
@@ -2438,11 +2453,15 @@ var Simulation = {
       // 读条照常推进，但人继续往前游，别杵在水面上。
     }
 
+    // 只有实际选择长途调动的 AI 分支会授权本帧使用坐骑速度。
+    u.mountTravel = false;
     this.act(u, dt);
+    if ((u.mounted || u.mountCastUntil) && (!u.mountTravel || !this.canMountAt(u))) this.dismount(u);
   },
 
   fightUnit(u, tgt, dt, n) {
     const role = ROLES[u.role];
+    this.mountCombat(u);
     u.engaged = 0.7;
     u.state = 'fight';
     const dx = tgt.x - u.x, dy = tgt.y - u.y;
@@ -2587,6 +2606,61 @@ var Simulation = {
   hasDot(u) {
     if (u.dots && u.dots.length) return true;
     return this.t < u.dotT && u.dotDps > 0;
+  },
+
+  /* 地面坐骑由长途调动分支发起，战斗和目标交互随时可以打断。 */
+  dismount(u) {
+    u.mounted = false;
+    u.mountCastUntil = 0;
+    u.mountTravel = false;
+  },
+
+  mountCombat(u) {
+    if (!u?.role || u.npc) return;
+    this.dismount(u);
+    u.mountCombatUntil = this.t + MOUNT_COMBAT_DELAY;
+  },
+
+  mountBlocked(u) {
+    return !u.role || u.npc || u.dead || u.stealth || u.capNode || u.castKind
+      || this.t < u.foodT || this.t < u.ghostWolfUntil || this.t < u.feignT
+      || this.t < u.ccT || this.t < u.blindT || this.t < u.cycloneT
+      || this.t < u.rootT || this.t < u.dissolveT || this.t < u.silenceT
+      || this.t < u.mountCombatUntil || u.engaged > 0 || this.hasDot(u)
+      || !this.canMountAt(u) || this.carriesObjective(u);
+  },
+
+  prepareMount(u, remaining) {
+    const footSpeed = u.speed * FOOT_SPEED;
+    const ridingSpeed = footSpeed * EPIC_MOUNT_SPEED;
+    // 守护德在长途徒步中会进入旅行形态，开局的短暂等待也按全程形态估算。
+    const travelSpeed = footSpeed * (1 + (u.travelMul || 0));
+    const shortTrip = !u.mounted && remaining / travelSpeed <= this.mountCastTime + remaining / ridingSpeed;
+    if (shortTrip || this.mountBlocked(u) || this.foeNearby(u, Math.max(60, u.range + 18))) {
+      if (u.mounted || u.mountCastUntil) this.dismount(u);
+      return false;
+    }
+    if (!u.mounted) {
+      if (!u.mountCastUntil) u.mountCastUntil = this.t + this.mountCastTime;
+      if (this.t >= u.mountCastUntil) {
+        u.mountCastUntil = 0;
+        u.mounted = true;
+      }
+    }
+    u.mountTravel = true;
+    return !u.mounted;
+  },
+
+  movementSpeed(u, base = u.speed) {
+    const wet = this.inWater(u.x, u.y);
+    const riding = !wet && u.mounted && u.mountTravel && this.canMountAt(u);
+    const ground = u.role && !u.npc && !wet ? FOOT_SPEED : 1;
+    const travel = !riding && u.role && this.isTraveling(u) ? 1 + u.travelMul : 1;
+    return base * ground * (riding ? EPIC_MOUNT_SPEED : travel)
+      * (this.t < u.spdT ? CRATE_SPD : 1)
+      * (this.t < u.hasteT ? 1 + (u.hasteMul || 0) : 1)
+      * (u.stealth ? this.stealthOf(u)?.speed ?? 1 : 1)
+      * (this.t < u.slowT ? u.slowMul || 0.78 : 1);
   },
 
   isTraveling(u) {
@@ -3235,13 +3309,16 @@ var Simulation = {
       const dx = t.x - u.x, dy = t.y - u.y;
       const d = Math.hypot(dx, dy) || 1;
       const kn = this.ccDist(t, s.knock);   // 月神铠甲：击退距离减半
-      this.displace(t, clamp(t.x + dx / d * kn, 20, FIELD.w - 20),
-        clamp(t.y + dy / d * kn, 20, FIELD.h - 20));
+      this.displace(t, clamp(t.x + dx / d * kn, 20, this.field.w - 20),
+        clamp(t.y + dy / d * kn, 20, this.field.h - 20));
     }
     /* 血魔之握：把人拽到面前 + 短定身。定身走 rootT（走位兜底那个字段），
        不占 stun 的递减窗口 —— 0.8 秒的定身不该把后面的真晕抗掉。 */
     if (s.pull && !immune) this.pullTo(u, t, s.pull);
-    if (s.root && !immune) t.rootT = Math.max(t.rootT || 0, this.t + s.root);
+    if (s.root && !immune) {
+      this.mountCombat(t);
+      t.rootT = Math.max(t.rootT || 0, this.t + s.root);
+    }
     if (s.dodgeT) u.dodgeT = this.t + s.dodgeT;
     if (s.burstT) {
       u.burstT = this.t + s.burstT; u.burstMul = s.burstMul || 1;
@@ -3303,8 +3380,8 @@ var Simulation = {
     if (s.dash) {
       const dx = t.x - u.x, dy = t.y - u.y;
       const d = Math.hypot(dx, dy) || 1;
-      this.displace(u, clamp(u.x + dx / d * s.dash, 20, FIELD.w - 20),
-        clamp(u.y + dy / d * s.dash, 20, FIELD.h - 20));
+      this.displace(u, clamp(u.x + dx / d * s.dash, 20, this.field.w - 20),
+        clamp(u.y + dy / d * s.dash, 20, this.field.h - 20));
       u.h = this.layerAt(u.x, u.y, u);
     }
     if (s.aoe) {
@@ -3363,7 +3440,7 @@ var Simulation = {
      但递减也不能设太长，否则正常打断每次都被算进去，技能等于废了。
      8 秒是一局（约 62 秒）的八分之一：错开轮按防得住，正常节奏不受影响。 */
   stun(t, dur, from) {
-    if (!t || t.dead || !dur) return 0;
+    if (!t || t.dead || !dur || !this.canControl(t)) return 0;
     if (this.t < (t.immuneT || 0)) return 0;
     /* 狂野怒火（兽王猎）：12 秒内免疫眩晕/恐惧这类硬控，但减速照常吃 ——
        减速不走 stun()，所以这里只拦硬控入口，不影响 slowT。 */
@@ -3382,6 +3459,7 @@ var Simulation = {
     // 抗性在递减之后再打折：钢铁意志这种被动只影响时长，不影响「被控几次会免疫」
     const real = dur * mul * (1 - (t.ccRes || 0));
     if (real < 0.12) return 0;
+    this.mountCombat(t);
     t.ccT = Math.max(t.ccT || 0, this.t + real);
     /* 眩晕当场打断读条：这一条是硬控真正的价值，
        不然「晕 1.2 秒」只等于让对方少走两步。
@@ -3424,6 +3502,7 @@ var Simulation = {
     const cls = CLASSES[u.cls] || CLASSES.warrior;
     /* 窒息：沉默期间起不了新条，也不会偷偷把旧条读下去 */
     if (this.t < (u.silenceT || 0)) { u.cd = Math.max(u.cd, 0.6); return; }
+    this.dismount(u);
     /* 激活（恢复德功能槽）：目标 6 秒窗口内所有读条瞬发。
        在统一入口把读条时长抹成 0，攻击/治疗/带 cast 的战术技能一并覆盖；
        castDmg 的站桩加成随 dur=0 自然消失（和炎爆瞬发同一规则）。 */
@@ -3760,6 +3839,7 @@ var Simulation = {
         return (a.hp / a.maxHp + cov(a) * 0.25) - (b.hp / b.maxHp + cov(b) * 0.25);
       });
       if (friends[0].hp / friends[0].maxHp > (h.at || 0.92)) return false;
+      this.dismount(u);
       const t = friends[0];
       if (h.pct) this.heal(t, t.maxHp * h.pct, u);
       for (const cfg of h.hots) this.addHot(t, cfg, u, h);
@@ -3797,6 +3877,7 @@ var Simulation = {
        它也不打人。留一个自愈阈值，血线在阈值上方时正常输出。 */
     if (picks.length === 1 && picks[0] === u
         && u.hp / u.maxHp > (h.selfAt != null ? h.selfAt : 0.55)) return false;
+    this.dismount(u);
     const cnt = picks.length;
     /* 雷光聚神茶：下一次治疗瞬发且 ×1.5。趁还没读条把 h 换成一个临时副本，
        不污染 CLASSES 里的数据。用完即清，CD 15 秒不能连发。 */
@@ -4264,8 +4345,8 @@ var Simulation = {
           const kn = this.ccDist(o, sp.knock || 48);
           /* 雷霆风暴推人下台：起点在台地、沿 o-u 方向推到低处才摔 */
           const impact = this.prepareKnockback(u, o, kn);
-          this.displace(o, clamp(o.x + dx / d * kn, 20, FIELD.w - 20),
-            clamp(o.y + dy / d * kn, 20, FIELD.h - 20));
+          this.displace(o, clamp(o.x + dx / d * kn, 20, this.field.w - 20),
+            clamp(o.y + dy / d * kn, 20, this.field.h - 20));
           o.h = this.layerAt(o.x, o.y, o); o.nav = null;
           o.slowT = Math.max(o.slowT || 0, this.t + this.ccDur(o, sp.slow || 4));
           o.slowMul = Math.min(o.slowMul || 0.78, sp.slowMul || 0.50);
@@ -4595,7 +4676,7 @@ var Simulation = {
         for (const o of this.units) {
           if (o.dead || o.side === u.side || this.isHidden(o, u)) continue;
           const od = Math.hypot(o.x - u.x, o.y - u.y);
-          if (od > R || this.t < (o.immuneT || 0) || this.t < (o.scaleT || 0)) continue;
+          if (od > R || !this.canControl(o) || this.t < (o.immuneT || 0) || this.t < (o.scaleT || 0)) continue;
           const s2 = (o.castKind ? 2 : 0) + (this.capNodeOf(o) ? 1 : 0) - od / 500;
           if (s2 > score) { score = s2; pick = o; }
         }
@@ -4609,7 +4690,7 @@ var Simulation = {
         for (const o of this.units) {
           if (o.dead || o.side === u.side || this.isHidden(o, u)) continue;
           const od = Math.hypot(o.x - u.x, o.y - u.y);
-          if (od > R || this.t < (o.immuneT || 0)) continue;
+          if (od > R || !this.canControl(o) || this.t < (o.immuneT || 0)) continue;
           const s = (o.castKind ? 2 : 0) + (this.capNodeOf(o) ? 1 : 0) - od / 500;
           if (s > score) { score = s; pick = o; }
         }
@@ -4753,7 +4834,10 @@ var Simulation = {
         picks.push(o);
       }
       if (picks.length >= 2) {
-        for (const o of picks) o.rootT = Math.max(o.rootT || 0, this.t + (mb.root || 3));
+        for (const o of picks) {
+          this.mountCombat(o);
+          o.rootT = Math.max(o.rootT || 0, this.t + (mb.root || 3));
+        }
         this.fx.push({ kind: 'aoe', ...skillVisualEvent(u, mb), x: u.x, y: u.y, ...this.mapPosition(u), t: 0, r: R, color: (CLASSES[u.cls] || {}).color });
         this.fx.push({ kind: 'skill', x: u.x, y: u.y - 18, ...this.mapPosition(u), t: 0, text: mb.name, color: (CLASSES[u.cls] || {}).color });
         if (u.side === 'p') this.pushEvent((CLASSES[u.cls] || {}).name + '·' + mb.name + ' · 定身 ' + picks.length + ' 人');
@@ -4796,6 +4880,7 @@ var Simulation = {
 
   castTactical(u, tgt, s) {
     if (tgt && !this.canAffect(u, tgt)) return;
+    this.mountCombat(u);
     const cls = CLASSES[u.cls] || CLASSES.warrior;
     const role = ROLES[u.role];
     u.lastFightT = this.t;
@@ -4824,8 +4909,8 @@ var Simulation = {
         const kn = this.ccDist(o, s.knock || 60);   // 月神铠甲：击退距离减半
         /* 推人下台：在移动坐标前先判落差（用的是起点 o.x/o.y 与推力方向） */
         const impact = this.prepareKnockback(u, o, kn);
-        this.displace(o, clamp(o.x + dx / d * kn, 20, FIELD.w - 20),
-          clamp(o.y + dy / d * kn, 20, FIELD.h - 20));
+        this.displace(o, clamp(o.x + dx / d * kn, 20, this.field.w - 20),
+          clamp(o.y + dy / d * kn, 20, this.field.h - 20));
         o.h = this.layerAt(o.x, o.y, o); o.nav = null;
         o.slowT = Math.max(o.slowT || 0, this.t + this.ccDur(o, s.slow || 6));
         o.slowMul = Math.min(o.slowMul || 0.78, s.slowMul || 0.50);
@@ -4873,7 +4958,8 @@ var Simulation = {
       u.hoverSlowT = this.t + (s.slowImmune || s.dur);
     }
     if (s.dodgeT) u.dodgeT = this.t + s.dodgeT;
-    if (s.fear && tgt && !tgt.dead && this.t >= (tgt.immuneT || 0) && this.t >= (tgt.frenzyT || 0)) {
+    if (s.fear && tgt && !tgt.dead && this.canControl(tgt) && this.t >= (tgt.immuneT || 0) && this.t >= (tgt.frenzyT || 0)) {
+      this.mountCombat(tgt);
       tgt.blindT = this.t + s.fear;
       if (s.selfHealPct) this.heal(u, u.maxHp * s.selfHealPct, u);
       this.fx.push({ kind: 'stun', x: tgt.x, y: tgt.y - 18, ...this.mapPosition(tgt), t: 0, color: '#8B4AE0' });
@@ -4882,8 +4968,8 @@ var Simulation = {
     if (s.kind === 'homestep') {
       const home = this.home(u.side);
       const dx = home.x - u.x, dy = home.y - u.y, d = Math.hypot(dx, dy) || 1;
-      this.displace(u, clamp(u.x + dx / d * (s.dash || 100), 26, FIELD.w - 26),
-        clamp(u.y + dy / d * (s.dash || 100), 26, FIELD.h - 26));
+      this.displace(u, clamp(u.x + dx / d * (s.dash || 100), 26, this.field.w - 26),
+        clamp(u.y + dy / d * (s.dash || 100), 26, this.field.h - 26));
       u.h = this.layerAt(u.x, u.y, u); u.nav = null; u.lastRamp = null;
       if (s.cleanseSlow) u.slowT = 0;
     }
@@ -4921,7 +5007,8 @@ var Simulation = {
       /* 圣盾术驱散身上的烙印：魔法烙印/物理烙印一并清掉 */
       u.brandSpellBy = 0; u.brandPhysBy = 0;
     }
-    if (s.blind && tgt && !tgt.dead && this.t >= (tgt.immuneT || 0) && this.t >= (tgt.frenzyT || 0)) {
+    if (s.blind && tgt && !tgt.dead && this.canControl(tgt) && this.t >= (tgt.immuneT || 0) && this.t >= (tgt.frenzyT || 0)) {
+      this.mountCombat(tgt);
       tgt.blindT = this.t + s.blind;
     }
     if (s.vanish && this.stealthOf(u)
@@ -4939,8 +5026,8 @@ var Simulation = {
     if (s.leap && tgt) {
       const dx = u.x - tgt.x, dy = u.y - tgt.y;
       const dd = Math.hypot(dx, dy) || 1;
-      this.displace(u, clamp(u.x + dx / dd * s.leap, 20, FIELD.w - 20),
-        clamp(u.y + dy / dd * s.leap, 20, FIELD.h - 20));
+      this.displace(u, clamp(u.x + dx / dd * s.leap, 20, this.field.w - 20),
+        clamp(u.y + dy / dd * s.leap, 20, this.field.h - 20));
       u.h = this.layerAt(u.x, u.y, u);
       u.nav = null; u.lastRamp = null;
       if (s.slow && this.t >= (tgt.immuneT || 0)) {
@@ -4982,9 +5069,10 @@ var Simulation = {
        · 不可被锁定：isHidden 对所有人返回 true，索敌/选人全部跳过
        · 正在读条的当场清空（打断的等价物）；开旗进度按「被控停住」处理。
        官方同一时间只能吹一个 + 递减，AI 一场放不了几次（30 秒 CD），不模拟。 */
-    if (s.kind === 'cyclone' && tgt && !tgt.dead && this.t >= (tgt.immuneT || 0) && this.t >= (tgt.scaleT || 0)) {
+    if (s.kind === 'cyclone' && tgt && !tgt.dead && this.canControl(tgt) && this.t >= (tgt.immuneT || 0) && this.t >= (tgt.scaleT || 0)) {
       const had = !!tgt.castKind;
       tgt.castKind = ''; tgt.castSkill = null; tgt.castTgt = null; tgt.castFriends = null;
+      this.mountCombat(tgt);
       tgt.cycloneT = this.t + (s.dur || 4);
       tgt.cd = Math.max(tgt.cd, 0.3);
       if (had) this.fx.push({ kind: 'kick', x: tgt.x, y: tgt.y - 22, ...this.mapPosition(tgt), t: 0 });
@@ -5028,7 +5116,7 @@ var Simulation = {
     const sx = u.x, sy = u.y;   // 起点记下来，给冲锋拖尾特效用
     for (let s = 10; s <= want; s += 10) {
       const nx = u.x + dx / d * s, ny = u.y + dy / d * s;
-      if (nx < 34 || nx > FIELD.w - 34 || ny < 34 || ny > FIELD.h - 34) break;
+      if (nx < 34 || nx > this.field.w - 34 || ny < 34 || ny > this.field.h - 34) break;
       const h1 = this.layerAt(nx, ny, u);
       if (h0 !== 'r' && h1 !== 'r' && h1 !== h0) break;
       if (!wet0 && this.inWater(nx, ny)) break;
@@ -5054,14 +5142,15 @@ var Simulation = {
     if (d <= u.range * 0.8) return 0;
     const step = Math.min(maxD || 120, Math.max(0, d - u.range * 0.8));
     if (step < 16) return 0;
-    this.displace(tgt, clamp(tgt.x + dx / d * step, 20, FIELD.w - 20),
-      clamp(tgt.y + dy / d * step, 20, FIELD.h - 20));
+    this.displace(tgt, clamp(tgt.x + dx / d * step, 20, this.field.w - 20),
+      clamp(tgt.y + dy / d * step, 20, this.field.h - 20));
     tgt.h = this.layerAt(tgt.x, tgt.y, tgt);
     return step;
   },
 
   melee(u, t) {
     if (!this.canAffect(u, t)) return;
+    this.mountCombat(u);
     const role = ROLES[u.role];
     const cls = CLASSES[u.cls] || CLASSES.warrior;
     u.lastFightT = this.t;
@@ -5164,6 +5253,7 @@ var Simulation = {
 
   shoot(u, t) {
     if (!this.canAffect(u, t)) return;
+    this.mountCombat(u);
     const role = ROLES[u.role];
     const cls = CLASSES[u.cls] || CLASSES.warrior;
     u.lastFightT = this.t;
@@ -5361,6 +5451,7 @@ var Simulation = {
       this.fx.push({ kind: 'dodge', x: t.x, y: t.y - 12, ...this.mapPosition(t), t: 0 });
       return;
     }
+    if (dmg > 0) this.mountCombat(t);
     // 被伤害打中（单体或范围）立刻现形；闪避掉的不算
     if (t.stealth) this.breakStealth(t, 'hit');
     /* 致盲：任何伤害立刻醒。放在减伤之前，哪怕这一刀被盾吃掉也算打破。 */
@@ -5509,7 +5600,8 @@ var Simulation = {
   },
 
   kill(u, by) {
-    this.onDeath(u);
+    this.dismount(u);
+    this.onDeath(u, by);
     u.dead = true;
     /* 死亡直接中断自己的开旗读条（不算「被打断」，不记 capBreak） */
     this.interruptObjective(u, false);
@@ -5517,7 +5609,7 @@ var Simulation = {
     u.deaths++;
     u.hp = 0;
     u.deathX = u.x; u.deathY = u.y;   // 灵魂医者按阵亡处找最近的己方墓地
-    u.respawnAt = this.nextRespawn;
+    u.respawnAt = this.respawnAtFor(u);
     u.tgt = null;
     if (by) by.kills++;
     this.fx.push({ kind: 'down', x: u.x, y: u.y, ...this.mapPosition(u), t: 0, side: u.side });
@@ -5570,8 +5662,8 @@ var Simulation = {
   clampBounds() {
     for (const u of this.units) {
       if (u.dead) continue;
-      u.x = clamp(u.x, 26, FIELD.w - 26);
-      u.y = clamp(u.y, 26, FIELD.h - 26);
+      u.x = clamp(u.x, 26, this.field.w - 26);
+      u.y = clamp(u.y, 26, this.field.h - 26);
     }
   },
 
@@ -5625,7 +5717,7 @@ var Simulation = {
       const sd = this.stealthOf(u);
       if (!sd) { u.stealth = false; continue; }
       if (u.dead) { u.stealth = false; continue; }
-      if (this.carriesObjective(u)) continue;
+      if (u.mounted || u.mountCastUntil || this.carriesObjective(u)) continue;
 
       if (!u.stealth) {
         // 脱战、没读条、没开旗、没吃喝，安静 wait 秒才潜得下去；水里藏不住
@@ -5751,6 +5843,8 @@ var Simulation = {
     if (this.t < (u.procT || 0)) return '杀戮机器 ' + Math.ceil(u.procT - this.t) + 's';
     if (this.t < (u.wrathT || 0)) return '复仇之怒 ' + Math.ceil(u.wrathT - this.t) + 's';
     if (u.castKind) return '读条·' + u.castName + ' ' + Math.max(0, u.castT - this.t).toFixed(1) + 's';
+    if (u.mountCastUntil > this.t) return '召唤坐骑 ' + (u.mountCastUntil - this.t).toFixed(1) + 's';
+    if (u.mounted) return '骑乘';
     if (this.t < u.foodT) return '进食中 ' + Math.ceil(u.foodT - this.t) + 's';
     if (this.t < u.healT) return '疗愈 ' + Math.ceil(u.healT - this.t) + 's';
     if (this.t < u.dmgT) return '锋锐 ' + Math.ceil(u.dmgT - this.t) + 's';

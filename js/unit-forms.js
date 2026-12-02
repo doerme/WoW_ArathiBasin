@@ -10,10 +10,16 @@ const CLASS_FORMS = {
 };
 
 const FORM_HEIGHT = { humanoid: 30, robe: 30, dracthyr: 33, bear: 22, cat: 17, moonkin: 35, tree: 39, wolf: 19 };
+const MOUNT_SADDLE_HEIGHT = 22;
+const RIDER_HIP_HEIGHT = 11.8;
 
 export function unitForm(unit, time, appearance = modelOverride(unit.cls)) {
   if (time < (unit.ghostWolfUntil || 0)) return 'wolf';
-  return appearance?.form ?? CLASS_FORMS[unit.cls] ?? 'humanoid';
+  const form = appearance?.form ?? CLASS_FORMS[unit.cls] ?? 'humanoid';
+  if (unit.mounted && !unit.dead && form !== 'humanoid' && form !== 'robe') {
+    return unit.role === 'ranged' ? 'robe' : 'humanoid';
+  }
+  return form;
 }
 
 export function modelScale(form, appearance) {
@@ -24,9 +30,12 @@ export function formHeight(form, appearance) {
   return FORM_HEIGHT[form] * modelScale(form, appearance);
 }
 
-export function unitModelHeight(unit, time) {
-  const appearance = modelOverride(unit.cls);
-  return formHeight(unitForm(unit, time, appearance), appearance);
+export function riderLift(form, appearance) {
+  return MOUNT_SADDLE_HEIGHT - RIDER_HIP_HEIGHT * modelScale(form, appearance);
+}
+
+export function unitModelHeight(unit, time, appearance = modelOverride(unit.cls), form = unitForm(unit, time, appearance)) {
+  return formHeight(form, appearance) + (unit.mounted && !unit.dead ? riderLift(form, appearance) : 0);
 }
 
 const ANIMALS = {

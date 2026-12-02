@@ -253,6 +253,18 @@ export function canWalk(a, b) {
     && camp.walls.some(wall => intersection(a, b, wall.a, wall.b) !== null));
 }
 
+export function canMountAt(unit) {
+  if (unit.ramp) return unit.ramp.outer;
+  if (unit.floor) {
+    const decks = headquarters[unit.floor[0]].decks;
+    const level = Number(unit.floor[1]);
+    return !decks.some(deck => deck.level > level && within(unit, deck));
+  }
+  return !camps.some(camp => within(unit, camp.decks[0])
+    || camp.tunnel.points.some((point, i, points) => i > 0
+      && segmentDistance(unit, points[i - 1], point) <= camp.tunnel.width / 2));
+}
+
 export function sight(x, y, height, tx, ty, targetHeight) {
   const a = { x, y }, b = { x: tx, y: ty };
   for (const camp of groundWalls) {

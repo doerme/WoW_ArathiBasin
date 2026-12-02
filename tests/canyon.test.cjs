@@ -160,7 +160,7 @@ test('双方可沿三条路线往返旗座，空路优先走中路，敌人堵�
       place(unit, mine);
       for (const [towardHome, destination] of [[false, theirs], [true, mine]]) {
         let reachedMid = false, reachedBase = false;
-        for (let ticks = 0; ticks < 1000; ticks++) {
+        for (let ticks = 0; ticks < 2000; ticks++) {
           const point = Canyon.routePoint(unit, towardHome, lane);
           Sim.goTo(unit, point, dt);
           if (Math.abs(unit.x - 760) < 30 && Math.abs(unit.y - Canyon.lanes[lane].y) < 28) reachedMid = true;

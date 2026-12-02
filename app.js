@@ -11,16 +11,24 @@ var arathiMode;
 var loadBattlefields = {
   arathi: () => Promise.resolve(arathiMode),
   canyon: () => import('./js/canyon-mode.js').then(module => module.canyonMode),
+  frostpass: () => import('./js/frostpass-mode.js').then(module => module.frostpassMode),
 };
+var DEFAULT_TEAM_NAMES = { p: '联盟', e: '部落' };
 var restartTimer = 0;
 var DEFAULT_COMP = { melee: 7, ranged: 5, scout: 3 };
 
 var run = null;
 var phase = 'fight';     // fight | over
 var Engine = { raf: 0, last: 0, speed: 1, uiT: 0 };
+var squadSide = 'p';
 var squadRows = [];
+var supportRows = [];
+var supportListKey;
+var squadIcons = new Map();
 
 function $(id) { return document.getElementById(id); }
+function teamNames() { return mode.teamNames || DEFAULT_TEAM_NAMES; }
+function rosterUnits() { return Sim.units.filter(unit => !unit.npc); }
 
 /* ---------------- 存档 ---------------- */
 function saveRun(wave = run.wave) {
@@ -56,7 +64,8 @@ function loadRun() {
 }
 async function selectBattlefield(key) {
   const request = ++selection;
-  const id = key === 'canyon' ? 'canyon' : 'arathi';
+  const requested = key === 'frostpass-classic' ? 'frostpass' : key;
+  const id = Object.hasOwn(loadBattlefields, requested) ? requested : 'arathi';
   const notice = $('battlefield-status');
   notice.hidden = true;
   let wanted;
@@ -66,7 +75,8 @@ async function selectBattlefield(key) {
     if (request !== selection) return;
     console.error('战场加载失败', error);
     $('battlefield').value = battlefield;
-    notice.textContent = '峡谷夺旗加载失败，请刷新后重试。';
+    const option = Array.from($('battlefield').options).find(option => option.value === id);
+    notice.textContent = (option?.textContent || '战场') + '加载失败，请刷新后重试。';
     notice.hidden = false;
     if (mode) return;
     wanted = arathiMode;
@@ -88,7 +98,7 @@ async function selectBattlefield(key) {
   document.title = mode.name + ' · 战场模拟';
   $('objective-label').textContent = mode.objectiveLabel;
   $('objective-hint').textContent = mode.objectiveHint;
-  $('squad-label').textContent = mode.squadLabel;
+  squadSide = 'p';
   closeLineup();
   $('result').classList.add('hidden');
   newRun(loadRun());
@@ -120,6 +130,7 @@ function newRun(fromSave) {
 /* ---------------- 开战 ---------------- */
 function startBattle() {
   window.FXDEMO = window.FXDEMO_FOE = null;
+  if (window.V3) $('camera-pan').hidden = false;
   /* 公平模式：两边都是 1.00，谁也别吃数值 —— 只比阵容和打法。
      关掉时敌方按波次变精锐，我方固定不加成（战术卡暂未启用）。 */
   const fair = !!run.fair;
@@ -254,8 +265,9 @@ function showResult(win, draw) {
   t.textContent = result.title;
   t.className = 'rtitle ' + (win ? 'win' : draw ? 'draw' : 'lose');
 
-  const pK = Sim.units.filter(u => u.side === 'p').reduce((a, u) => a + u.kills, 0);
-  const eK = Sim.units.filter(u => u.side === 'e').reduce((a, u) => a + u.kills, 0);
+  const roster = rosterUnits();
+  const pK = roster.filter(u => u.side === 'p').reduce((a, u) => a + u.kills, 0);
+  const eK = roster.filter(u => u.side === 'e').reduce((a, u) => a + u.kills, 0);
 
   const rows = [
     ...result.rows,
@@ -274,14 +286,16 @@ function showResult(win, draw) {
   const b = $('r-btn');
   b.textContent = win ? '继续 · 第 ' + run.wave + ' 战' : '重 新 开 始';
   b.dataset.act = win ? 'next' : 'restart';
+  window.V3?.battleCamera.clearInput();
   $('result').classList.remove('hidden');
 }
 
 /* ---------------- 结算：逐人统计 ---------------- */
 function renderBoard() {
   const fmt = n => n >= 1000 ? (n / 1000).toFixed(1) + 'k' : Math.round(n);
+  const roster = rosterUnits();
   const side = key => {
-    const all = Sim.units.filter(u => u.side === key);
+    const all = roster.filter(u => u.side === key);
     const sum = k => all.reduce((a, u) => a + (u[k] || 0), 0);
     // 按伤害降序；同伤害时治疗高者靠前
     const sorted = all.slice().sort((a, b) =>
@@ -312,17 +326,21 @@ function renderBoard() {
 /* ---------------- 渲染：顶栏 ---------------- */
 function refreshTop() {
   $('wave').textContent = run.wave;
-  const sp = Math.floor(Sim.score.p), se = Math.floor(Sim.score.e);
+  const { p, e } = Sim.score;
+  const target = Sim.scoreTarget;
+  const sp = Math.floor(p), se = Math.floor(e);
   $('sc-p').textContent = sp;
   $('sc-e').textContent = se;
-  $('bar-p').style.width = Math.min(100, sp / Sim.scoreTarget * 100) + '%';
-  $('bar-e').style.width = Math.min(100, se / Sim.scoreTarget * 100) + '%';
-  $('score-target').textContent = Sim.scoreTarget;
-  const remaining = Math.max(0, Math.ceil(Sim.timeLimit - Sim.t));
-  $('clock').textContent = mode.clock(remaining);
+  $('bar-p').style.width = Math.min(100, sp / target * 100) + '%';
+  $('bar-e').style.width = Math.min(100, se / target * 100) + '%';
+  $('score-target').textContent = mode.scoreLabel || target;
+  $('score-target').title = mode.scoreLabel ? '满额 ' + target : '';
+  const seconds = Math.max(0, Math.ceil(Sim.timeLimit - Sim.t));
+  $('clock').textContent = mode.clock(seconds);
 
-  const left = Sim.units.filter(u => u.side === 'p' && !u.dead).length;
-  const right = Sim.units.filter(u => u.side === 'e' && !u.dead).length;
+  const roster = rosterUnits();
+  const left = roster.filter(u => u.side === 'p' && !u.dead).length;
+  const right = roster.filter(u => u.side === 'e' && !u.dead).length;
   $('hud-p').textContent = left;
   $('hud-e').textContent = right;
 }
@@ -331,33 +349,57 @@ function refreshTop() {
 function buildObjectiveList() { mode.buildObjectives(Sim, $); }
 function refreshObjectives() { mode.refreshObjectives(Sim, $); }
 
-/* ---------------- 渲染：我方名单 ---------------- */
+/* ---------------- 渲染：观战名单 ---------------- */
+function mountSquadRows(container, units) {
+  container.innerHTML = units.map(u => {
+    const cls = CLASSES[u.cls];
+    const trait = TRAITS[u.trait];
+    if (!squadIcons.has(u.cls)) squadIcons.set(u.cls, classIcon(u.cls, cls.color).toDataURL());
+    return '<button type="button" class="srow' + (u.npc ? ' npc-row' : '') + '" data-unit-id="' + u.id +
+      '" aria-pressed="false" title="点击跟随镜头">' +
+      '<i class="sdot ' + u.side + '" style="background-color:' + cls.color +
+      ';background-image:url(' + squadIcons.get(u.cls) + ')"></i>' +
+      '<span class="sn">' + (u.npcName || cls.name) + '</span>' +
+      '<span class="st" title="' + (CAP_STYLE_TEXT[trait.cap] || '') + '">' +
+      (u.npc ? '' : trait.name) + '</span><span class="ss"></span></button>';
+  }).join('');
+  return units.map((unit, i) => {
+    const button = container.children[i];
+    return { unit, button, status: button.querySelector('.ss') };
+  });
+}
+
 function buildSquadList() {
-  const mine = Sim.units.filter(u => u.side === 'p');
-  mine.sort((a, b) => CLASS_ORDER.indexOf(a.cls) - CLASS_ORDER.indexOf(b.cls) || a.id - b.id);
-  squadRows = [];
-  $('squad').innerHTML = mine.map((u, i) =>
-    '<div class="srow" id="srow' + i + '">' +
-      '<i class="sdot" style="background-color:' + CLASSES[u.cls].color +
-        ';background-image:url(' + classIcon(u.cls, CLASSES[u.cls].color).toDataURL() +
-        ');box-shadow:inset 0 0 0 1.5px #5b9bd8"></i>' +
-      '<span class="sn">' + CLASSES[u.cls].name + '</span>' +
-      '<span class="st" title="' + (CAP_STYLE_TEXT[TRAITS[u.trait].cap] || '') + '">'
-        + TRAITS[u.trait].name + '</span>' +
-      '<span class="ss" id="ss' + i + '"></span>' +
-    '</div>'
-  ).join('');
-  for (let i = 0; i < mine.length; i++) {
-    squadRows.push({ u: mine[i], i });
+  const units = rosterUnits().filter(u => u.side === squadSide);
+  units.sort((a, b) => CLASS_ORDER.indexOf(a.cls) - CLASS_ORDER.indexOf(b.cls) || a.id - b.id);
+  for (const button of $('squad-sides').children) {
+    button.setAttribute('aria-pressed', String(button.dataset.side === squadSide));
   }
+  squadRows = mountSquadRows($('squad-roster'), units);
+  $('squad').scrollTop = 0;
+  supportListKey = null;
+  refreshSquad();
+}
+
+function refreshFollowState() {
+  const id = window.V3?.followedUnitId ?? null;
+  for (const row of [...squadRows, ...supportRows]) {
+    row.button.setAttribute('aria-pressed', String(row.unit.id === id));
+  }
+  $('camera-release').hidden = id === null;
 }
 
 function refreshSquad() {
-  for (const r of squadRows) {
-    const el = $('ss' + r.i);
-    if (!el) continue;
-    const u = r.u;
-    const txt = Sim.taskText(u);
+  const support = Sim.units.filter(u => u.npc && u.side === squadSide);
+  const key = support.map(unit => unit.id).join(',');
+  if (supportListKey !== key) {
+    supportListKey = key;
+    supportRows = mountSquadRows($('squad-support'), support);
+    refreshFollowState();
+  }
+  for (const { unit: u, status: el } of [...squadRows, ...supportRows]) {
+    const txt = u.npc && u.dead ? '阵亡' : Sim.taskText(u);
+    if (el.textContent === txt) continue;
     el.textContent = txt;
     el.title = txt;
     el.className = 'ss' +
@@ -381,9 +423,11 @@ function renderBottom() {
     el.className = 'fightbar';
     const feed = mode.feed(Sim).slice(-3).reverse();
     const feedHtml = feed.map(e => '<span>' + e.text + '</span>').join('');
-    const allies = Sim.units.filter(u => u.side === 'p' && !u.dead).length;
-    const foes = Sim.units.filter(u => u.side === 'e' && !u.dead).length;
-    const countText = '联盟 ' + allies + ' · 部落 ' + foes;
+    const roster = rosterUnits();
+    const allies = roster.filter(u => u.side === 'p' && !u.dead).length;
+    const foes = roster.filter(u => u.side === 'e' && !u.dead).length;
+    const names = teamNames();
+    const countText = names.p + ' ' + allies + ' · ' + names.e + ' ' + foes;
     if (el.dataset.mode !== 'fight') {
       el.dataset.mode = 'fight';
       el.innerHTML =
@@ -414,7 +458,7 @@ function renderAll() {
   refreshTop();
   const foeLine = run.foeLineup;
   const modeName = compModeOf(run.mode).name;
-  const foeBase = '部落 · ' + modeName + ' · ' + fmtComp(roleCounts(foeLine));
+  const foeBase = teamNames().e + ' · ' + modeName + ' · ' + fmtComp(roleCounts(foeLine));
   refreshObjectives();
   refreshSquad();
   $('foe-line').textContent = run.fair ? foeBase + ' · 数值对等' : foeBase + ' · 精锐 +' + Math.round((enemyBuff(run.wave).hp - 1) * 100) + '%';
@@ -501,6 +545,7 @@ function buildLineupUI() {
 
 function openLineup() {
   buildLineupUI();
+  window.V3?.battleCamera.clearInput();
   $('lineup-modal').classList.remove('hidden');
 }
 
@@ -635,6 +680,29 @@ function bind() {
   bindLineMode();
   bindPlayerCommand();
   $('battlefield').addEventListener('change', e => selectBattlefield(e.target.value));
+  $('camera-overview').addEventListener('click', () => window.V3?.overview());
+  $('camera-release').addEventListener('click', () => {
+    window.V3?.followUnit(null);
+    $('camera-overview').focus();
+  });
+  $('stage3d').addEventListener('battle-camera-change', refreshFollowState);
+  $('node-list').addEventListener('click', e => {
+    const button = e.target.closest('[data-camera-x]');
+    if (button) {
+      const { cameraX, cameraY, cameraHeight } = button.dataset;
+      window.V3?.focusPoint(Number(cameraX), Number(cameraY), Number(cameraHeight));
+    }
+  });
+  $('squad').addEventListener('click', e => {
+    const button = e.target.closest('[data-unit-id]');
+    if (button) window.V3?.followUnit(Number(button.dataset.unitId));
+  });
+  $('squad-sides').addEventListener('click', e => {
+    const button = e.target.closest('[data-side]');
+    if (!button || squadSide === button.dataset.side) return;
+    squadSide = button.dataset.side;
+    buildSquadList();
+  });
   $('bottom').addEventListener('click', (e) => {
     const sp = e.target.closest('#spd button');
     if (sp) { Engine.setSpeed(+sp.dataset.s); renderBottom(); }
@@ -720,8 +788,11 @@ window.addEventListener('DOMContentLoaded', async () => {
     }
     bind();
     const { V3 } = await import('./js/render3d.js');
-    V3.init($('stage3d'));
+    const directionPad = $('camera-pan');
+    V3.init($('stage3d'), directionPad);
     window.V3 = V3;
+    directionPad.hidden = Boolean(window.FXDEMO);
+    $('battlefield').disabled = false;
   } catch (error) {
     console.error('3D 渲染层加载失败', error);
     const hint = $('file-hint');

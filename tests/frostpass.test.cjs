@@ -1,0 +1,772 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const { join } = require('node:path');
+
+const { Frostpass, createFrostpassRules } = require('../frostpass.js');
+const {
+  canWalk, crossings, forts, frostpassBounds, groundAt, objectives, riverCenterAt, riverHalfWidthAt,
+  passes, playableBounds, roadSegments, routeBetween, valleyCenterAt, valleyHalfWidthAt,
+} = require('../js/frostpass-map.js');
+const layout = require('../js/frostpass-layout.js');
+
+const source = ['data.js', 'arathi-terrain.js', 'sim.js']
+  .map(file => readFileSync(join(__dirname, '..', file), 'utf8')).join('\n');
+const { createSimulation, lineupForMode, makeSquad } = new Function(source + '\nreturn { createSimulation, lineupForMode, makeSquad };')();
+
+function start(profile) {
+  const sim = createSimulation(createFrostpassRules(profile));
+  sim.reset();
+  return sim;
+}
+
+function add(sim, side) {
+  return sim.add(side, 'melee', 'steady', null, 'warrior');
+}
+
+function place(unit, point) {
+  unit.x = point.x;
+  unit.y = point.y;
+}
+
+function tickObjectives(sim, seconds) {
+  for (let i = 0; i < seconds; i++) {
+    sim.t++;
+    sim.afterProjectiles(1);
+  }
+}
+
+function claimPoint(sim, unit, point) {
+  place(unit, point);
+  sim.afterProjectiles(0);
+  assert.equal(point.channeler, unit);
+  tickObjectives(sim, Frostpass.captureTime);
+}
+
+function addRatedArmies(sim, rng) {
+  for (const side of Frostpass.sides) {
+    const lineup = lineupForMode('rated', rng, Frostpass.size, [10, 8, 6, 10, 6]);
+    for (const u of makeSquad(null, rng, lineup, Frostpass.size)) sim.add(side, u.role, u.trait, null, u.cls);
+  }
+  sim.interleave();
+}
+
+function seededRandom(seed) {
+  return () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296);
+}
+
+function playThrough(sim, maxTime, onSnapshot) {
+  const events = new Set();
+  let nextSample = 0;
+  while (sim.t < maxTime && !sim.over) {
+    sim.step(1 / 20);
+    if (sim.t < nextSample && !sim.over) continue;
+    nextSample = Math.floor(sim.t) + 1;
+    for (const event of sim.frostEvents) events.add(event.text);
+    onSnapshot?.(sim);
+  }
+  return events;
+}
+
+test('霜狼山谷按地块比例扩大，南营出生和行军使用新边界', () => {
+  const { w, h } = frostpassBounds;
+  const baseline = layout.frostpassBounds;
+  assert.ok(Math.abs(w * h / (baseline.w * baseline.h) - 17 / 7) < 1e-10);
+  const oldGap = layout.forts.e.spawn.y - layout.forts.p.spawn.y;
+  const newGap = forts.e.spawn.y - forts.p.spawn.y;
+  assert.ok(Math.abs(newGap / oldGap - Math.sqrt(17 / 7)) < 1e-10);
+  assert.ok(h >= 2 * 1140 * Math.sqrt(17 / 7));
+  assert.ok(forts.e.y - forts.p.y >= 2.3 * (986 - 154) * Math.sqrt(17 / 7));
+
+  const sim = start();
+  const unit = add(sim, 'e');
+  assert.ok(unit.y > baseline.h);
+  assert.ok(canWalk(unit, forts.e.spawn, sim.fortGates));
+  const startingY = unit.y;
+  sim.clampBounds();
+  assert.equal(unit.y, startingY);
+  for (let i = 0; i < (sim.mountCastTime + 1) * 20; i++) sim.step(1 / 20);
+  assert.ok(unit.y > baseline.h, '南端行军超出了旧地图边界');
+  assert.ok(Math.abs(unit.y - startingY) > 1, '南端单位应能继续行军');
+});
+
+test('两翼通道能绕过谷心，双向连接各自河岸的战术据点', () => {
+  const routes = [
+    [passes[0], 'snow-beacon', 'meltwater-staging', -1],
+    [passes[1], 'spruce-staging', 'rime-beacon', 1],
+  ];
+  for (const [pass, northId, southId, bank] of routes) {
+    const north = objectives.find(node => node.id === northId);
+    const south = objectives.find(node => node.id === southId);
+    for (const [from, to] of [[north, pass], [pass, south], [south, pass], [pass, north]]) {
+      const path = routeBetween(from, to, undefined, true);
+      assert.equal(path.at(-1), to);
+      assert.ok(path.every((p, i) => canWalk(path[i - 1] ?? from, p)));
+      assert.ok(path.every(p => bank * (p.x - riverCenterAt(p.y)) > riverHalfWidthAt(p.y)));
+    }
+  }
+});
+
+test('两端营地通过纵深谷道相通，两侧山岭高出谷底并阻挡通行', () => {
+  const { p: { spawn: north }, e: { spawn: south } } = forts;
+  const length = south.y - north.y;
+  assert.ok(length > frostpassBounds.h / 2);
+  assert.ok(length > Math.abs(south.x - north.x) * 2);
+  const valleyLength = playableBounds.maxY - playableBounds.minY;
+  assert.ok(forts.p.y < playableBounds.minY + valleyLength * 0.11);
+  assert.ok(forts.e.y > playableBounds.maxY - valleyLength * 0.11);
+  for (const { a, b } of roadSegments) {
+    assert.ok(canWalk(a, b) && canWalk(b, a), `道路中断：${a.x},${a.y} → ${b.x},${b.y}`);
+  }
+
+  assert.equal(canWalk(north, south), false);
+  const path = routeBetween(north, south, undefined, true);
+  assert.deepEqual(path.at(-1), south);
+  assert.ok(path.filter(point => point.y > north.y + length / 4 && point.y < south.y - length / 4).length >= 2);
+  assert.ok(path.every((point, i) => canWalk(path[i - 1] ?? north, point)));
+  for (const site of objectives) {
+    assert.deepEqual(routeBetween(south, site, undefined, true).at(-1), site, '南线无法到达据点 ' + site.name);
+    assert.deepEqual(routeBetween(north, site, undefined, true).at(-1), site, `据点无法到达：${site.name}`);
+  }
+
+  const valley = crossings[1];
+  const center = valleyCenterAt(valley.y);
+  const slopeOffset = valleyHalfWidthAt(valley.y) + 115;
+  for (const direction of [-1, 1]) {
+    const ridge = { x: center + slopeOffset * direction, y: valley.y };
+    assert.ok(groundAt(ridge.x, ridge.y) - groundAt(valley.x, valley.y) > 50);
+    assert.equal(canWalk(valley, ridge), false);
+  }
+});
+
+test('南北前哨可被夺取，复活资格跟随当前控制方', () => {
+  for (const profile of ['standard', 'classic']) {
+    const sim = start(profile);
+    const frontlines = sim.graveyards.filter(node => node.frontline);
+    assert.deepEqual(frontlines.map(node => [node.id, node.owner]), [['north-frontline', 'p'], ['south-frontline', 'e']]);
+    const previousOwner = add(sim, 'p');
+    const attacker = add(sim, 'e');
+    const [site] = frontlines;
+
+    place(previousOwner, site);
+    sim.kill(previousOwner, attacker);
+    assert.equal(sim.spawnPoint(previousOwner).id, site.id);
+    claimPoint(sim, attacker, site);
+    assert.equal(site.owner, 'e');
+    assert.notEqual(sim.spawnPoint(previousOwner).id, site.id);
+
+    place(attacker, site);
+    sim.kill(attacker, null);
+    assert.equal(sim.spawnPoint(attacker).id, site.id);
+  }
+});
+
+test('翼侧营地中立开局，占领方能在安全时就近复活', () => {
+  const sim = start();
+  const camps = sim.graveyards.filter(node => node.stagingFor);
+  assert.deepEqual(camps.map(node => [node.stagingFor, node.owner]), [['p', null], ['e', null]]);
+  for (const camp of camps) {
+    const unit = add(sim, camp.stagingFor);
+    claimPoint(sim, unit, camp);
+    sim.kill(unit, null);
+    assert.equal(sim.spawnPoint(unit).id, camp.id);
+    camp.contested = true;
+    assert.notEqual(sim.spawnPoint(unit).id, camp.id);
+  }
+});
+
+test('冰沟只能经过渡口穿越，隔岸寻路会绕开冰面', () => {
+  for (const crossing of crossings) {
+    const x = crossing.span / 2;
+    assert.ok(canWalk({ x: crossing.x - x, y: crossing.y }, { x: crossing.x + x, y: crossing.y }));
+  }
+
+  const [upstream, middle] = crossings;
+  const end = upstream.y + upstream.width / 2;
+  const start = middle.y - middle.width / 2;
+  assert.ok(end < start);
+  const y = (start + end) / 2;
+  const x = riverCenterAt(y);
+  const ice = riverHalfWidthAt(y);
+  assert.ok(ice > 0);
+  const west = { x: x - ice - 12, y };
+  const east = { x: x + ice + 12, y };
+  assert.equal(canWalk(west, east), false);
+  const path = routeBetween(west, east);
+  assert.ok(path.length > 1);
+  assert.deepEqual(path.at(-1), east);
+  assert.ok(path.every((point, i) => canWalk(path[i - 1] ?? west, point)));
+});
+
+test('完整堡门封锁行军路线和视线，开启后可直达指挥官', () => {
+  const sim = start();
+  for (const side of Frostpass.sides) {
+    const { rally, commander } = forts[side];
+    assert.deepEqual(routeBetween(rally, commander, sim.fortGates), []);
+    assert.equal(sim.canAffect(rally, commander), false);
+    sim.fortGates[side] = true;
+    assert.deepEqual(routeBetween(rally, commander, sim.fortGates), [commander]);
+    assert.equal(sim.canAffect(rally, commander), true);
+  }
+});
+
+test('后防哨塔焚毁消耗援军，攻坚哨塔控制堡门和指挥官防护', () => {
+  const sim = start();
+  const rearTower = sim.towers.find(node => node.owner === 'p' && node.supplyTower);
+  const outerTower = sim.towers.find(node => node.owner === 'p' && !node.supplyTower);
+  const attacker = add(sim, 'e');
+  claimPoint(sim, attacker, rearTower);
+  tickObjectives(sim, Frostpass.burnTime);
+  assert.equal(rearTower.destroyed, true);
+  assert.equal(sim.score.p, Frostpass.reinforcements - Frostpass.towerLoss);
+  assert.equal(sim.fortGates.p, false);
+  assert.equal(sim.commanders.p.pDr, 2 * Frostpass.towerProtection);
+  claimPoint(sim, attacker, outerTower);
+  tickObjectives(sim, Frostpass.burnTime);
+  assert.equal(sim.fortGates.p, true);
+  assert.equal(sim.commanders.p.pDr, Frostpass.towerProtection);
+});
+
+test('旗手受伤、受控、离开或受到争夺时重置读条', () => {
+  const sim = start();
+  const [tower] = sim.towers;
+  const attacker = add(sim, 'e');
+  const defender = add(sim, 'p');
+  place(attacker, tower);
+  sim.afterProjectiles(0);
+  assert.equal(tower.channeler, attacker);
+  tickObjectives(sim, 2);
+  assert.equal(tower.progress, 0.4);
+  sim.hurt(attacker, 1, defender);
+  assert.equal(tower.progress, 0);
+  assert.equal(attacker.capNode, null);
+
+  tickObjectives(sim, 2);
+  assert.equal(tower.channeler, attacker);
+  sim.stun(attacker, 2, defender);
+  sim.afterProjectiles(0);
+  assert.equal(tower.channeler, null);
+
+  tickObjectives(sim, 3);
+  assert.equal(tower.channeler, attacker);
+  place(attacker, { x: tower.x + tower.radius + 3, y: tower.y });
+  sim.afterProjectiles(0);
+  assert.equal(tower.channeler, null);
+
+  tickObjectives(sim, 1);
+  place(attacker, tower);
+  place(defender, tower);
+  tickObjectives(sim, 5);
+  assert.equal(tower.contested, true);
+  assert.equal(tower.burningBy, null);
+});
+
+test('守方可为攻坚哨塔灭火，焚毁扣 50 援军并移除 30% 指挥官减伤', () => {
+  const sim = start();
+  const [tower, secondTower] = sim.towers.filter(node => node.owner === 'p');
+  const attacker = add(sim, 'e');
+  const defender = add(sim, 'p');
+  place(attacker, tower);
+  sim.afterProjectiles(0);
+  tickObjectives(sim, 4);
+  assert.equal(tower.burningBy, null);
+  tickObjectives(sim, 1);
+  assert.equal(tower.burningUntil - sim.t, 30);
+  assert.equal(sim.fortGates.p, false);
+
+  place(attacker, forts.e.spawn);
+  place(defender, tower);
+  sim.afterProjectiles(0);
+  tickObjectives(sim, 5);
+  assert.equal(tower.burningUntil, 0);
+  assert.equal(sim.score.p, 400);
+
+  place(defender, forts.p.spawn);
+  place(attacker, tower);
+  sim.afterProjectiles(0);
+  tickObjectives(sim, 5);
+  place(attacker, secondTower);
+  tickObjectives(sim, 29);
+  assert.equal(tower.destroyed, false);
+  tickObjectives(sim, 1);
+  assert.equal(tower.destroyed, true);
+  assert.equal(sim.fortGates.p, true);
+  assert.equal(sim.score.p, 350);
+  assert.equal(sim.commanders.p.pDr, 0.30);
+  tickObjectives(sim, 6);
+  assert.equal(secondTower.destroyed, true);
+  assert.equal(sim.commanders.p.pDr, 0);
+  assert.equal(sim.score.p, 300);
+});
+
+test('指挥官能承伤、免硬控和位移，阵亡后优先结算且没有复活', () => {
+  const sim = start();
+  const leader = sim.commanders.p;
+  const enemy = add(sim, 'e');
+  const hp = leader.hp;
+  sim.hurt(leader, 100, enemy);
+  sim.hurt(leader, 100, enemy, 'frost');
+  assert.equal(leader.hp, hp - 80);
+  assert.equal(sim.stun(leader, 3, enemy), 0);
+  sim.castTactical(enemy, leader, { kind: 'cyclone', dur: 4 });
+  assert.equal(leader.cycloneT, 0);
+  sim.displace(leader, leader.x + 70, leader.y);
+  assert.equal(leader.x, forts.p.commander.x);
+
+  sim.kill(leader, enemy);
+  sim.score.e = 0;
+  sim.checkEnd();
+  assert.deepEqual([sim.reason, sim.winner, leader.respawnAt], ['commander', 'e', Infinity]);
+});
+
+test('堡内近卫可选敌交战，阵亡不会复活或增加正式损失', () => {
+  const sim = start();
+  const enemy = add(sim, 'e');
+  for (const side of Frostpass.sides) {
+    assert.equal(sim.guards[side].length, 2);
+    for (const guard of sim.guards[side]) {
+      assert.equal(guard.npc, 'guard');
+      assert.equal(guard.side, side);
+      assert.deepEqual([guard.x, guard.y], [guard.guardPost.x, guard.guardPost.y]);
+    }
+  }
+  const [guard] = sim.guards.p;
+  place(enemy, { x: guard.x - 9, y: guard.y });
+  sim.allocate();
+  sim.act(guard, 1 / 30);
+  assert.equal(guard.tgt, enemy);
+  assert.equal(guard.state, 'fight');
+  const protection = sim.commanders.p.pDr;
+  sim.kill(guard, enemy);
+  assert.equal(sim.score.p, Frostpass.reinforcements);
+  assert.equal(sim.commanders.p.pDr, protection);
+  assert.equal(sim.salvage.length, 0);
+  assert.match(sim.frostEvents.at(-1).text, /黑松战团击败.+隘门卫长/);
+  sim.step(Frostpass.respawn);
+  assert.equal(guard.dead, true);
+});
+
+test('攻城组在堡门开放后突破，经过堡外敌人仍优先进入堡内', () => {
+  const sim = start();
+  const attackers = Array.from({ length: 17 }, () => add(sim, 'p'));
+  const lead = attackers.at(-1);
+  const decoy = add(sim, 'e');
+  const fort = forts.e;
+  place(lead, { x: fort.gate.x - 36, y: fort.gate.y });
+  place(decoy, { x: lead.x + 8, y: lead.y });
+  sim.fortGates.e = true;
+  sim.towers.find(node => node.owner === 'e').destroyed = true;
+  sim.allocate();
+  assert.equal(lead.frostOrder.siegeFort, fort);
+
+  sim.act(lead, 1 / 30);
+  assert.equal(lead.tgt, null);
+  for (let i = 0; i < 65; i++) {
+    sim.t += 1 / 30;
+    sim.act(lead, 1 / 30);
+  }
+  assert.ok(lead.x > fort.gate.x + 4);
+  assert.ok(lead.tgt?.npc);
+});
+
+test('波次复活选最近的友军安全营地，双方耗尽或限时按援军结算', () => {
+  const sim = start();
+  const man = add(sim, 'p');
+  const camp = sim.graveyards.find(node => node.owner === 'p');
+  place(man, camp);
+  sim.kill(man, null);
+  assert.equal(sim.score.p, 399);
+  assert.equal(man.respawnAt, 12);
+  assert.equal(sim.spawnPoint(man).id, camp.id);
+  camp.contested = true;
+  assert.equal(sim.spawnPoint(man), forts.p.spawn);
+  camp.contested = false;
+
+  sim.step(11);
+  assert.equal(man.dead, true);
+  sim.step(1);
+  assert.equal(man.dead, false);
+
+  sim.score = { p: 0, e: 0 };
+  sim.checkEnd();
+  assert.deepEqual([sim.reason, sim.winner], ['reinforcements', 'draw']);
+
+  const second = start();
+  second.t = second.timeLimit;
+  second.score.e--;
+  second.checkEnd();
+  assert.deepEqual([second.reason, second.winner], ['time', 'p']);
+});
+
+test('矿车需要护卫才前进，单矿不重复出车，连续 3 秒无人护卫会被截毁', () => {
+  const sim = start();
+  const mine = sim.mines[0];
+  const enemy = add(sim, 'e');
+  const guard = add(sim, 'p');
+  mine.owner = 'p';
+  mine.dispatchAt = 45;
+  tickObjectives(sim, 44);
+  assert.equal(sim.wagons.length, 0);
+  tickObjectives(sim, 46);
+  assert.equal(sim.wagons.length, 1);
+  const [wagon] = sim.wagons;
+  assert.deepEqual([wagon.x, wagon.y], [mine.x, mine.y]);
+  place(enemy, wagon);
+  tickObjectives(sim, 2);
+  assert.equal(wagon.interceptProgress, 2 / 3);
+  place(guard, wagon);
+  sim.afterProjectiles(0);
+  assert.equal(wagon.interceptProgress, 0);
+  place(guard, forts.p.spawn);
+  tickObjectives(sim, 3);
+  assert.equal(sim.wagons.length, 0);
+  assert.match(sim.frostEvents.at(-1).text, /截毁矿车/);
+
+  place(enemy, forts.e.spawn);
+  sim.afterProjectiles(0);
+  assert.equal(sim.wagons.length, 1);
+  const [delivery] = sim.wagons;
+  sim.score.p = 391;
+  for (let i = 0; i < 20 && sim.wagons.length; i++) {
+    place(guard, delivery);
+    tickObjectives(sim, 1);
+  }
+  assert.equal(sim.wagons.length, 0);
+  assert.equal(sim.score.p, 400);
+  assert.equal(sim.readiness.p, 1);
+});
+
+test('军械站开放期和只领一次奖励受限，支援小队同一时间只保留一组', () => {
+  const sim = start();
+  const soldier = add(sim, 'p');
+  const hidden = add(sim, 'e');
+  const armory = sim.armory;
+  place(soldier, armory);
+  place(hidden, forts.p.rally);
+  hidden.stealth = true;
+  sim.t = 89;
+  sim.afterProjectiles(0);
+  assert.equal(armory.open, false);
+  tickObjectives(sim, 1);
+  assert.equal(armory.closesAt, 135);
+  tickObjectives(sim, 5);
+  assert.equal(sim.readiness.p, 2);
+  assert.equal(armory.owner, 'p');
+  assert.equal(armory.opensAt, 185);
+  const [flight] = sim.reconFlights;
+  assert.equal(flight.side, 'p');
+  assert.equal(flight.endAt - flight.startAt, 12);
+  assert.equal(hidden.seenBy[soldier.id], sim.t + 4);
+  assert.equal(sim.seenBySide(hidden, 'p'), true);
+  assert.equal(sim.seenBySide(hidden, 'e'), false);
+  assert.equal(hidden.stealth, true);
+  place(hidden, forts.e.spawn);
+  tickObjectives(sim, 4);
+  assert.equal(sim.seenBySide(hidden, 'p'), false);
+  tickObjectives(sim, 8);
+  assert.equal(sim.reconFlights.length, 0);
+
+  sim.readiness.p = 6;
+  sim.afterProjectiles(0);
+  const supports = () => sim.units.filter(unit => unit.npc === 'support' && !unit.dead);
+  const first = supports();
+  assert.equal(first.length, 3);
+  sim.afterProjectiles(0);
+  assert.equal(sim.readiness.p, 3);
+  assert.deepEqual(supports(), first);
+  sim.t = first[0].departAt;
+  sim.afterProjectiles(0);
+  assert.ok(first.every(unit => unit.dead && unit.respawnAt === Infinity));
+  assert.equal(supports().length, 3);
+  assert.equal(sim.readiness.p, 0);
+
+  place(soldier, forts.p.spawn);
+  sim.t = 185;
+  sim.afterProjectiles(0);
+  assert.equal(armory.open, true);
+  assert.equal(armory.owner, null);
+  sim.t = 230;
+  sim.afterProjectiles(0);
+  assert.equal(armory.open, false);
+  assert.equal(armory.opensAt, 320);
+});
+
+test('敌方正式队员掉落军资，后勤捡取、死亡后交接、运回营地积攒战备', () => {
+  const sim = start();
+  const roster = Array.from({ length: 40 }, () => add(sim, 'p'));
+  const enemy = add(sim, 'e');
+  const drop = sim.graveyards.find(node => node.owner === 'p');
+  for (let i = 0; i < Frostpass.salvageCost; i++) {
+    const victim = add(sim, 'e');
+    place(victim, drop);
+    sim.kill(victim, roster[0]);
+  }
+  const [cargo] = sim.salvage;
+  assert.equal(sim.salvage.length, 1);
+  assert.equal(cargo.amount, 4);
+  assert.equal(cargo.side, 'p');
+  const [collector, backup] = roster.slice(24, 26);
+  place(collector, drop);
+  place(backup, drop);
+
+  sim.armory.open = true;
+  sim.allocate();
+  assert.equal(collector.frostOrder.salvage, undefined);
+  sim.armory.open = false;
+  sim.allocate();
+  assert.equal(collector.frostOrder.salvage, cargo);
+  collector.mounted = true;
+  sim.afterProjectiles(0);
+  assert.equal(cargo.carrier, collector);
+  assert.equal(collector.mounted, false);
+  assert.equal(sim.carriesObjective(collector), true);
+  assert.equal(sim.prepareMount(collector, 1200), false);
+
+  const secondDrop = forts.p.rally;
+  place(collector, secondDrop);
+  sim.kill(collector, enemy);
+  assert.deepEqual([cargo.carrier, cargo.x, cargo.y], [null, secondDrop.x, secondDrop.y]);
+  assert.equal(sim.carriesObjective(collector), false);
+  place(backup, secondDrop);
+  sim.allocate();
+  sim.afterProjectiles(0);
+  assert.equal(cargo.carrier, backup);
+  place(backup, forts.p.supply);
+  sim.afterProjectiles(0);
+  assert.equal(sim.salvage.includes(cargo), false);
+  assert.equal(sim.salvageDelivered.p, 4);
+  assert.equal(sim.salvageReserve.p, 0);
+  assert.equal(sim.readiness.p, 1);
+
+  sim.t = Frostpass.salvageLifetime;
+  sim.afterProjectiles(0);
+  assert.deepEqual(sim.salvage, []);
+});
+
+test('常规 40 对 40 的 AI 分配战线、争夺目标并正常结算', () => {
+  const rng = seededRandom(173);
+  const random = Math.random;
+  Math.random = rng;
+  try {
+    const sim = start();
+    addRatedArmies(sim, rng);
+    sim.step(1 / 20);
+    for (const side of Frostpass.sides) {
+      const roster = sim.units.filter(unit => unit.side === side && !unit.npc);
+      assert.equal(roster.length, 40);
+      const targets = new Set(roster.map(unit => unit.frostOrder.point));
+      assert.equal(targets.size, 5);
+      assert.ok(targets.has(sim.graveyards.find(node => node.frontline && node.owner === side)));
+      assert.ok(targets.has(sim.graveyards.find(node => node.stagingFor === side)));
+      assert.ok(targets.has(sim.graveyards.find(node => node.id === 'bridge-camp')));
+    }
+    const camps = sim.graveyards.filter(node => node.frontline || node.stagingFor || node.id === 'bridge-camp');
+    const reached = new Set();
+    const flanks = new Set();
+    const centerY = crossings[1].y;
+    const events = [...playThrough(sim, sim.timeLimit + 1, () => {
+      if (sim.t > 60) return;
+      for (const unit of sim.units) {
+        if (unit.dead || unit.npc) continue;
+        for (const camp of camps) {
+          if (Math.hypot(unit.x - camp.x, unit.y - camp.y) <= camp.radius) reached.add(camp.id);
+        }
+        const across = unit.x - riverCenterAt(unit.y);
+        if (Math.abs(unit.y - centerY) <= 190 && Math.abs(across) >= 98) flanks.add(Math.sign(across));
+      }
+    })];
+    for (const camp of camps) assert.ok(reached.has(camp.id), '首轮没有抵达' + camp.name);
+    assert.equal(flanks.size, 2);
+    assert.ok(events.some(event => /点燃.+哨塔/.test(event)));
+    assert.ok(events.some(event => /军械站开放/.test(event)));
+    assert.ok(sim.mines.some(mine => mine.owner));
+    assert.equal(sim.over, true);
+    assert.ok(['commander', 'reinforcements', 'time'].includes(sim.reason));
+    assert.ok(sim.units.every(unit => Number.isFinite(unit.x) && Number.isFinite(unit.hp)));
+  } finally {
+    Math.random = random;
+  }
+});
+
+test('经典围攻焚塔打开堡门并撤离对应近卫', () => {
+  const sim = start('classic');
+  const [first, second] = sim.towers.filter(node => node.owner === 'p');
+  const attacker = add(sim, 'e');
+  const [firstGuard, secondGuard] = sim.guards.p;
+  const reserves = { ...sim.score };
+  const kills = attacker.kills;
+
+  claimPoint(sim, attacker, first);
+  assert.equal(first.burningUntil - sim.t, Frostpass.burnTime);
+  assert.equal(sim.fortGates.p, false);
+  assert.equal(firstGuard.dead, false);
+  tickObjectives(sim, Frostpass.burnTime);
+  assert.equal(first.destroyed, true);
+  assert.equal(sim.fortGates.p, true);
+  assert.equal(firstGuard.dead, true);
+  assert.equal(firstGuard.respawnAt, Infinity);
+  assert.equal(secondGuard.dead, false);
+  assert.equal(attacker.kills, kills);
+
+  claimPoint(sim, attacker, second);
+  tickObjectives(sim, Frostpass.burnTime);
+  assert.equal(second.destroyed, true);
+  assert.equal(secondGuard.dead, true);
+  assert.ok(sim.guards.e.every(guard => !guard.dead));
+  assert.deepEqual(sim.score, reserves);
+});
+
+test('经典围攻按复活波和墓地当前归属选择出生点', () => {
+  const sim = start('classic');
+  const man = add(sim, 'p');
+  const enemy = add(sim, 'e');
+  const camp = sim.graveyards.find(node => node.owner === 'p');
+  const reserves = { ...sim.score };
+  place(man, camp);
+  sim.kill(man, enemy);
+  assert.deepEqual(sim.score, reserves);
+  assert.equal(man.respawnAt, Frostpass.respawn);
+  assert.equal(sim.spawnPoint(man).id, camp.id);
+
+  claimPoint(sim, enemy, camp);
+  assert.equal(camp.owner, 'e');
+  assert.equal(sim.spawnPoint(man), forts.p.spawn);
+  while (sim.t + 1 / 20 < man.respawnAt) sim.step(1 / 20);
+  assert.equal(man.dead, true);
+  sim.step(1 / 20);
+  assert.equal(man.dead, false);
+  assert.ok(Math.hypot(man.x - forts.p.spawn.x, man.y - forts.p.spawn.y) < 40);
+});
+
+test('经典矿场单包生产，易手清库存，已取走矿料可接续回运', () => {
+  const sim = start('classic');
+  const [mine] = sim.mines;
+  const firstOwner = add(sim, 'p');
+  const carrier = add(sim, 'e');
+  const backup = add(sim, 'e');
+  const reserves = { ...sim.score };
+  assert.equal(sim.armory, null);
+  assert.equal(mine.stock, 0);
+
+  claimPoint(sim, firstOwner, mine);
+  place(firstOwner, forts.p.spawn);
+  tickObjectives(sim, Frostpass.wagonInterval - 1);
+  assert.equal(mine.stock, 0);
+  tickObjectives(sim, 1);
+  assert.equal(mine.stock, 4);
+  tickObjectives(sim, 2 * Frostpass.wagonInterval);
+  assert.equal(mine.stock, 4);
+  assert.deepEqual(sim.wagons, []);
+
+  claimPoint(sim, carrier, mine);
+  assert.equal(mine.owner, 'e');
+  assert.equal(mine.stock, 0);
+  tickObjectives(sim, Frostpass.wagonInterval - 1);
+  assert.equal(mine.stock, 0);
+  tickObjectives(sim, 1);
+  assert.equal(mine.stock, 4);
+
+  carrier.frostOrder = { label: '拾取 · 矿料', point: mine, mine };
+  sim.afterProjectiles(0);
+  const cargo = carrier.salvageCargo;
+  assert.equal(mine.stock, 0);
+  assert.equal(cargo.kind, 'ore');
+  assert.equal(cargo.amount, 4);
+  assert.equal(cargo.carrier, carrier);
+
+  const drop = { x: mine.x, y: mine.y + mine.radius + 10 };
+  place(carrier, drop);
+  claimPoint(sim, firstOwner, mine);
+  assert.equal(mine.owner, 'p');
+  assert.equal(cargo.carrier, carrier);
+
+  sim.kill(carrier, firstOwner);
+  assert.equal(cargo.carrier, null);
+  place(backup, drop);
+  backup.frostOrder = { label: '拾取 · 军资', point: cargo, salvage: cargo };
+  sim.afterProjectiles(0);
+  assert.equal(cargo.carrier, backup);
+  place(backup, forts.e.supply);
+  sim.afterProjectiles(0);
+  assert.equal(backup.salvageCargo, null);
+  assert.equal(sim.salvageDelivered.e, 4);
+  assert.equal(sim.readiness.e, 1);
+  assert.equal(sim.salvage.includes(cargo), false);
+  assert.deepEqual(sim.score, reserves);
+});
+
+test('经典围攻按地面与空中顺序派遣支援并保留排队战备', () => {
+  const sim = start('classic');
+  const support = () => sim.units.filter(unit => unit.npc === 'support' && !unit.dead);
+  sim.readiness.p = 4 * Frostpass.supportCost;
+  sim.afterProjectiles(0);
+  const firstTeam = support();
+  assert.equal(firstTeam.length, 3);
+  assert.deepEqual(sim.supportLaunches.p, { ground: 1, air: 0 });
+  assert.equal(sim.nextSupport.p, 'air');
+
+  sim.afterProjectiles(0);
+  assert.equal(sim.reconFlights.filter(flight => flight.side === 'p').length, 1);
+  assert.deepEqual(sim.supportLaunches.p, { ground: 1, air: 1 });
+  assert.equal(sim.nextSupport.p, 'ground');
+  sim.afterProjectiles(0);
+  assert.deepEqual(support(), firstTeam);
+  assert.equal(sim.readiness.p, 2 * Frostpass.supportCost);
+
+  sim.t = firstTeam[0].departAt;
+  sim.afterProjectiles(0);
+  assert.ok(firstTeam.every(unit => unit.dead));
+  assert.equal(support().length, 3);
+  assert.deepEqual(sim.supportLaunches.p, { ground: 2, air: 1 });
+  assert.deepEqual(sim.supportLaunches.e, { ground: 0, air: 0 });
+  assert.equal(sim.readiness.p, Frostpass.supportCost);
+});
+
+test('经典围攻通过指挥官决胜，零援军与常规限时不结束对局', () => {
+  const sim = start('classic');
+  assert.equal(sim.timeLimit, Infinity);
+  sim.score = { p: 0, e: 0 };
+  sim.t = Frostpass.time + 1;
+  sim.step(1 / 60);
+  assert.equal(sim.over, false);
+
+  sim.kill(sim.commanders.e, null);
+  sim.step(1 / 60);
+  assert.deepEqual([sim.over, sim.reason, sim.winner], [true, 'commander', 'p']);
+
+  const simultaneous = start('classic');
+  simultaneous.kill(simultaneous.commanders.p, null);
+  simultaneous.kill(simultaneous.commanders.e, null);
+  simultaneous.step(1 / 60);
+  assert.deepEqual([simultaneous.over, simultaneous.reason, simultaneous.winner], [true, 'commander', 'draw']);
+});
+
+test('经典围攻的 40 对 40 AI 回交两类资源并以指挥官决胜', () => {
+  // 让扩图后的双方都能在指挥官阵亡前走完地面支援和空中侦察。
+  const rng = seededRandom(38);
+  const random = Math.random;
+  Math.random = rng;
+  try {
+    const sim = start('classic');
+    addRatedArmies(sim, rng);
+    for (const side of Frostpass.sides) {
+      assert.equal(sim.units.filter(unit => unit.side === side && !unit.npc).length, 40);
+    }
+
+    const events = [...playThrough(sim, 480)];
+
+    assert.equal(sim.over, true);
+    assert.equal(sim.reason, 'commander');
+    assert.ok(Frostpass.sides.includes(sim.winner));
+    assert.ok(Frostpass.sides.some(side => sim.commanders[side].dead));
+    for (const material of ['矿料', '军资']) {
+      assert.ok(events.some(event => event.includes('运抵' + material)));
+    }
+    for (const side of Frostpass.sides) {
+      assert.ok(sim.supportLaunches[side].ground > 0);
+      assert.ok(sim.supportLaunches[side].air > 0);
+    }
+  } finally {
+    Math.random = random;
+  }
+});

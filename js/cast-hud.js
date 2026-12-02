@@ -1,7 +1,7 @@
 import { Vector3 } from '../lib/three/three.module.min.js';
 import { unitModelHeight } from './unit-forms.js';
 
-const CAST_COLORS = { attack: '#f0c96a', heal: '#8fe4a6', channel: '#c9a2ff' };
+const CAST_COLORS = { attack: '#f0c96a', heal: '#8fe4a6', channel: '#c9a2ff', mount: '#a8dbef' };
 const CAST_OFFSETS = [[0, 0], [0, -21], [0, -42], [-38, -21], [38, -21], [-38, -42], [38, -42]];
 const SKILL_OFFSETS = [[0, 0], [0, -18]];
 const SKILL_LABEL_MS = 760;
@@ -55,16 +55,24 @@ export class CastHud {
       this.recent.push({ event, until: now + SKILL_LABEL_MS });
     }
     // 活跃的读条优先占用空间，其次是刚结算的技能名。
-    const casters = sim.units.filter(unit => visible(unit) && !unit.dead && unit.castKind && unit.castName);
-    casters.sort((a, b) => a.castT - b.castT);
-    for (const unit of casters) {
-      const progress = 1 - (unit.castT - sim.t) / (unit.castDur || 1);
+    const casters = [];
+    for (const unit of sim.units) {
+      if (unit.dead || !visible(unit)) continue;
+      if (unit.castKind && unit.castName) {
+        casters.push({ unit, until: unit.castT, duration: unit.castDur || 1, name: unit.castName, kind: unit.castKind });
+      } else if (unit.mountCastUntil > sim.t) {
+        casters.push({ unit, until: unit.mountCastUntil, duration: sim.mountCastTime, name: '召唤坐骑', kind: 'mount' });
+      }
+    }
+    casters.sort((a, b) => a.until - b.until);
+    for (const { unit, until, duration, name, kind } of casters) {
+      const progress = 1 - (until - sim.t) / duration;
       const height = unitModelHeight(unit, sim.t) + (unit.hp < unit.maxHp - 0.5 ? 17 : 7);
       const point = this.project(unit.x, elevationAt(unit.x, unit.y, unit) + height, unit.y, camera);
-      const bounds = point && this.place(unit.castName, point, 19, CAST_OFFSETS);
+      const bounds = point && this.place(name, point, 19, CAST_OFFSETS);
       if (!bounds) continue;
       const { x, y, w } = bounds;
-      const color = CAST_COLORS[unit.castKind] ?? CAST_COLORS.attack;
+      const color = CAST_COLORS[kind] ?? CAST_COLORS.attack;
       if (point.y > y + 26) {
         ctx.strokeStyle = unit.side === 'p' ? 'rgba(115,195,245,.65)' : 'rgba(240,131,97,.65)';
         ctx.beginPath();
@@ -79,14 +87,14 @@ export class CastHud {
       ctx.fillStyle = color;
       ctx.fillRect(x + 3, y + 15, (w - 6) * Math.max(0, Math.min(1, progress)), 2);
       ctx.fillStyle = '#f6f2df';
-      ctx.fillText(unit.castName, x + w / 2, y + 7);
+      ctx.fillText(name, x + w / 2, y + 7);
     }
     for (let i = this.recent.length - 1; i >= 0; i--) {
       const { event, until } = this.recent[i];
       if (!visible(event)) continue;
       // 旧的技能飘字 y 已带平面画布偏移，3D 需要从地面位置单独抬高。
       const z = event.worldY ?? event.y + 18;
-      if (casters.some(unit => unit.castName === event.text && Math.hypot(unit.x - event.x, unit.y - z) < 10)) continue;
+      if (casters.some(({ unit, name }) => name === event.text && Math.hypot(unit.x - event.x, unit.y - z) < 10)) continue;
       const point = this.project(event.x, elevationAt(event.x, z, event) + 45, z, camera);
       const bounds = point && this.place(event.text, point, 15, SKILL_OFFSETS);
       if (!bounds) continue;

@@ -29,7 +29,7 @@
 
   /* ---------- 顶栏 ---------- */
   .top{
-    display:flex; align-items:center; gap:14px; flex-wrap:wrap;
+    display:flex; align-items:center; gap:7px; flex-wrap:wrap;
     padding:0 2px 11px; border-bottom:1px solid var(--line); margin-bottom:12px;
   }
   .brand{display:flex; align-items:baseline; gap:9px}
@@ -51,7 +51,7 @@
     min-width:26px; text-align:right}
   .scorebox .sp{color:#8ec4ef}
   .scorebox .se{color:#e39a80; text-align:left}
-  .obar{position:relative; width:104px; height:7px; background:rgba(255,255,255,.09);
+  .obar{position:relative; width:clamp(46px, 4.2vw, 104px); height:7px; background:rgba(255,255,255,.09);
     box-shadow:inset 0 0 0 1px rgba(0,0,0,.6)}
   .obar i{position:absolute; left:0; top:0; bottom:0; width:0; transition:width .16s linear}
   .obar #bar-p{background:linear-gradient(90deg,#2f6b9e,#93c7ef)}
@@ -73,8 +73,9 @@
   /* ---------- 主体 ---------- */
   .main{
     display:grid; grid-template-columns:minmax(0,1fr) 250px;
-    gap:12px; align-items:start;
+    gap:8px 12px; align-items:start;
   }
+  .battle-view{min-width:0; display:grid; gap:8px}
   .stagewrap{
     position:relative; width:100%; min-width:0; overflow:hidden;
     border:1px solid var(--line2); background:#080b07;
@@ -86,8 +87,8 @@
   #stage3d{
     position:relative; width:100%;
     aspect-ratio:1520/1140;
-    max-height:calc(100vh - 150px);
-    min-height:min(420px, max(0px, calc(100vh - 150px)));
+    max-height:calc(100vh - 160px);
+    min-height:min(420px, max(0px, calc(100vh - 160px)));
     cursor:grab;
     touch-action:none;
     -webkit-user-select:none;
@@ -153,8 +154,26 @@
   .fh-note{margin-top:12px; font-size:11px; line-height:1.6; color:#77806a}
   #viewhint{
     position:absolute; right:8px; bottom:8px; font-size:9px; letter-spacing:.08em;
-    color:rgba(230,228,210,.55); pointer-events:none; text-shadow:0 1px 2px #000;
+    color:#efe9d7; pointer-events:none; text-shadow:0 1px 2px #000;
+    max-width:55%; text-align:right; padding:3px 5px; background:#101711cc;
   }
+  .camera-controls{position:absolute; z-index:3; left:9px; bottom:8px; display:flex; align-items:end; gap:6px}
+  .camera-pan:not([hidden]){
+    display:grid; grid-template-columns:repeat(3,44px); grid-template-areas:". north ." "west south east";
+    gap:3px; touch-action:none; user-select:none; -webkit-touch-callout:none;
+  }
+  .camera-pan [data-camera-pan="north"]{grid-area:north}
+  .camera-pan [data-camera-pan="south"]{grid-area:south}
+  .camera-pan [data-camera-pan="west"]{grid-area:west}
+  .camera-pan [data-camera-pan="east"]{grid-area:east}
+  .camera-actions{display:grid; justify-items:start; gap:4px}
+  .camera-controls button, .squad-sides button{
+    border:1px solid #697261; background:#161f1bee; color:#e5e8d8;
+    border-radius:3px; padding:5px 8px; font:inherit; font-size:11px; cursor:pointer;
+  }
+  .camera-controls button:hover, .squad-sides button:hover{border-color:var(--gold); color:var(--gold)}
+  .camera-pan button{min-width:44px; min-height:44px; padding:0 3px; white-space:nowrap}
+  .camera-pan button:active{border-color:var(--gold); color:var(--gold); background:#353021}
   .touch-viewhint{display:none}
   @media (pointer:coarse){
     .touch-viewhint{display:inline}
@@ -181,6 +200,14 @@
 
   /* 据点行 */
   .nrow{display:flex; align-items:center; gap:7px; padding:4px 2px; border-bottom:1px solid rgba(255,255,255,.035)}
+  button.nrow, button.srow{
+    width:100%; background:transparent; border-radius:0; color:inherit;
+    font-family:inherit; text-align:left; cursor:pointer;
+  }
+  button.nrow{border-width:0 0 1px; border-style:solid}
+  button.nrow:hover, button.srow:hover{background:rgba(226,210,168,.09)}
+  .camera-controls button:focus-visible, .squad-sides button:focus-visible,
+  button.nrow:focus-visible, button.srow:focus-visible{outline:1px solid var(--gold); outline-offset:-1px}
   .nrow:last-child{border-bottom:0}
   .ndot{width:8px; height:8px; border-radius:50%; border:1.5px solid #5d6552; flex:0 0 auto}
   .ndot.p{background:var(--p); border-color:#a6d0f2; box-shadow:0 0 8px rgba(91,155,216,.7)}
@@ -191,12 +218,35 @@
   .nc{font:700 9.5px ui-monospace,monospace; color:#7c8469; width:30px; text-align:right; flex:0 0 auto}
   .nc.p{color:#8ec4ef}
   .nc.e{color:#e39a80}
+  .frost-objective-group + .frost-objective-group{margin-top:6px}
+  .frost-objective-title{font-size:10px; color:#a5ab94; margin:0 0 2px; font-weight:600}
+  .frost-objective .nn{width:auto; min-width:0; overflow:hidden; text-overflow:ellipsis}
+  .frost-objective .nbar{min-width:14px}
+  .frost-objective-state{margin-left:auto; color:#a8ad98; font-size:10px; white-space:nowrap}
+  .frost-objective-state[data-state=active]{color:#ffe08a}
+  .frost-objective-state[data-state=burning]{color:#f5a07d}
+  .frost-objective-state[data-state=lost]{color:#9a9388}
+  .frost-readiness{display:flex; justify-content:space-between; gap:8px; margin-top:6px; font-size:10px}
+  #frost-readiness-p{color:#8ec4ef}
+  #frost-readiness-e{color:#e39a80}
+  .frost-recon{margin-top:5px; font-size:10px; color:#f0d395}
 
   /* 名单行 */
   .srow{display:grid; grid-template-columns:13px 4.25em 2.4em minmax(0,1fr);
     align-items:center; gap:6px; padding:2.5px 2px; font-size:10.5px}
+  button.srow{border:1px solid transparent}
+  button.srow[aria-pressed=true], .squad-sides button[aria-pressed=true]{
+    color:#f7e6b0; background:#332b1a; border-color:#9d824b;
+  }
+  .squad-sides{display:flex; gap:5px; margin-left:auto; letter-spacing:0}
+  .squad-sides button{padding:2px 6px; font-size:10px}
+  #squad{max-height:278px; overflow:auto; scrollbar-width:thin}
+  #squad-support:not(:empty){margin-top:4px; border-top:1px dashed var(--line2)}
+  button.npc-row{grid-template-columns:13px minmax(0,1fr) 0 minmax(0,1fr)}
   .sdot{width:13px; height:13px; border-radius:50%; background:#5b9bd8;
     background-size:84% 84%; background-repeat:no-repeat; background-position:center}
+  .sdot.p{box-shadow:inset 0 0 0 1.5px #5b9bd8}
+  .sdot.e{box-shadow:inset 0 0 0 1.5px #ce785f}
   .sn{color:#b9bda8; white-space:nowrap}
   .st{color:#8c7a4e; font-size:9.5px; white-space:nowrap}
   .ss{text-align:right; font:600 9.5px ui-monospace,monospace; color:#6f775f;
@@ -212,7 +262,7 @@
   .meta b{color:#a9ae96; font-weight:600}
 
   /* ---------- 底部 ---------- */
-  #bottom{margin-top:12px; border:1px solid var(--line); background:linear-gradient(180deg,#161c15,#11160f); padding:10px 12px 12px}
+  #bottom{border:1px solid var(--line); background:linear-gradient(180deg,#161c15,#11160f); padding:10px 12px 12px}
   .fightbar{display:flex; align-items:center; gap:14px}
   .fstat{display:flex; flex-direction:column; gap:2px}
   .fstat span{font-size:11.5px; letter-spacing:.2em; color:var(--gold); font-weight:700}
@@ -315,6 +365,8 @@
   @media (max-width:860px){
     body{padding:9px 8px 16px}
     .main{grid-template-columns:minmax(0,1fr)}
+    .camera-controls{bottom:30px}
+    #viewhint{max-width:calc(100% - 16px)}
     .top{gap:7px; padding-bottom:9px; margin-bottom:9px}
     .stat{min-width:46px; padding:3px 7px}
     .stat b{font-size:13px}
@@ -327,6 +379,14 @@
     .feed{display:none}
     .fightbar:has(.ctf-feed){flex-wrap:wrap}
     .scorebox .obar{width:60px}
+  }
+  @media (min-width:861px){
+    .wrap[data-battlefield="frostpass"] #stage3d{aspect-ratio:5/6}
+  }
+  @media (max-width:650px){
+    .wrap[data-battlefield="frostpass"] #stage3d{
+      aspect-ratio:4/5; min-height:0; max-height:max(260px, calc(100dvh - 215px));
+    }
   }
   @media (max-width:540px){
     .rd-cols{grid-template-columns:minmax(0,1fr)}
@@ -342,9 +402,10 @@
 
   <div class="top">
     <div class="brand"><b>战场模拟</b><span id="battle-subtitle">15 对 15 · 开旗战</span></div>
-    <select id="battlefield" aria-label="战场">
+    <select id="battlefield" aria-label="战场" disabled>
       <option value="arathi">阿拉希盆地</option>
       <option value="canyon">峡谷夺旗</option>
+      <option value="frostpass">霜狼山谷</option>
     </select>
     <div class="stat"><i>战 次</i><b id="wave">1</b></div>
     <div class="scorebox">
@@ -354,7 +415,7 @@
       <span class="obar"><i id="bar-e"></i></span>
       <b class="se" id="sc-e">0</b>
     </div>
-    <div class="stat"><i>剩余</i><b id="clock">150</b></div>
+    <div class="stat"><i id="clock-label">剩余</i><b id="clock">150</b></div>
     <a class="visual-editor-link" id="visual-editor-link" href="visual-editor.html">外观配置</a>
     <button id="btn-lineup">配置职业</button>
     <button id="btn-mode">阵容模式<i>评级</i></button>
@@ -363,33 +424,48 @@
   </div>
 
   <div class="main">
-    <div class="stagewrap">
-      <div id="visual-config-status" role="status" hidden></div>
-      <div id="battlefield-status" role="status" hidden></div>
-      <div id="stage3d"></div>
-      <div id="cmdbar" class="cmdbar hidden">
-        <span class="cmd-tag">指 挥 意 图</span>
-        <b id="cmd-intent">—</b>
-      </div>
-      <div id="file-hint">
-        <div class="fh-card">
-          <h3>3D 版需要通过本地服务器打开</h3>
-          <p>浏览器不允许 <code>file://</code> 页面加载 ES module，three.js 和 3D 渲染层会被安全策略直接拦掉，
-             所以双击 index.html 只会看到黑屏。换一种打开方式即可：</p>
-          <ol>
-            <li><b>Windows</b>：双击项目根目录的 <code>start.bat</code>，会自动起服务并打开浏览器。</li>
-            <li><b>命令行</b>：在项目目录执行 <code>node serve.js</code>，再访问 <code>http://127.0.0.1:8123/</code>。</li>
-            <li><b>Python</b>：<code>python -m http.server 8123</code> 也能用，效果一样。</li>
-          </ol>
-          <div class="fh-note">页面本身不需要联网；部署到 GitHub Pages 等静态托管时同样正常。</div>
+    <div class="battle-view">
+      <div class="stagewrap">
+        <div id="visual-config-status" role="status" hidden></div>
+        <div id="battlefield-status" role="status" hidden></div>
+        <div id="stage3d"></div>
+        <div id="cmdbar" class="cmdbar hidden">
+          <span class="cmd-tag">指 挥 意 图</span>
+          <b id="cmd-intent">—</b>
+        </div>
+        <div id="file-hint">
+          <div class="fh-card">
+            <h3>3D 版需要通过本地服务器打开</h3>
+            <p>浏览器不允许 <code>file://</code> 页面加载 ES module，three.js 和 3D 渲染层会被安全策略直接拦掉，
+               所以双击 index.html 只会看到黑屏。换一种打开方式即可：</p>
+            <ol>
+              <li><b>Windows</b>：双击项目根目录的 <code>start.bat</code>，会自动起服务并打开浏览器。</li>
+              <li><b>命令行</b>：在项目目录执行 <code>node serve.js</code>，再访问 <code>http://127.0.0.1:8123/</code>。</li>
+              <li><b>Python</b>：<code>python -m http.server 8123</code> 也能用，效果一样。</li>
+            </ol>
+            <div class="fh-note">页面本身不需要联网；部署到 GitHub Pages 等静态托管时同样正常。</div>
+          </div>
+        </div>
+        <div class="ov ov-l" id="hud-p">15</div>
+        <div class="ov ov-r" id="hud-e">15</div>
+        <div class="camera-controls" role="group" aria-label="镜头">
+          <div class="camera-pan" id="camera-pan" role="group" aria-label="地图方向" hidden>
+            <button type="button" data-camera-pan="north" aria-label="向北平移">↑ 北</button>
+            <button type="button" data-camera-pan="west" aria-label="向西平移">← 西</button>
+            <button type="button" data-camera-pan="south" aria-label="向南平移">↓ 南</button>
+            <button type="button" data-camera-pan="east" aria-label="向东平移">→ 东</button>
+          </div>
+          <div class="camera-actions">
+            <button type="button" id="camera-overview">全图</button>
+            <button type="button" id="camera-release" hidden>解除跟随</button>
+          </div>
+        </div>
+        <div id="viewhint">
+          <span class="mouse-viewhint">左拖旋转 · 右拖或 WASD／方向键平移 · 滚轮缩放 · H 去向虚线</span>
+          <span class="touch-viewhint">单指旋转 · 双指缩放和平移</span>
         </div>
       </div>
-      <div class="ov ov-l" id="hud-p">15</div>
-      <div class="ov ov-r" id="hud-e">15</div>
-      <div id="viewhint">
-        <span class="mouse-viewhint">左键旋转 · 右键平移 · 滚轮缩放 · H 去向虚线：仅赶路</span>
-        <span class="touch-viewhint">单指旋转 · 双指缩放和平移</span>
-      </div>
+      <div id="bottom"></div>
     </div>
 
     <div class="side">
@@ -419,8 +495,14 @@
         <div id="node-list"></div>
       </div>
       <div class="panel">
-        <div class="ph"><span id="squad-label">我 方 十 五 人</span><span class="sub">性格 · 指令</span></div>
-        <div id="squad"></div>
+        <div class="ph">
+          <span>部队名单</span>
+          <div class="squad-sides" id="squad-sides" role="group" aria-label="部队阵营">
+            <button type="button" data-side="p" aria-pressed="true">我方</button>
+            <button type="button" data-side="e" aria-pressed="false">敌方</button>
+          </div>
+        </div>
+        <div id="squad"><div id="squad-roster"></div><div id="squad-support"></div></div>
         <div class="meta">
           <b>阵容</b> <span id="mine-comp">—</span><br>
           <b>职业</b> <span id="mine-classes">—</span><br>
@@ -430,8 +512,6 @@
       </div>
     </div>
   </div>
-
-  <div id="bottom"></div>
 </div>
 
 <div id="result" class="hidden">
