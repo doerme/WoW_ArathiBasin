@@ -29,10 +29,11 @@ function heightHint(point) {
 }
 
 function row(id, name, point) {
-  const hint = '定位' + name + (point.floor ? '二楼' : point.building ? '大厅' : '') +
+  const hint = '定位' + name + (point.kind === 'mine' ? '矿室' : point.floor ? '二楼' : point.building ? '大厅' : '') +
     (point.supplyTower ? ' · 焚毁扣除援军' : '') + heightHint(point) + distanceHint(id) +
     (point.building && !point.floor ? '（堡门开启时）' : '');
-  const building = point.building ? ' data-camera-building="' + point.building + '"' : '';
+  const buildingId = point.kind === 'mine' ? id : point.building;
+  const building = buildingId ? ' data-camera-building="' + buildingId + '"' : '';
   return '<button type="button" class="nrow frost-objective" data-camera-x="' + point.x +
     '" data-camera-y="' + point.y + '" title="' + hint + '"' + building + '>' +
     '<i class="ndot" id="frost-dot-' + id + '"></i><span class="nn">' + name + '</span>' +

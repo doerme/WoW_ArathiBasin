@@ -267,7 +267,55 @@ export const mineEntrances = {
   'iron-mine': { x: 476, y: 461, facing: 1 },
   'silver-mine': { x: 1152, y: 2139, facing: -1 },
 };
-const mineCuts = Object.values(mineEntrances).map(({ x, y, facing }) => [x + facing * 6, y, 36, 26, 25]);
+
+function makeMine(id, turns, chamber, halfWidth) {
+  const entrance = mineEntrances[id];
+  const site = objectives.find(node => node.id === id);
+  const floor = id + '-interior';
+  const at = (depth, offset) => point(entrance.x - entrance.facing * depth, entrance.y + offset);
+  const volume = (start, left, end, right) => {
+    const a = at(start, left), b = at(end, right);
+    return rectangle(a.x, a.y, b.x, b.y);
+  };
+  const path = turns.map(([depth, offset]) => ({ ...at(depth, offset), floor }));
+  const tunnels = turns.slice(1).map(([depth, offset], i) => {
+    const [previous, lateral] = turns[i];
+    return volume(Math.max(11, Math.min(previous, depth) - halfWidth),
+      Math.min(lateral, offset) - halfWidth, Math.max(previous, depth) + halfWidth,
+      Math.max(lateral, offset) + halfWidth);
+  });
+  const room = volume(...chamber);
+  const spaces = [...tunnels, room];
+  const mouth = volume(-12, -halfWidth, 12, halfWidth);
+  const bounds = {
+    minX: Math.min(mouth.minX, ...spaces.map(space => space.minX)),
+    maxX: Math.max(mouth.maxX, ...spaces.map(space => space.maxX)),
+    minY: Math.min(mouth.minY, ...spaces.map(space => space.minY)),
+    maxY: Math.max(mouth.maxY, ...spaces.map(space => space.maxY)),
+  };
+  const cover = rectangle(bounds.minX - 6, bounds.minY - 7, bounds.maxX + 6, bounds.maxY + 7);
+  const base = grades.get(site);
+  const apron = at(-12, 0);
+  return {
+    id, name: site.name, entrance, floor, base, bounds, cover, mouth, room, spaces, path,
+    height: 29, chamber: path.at(-1),
+    portal: { id: floor, a: atGrade(apron, base), b: path[0] },
+  };
+}
+
+export const mineInteriors = Object.fromEntries([
+  makeMine('iron-mine', [[12, 0], [64, 0], [64, 49], [105, 49], [105, 72], [143, 72]],
+    [125, 46, 173, 103], 13),
+  makeMine('silver-mine', [[12, 0], [66, 0], [66, -53], [119, -53], [119, -79], [159, -79]],
+    [137, -116, 189, -43], 15),
+].map(mine => [mine.id, mine]));
+
+const caveFloors = Object.fromEntries(Object.values(mineInteriors).map(mine => [mine.floor, mine]));
+
+export function mineFloorAt(mine, x) {
+  const depth = (mine.entrance.x - x) * mine.entrance.facing;
+  return mine.base - Math.min(26, Math.max(0, depth + 12) * 0.17);
+}
 
 export function iceAt(x, y) {
   const half = riverHalfWidthAt(y);
@@ -317,8 +365,7 @@ function valleyTerrain(x, y) {
   const trench = (23 + 0.40 * riverWidth) * smooth(riverWidth / 17)
     * smooth((riverWidth + 25 - riverDistance) / 37);
   const fordCut = 0.10 + 0.90 * smooth((Math.abs(y - ford.y) - ford.width * 0.39) / 34);
-  const quarry = mineCuts.reduce((depth, cut) => depth + bump(x, y, ...cut), 0);
-  return floor + moraine + crest * rise + foothills - trench * fordCut - quarry;
+  return floor + moraine + crest * rise + foothills - trench * fordCut;
 }
 
 const byId = Object.fromEntries(objectives.map(node => [node.id, node]));
@@ -380,6 +427,12 @@ for (const tower of Object.values(towerBuildings)) {
   addFootpath(stair.a, stair.b, { stair: true });
   addFootpath(stair.b, landing);
   addFootpath(landing, flag);
+}
+
+for (const mine of Object.values(mineInteriors)) {
+  addRoad(byId[mine.id], mine.portal.a, 35);
+  addFootpath(mine.portal.a, mine.portal.b, { stair: true });
+  for (let i = 1; i < mine.path.length; i++) addFootpath(mine.path[i - 1], mine.path[i]);
 }
 
 const [upper, middle, lower] = bridgeEnds;
@@ -585,14 +638,52 @@ export function containsBeveled(bounds, bevel, location) {
 
 export function elevationAt(x, y, entity) {
   if (entity?.ramp) {
+    const mine = caveFloors[entity.ramp];
+    if (mine) {
+      const t = transitionFraction(mine.portal, { x, y });
+      const start = groundAt(mine.portal.a.x, mine.portal.a.y);
+      return start + (mineFloorAt(mine, mine.portal.b.x) - start) * t;
+    }
     const { base, rise, stair: { a, b } } = towerBuildings[entity.ramp];
     return base + rise * unitFraction((y - a.y) / (b.y - a.y));
   }
+  const mine = caveFloors[entity?.floor];
+  if (mine) return mineFloorAt(mine, x);
   const tower = towerBuildings[entity?.floor];
   if (tower) return tower.base + tower.rise;
   const ground = groundAt(x, y);
   const crossing = crossingAt(x, y);
   return crossing && crossing.kind !== 'ford' ? Math.max(ground, bridgeDeckAt(crossing, x)) : ground;
+}
+
+export function transitionFraction({ a, b }, location) {
+  const dx = b.x - a.x, dy = b.y - a.y;
+  return unitFraction(((location.x - a.x) * dx + (location.y - a.y) * dy) / (dx * dx + dy * dy));
+}
+
+export function minePassageClear(mine, a, b, inset = 0) {
+  const coverage = [];
+  for (const space of mine.spaces) {
+    let entry = 0, exit = 1;
+    for (const [axis, low, high] of [['x', space.minX, space.maxX], ['y', space.minY, space.maxY]]) {
+      const delta = b[axis] - a[axis];
+      if (delta === 0) {
+        if (a[axis] < low + inset || a[axis] > high - inset) entry = Infinity;
+        continue;
+      }
+      const u = (low + inset - a[axis]) / delta, v = (high - inset - a[axis]) / delta;
+      entry = Math.max(entry, Math.min(u, v));
+      exit = Math.min(exit, Math.max(u, v));
+    }
+    if (entry <= exit) coverage.push([entry, exit]);
+  }
+  let reached = 0;
+  for (const [entry, exit] of coverage.sort((left, right) => left[0] - right[0])) {
+    if (entry > reached + 1e-8) break;
+    reached = Math.max(reached, exit);
+    if (reached >= 1) return true;
+  }
+  return false;
 }
 
 // Entry fraction for a segment crossing a wall's thickness or the stairwell opening.
@@ -625,6 +716,8 @@ export function canWalk(a, b, gates = bothOpen) {
   const { minX, maxX, minY, maxY } = playableBounds;
   if (a.ramp || b.ramp || (a.floor || null) !== (b.floor || null)) return false;
   if (a.floor) {
+    const mine = caveFloors[a.floor];
+    if (mine) return minePassageClear(mine, a, b, 0.55);
     const tower = towerBuildings[a.floor];
     return !!tower && containsBeveled(tower.platform, tower.platformBevel, a)
       && containsBeveled(tower.platform, tower.platformBevel, b)

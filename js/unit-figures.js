@@ -9,6 +9,10 @@ const RANGED_HANDHELD = new Set(['crossbow', 'gun']);
 const TEAM = { p: 0x73c3f5, e: 0xf08361 };
 const LEATHER = 0x514131, STEEL = 0xc8d5d5, FACE = 0xdab389, BELT = 0x76604a;
 const MAX_PARTS = { block: 48, head: 24, shield: 2, taper: 12, ring: 1 };
+const EYE_HEIGHT = {
+  humanoid: 27.1, robe: 27.1, dracthyr: 28.2, bear: 15.8,
+  cat: 13, wolf: 14.4, moonkin: 28.4, tree: 27.9,
+};
 const STEED_COATS = {
   p: { coat: 0x926749, mane: 0x4a3028, muzzle: 0xc69a70, metal: 0xe9b54d },
   e: { coat: 0x60535b, mane: 0x30282e, muzzle: 0x997d7c, metal: 0xd49e83 },
@@ -337,7 +341,7 @@ export class UnitFigures {
     });
   }
 
-  drawUnit(unit, state, time, floor, elevationAt, appearance, outfit) {
+  drawUnit(unit, state, time, floor, elevationAt, appearance, outfit, firstPerson) {
     if (unit.dead && unit.deadT >= 1.6) return;
     const team = TEAM[unit.side];
     const form = state.form;
@@ -373,12 +377,17 @@ export class UnitFigures {
     if (mounted) {
       const bounce = Math.cos(state.stride * 2) * state.gait * 1.15;
       this.root.position.y += bounce;
-      this.root.scale.setScalar(1);
-      this.root.updateMatrix();
-      this.drawMount(batch, unit.side, team, state.stride, state.gait);
+      if (!firstPerson) {
+        this.root.scale.setScalar(1);
+        this.root.updateMatrix();
+        this.drawMount(batch, unit.side, team, state.stride, state.gait);
+      }
       this.root.position.y += riderLift(form, appearance);
     }
     this.root.scale.set(scale, scale * (0.72 + 0.28 * revive), scale);
+    if (firstPerson) {
+      return { x: unit.x, y: this.root.position.y + EYE_HEIGHT[form] * this.root.scale.y, z: unit.y, yaw };
+    }
     this.root.updateMatrix();
     switch (form) {
       case 'bear':
@@ -666,7 +675,7 @@ export class UnitFigures {
     }
   }
 
-  sync(units, time, elevationAt, totems = []) {
+  sync(units, time, elevationAt, totems = [], firstPersonUnit = null) {
     const wolfPacks = totems.filter(totem => totem.kind === 'wolves' && totem.hp > 0 && time < totem.until);
     const capacity = units.length + wolfPacks.length * 2;
     if (capacity > this.capacity) this.configureBatches(Math.max(capacity, this.capacity * 2));
@@ -702,6 +711,7 @@ export class UnitFigures {
       }
       this.views.delete(unit);
     }
+    let firstPersonPose = null;
     for (const unit of units) {
       let view = this.views.get(unit);
       if (!view) {
@@ -716,7 +726,15 @@ export class UnitFigures {
       this.updatePose(unit, view.state, time);
       const appearance = this.modelFor(unit.cls);
       if (!unit.dead || !view.state.form) view.state.form = unitForm(unit, time, appearance);
-      this.drawUnit(unit, view.state, time, floor, elevationAt, appearance, this.equipmentFor?.(unit));
+      const firstPerson = unit === firstPersonUnit;
+      const pose = this.drawUnit(unit, view.state, time, floor, elevationAt, appearance, this.equipmentFor?.(unit), firstPerson);
+      if (firstPerson) {
+        firstPersonPose = pose;
+        view.bar.sprite.visible = view.capBar.sprite.visible = view.resBar.sprite.visible = view.chargeBar.sprite.visible = false;
+        if (view.healRing) view.healRing.mesh.visible = false;
+        if (view.atkRing) view.atkRing.mesh.visible = false;
+        continue;
+      }
       if (!this.showIndicators) continue;
       const height = unitModelHeight(unit, time, appearance, view.state.form);
       updateHealthBar(view.bar, unit, floor, height);
@@ -731,5 +749,6 @@ export class UnitFigures {
       mesh.instanceMatrix.needsUpdate = true;
       mesh.instanceColor.needsUpdate = true;
     }
+    return firstPersonPose;
   }
 }

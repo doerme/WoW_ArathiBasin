@@ -655,7 +655,7 @@ export function mountCanyonScene(view, root) {
         for (const { wall, base, cap, cut } of wallMeshes) {
           const deck = layout.decks[wall.level - 1];
           const front = wall.a.y === wall.b.y && wall.a.y === deck.bottom;
-          const hidden = wall.kind !== 'tunnel' && (cutaway && wall.level === level || front);
+          const hidden = wall.kind !== 'tunnel' && (cutaway && wall.level === level || front && !view.isFirstPerson);
           base.visible = cap.visible = !hidden;
           cut.visible = hidden;
         }
@@ -670,7 +670,7 @@ export function mountCanyonScene(view, root) {
         banner.visible = drawn;
         banner.position.set(point.x - (carrier ? carrier.face * 9 : 0), floor + (carrier ? 8 : 0), point.y);
         banner.rotation.y = carrier?.face < 0 ? Math.PI : 0;
-        badge.visible = Boolean(carrier && drawn);
+        badge.visible = Boolean(carrier && drawn && (!view.isFirstPerson || carrier.id !== view.followedUnitId));
         if (badge.visible) badge.position.set(point.x, floor + unitModelHeight(carrier, sim.t) + 31, point.y);
         const vertices = cloth.geometry.attributes.position;
         for (let i = 0; i < vertices.count; i++) {

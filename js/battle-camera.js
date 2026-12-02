@@ -1,4 +1,4 @@
-import { MathUtils, Vector3 } from '../lib/three/three.module.min.js';
+import { MathUtils, PerspectiveCamera, Vector3 } from '../lib/three/three.module.min.js';
 
 const MOVEMENT_KEYS = new Set([
   'KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowLeft', 'ArrowDown', 'ArrowRight',
@@ -17,6 +17,7 @@ const DIALOG = '#lineup-modal:not(.hidden), #result:not(.hidden)';
 export class BattleCamera {
   constructor(camera, controls, container, directionPad) {
     this.camera = camera;
+    this.firstPersonCamera = new PerspectiveCamera(65, camera.aspect, 1, camera.far);
     this.controls = controls;
     this.container = container;
     this.keys = new Set();
@@ -28,6 +29,8 @@ export class BattleCamera {
     this.delta = new Vector3();
     this.fitOnResize = true;
     this.followedUnitId = null;
+    this.viewMode = 'free';
+    this.observedDeaths = null;
     this.settingView = false;
 
     controls.addEventListener('change', () => {
@@ -46,7 +49,7 @@ export class BattleCamera {
         this.stopFollowing();
         return;
       }
-      if (!MOVEMENT_KEYS.has(event.code)) return;
+      if (this.isFirstPerson || !MOVEMENT_KEYS.has(event.code)) return;
       event.preventDefault();
       if (!event.repeat) this.keys.add(event.code);
     });
@@ -78,7 +81,7 @@ export class BattleCamera {
     for (const button of pad.querySelectorAll('[data-camera-pan]')) {
       const direction = VIEW_DIRECTIONS[button.dataset.cameraPan];
       button.addEventListener('pointerdown', event => {
-        if (event.button !== 0 || !event.isPrimary || this.panPress || !this.inputAvailable()) return;
+        if (event.button !== 0 || !event.isPrimary || this.panPress || this.isFirstPerson || !this.inputAvailable()) return;
         button.setPointerCapture(event.pointerId);
         this.panPress = { button, direction, id: event.pointerId, startedAt: performance.now(), holding: false };
       });
@@ -93,7 +96,7 @@ export class BattleCamera {
       });
       button.addEventListener('click', event => {
         // Pointer activation is handled above. Keep native keyboard and assistive clicks.
-        if (event.detail === 0 && this.inputAvailable()) this.panSteps.add(direction);
+        if (event.detail === 0 && !this.isFirstPerson && this.inputAvailable()) this.panSteps.add(direction);
       });
     }
   }
@@ -160,29 +163,57 @@ export class BattleCamera {
     }
   }
 
-  selectUnit(id) {
-    if (this.followedUnitId === id) return;
+  get isFirstPerson() { return this.viewMode === 'first-person'; }
+
+  get activeCamera() { return this.isFirstPerson ? this.firstPersonCamera : this.camera; }
+
+  selectUnit(id, mode) {
+    if (this.followedUnitId === id && this.viewMode === mode) return;
     this.followedUnitId = id;
+    this.viewMode = mode;
+    this.controls.enabled = !this.isFirstPerson;
     this.container.dispatchEvent(new CustomEvent('battle-camera-change', {
-      detail: { followedUnitId: id },
+      detail: { followedUnitId: id, viewMode: mode },
     }));
   }
 
   stopFollowing() {
-    this.selectUnit(null);
+    this.observedDeaths = null;
+    this.selectUnit(null, 'free');
   }
 
-  follow(unit, sim) {
+  follow(unit, sim, mode = 'third-person') {
     this.clearInput();
     this.fitOnResize = false;
     this.wasDead = unit.dead;
+    this.observedDeaths = mode === 'first-person' ? unit.deaths : null;
     this.setView(() => {
       const offset = this.delta.copy(this.camera.position).sub(this.controls.target);
       offset.clampLength(this.controls.minDistance, 510);
       this.controls.target.set(unit.x, sim.elevationAt(unit.x, unit.y, unit) + 14, unit.y);
       this.camera.position.copy(this.controls.target).add(offset);
     });
-    this.selectUnit(unit.id);
+    this.selectUnit(unit.id, mode);
+  }
+
+  toggleFirstPerson(sim) {
+    const unit = this.followedUnitId === null ? null : sim.unitById(this.followedUnitId);
+    if (!unit || unit.dead) return;
+    this.follow(unit, sim, this.isFirstPerson ? 'third-person' : 'first-person');
+  }
+
+  firstPersonUnit(sim, restoreOverview) {
+    if (!this.isFirstPerson) return null;
+    const unit = sim.unitById(this.followedUnitId);
+    if (unit && !unit.dead && unit.deaths === this.observedDeaths) return unit;
+    this.stopFollowing();
+    restoreOverview();
+    return null;
+  }
+
+  updateFirstPersonPose({ x, y, z, yaw }) {
+    this.firstPersonCamera.position.set(x, y, z);
+    this.firstPersonCamera.lookAt(x + Math.sin(yaw), y, z + Math.cos(yaw));
   }
 
   update(dt, sim, width, depth, overviewScale = 1) {

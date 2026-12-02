@@ -6,8 +6,8 @@ const { join } = require('node:path');
 const { Frostpass, createFrostpassRules } = require('../frostpass.js');
 const {
   approachDistances, canWalk, captainPosts, contains, crossings, elevationAt, forts, frostpassBounds, groundAt,
-  landmarks, objectives, passes, playableBounds, referenceElevation, riverCenterAt, riverHalfWidthAt, roadSegments,
-  routeBetween, stairBetween, towerBuildings, valleyCenterAt, valleyHalfWidthAt, westSummit,
+  landmarks, mineInteriors, objectives, passes, playableBounds, referenceElevation, riverCenterAt, riverHalfWidthAt,
+  roadSegments, routeBetween, stairBetween, towerBuildings, transitionBetween, valleyCenterAt, valleyHalfWidthAt, westSummit,
 } = require('../js/frostpass-map.js');
 const layout = require('../js/frostpass-layout.js');
 const previousScale = Math.sqrt(17 / 7) * 1.12;
@@ -342,6 +342,119 @@ test('冰沟经桥面或冰渡穿越，隔岸寻路会绕开冰面', () => {
   assert.ok(path.length > 1);
   assert.deepEqual(path.at(-1), east);
   assert.ok(path.every((point, i) => canWalk(path[i - 1] ?? west, point)));
+});
+
+test('两座矿洞从地面双向通行，转角能挡弹，宠物跟随单位进出', () => {
+  for (const [id, cave] of Object.entries(mineInteriors)) {
+    const sim = start();
+    const site = sim.mines.find(node => node.id === id);
+    const hunter = sim.add('p', 'ranged', 'steady', null, 'bmhunter');
+    const foe = add(sim, 'e');
+    const { portal, chamber } = cave;
+    const home = { x: site.x, y: site.y };
+    for (const [from, to] of [[home, chamber], [chamber, home]]) {
+      const path = routeBetween(from, to, sim.fortGates);
+      assert.equal(path.at(-1), to);
+      assert.ok(path.length > 3);
+      assert.ok(path.some((next, i) => transitionBetween(path[i - 1] ?? from, next)?.id === cave.floor));
+      assert.ok(path.every((next, i) =>
+        canWalk(path[i - 1] ?? from, next, sim.fortGates) || transitionBetween(path[i - 1] ?? from, next)));
+    }
+    place(hunter, home);
+    hunter.mounted = true;
+    const entering = walkTo(sim, hunter, chamber, 60);
+    assert.ok(entering.length > 2 && entering.at(-1) < entering[0]);
+    assert.equal(hunter.mounted, false);
+    assert.equal(sim.canMountAt(hunter), false);
+    const pet = hunter.pet;
+    const follow = goal => {
+      for (let step = 0; step < 600 && (pet.floor !== (goal.floor ?? null) || pet.ramp
+          || pathLength([pet, goal]) > 2); step++) {
+        sim.t += 1 / 30;
+        sim.movePet(pet, goal, goal.x, goal.y, 1 / 30);
+      }
+      assert.equal(pet.floor, goal.floor ?? null);
+      assert.ok(pathLength([pet, goal]) < 2);
+    };
+    place(pet, home);
+    follow(hunter);
+
+    place(foe, portal.b);
+    const shot = {
+      origin: sim.mapPosition(foe), originX: foe.x, originY: foe.y,
+      originHeight: elevationAt(foe.x, foe.y, foe) + 12,
+    };
+    assert.equal(canWalk(foe, hunter), false);
+    assert.equal(sim.canAffect(foe, hunter), false);
+    assert.equal(sim.projectileSight(shot, hunter), false);
+    sim.displace(foe, hunter.x, hunter.y);
+    assert.ok(pathLength([foe, hunter]) > 100);
+    place(foe, { ...chamber, y: chamber.y + 8 });
+    assert.equal(sim.canHit(hunter, foe), true);
+    assert.equal(sim.canAffect(hunter, foe), true);
+    hunter.frostOrder = { label: '巡查', point: chamber };
+    sim.act(hunter, 1 / 30);
+    assert.equal(hunter.tgt, foe);
+    assert.equal(hunter.state, 'fight');
+    place(foe, { ...chamber, floor: null });
+    assert.equal(sim.canAffect(hunter, foe), false);
+    assert.equal(sim.canHit(hunter, foe), false);
+
+    walkTo(sim, hunter, home, 60);
+    follow(hunter);
+    assert.equal(sim.canMountAt(hunter), true);
+  }
+});
+
+test('矿室军资保持洞层，可拾取运出，洞内单位没有夺矿资格', () => {
+  const sim = start();
+  const site = sim.mines[0];
+  const { chamber } = mineInteriors[site.id];
+  const collector = add(sim, 'e'), defender = add(sim, 'p');
+  place(defender, chamber);
+  place(collector, chamber);
+  sim.kill(defender, collector);
+  const [cargo] = sim.salvage;
+  assert.equal(cargo.floor, chamber.floor);
+  place(collector, { ...chamber, floor: null });
+  collector.frostOrder = { point: cargo, salvage: cargo };
+  sim.afterProjectiles(0);
+  assert.equal(cargo.carrier, null);
+  place(collector, chamber);
+  sim.afterProjectiles(0);
+  assert.equal(cargo.carrier, collector);
+  assert.equal(site.channeler, null);
+  walkTo(sim, collector, site, 60);
+  sim.afterProjectiles(0);
+  assert.equal(cargo.floor, null);
+  place(collector, forts.e.supply);
+  sim.afterProjectiles(0);
+  assert.equal(sim.salvageDelivered.e, 1);
+  assert.equal(sim.salvage.includes(cargo), false);
+});
+
+test('后勤巡查单位在矿室和洞口往返，并可改派附近争夺中的矿洞', () => {
+  const sim = start();
+  const roster = Array.from({ length: 40 }, () => add(sim, 'p'));
+  const [home, disputed] = sim.mines;
+  const scout = roster[27];
+  const { chamber, portal } = mineInteriors[home.id];
+  sim.allocate();
+  assert.equal(scout.frostOrder.point, chamber);
+  place(scout, chamber);
+  sim.allocate();
+  sim.t += 10;
+  sim.allocate();
+  assert.equal(scout.frostOrder.point, portal.a);
+  walkTo(sim, scout, portal.a, 60);
+  sim.allocate();
+  sim.t += 6;
+  sim.allocate();
+  assert.equal(scout.frostOrder.point, chamber);
+  place(scout, disputed);
+  disputed.contested = true;
+  sim.allocate();
+  assert.equal(scout.frostOrder.point, mineInteriors[disputed.id].chamber);
 });
 
 test('完整堡门封锁行军，破门后绕过回廊进入大厅且墙体仍挡住视线', () => {
@@ -929,7 +1042,9 @@ test('常规 40 对 40 的 AI 分配战线、争夺目标并正常结算', () =>
       const roster = sim.units.filter(unit => unit.side === side && !unit.npc);
       assert.equal(roster.length, 40);
       const targets = new Set(roster.map(unit => unit.frostOrder.point));
-      assert.equal(targets.size, 5);
+      assert.equal(targets.size, 6);
+      const mine = sim.mines.find(node => node.homeSide === side);
+      assert.equal(roster.filter(unit => unit.frostOrder.point === mineInteriors[mine.id].chamber).length, 1);
       assert.ok(targets.has(sim.graveyards.find(node => node.frontline && node.owner === side)));
       assert.ok([...targets].some(point => point.id === (side === 'p' ? 'e' : 'p') + '-captain'));
       assert.ok(targets.has(sim.graveyards.find(node => node.id === 'bridge-camp')));
@@ -944,7 +1059,7 @@ test('常规 40 对 40 的 AI 分配战线、争夺目标并正常结算', () =>
         if (unit.dead || unit.npc) continue;
         const target = unit.tgt;
         if (target?.lastHitId === unit.id && sim.t - target.lastHitT <= 1) {
-          foughtUpstairs ||= Boolean(unit.floor && target.floor === unit.floor);
+          foughtUpstairs ||= Boolean(towerBuildings[unit.floor] && target.floor === unit.floor);
           foughtInHall ||= target.npc === 'commander' && contains(forts[target.side].hall, unit);
         }
         if (sim.t > 120) continue;

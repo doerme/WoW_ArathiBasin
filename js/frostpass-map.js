@@ -59,6 +59,22 @@ export const towerBuildings = Object.fromEntries(Object.entries(layout.towerBuil
   },
 ]));
 
+export const mineInteriors = Object.fromEntries(Object.entries(layout.mineInteriors).map(([id, mine]) => [
+  id, {
+    floor: mine.floor,
+    chamber: worldPoint(mine.chamber),
+    path: mine.path.map(point => worldPoint(point)),
+    portal: { id: mine.floor, a: worldPoint(mine.portal.a), b: worldPoint(mine.portal.b) },
+  },
+]));
+const caveFloors = Object.fromEntries(Object.values(layout.mineInteriors).map(mine => [mine.floor, mine]));
+export const isMineFloor = floor => Boolean(caveFloors[floor]);
+export const transitions = Object.fromEntries([
+  ...Object.values(towerBuildings).map(tower => tower.stair),
+  ...Object.values(mineInteriors).map(mine => mine.portal),
+].map(transition => [transition.id, transition]));
+export const transitionFraction = layout.transitionFraction;
+
 export const objectives = layout.objectives.map(node => worldPoint(node, { radius: node.radius * frostpassScale }));
 export const captainPosts = Object.fromEntries(Object.entries(layout.captainPosts).map(([side, post]) => [
   side, worldPoint(post, { range: post.range * frostpassScale, bounds: worldBounds(post.bounds) }),
@@ -99,12 +115,16 @@ export function sameLevel(a, b) {
 }
 
 export function stairBetween(a, b) {
-  const stair = towerBuildings[a.floor || b.floor]?.stair;
-  if (!stair || sameLevel(a, b) || a.ramp || b.ramp) return null;
-  const from = a.floor ? stair.b : stair.a;
-  const to = a.floor ? stair.a : stair.b;
+  return isMineFloor(a.floor || b.floor) ? null : transitionBetween(a, b);
+}
+
+export function transitionBetween(a, b) {
+  const transition = transitions[a.floor || b.floor];
+  if (!transition || sameLevel(a, b) || a.ramp || b.ramp) return null;
+  const from = a.floor ? transition.b : transition.a;
+  const to = a.floor ? transition.a : transition.b;
   if ((a.floor || null) !== (from.floor || null) || (b.floor || null) !== (to.floor || null)) return null;
-  return Math.hypot(a.x - from.x, a.y - from.y) <= 1 && Math.hypot(b.x - to.x, b.y - to.y) <= 1 ? stair : null;
+  return Math.hypot(a.x - from.x, a.y - from.y) <= 1 && Math.hypot(b.x - to.x, b.y - to.y) <= 1 ? transition : null;
 }
 
 export function canWalk(a, b, gates) {
@@ -114,6 +134,14 @@ export function canWalk(a, b, gates) {
 export function sight(x, y, height, tx, ty, targetHeight, gates) {
   return layout.sight(x / frostpassScale, y / frostpassScale, height / frostpassScale,
     tx / frostpassScale, ty / frostpassScale, targetHeight / frostpassScale, gates);
+}
+
+export function combatSight(a, b, height, targetHeight, gates) {
+  if (!sameLevel(a, b)) return false;
+  const mine = caveFloors[a.floor];
+  if (mine) return layout.minePassageClear(mine, layoutPoint(a), layoutPoint(b));
+  if (isMineFloor(a.ramp)) return true;
+  return sight(a.x, a.y, height, b.x, b.y, targetHeight, gates);
 }
 
 export function routeBetween(origin, goal, gates, followRoads) {

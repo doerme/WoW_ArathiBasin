@@ -130,7 +130,6 @@ function newRun(fromSave) {
 /* ---------------- 开战 ---------------- */
 function startBattle() {
   window.FXDEMO = window.FXDEMO_FOE = null;
-  if (window.V3) $('camera-pan').hidden = false;
   /* 公平模式：两边都是 1.00，谁也别吃数值 —— 只比阵容和打法。
      关掉时敌方按波次变精锐，我方固定不加成（战术卡暂未启用）。 */
   const fair = !!run.fair;
@@ -159,6 +158,7 @@ function startBattle() {
   Engine.speed = 1;
   resetRestartButton();
   saveRun();
+  window.V3?.showBattle(mode, Sim);
   buildObjectiveList();
   buildSquadList();
   renderAll();
@@ -358,7 +358,7 @@ function mountSquadRows(container, units) {
     const trait = TRAITS[u.trait];
     if (!squadIcons.has(u.cls)) squadIcons.set(u.cls, classIcon(u.cls, cls.color).toDataURL());
     return '<button type="button" class="srow' + (u.npc ? ' npc-row' : '') + '" data-unit-id="' + u.id +
-      '" aria-pressed="false" title="点击跟随镜头">' +
+      '" aria-pressed="false">' +
       '<i class="sdot ' + u.side + '" style="background-color:' + cls.color +
       ';background-image:url(' + squadIcons.get(u.cls) + ')"></i>' +
       '<span class="sn">' + (u.npcName || cls.name) + '</span>' +
@@ -385,10 +385,20 @@ function buildSquadList() {
 
 function refreshFollowState() {
   const id = window.V3?.followedUnitId ?? null;
+  const isFirstPerson = window.V3?.isFirstPerson ?? false;
   for (const row of [...squadRows, ...supportRows]) {
     row.button.setAttribute('aria-pressed', String(row.unit.id === id));
   }
-  $('camera-release').hidden = id === null;
+  const release = $('camera-release');
+  const perspective = $('camera-perspective');
+  const restoreFocus = id === null && (document.activeElement === release || document.activeElement === perspective);
+  release.hidden = perspective.hidden = id === null;
+  perspective.setAttribute('aria-pressed', String(isFirstPerson));
+  $('camera-pan').hidden = !window.V3 || Boolean(window.FXDEMO) || isFirstPerson;
+  $('orbit-viewhint').hidden = isFirstPerson;
+  $('first-person-viewhint').hidden = !isFirstPerson;
+  if (id !== null) perspective.disabled = Sim.unitById(id)?.dead !== false;
+  if (restoreFocus) $('camera-overview').focus();
 }
 
 function refreshSquad() {
@@ -399,8 +409,11 @@ function refreshSquad() {
     supportRows = mountSquadRows($('squad-support'), support);
     refreshFollowState();
   }
-  for (const { unit: u, status: el } of [...squadRows, ...supportRows]) {
+  for (const { unit: u, button, status: el } of [...squadRows, ...supportRows]) {
     const txt = u.npc && u.dead ? '阵亡' : Sim.taskText(u);
+    const title = button.getAttribute('aria-pressed') === 'true' ? '解除跟随'
+      : u.dead ? '第三人称跟随' : '第一人称观战';
+    if (button.title !== title) button.title = title;
     if (el.textContent === txt) continue;
     el.textContent = txt;
     el.title = txt;
@@ -413,6 +426,8 @@ function refreshSquad() {
             txt.indexOf('夺点') === 0 || txt.indexOf('进攻') === 0 || txt.indexOf('打断') === 0 ? ' push' :
               txt.indexOf('死守') === 0 || txt.indexOf('驻守') === 0 || txt.indexOf('就位') === 0 ? ' back' : '');
   }
+  const perspective = $('camera-perspective');
+  if (!perspective.hidden) perspective.disabled = Sim.unitById(window.V3.followedUnitId)?.dead !== false;
 }
 
 /* ---------------- 渲染：底部 ----------------
@@ -673,8 +688,8 @@ function bindLineMode() {
       o.orderLineMode = ((o.orderLineMode == null ? 1 : o.orderLineMode) + 1) % 3;
       m = o.orderLineMode;
     }
-    const hint = $('viewhint');
-    if (hint) hint.textContent = '左键旋转 · 右键平移 · 滚轮缩放 · H 去向虚线：' + names[m];
+    const hint = $('orbit-viewhint').querySelector('.mouse-viewhint');
+    hint.textContent = '左拖旋转 · 右拖或 WASD／方向键平移 · 滚轮缩放 · H 去向虚线：' + names[m];
   });
 }
 
@@ -683,10 +698,8 @@ function bind() {
   bindPlayerCommand();
   $('battlefield').addEventListener('change', e => selectBattlefield(e.target.value));
   $('camera-overview').addEventListener('click', () => window.V3?.overview());
-  $('camera-release').addEventListener('click', () => {
-    window.V3?.followUnit(null);
-    $('camera-overview').focus();
-  });
+  $('camera-perspective').addEventListener('click', () => window.V3?.toggleFirstPerson());
+  $('camera-release').addEventListener('click', () => window.V3?.followUnit(null));
   $('stage3d').addEventListener('battle-camera-change', refreshFollowState);
   $('node-list').addEventListener('click', e => {
     const button = e.target.closest('[data-camera-x]');
@@ -794,7 +807,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     const directionPad = $('camera-pan');
     V3.init($('stage3d'), directionPad);
     window.V3 = V3;
-    directionPad.hidden = Boolean(window.FXDEMO);
+    refreshFollowState();
     $('battlefield').disabled = false;
   } catch (error) {
     console.error('3D 渲染层加载失败', error);

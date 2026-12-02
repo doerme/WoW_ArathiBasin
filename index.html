@@ -172,6 +172,7 @@
     border-radius:3px; padding:5px 8px; font:inherit; font-size:11px; cursor:pointer;
   }
   .camera-controls button:hover, .squad-sides button:hover{border-color:var(--gold); color:var(--gold)}
+  .camera-actions button[aria-pressed="true"]{border-color:var(--gold); color:var(--gold); background:#353021}
   .camera-pan button{min-width:44px; min-height:44px; padding:0 3px; white-space:nowrap}
   .camera-pan button:active{border-color:var(--gold); color:var(--gold); background:#353021}
   .touch-viewhint{display:none}
@@ -473,12 +474,16 @@
           </div>
           <div class="camera-actions">
             <button type="button" id="camera-overview">全图</button>
+            <button type="button" id="camera-perspective" aria-pressed="false" hidden>第一人称</button>
             <button type="button" id="camera-release" hidden>解除跟随</button>
           </div>
         </div>
         <div id="viewhint">
-          <span class="mouse-viewhint">左拖旋转 · 右拖或 WASD／方向键平移 · 滚轮缩放 · H 去向虚线</span>
-          <span class="touch-viewhint">单指旋转 · 双指缩放和平移</span>
+          <span id="orbit-viewhint">
+            <span class="mouse-viewhint">左拖旋转 · 右拖或 WASD／方向键平移 · 滚轮缩放 · H 去向虚线</span>
+            <span class="touch-viewhint">单指旋转 · 双指缩放和平移</span>
+          </span>
+          <span id="first-person-viewhint" hidden>第一人称 · 随单位转向 · Esc 解除跟随</span>
         </div>
       </div>
       <div id="bottom"></div>

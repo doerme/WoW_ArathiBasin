@@ -46,6 +46,7 @@ function setup() {
   const controls = Object.assign(new EventTarget(), {
     target: new Vector3(1000, 0, 1000),
     minDistance: 300,
+    enabled: true,
     update() {},
   });
   const camera = new PerspectiveCamera();
@@ -74,7 +75,7 @@ function setup() {
     dispatch(button, 'click', { detail: 1 });
   }
 
-  return { win, buttons, controls, rig, sim, rotate, tick, press, release };
+  return { win, buttons, container, camera, controls, rig, sim, rotate, tick, press, release };
 }
 
 function assertPan(delta, [x, z], distance, action) {
@@ -136,4 +137,81 @@ test('键盘或辅助技术激活按钮时也按视角移动一步', () => {
   dispatch(buttons.right, 'click', { detail: 0 });
   assertPan(tick(), [0, 1], TAP_DISTANCE, '激活向右按钮');
   assertPan(tick(), [0, 0], 0, '一次激活后的下一帧');
+});
+
+test('第一人称使用独立镜头，切换后仍跟随同一单位并恢复平移', () => {
+  const { win, buttons, container, camera, controls, rig, sim, tick } = setup();
+  const unit = { id: 1, x: 1000, y: 1000, dead: false, deaths: 0 };
+  sim.unitById = id => id === unit.id ? unit : null;
+  const changes = [];
+  container.addEventListener('battle-camera-change', event => changes.push(event.detail));
+  rig.follow(unit, sim, 'first-person');
+  rig.updateFirstPersonPose({ x: 1000, y: 132, z: 1000, yaw: Math.PI / 2 });
+
+  assert.equal(controls.enabled, false);
+  assert.notEqual(rig.activeCamera, camera);
+  assert.deepEqual(rig.activeCamera.position.toArray(), [1000, 132, 1000]);
+  assert.ok(rig.activeCamera.getWorldDirection(new Vector3()).distanceTo(new Vector3(1, 0, 0)) < 1e-8);
+  rig.updateFirstPersonPose({ x: 1004, y: 135, z: 1006, yaw: 0 });
+  assert.deepEqual(rig.activeCamera.position.toArray(), [1004, 135, 1006]);
+  assert.ok(rig.activeCamera.getWorldDirection(new Vector3()).distanceTo(new Vector3(0, 0, 1)) < 1e-8);
+  dispatch(win, 'keydown', { code: 'KeyW' });
+  dispatch(buttons.right, 'click', { detail: 0 });
+  assertPan(tick(), [0, 0], 0, '第一人称平移输入');
+
+  rig.toggleFirstPerson(sim);
+  assert.equal(rig.followedUnitId, unit.id);
+  assert.equal(rig.activeCamera, camera);
+  assert.equal(controls.enabled, true);
+  assert.deepEqual(changes, [
+    { followedUnitId: unit.id, viewMode: 'first-person' },
+    { followedUnitId: unit.id, viewMode: 'third-person' },
+  ]);
+  dispatch(win, 'keydown', { code: 'KeyW' });
+  assertPan(tick(), [0, -1], FRAME_DISTANCE, '第三人称平移');
+  assert.equal(rig.followedUnitId, null);
+});
+
+test('切换目标会更新第一人称对象，Esc 恢复自由镜头', () => {
+  const { win, camera, controls, rig, sim } = setup();
+  const a = { id: 1, x: 1000, y: 1000, dead: false, deaths: 0 };
+  const b = { id: 2, x: 1200, y: 1150, dead: true, deaths: 2 };
+  sim.unitById = id => id === a.id ? a : b;
+  const overview = () => assert.fail('有效目标无需切回全图');
+  rig.follow(a, sim, 'first-person');
+  assert.equal(rig.firstPersonUnit(sim, overview), a);
+  rig.follow(b, sim);
+  rig.toggleFirstPerson(sim);
+  assert.equal(rig.viewMode, 'third-person');
+  b.dead = false;
+  rig.toggleFirstPerson(sim);
+  assert.equal(rig.firstPersonUnit(sim, overview), b);
+
+  dispatch(win, 'keydown', { code: 'Escape' });
+  assert.equal(rig.followedUnitId, null);
+  assert.equal(rig.viewMode, 'free');
+  assert.equal(rig.activeCamera, camera);
+  assert.equal(controls.enabled, true);
+});
+
+test('第一人称目标阵亡、同帧复活或离场时只返回一次全图', () => {
+  for (const lose of [
+    unit => { unit.dead = true; },
+    unit => { unit.deaths++; },
+    (_unit, sim) => { sim.unitById = () => null; },
+  ]) {
+    const { camera, controls, rig, sim } = setup();
+    const unit = { id: 1, x: 1000, y: 1000, dead: false, deaths: 0 };
+    sim.unitById = () => unit;
+    rig.follow(unit, sim, 'first-person');
+    let overviewCount = 0;
+    const overview = () => { overviewCount++; };
+    lose(unit, sim);
+    assert.equal(rig.firstPersonUnit(sim, overview), null);
+    assert.equal(rig.firstPersonUnit(sim, overview), null);
+    assert.equal(overviewCount, 1);
+    assert.equal(rig.followedUnitId, null);
+    assert.equal(rig.activeCamera, camera);
+    assert.equal(controls.enabled, true);
+  }
 });

@@ -1,6 +1,7 @@
 import {
-  approachDistances, canWalk, captainPosts, contains, elevationAt, forts, frostpassBounds, frostpassExpansion, groundAt, objectives,
-  routeBetween, sameLevel, sight, stairBetween, towerBuildings,
+  approachDistances, canWalk, captainPosts, combatSight, contains, elevationAt, forts, frostpassBounds,
+  frostpassExpansion, groundAt, isMineFloor, mineInteriors, objectives, routeBetween, sameLevel, sight,
+  towerBuildings, transitionBetween, transitionFraction, transitions,
 } from './js/frostpass-map.js';
 import { startRecon, updateRecon } from './js/frostpass-recon.js';
 
@@ -299,9 +300,9 @@ function updateMineReinforcements(sim) {
 }
 
 function nearestPlatform(unit) {
-  const stair = towerBuildings[unit.ramp]?.stair;
-  if (!stair) return unit;
-  return distance(unit, stair.a) < distance(unit, stair.b) ? stair.a : stair.b;
+  const transition = transitions[unit.ramp];
+  if (!transition) return unit;
+  return transitionFraction(transition, unit) < 0.5 ? transition.a : transition.b;
 }
 
 function dropSalvage(sim, unit, killer) {
@@ -470,6 +471,25 @@ function updateSupport(sim) {
 
 function order(label, point) {
   return { label, point };
+}
+
+function minePatrolOrder(sim, unit, mine) {
+  let patrol = unit.frostMinePatrol;
+  if (patrol?.mineId !== mine.id) {
+    patrol = unit.frostMinePatrol = { mineId: mine.id, outside: false, waitUntil: null };
+  }
+  const { chamber, portal } = mineInteriors[mine.id];
+  const destination = patrol.outside ? portal.a : chamber;
+  if (sameLevel(unit, destination) && distance(unit, destination) < 9) {
+    patrol.waitUntil ??= sim.t + (patrol.outside ? 6 : 10);
+    if (sim.t >= patrol.waitUntil) {
+      patrol.outside = !patrol.outside;
+      patrol.waitUntil = null;
+    }
+  } else {
+    patrol.waitUntil = null;
+  }
+  return order('巡查 · ' + mine.name, patrol.outside ? portal.a : chamber);
 }
 
 function enemyPressure(node, side) {
@@ -676,6 +696,7 @@ export function createFrostpassRules(profile = 'standard') {
       unit.face = unit.side === 'p' ? 1 : -1;
       unit.frostRoute = null;
       unit.frostOrder = null;
+      unit.frostMinePatrol = null;
       unit.salvageCargo = null;
     },
 
@@ -747,18 +768,18 @@ export function createFrostpassRules(profile = 'standard') {
     canMountAt(unit) { return !unit.floor && !unit.ramp; },
     sight(x, y, height, tx, ty, targetHeight) { return sight(x, y, height, tx, ty, targetHeight, this.fortGates); },
     canAffect(a, b) {
-      return sameLevel(a, b) && this.sight(a.x, a.y, elevationAt(a.x, a.y, a) + 12,
-        b.x, b.y, elevationAt(b.x, b.y, b) + 12);
+      return sameLevel(a, b) && combatSight(a, b, elevationAt(a.x, a.y, a) + 12,
+        elevationAt(b.x, b.y, b) + 12, this.fortGates);
     },
     canHit(a, b) {
       if (!sameLevel(a, b)) return false;
       const from = elevationAt(a.x, a.y, a), to = elevationAt(b.x, b.y, b);
       if (a.role && a.role !== 'ranged' && Math.abs(from - to) > 14) return false;
-      return this.sight(a.x, a.y, from + 12, b.x, b.y, to + 12);
+      return combatSight(a, b, from + 12, to + 12, this.fortGates);
     },
     projectileSight(shot, target) {
-      return sameLevel(shot.origin, target) && this.sight(shot.originX, shot.originY, shot.originHeight,
-        target.x, target.y, elevationAt(target.x, target.y, target) + 12);
+      return combatSight({ ...shot.origin, x: shot.originX, y: shot.originY }, target, shot.originHeight,
+        elevationAt(target.x, target.y, target) + 12, this.fortGates);
     },
     distanceBetween(a, b) {
       if (!sameLevel(a, b)) return Infinity;
@@ -770,6 +791,7 @@ export function createFrostpassRules(profile = 'standard') {
       const findSalvage = !this.armory?.open;
       for (const side of Frostpass.sides) {
         const { groups, split, reserve, support } = teamOrders(this, side);
+        const homeMine = this.mines.find(mine => mine.homeSide === side);
         const reserved = new Set();
         let i = 0;
         for (const unit of this.units) {
@@ -783,6 +805,11 @@ export function createFrostpassRules(profile = 'standard') {
           const group = Math.min(Math.floor(i / 8), groups.length - 1);
           unit.frostOrder = group === 3 && unit.frostSlot >= 4 && split ? split : groups[group];
           if (group === 4 && unit.frostSlot < 5 && reserve) unit.frostOrder = reserve;
+          if (group === 3 && unit.frostSlot === 3) {
+            const disputed = this.mines.find(mine => mine.contested &&
+              (unit.floor === mineInteriors[mine.id].floor || distance(unit, mine) <= mine.radius + 240));
+            unit.frostOrder = minePatrolOrder(this, unit, disputed || homeMine);
+          }
           const courier = (group === 3 && unit.frostSlot < (isClassic ? 4 : 2))
             || (!isClassic && group === 4 && unit.frostSlot >= 6);
           if (findSalvage && courier && !unit.dead && !unit.salvageCargo) {
@@ -830,7 +857,7 @@ export function createFrostpassRules(profile = 'standard') {
       const gap = distance(unit, goal);
       const assaultHall = job?.siegeFort?.hall;
       const entering = (assaultHall && !contains(assaultHall, unit, 2))
-        || (goal.kind === 'tower' && !sameLevel(unit, goal));
+        || ((goal.kind === 'tower' || isMineFloor(goal.floor) || isMineFloor(unit.floor)) && !sameLevel(unit, goal));
       if (entering || (isClassic && unit.salvageCargo)) {
         unit.tgt = null;
         if (unit.cd <= 0 && unit.hp < unit.maxHp * 0.38) {
@@ -884,8 +911,8 @@ export function createFrostpassRules(profile = 'standard') {
       if (this.t < (unit.rootT || 0)) return;
       if (unit.transit) return this.advance(unit, unit.transit, dt, multiplier);
       if (goal.ramp) {
-        const stair = towerBuildings[goal.ramp].stair;
-        goal = unit.floor === stair.b.floor ? stair.b : stair.a;
+        const transition = transitions[goal.ramp];
+        goal = unit.floor === transition.b.floor ? transition.b : transition.a;
       }
       if (sameLevel(unit, goal) && distance(unit, goal) <= 0.65) return;
       let route = unit.frostRoute;
@@ -904,16 +931,16 @@ export function createFrostpassRules(profile = 'standard') {
       const next = route.points[route.next];
       if (!next) return;
       if (!sameLevel(unit, next)) {
-        const stair = stairBetween(unit, next);
-        if (!stair) {
+        const transition = transitionBetween(unit, next);
+        if (!transition) {
           unit.frostRoute = null;
           return;
         }
-        const from = unit.floor ? stair.b : stair.a;
+        const from = unit.floor ? transition.b : transition.a;
         unit.x = from.x;
         unit.y = from.y;
         this.dismount(unit);
-        unit.ramp = stair.id;
+        unit.ramp = transition.id;
         unit.transit = next;
       }
       this.advance(unit, next, dt, multiplier);
@@ -950,9 +977,11 @@ export function createFrostpassRules(profile = 'standard') {
     displace(unit, x, y) {
       if (unit.npc === 'commander') return;
       if (unit.ramp) {
-        const { a, b } = towerBuildings[unit.ramp].stair;
-        unit.x = a.x;
-        unit.y = clamp(y, b.y, a.y);
+        const transition = transitions[unit.ramp];
+        const { a, b } = transition;
+        const t = transitionFraction(transition, { x, y });
+        unit.x = a.x + (b.x - a.x) * t;
+        unit.y = a.y + (b.y - a.y) * t;
         return;
       }
       const dx = x - unit.x, dy = y - unit.y;
