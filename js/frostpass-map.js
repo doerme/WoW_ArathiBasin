@@ -44,6 +44,7 @@ export const forts = Object.fromEntries(Object.entries(layout.forts).map(([side,
     hall: worldBounds(fort.hall),
     gate: worldPoint(fort.gate, { width: fort.gate.width * frostpassScale }),
     commander: worldPoint(fort.commander),
+    approach: worldPoint(fort.approach),
     spawn: worldPoint(fort.spawn, { spread: fort.spawn.spread * frostpassScale }),
     rally: worldPoint(fort.rally),
     supply: worldPoint(fort.supply, { radius: fort.supply.radius * frostpassScale }),
@@ -61,6 +62,10 @@ export const towerBuildings = Object.fromEntries(Object.entries(layout.towerBuil
 ]));
 
 export const objectives = layout.objectives.map(node => worldPoint(node, { radius: node.radius * frostpassScale }));
+export const captainPosts = Object.fromEntries(Object.entries(layout.captainPosts).map(([side, post]) => [
+  side, worldPoint(post, { range: post.range * frostpassScale, bounds: worldBounds(post.bounds) }),
+]));
+export const landmarks = layout.landmarks.map(site => worldPoint(site));
 export const passes = layout.passes.map(pass => worldPoint(pass));
 export const crossings = layout.crossings.map(crossing => worldPoint(crossing, {
   width: crossing.width * frostpassScale,
@@ -108,3 +113,26 @@ export function routeBetween(origin, goal, gates, followRoads) {
   return layout.routeBetween(layoutPoint(origin), localGoal, gates, followRoads)
     .map(point => point === localGoal ? goal : worldPoint(point));
 }
+
+function marchLength(origin, goal, followRoads) {
+  const route = routeBetween(origin, goal, undefined, followRoads);
+  if (route.at(-1) !== goal) return Infinity;
+  return route.reduce((sum, point, i) => {
+    const previous = route[i - 1] ?? origin;
+    return sum + Math.hypot(point.x - previous.x, point.y - previous.y);
+  }, 0);
+}
+
+const keeps = Object.entries(forts).map(([side, fort]) => ({
+  id: 'commander-' + side, approach: fort.approach,
+  interior: marchLength(fort.approach, fort.commander, false),
+}));
+const roadDestinations = [...objectives, ...Object.values(captainPosts), ...landmarks, ...passes, ...crossings,
+  ...Object.values(forts).map(fort => fort.supply)];
+
+export const approachDistances = Object.fromEntries(Object.entries(forts).map(([side, { spawn }]) => [
+  side, new Map([
+    ...roadDestinations.map(site => [site.id, marchLength(spawn, towerBuildings[site.id]?.approach ?? site, true)]),
+    ...keeps.map(keep => [keep.id, marchLength(spawn, keep.approach, true) + keep.interior]),
+  ]),
+]));

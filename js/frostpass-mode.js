@@ -1,5 +1,5 @@
 import { createFrostpassRules, Frostpass } from '../frostpass.js';
-import { crossings, elevationAt, forts, passes } from './frostpass-map.js';
+import { approachDistances, captainPosts, crossings, elevationAt, forts, landmarks, passes } from './frostpass-map.js';
 import { mountFrostpassScene } from './frostpass-scene.js';
 
 const { teamNames, sides } = Frostpass;
@@ -14,11 +14,18 @@ const defaultLineup = [
 
 const secondsLeft = (sim, at) => Math.max(0, Math.ceil(at - sim.t));
 const pct = value => Math.round(Math.max(0, Math.min(1, value)) * 100);
-const commanderHp = unit => unit.dead ? 0 : Math.max(1, pct(unit.hp / unit.maxHp));
+const unitHp = unit => unit.dead ? 0 : Math.max(1, pct(unit.hp / unit.maxHp));
+
+function distanceHint(id) {
+  const [north, south] = sides.map(side => approachDistances[side].get(id));
+  if (!Number.isFinite(north) || !Number.isFinite(south)) return '';
+  return ' · 出生点沿路距离（世界单位）北 ' + Math.round(north) + ' / 南 ' + Math.round(south);
+}
 
 function row(id, name, point) {
   const hint = '定位' + name + (point.floor ? '二楼' : point.building ? '大厅' : '') +
-    (point.supplyTower ? ' · 焚毁扣除援军' : '');
+    (point.supplyTower ? ' · 焚毁扣除援军' : '') + distanceHint(id) +
+    (point.building && !point.floor ? '（堡门开启时）' : '');
   const building = point.building ? ' data-camera-building="' + point.building + '"' : '';
   return '<button type="button" class="nrow frost-objective" data-camera-x="' + point.x +
     '" data-camera-y="' + point.y + '" title="' + hint + '"' + building + '>' +
@@ -32,7 +39,7 @@ const routes = [...crossings, ...passes].sort((a, b) => a.y - b.y);
 function routeRow(route) {
   return '<button type="button" class="nrow frost-objective" data-camera-x="' + route.x +
     '" data-camera-y="' + route.y + '" data-camera-height="' + elevationAt(route.x, route.y) +
-    '" title="定位' + route.name + '">' +
+    '" title="定位' + route.name + distanceHint(route.id) + '">' +
     '<span class="nn">' + route.name + '</span></button>';
 }
 
@@ -74,7 +81,7 @@ function nodeStatus(sim, node) {
         ? [wagon.side, '遇袭', 'burning', wagon.interceptProgress, '#dd865c']
         : [wagon.side, wagon.escorted ? '补给车在途' : '待护送', 'active', 0];
     }
-    return [node.owner, secondsLeft(sim, node.dispatchAt) + ' 秒后发车', 'idle', 0];
+    return [node.owner, '援军 · ' + secondsLeft(sim, node.reinforceAt) + ' 秒', 'idle', 0];
   }
   return [node.owner, node.owner ? teamNames[node.owner] : '中立', 'idle', 0];
 }
@@ -124,13 +131,15 @@ export const frostpassMode = {
   buildObjectives(sim, $) {
     const commanders = sides.map(side =>
       row('commander-' + side, sim.commanders[side].npcName, forts[side].commander)).join('');
-    const groups = [['tower', '哨塔'], ['graveyard', '前线复活点'], ['mine', '矿场'], ['armory', '军械']];
+    const captains = sides.map(side => row(captainPosts[side].id, sim.captains[side].npcName, captainPosts[side])).join('');
+    const groups = [['tower', '哨塔'], ['graveyard', '复活点'], ['mine', '矿场'], ['armory', '军械']];
     const supplies = sides.map(side => row('supply-' + side, forts[side].supply.name, forts[side].supply)).join('');
     const objectives = groups.map(([kind, title]) => {
       const nodes = sim.nodes.filter(node => node.kind === kind).sort((a, b) => a.y - b.y);
       return nodes.length ? group(title, nodes.map(node => row(node.id, node.name, node)).join('')) : '';
     }).join('');
-    $('node-list').innerHTML = group('指挥官', commanders) + objectives + group('军资交付', supplies) +
+    $('node-list').innerHTML = group('指挥官', commanders) + group('前线队长', captains) + objectives + group('军资交付', supplies) +
+      group('地标', landmarks.map(routeRow).join('')) +
       group('通道', routes.map(routeRow).join('')) +
       '<div class="frost-readiness"><span id="frost-readiness-p"></span><span id="frost-readiness-e"></span></div>' +
       '<div class="frost-recon" id="frost-recon" hidden></div>';
@@ -142,7 +151,10 @@ export const frostpassMode = {
       const health = leader.hp / leader.maxHp;
       const guards = sim.guards[side].filter(unit => !unit.dead).length;
       setObjective($, 'commander-' + side, side,
-        leader.dead ? '已阵亡' : commanderHp(leader) + '% · 近卫 ' + guards, leader.dead ? 'lost' : 'idle', health);
+        leader.dead ? '已阵亡' : unitHp(leader) + '% · 近卫 ' + guards, leader.dead ? 'lost' : 'idle', health);
+      const captain = sim.captains[side];
+      setObjective($, captainPosts[side].id, side, captain.dead ? '已阵亡' : unitHp(captain) + '%',
+        captain.dead ? 'lost' : 'idle', captain.hp / captain.maxHp);
       setObjective($, 'supply-' + side, side, '入库 ' + sim.salvageDelivered[side], 'idle',
         sim.salvageReserve[side] / Frostpass.salvageCost);
       const supports = sim.units.filter(unit => unit.side === side && unit.npc === 'support' && !unit.dead).length;

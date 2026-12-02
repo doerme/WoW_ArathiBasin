@@ -5,8 +5,8 @@ const { join } = require('node:path');
 
 const { Frostpass, createFrostpassRules } = require('../frostpass.js');
 const {
-  canWalk, contains, crossings, elevationAt, forts, frostpassBounds, groundAt, objectives,
-  passes, playableBounds, riverCenterAt, riverHalfWidthAt, roadSegments, routeBetween, stairBetween,
+  approachDistances, canWalk, captainPosts, contains, crossings, elevationAt, forts, frostpassBounds, groundAt,
+  landmarks, objectives, passes, playableBounds, riverCenterAt, riverHalfWidthAt, roadSegments, routeBetween, stairBetween,
   towerBuildings, valleyCenterAt, valleyHalfWidthAt,
 } = require('../js/frostpass-map.js');
 const layout = require('../js/frostpass-layout.js');
@@ -140,7 +140,9 @@ test('双方从出生区沿实际寻路到谷心的开局耗时差不超过 15%'
   const sim = start();
   const unit = add(sim, 'p');
   const center = sim.graveyards.find(node => node.id === 'bridge-camp');
-  assert.equal(groundAt(center.x, center.y), 25 * 2 * previousScale);
+  const snowfield = layout.landmarks.find(site => site.id === 'windplain');
+  const scale = 2 * previousScale;
+  assert.ok(groundAt(center.x, center.y) - groundAt(snowfield.x * scale, snowfield.y * scale) > 50);
   const times = Object.values(forts).map(({ spawn }) => {
     place(unit, spawn);
     const startAt = sim.t;
@@ -150,9 +152,9 @@ test('双方从出生区沿实际寻路到谷心的开局耗时差不超过 15%'
   assert.ok(Math.max(...times) <= Math.min(...times) * 1.15, `双方行军耗时为 ${times.join(' 和 ')} 秒`);
 });
 
-test('七处复活营地和两端出生区的落点均为可通行平地', () => {
+test('五处复活营地和两端出生区的落点均为可通行平地', () => {
   const graveyards = objectives.filter(node => node.kind === 'graveyard');
-  assert.equal(graveyards.length, 7);
+  assert.equal(graveyards.length, 5);
   const spawns = [...graveyards.map(node => ({ ...node, spread: 15 })), forts.p.spawn, forts.e.spawn];
   const gates = { p: false, e: false };
   for (const spawn of spawns) {
@@ -167,10 +169,11 @@ test('七处复活营地和两端出生区的落点均为可通行平地', () =>
 });
 
 test('两翼通道能绕过谷心，双向连接各自河岸的战术据点', () => {
-  const site = id => objectives.find(node => node.id === id);
+  const upper = crossings[0];
+  const eastBank = { x: upper.x + upper.span / 2, y: upper.y };
   const routes = [
-    [passes[0], towerBuildings['snow-beacon'].approach, site('meltwater-staging'), -1],
-    [passes[1], site('spruce-staging'), towerBuildings['rime-beacon'].approach, 1],
+    [passes[0], towerBuildings['snow-beacon'].approach, landmarks[0], -1],
+    [passes[1], eastBank, towerBuildings['rime-beacon'].approach, 1],
   ];
   for (const [pass, north, south, bank] of routes) {
     for (const [from, to] of [[north, pass], [pass, south], [south, pass], [pass, north]]) {
@@ -179,6 +182,43 @@ test('两翼通道能绕过谷心，双向连接各自河岸的战术据点', ()
       assert.ok(path.every((p, i) => canWalk(path[i - 1] ?? from, p)));
       assert.ok(path.every(p => bank * (p.x - riverCenterAt(p.y)) > riverHalfWidthAt(p.y)));
     }
+  }
+});
+
+test('八塔、五处复活点、两矿和两座队长岗均可达，开局矿道距离相近', () => {
+  const mineLengths = [];
+  for (const side of Frostpass.sides) {
+    const distances = approachDistances[side];
+    assert.ok([...distances.values()].every(Number.isFinite));
+    const towers = objectives.filter(node => node.kind === 'tower' && node.owner === side);
+    assert.equal(towers.length, 4);
+    const rear = towers.filter(node => node.supplyTower).map(node => distances.get(node.id));
+    const front = towers.filter(node => !node.supplyTower).map(node => distances.get(node.id));
+    assert.equal(rear.length, 2);
+    assert.ok(Math.max(...rear) < Math.min(...front));
+    const mine = objectives.find(node => node.homeSide === side);
+    mineLengths.push(distances.get(mine.id));
+    const captain = captainPosts[side];
+    const outpost = objectives.find(node => node.frontline && node.owner === side);
+    assert.ok(pathLength([captain, outpost]) < 275);
+    assert.ok(canWalk(captain, outpost));
+  }
+  assert.ok(Math.max(...mineLengths) <= Math.min(...mineLengths) * 1.05);
+  const [snowfield, ridge] = landmarks;
+  assert.ok(groundAt(ridge.x, ridge.y) - groundAt(snowfield.x, snowfield.y) > 120);
+});
+
+test('松脊关道接通谷口主路，入口两侧岩坡阻挡直穿', () => {
+  const [north, pass, south] = layout.pineGorgeRoad;
+  assert.equal(layout.passes.find(({ id }) => id === 'pine-gorge'), pass);
+  for (const [from, to] of [[north, south], [south, north]]) {
+    assert.deepEqual(layout.routeBetween(from, to, undefined, true), [pass, to]);
+  }
+  const approachGrade = layout.groundAt(north.x, north.y);
+  for (const offset of [-66, 66]) {
+    const ridge = { x: north.x + offset, y: north.y };
+    assert.ok(layout.groundAt(ridge.x, ridge.y) - approachGrade > 75);
+    assert.equal(layout.canWalk(north, ridge), false);
   }
 });
 
@@ -237,12 +277,13 @@ test('南北前哨可被夺取，复活资格跟随当前控制方', () => {
   }
 });
 
-test('翼侧营地中立开局，占领方能在安全时就近复活', () => {
-  const sim = start();
-  const camps = sim.graveyards.filter(node => node.stagingFor);
-  assert.deepEqual(camps.map(node => [node.stagingFor, node.owner]), [['p', null], ['e', null]]);
-  for (const camp of camps) {
-    const unit = add(sim, camp.stagingFor);
+test('谷心高台是唯一中立复活点，控制方改变时交接复活资格', () => {
+  for (const side of Frostpass.sides) {
+    const sim = start();
+    const neutral = sim.graveyards.filter(node => !node.owner);
+    assert.deepEqual(neutral.map(node => node.id), ['bridge-camp']);
+    const [camp] = neutral;
+    const unit = add(sim, side);
     claimPoint(sim, unit, camp);
     sim.kill(unit, null);
     assert.equal(sim.spawnPoint(unit).id, camp.id);
@@ -585,6 +626,29 @@ test('堡内近卫可选敌交战，阵亡不会复活或增加正式损失', ()
   assert.equal(guard.dead, true);
 });
 
+test('前线队长守卫各自岗哨，常规阵亡损失援军，经典围攻仍由指挥官决胜', () => {
+  for (const profile of ['standard', 'classic']) {
+    const sim = start(profile);
+    for (const side of Frostpass.sides) {
+      const captain = sim.captains[side];
+      const post = captainPosts[side];
+      assert.deepEqual([captain.x, captain.y], [post.x, post.y]);
+      const attacker = add(sim, side === 'p' ? 'e' : 'p');
+      place(attacker, { x: post.x + 8, y: post.y });
+      sim.act(captain, 1 / 30);
+      assert.equal(captain.tgt, attacker);
+      assert.equal(captain.state, 'fight');
+      const score = sim.score[side];
+      sim.kill(captain, attacker);
+      sim.kill(captain, attacker);
+      assert.equal(sim.score[side], score - (sim.isClassic ? 0 : Frostpass.captainLoss));
+      assert.equal(captain.respawnAt, Infinity);
+      sim.checkEnd();
+      assert.equal(sim.over, false);
+    }
+  }
+});
+
 test('攻城组破门后途经前院进入大厅并在室内攻击指挥官或近卫', () => {
   const sim = start();
   const attackers = Array.from({ length: 17 }, () => add(sim, 'p'));
@@ -649,6 +713,7 @@ test('矿车需要护卫才前进，单矿不重复出车，连续 3 秒无人�
     }
   }
   const mine = sim.mines[0];
+  sim.mines[1].dispatchAt = Infinity;
   const enemy = add(sim, 'e');
   const guard = add(sim, 'p');
   mine.owner = 'p';
@@ -686,6 +751,31 @@ test('矿车需要护卫才前进，单矿不重复出车，连续 3 秒无人�
   assert.equal(sim.wagons.length, 0);
   assert.equal(sim.score.p, 400);
   assert.equal(sim.readiness.p, 1);
+});
+
+test('常规矿场按周期补员，易手从新周期开始且援军有上限', () => {
+  const sim = start();
+  const [north, south] = sim.mines;
+  assert.deepEqual([north.owner, south.owner], ['p', 'e']);
+  north.dispatchAt = south.dispatchAt = south.reinforceAt = Infinity;
+  const interval = Frostpass.mineReinforcementInterval;
+  const supply = Frostpass.mineReinforcements;
+  const maximum = sim.scoreTarget;
+  sim.score = { p: maximum - 12, e: maximum - 2 };
+  tickObjectives(sim, interval - 1);
+  assert.equal(sim.score.p, maximum - 12);
+  tickObjectives(sim, 1);
+  const previousScore = maximum - 12 + supply;
+  assert.equal(sim.score.p, previousScore);
+  claimPoint(sim, add(sim, 'e'), north);
+  assert.equal(north.reinforceAt, sim.t + interval);
+  tickObjectives(sim, interval - 1);
+  assert.deepEqual(sim.score, { p: previousScore, e: maximum - 2 });
+  tickObjectives(sim, 1);
+  assert.deepEqual(sim.score, { p: previousScore, e: maximum });
+  sim.score.e = 0;
+  tickObjectives(sim, interval);
+  assert.equal(sim.score.e, 0);
 });
 
 test('军械站开放期和只领一次奖励受限，支援小队同一时间只保留一组', () => {
@@ -754,6 +844,9 @@ test('敌方正式队员掉落军资，后勤捡取、死亡后交接、运回�
   const roster = Array.from({ length: 40 }, () => add(sim, 'p'));
   const enemy = add(sim, 'e');
   const drop = sim.graveyards.find(node => node.owner === 'p');
+  sim.t = Frostpass.wagonInterval;
+  sim.afterProjectiles(0);
+  assert.equal(sim.wagons.length, 2);
   for (let i = 0; i < Frostpass.salvageCost; i++) {
     const victim = add(sim, 'e');
     place(victim, drop);
@@ -797,7 +890,7 @@ test('敌方正式队员掉落军资，后勤捡取、死亡后交接、运回�
   assert.equal(sim.salvageReserve.p, 0);
   assert.equal(sim.readiness.p, 1);
 
-  sim.t = Frostpass.salvageLifetime;
+  sim.t += Frostpass.salvageLifetime;
   sim.afterProjectiles(0);
   assert.deepEqual(sim.salvage, []);
 });
@@ -816,10 +909,10 @@ test('常规 40 对 40 的 AI 分配战线、争夺目标并正常结算', () =>
       const targets = new Set(roster.map(unit => unit.frostOrder.point));
       assert.equal(targets.size, 5);
       assert.ok(targets.has(sim.graveyards.find(node => node.frontline && node.owner === side)));
-      assert.ok(targets.has(sim.graveyards.find(node => node.stagingFor === side)));
+      assert.ok([...targets].some(point => point.id === (side === 'p' ? 'e' : 'p') + '-captain'));
       assert.ok(targets.has(sim.graveyards.find(node => node.id === 'bridge-camp')));
     }
-    const camps = sim.graveyards.filter(node => node.frontline || node.stagingFor || node.id === 'bridge-camp');
+    const camps = sim.graveyards.filter(node => node.frontline || node.id === 'bridge-camp');
     const reached = new Set();
     const flanks = new Set();
     const centerY = crossings[1].y;

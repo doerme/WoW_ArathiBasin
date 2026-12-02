@@ -1,8 +1,8 @@
 import * as THREE from '../lib/three/three.module.min.js';
 import {
-  beveledFootprint, bridgeDeckAt, contains, containsBeveled, crossings, elevationAt, forts, frostpassBounds,
-  groundAt, iceAt, ledgeBoardwalk, mineEntrances, objectives, passes, playableBounds, riverCenterAt,
-  riverHalfWidthAt, roadSegments, towerBuildings, valleyCenterAt, valleyHalfWidthAt,
+  beveledFootprint, bridgeDeckAt, captainPosts, contains, containsBeveled, crossings, elevationAt, forts, frostpassBounds,
+  groundAt, iceAt, landmarks, ledgeBoardwalk, mineEntrances, objectives, passes, playableBounds, riverCenterAt,
+  pineGorgeRoad, riverHalfWidthAt, roadSegments, towerBuildings, valleyCenterAt, valleyHalfWidthAt,
 } from './frostpass-layout.js';
 import { architectureShapes, bannerTexture, canopy, lantern, stoneCourses, stonePortal, timberFrame,
   windowInset } from './frostpass-architecture.js';
@@ -12,15 +12,16 @@ import { unitModelHeight } from './unit-forms.js';
 const sideColor = { p: 0x58b8ed, e: 0xe56542, neutral: 0xa2a8a7 };
 const snow = 0xd8e8ef;
 const shades = {
-  p: { wall: 0x7b92a0, dark: 0x485d6c, trim: 0x9aafbd, roof: 0x465a6b,
+  p: { wall: 0x7b92a0, dark: 0x485d6c, trim: 0xaebfc8, roof: 0x344f6e,
     stone: [0x748c9c, 0x69818e, 0x8fa3ad, 0x7f979d, 0x687f91], window: 0x9bb7b5 },
-  e: { wall: 0x655a50, dark: 0x413833, trim: 0x98755b, roof: 0x663d34,
+  e: { wall: 0x6b5848, dark: 0x3e302b, trim: 0xa47a58, roof: 0x824337,
     stone: [0x5d666a, 0x6b7170, 0x76807f, 0x545f64, 0x687273], window: 0xffb779 },
 };
 
 const clamp = THREE.MathUtils.clamp;
 const lerp = THREE.MathUtils.lerp;
 const ford = crossings.find(crossing => crossing.kind === 'ford');
+const [snowfield, ridgeShelf] = landmarks;
 const roofSnowCover = 0.74;
 const hipRidge = 0.26;
 const hipSnowDepth = 2 * (hipRidge + (0.5 - hipRidge) * roofSnowCover);
@@ -249,7 +250,8 @@ function buildGround(root) {
   const drift = new THREE.Color(0xacbfca), fresh = new THREE.Color(0xecf1f0);
   const slate = new THREE.Color(0x485b6e), scree = new THREE.Color(0x675e57);
   const granite = new THREE.Color(0x84949d), ice = new THREE.Color(0x3d7898);
-  const packedSnow = new THREE.Color(0x9b998a), trailEarth = new THREE.Color(0x8c795b);
+  const packedSnow = new THREE.Color(0xb8b8aa), trailEarth = new THREE.Color(0x8c795b);
+  const heath = new THREE.Color(0x737366);
   const riverbank = new THREE.Color(0x77989e), frost = new THREE.Color(0xa9d1dc);
   const colour = new THREE.Color(), exposedRock = new THREE.Color(), trail = new THREE.Color();
   for (const [row, z] of zs.entries()) {
@@ -258,6 +260,7 @@ function buildGround(root) {
     const south = THREE.MathUtils.smoothstep(z, ford.y - 145, ford.y + 310);
     const upland = Math.max(1 - THREE.MathUtils.smoothstep(z, 390, crossings[0].y), south * 0.75);
     const fordSnow = 1 - THREE.MathUtils.smoothstep(Math.abs(z - ford.y), 9, ford.width * 0.63);
+    const fieldZ = (z - snowfield.y) / 126;
     exposedRock.lerpColors(slate, scree, south);
     trail.lerpColors(packedSnow, trailEarth, south);
     for (const [column, x] of xs.entries()) {
@@ -281,14 +284,19 @@ function buildGround(root) {
       if (riverWidth > 0 && shore <= riverWidth) {
         colour.lerpColors(ice, frost, clamp((shore / riverWidth) ** 2 * 0.59 + grain * 0.19 + fordSnow * 0.49, 0, 1));
       } else {
-        const fracture = Math.sin(elevation / 13 + z / 53 + x / 78 + Math.sin(x / 28 + z / 75) * 0.48);
+        const fracture = Math.sin(elevation / 9 + z / 59 - x / 108 + Math.sin(x / 44 + z / 65) * 0.52);
         const shelf = THREE.MathUtils.smoothstep(fracture, -0.67, 0.63);
         const exposed = THREE.MathUtils.smoothstep(slope, 0.25, 1.05);
         const bank = riverWidth > 0 ? (1 - THREE.MathUtils.smoothstep(shore - riverWidth, 0, 24)) * (1 - fordSnow) : 0;
         const traffic = onRoad(x, z);
+        const thaw = Math.sin(x / 44 + z / 73) * Math.cos(z / 56 - x / 126) + Math.sin(z / 22 + x / 28) * 0.24;
+        const fieldX = (x - snowfield.x) / 91;
+        const field = 1 - THREE.MathUtils.smoothstep(Math.hypot(fieldX, fieldZ), 0.32, 1);
         colour.lerpColors(drift, fresh, grain).lerp(exposedRock, exposed * (0.41 + shelf * 0.51));
         colour.lerp(granite, exposed * (1 - shelf) * (0.21 + upland * 0.23));
-        colour.lerp(riverbank, bank * 0.43).lerp(trail, traffic * (0.65 + south * 0.12 + grain * 0.13));
+        colour.lerp(fresh, field * (1 - exposed) * (0.50 + 0.24 * Math.cos((x + z * 0.28) / 13)));
+        colour.lerp(heath, THREE.MathUtils.smoothstep(thaw, 0.28, 0.94) * south * (1 - exposed) * 0.52);
+        colour.lerp(riverbank, bank * 0.43).lerp(trail, traffic * (0.43 + south * 0.35 + grain * 0.13));
       }
       colour.multiplyScalar(0.92 + grain * 0.13).toArray(colors, offset);
       if (row === zs.length - 1 || column === xs.length - 1) continue;
@@ -332,14 +340,16 @@ function buildAlpineScenery(subject) {
   const random = randomSequence(18041);
   const { minX, maxX, minY, maxY } = playableBounds;
   const pale = [0xa6bccd, 0xd2e1e9, 0xe2edf2];
-  const alpine = [0x294b50, 0x365c62, 0x45696e];
-  const woodland = [0x263e37, 0x335347, 0x4c6650];
+  const alpine = [0x2b424a, 0x3e5962, 0x4e6970];
+  const woodland = [0x303d33, 0x3b5240, 0x536744];
   const rock = [0x637482, 0x798a95, 0x4e6278];
   const towers = Object.values(towerBuildings);
   const portals = Object.values(mineEntrances);
   function onOpenGround(x, z) {
     return x >= minX - 60 && x <= maxX + 60 && z >= minY - 70 && z <= maxY + 70
       && !iceAt(x, z) && onRoad(x, z, 30) < 0.16
+      && Math.hypot(x - snowfield.x, z - snowfield.y) > 82
+      && Math.hypot(x - ridgeShelf.x - 31, z - ridgeShelf.y) > 72
       && !objectives.some(node => Math.hypot(x - node.x, z - node.y) < node.radius + 25)
       && !towers.some(tower => contains(tower.bounds, { x, y: z }, -14))
       && !portals.some(portal => Math.hypot(x - portal.x, z - portal.y) < 52)
@@ -371,10 +381,11 @@ function buildAlpineScenery(subject) {
       for (let layer = 0; layer < 3; layer++) {
         const width = height * (0.54 - layer * 0.13);
         const baseY = y + height * (0.39 + layer * 0.225);
-        subject.add('fir', fern[layer], x, baseY, z, width, height * 0.52, width, turn + layer * 0.09);
+        const boughYaw = turn + layer * 0.61;
+        subject.add('bough', fern[layer], x, baseY, z, width, height * 0.52, width, boughYaw);
         const crown = south ? 0.70 : 0.84;
-        subject.add('fir', pale[layer], x, baseY + height * (south ? 0.16 : 0.10), z,
-          width * crown, height * 0.42, width * crown, turn + layer * 0.09);
+        subject.add('bough', pale[layer], x + width * 0.037, baseY + height * (south ? 0.135 : 0.085), z,
+          width * crown, height * 0.40, width * crown, boughYaw + 0.17);
       }
     }
   }
@@ -384,8 +395,12 @@ function buildAlpineScenery(subject) {
     if (!onOpenGround(x, z)) continue;
     const y = sceneryElevation(x, z), size = 5 + random() ** 1.65 * 27, turn = random() * Math.PI;
     const tilt = random() * 0.78 - 0.39;
-    subject.add('stone', rock[i % 3], x, y - size * 0.10, z, size * 1.60, size, size * 1.2, turn, tilt);
-    if (size > 14) subject.add('stone', pale[i % 3], x, y + size * 0.22, z,
+    const seat = Math.min(y, sceneryElevation(x - size * 0.38, z), sceneryElevation(x + size * 0.38, z),
+      sceneryElevation(x, z - size * 0.29), sceneryElevation(x, z + size * 0.29));
+    if (y - seat > size * 0.62) continue;
+    const bed = lerp(y, seat, 0.68);
+    subject.add('stone', rock[i % 3], x, bed - size * 0.10, z, size * 1.60, size, size * 1.2, turn, tilt);
+    if (size > 14) subject.add('stone', pale[i % 3], x, bed + size * 0.22, z,
       size * 1.42, size * 0.55, size, turn, tilt);
   }
 }
@@ -432,7 +447,7 @@ function buildOutcrops(root) {
     }
   }
   for (const [x, z, width, height, depth, yaw] of [
-    [479, 416, 86, 99, 142, -0.2], [724, 554, 73, 75, 105, 0.24],
+    [439, 425, 80, 93, 123, -0.2], [724, 554, 73, 75, 105, 0.24],
     [565, 832, 87, 62, 92, 0.29], [909, 882, 88, 76, 110, -0.26],
     [572, 1105, 83, 62, 105, 0.23], [1026, 1302, 83, 61, 115, -0.2],
     [602, 1592, 102, 84, 96, -0.51], [1061, 1726, 92, 82, 135, 0.5],
@@ -468,6 +483,9 @@ function viewBounds(buildings) {
     if (!site.floor) bounds.push(new THREE.Vector3(site.x, groundAt(site.x, site.y) + 64, site.y));
   }
   for (const { x, y } of passes) bounds.push(new THREE.Vector3(x, groundAt(x, y) + 45, y));
+  for (const { x, y } of [...landmarks, ...Object.values(captainPosts)]) {
+    bounds.push(new THREE.Vector3(x, groundAt(x, y) + 42, y));
+  }
   return { bounds, center: new THREE.Vector3(centerX, groundAt(centerX, centerZ) + 18, centerZ) };
 }
 
@@ -637,6 +655,24 @@ function fortWallDetails(batch, wall, base, paint, masonry) {
   }
 }
 
+function buildCrenellations(batch, walls, top, paint) {
+  for (const wall of walls) {
+    const { a, b } = wall;
+    const dx = b.x - a.x, dz = b.y - a.y;
+    const length = Math.hypot(dx, dz);
+    const yaw = -Math.atan2(dz, dx);
+    const count = Math.max(1, Math.round(length / 15));
+    wallMesh(batch, { ...wall, thickness: 10 }, top, paint.dark, 4);
+    for (let i = 0; i < count; i++) {
+      const t = (i + 0.5) / count;
+      const x = lerp(a.x, b.x, t), z = lerp(a.y, b.y, t);
+      const width = Math.min(length / count - 1.2, 9);
+      batch.add('quoin', paint.stone[i % paint.stone.length], x, top + 7, z, width, 8, 10, yaw);
+      batch.add('quoin', snow, x, top + 11, z, width + 0.7, 1.9, 10.6, yaw);
+    }
+  }
+}
+
 function buildCourtyard(batch, fort) {
   const { side, base, direction, gate, yard } = fort;
   const paint = shades[side];
@@ -700,7 +736,7 @@ function buildFortGate(batch, moving, fort, wall, paint) {
 function buildBastions(batch, fort, paint) {
   const { base, direction, side } = fort;
   const masonry = side === 'p';
-  for (const { x, y: z, width, depth, height } of fort.bastions) {
+  for (const { x, y: z, width, depth, height, walls } of fort.bastions) {
     const shoulder = height * 0.56;
     batch.add('battered', paint.stone[1], x, base + shoulder / 2 - 2, z, width, shoulder + 5, depth);
     for (const fraction of [0.23, 0.48, 0.73, 0.97]) {
@@ -716,8 +752,14 @@ function buildBastions(batch, fort, paint) {
     const end = Math.sign(z - fort.y);
     windowInset(batch, x, base + shoulder + shaftHeight * 0.56, z + end * depth * 0.404,
       5, 9, end < 0 ? Math.PI : 0, paint.window);
-    canopy(batch, paint.roof, snow, x, base + height, z, width + 8, depth + 8,
-      masonry ? 13 : 20, !masonry);
+    const top = base + height;
+    if (masonry) {
+      batch.add('octagon', paint.dark, x, top, z, width + 1, 5, depth + 1);
+      batch.add('octagon', snow, x, top + 2.5, z, width - 2, 1.3, depth - 2);
+      buildCrenellations(batch, walls, top + 1.8, paint);
+    } else {
+      canopy(batch, paint.roof, snow, x, top, z, width + 8, depth + 8, 20, true);
+    }
   }
 }
 
@@ -727,17 +769,27 @@ function buildHallCanopy(batch, fort, paint) {
   const x = (hall.minX + hall.maxX) / 2;
   const width = hall.maxX - hall.minX, depth = hall.maxY - hall.minY;
   const top = base + hallHeight;
-  batch.add('octagon', paint.dark, x, top + 1.5, z, width + 12, 5, depth + 10);
-  canopy(batch, paint.roof, snow, x, top + 2, z, width + 18, depth + 14, masonry ? 24 : 34, !masonry);
   const galleryX = (gallery.minX + gallery.maxX) / 2;
   roof(batch, paint.roof, galleryX, base + galleryHeight - 1, z, gallery.maxX - gallery.minX + 7,
     gallery.maxY - gallery.minY + 10, masonry ? 10 : 17, 0, 'hip');
   if (masonry) {
-    for (const across of [-40, 39]) {
-      batch.add('octagon', paint.stone[0], x - 14, top + 19, z + across, 13, 14, 14);
-      batch.add('quoin', snow, x - 14, top + 26.6, z + across, 15, 2.7, 15);
+    batch.add('box', paint.trim, x, top + 1.5, z, width + 12, 5, depth + 10);
+    roof(batch, paint.roof, x, top + 3, z, width + 17, depth + 14, 34, 0, 'hip');
+    for (const offset of [-1, 1]) {
+      const chimneyZ = z + offset * depth * 0.28;
+      batch.add('box', paint.stone[1], x - 17, top + 22, chimneyZ, 13, 29, 14);
+      batch.add('quoin', paint.dark, x - 17, top + 37, chimneyZ, 16, 4, 17);
+      batch.add('quoin', snow, x - 17, top + 39.4, chimneyZ, 16.5, 1.8, 17.5);
     }
-    return hallHeight + 29;
+    return hallHeight + 41;
+  }
+  batch.add('octagon', paint.dark, x, top + 1.5, z, width + 12, 5, depth + 10);
+  canopy(batch, paint.roof, snow, x, top + 2, z, width + 18, depth + 14, 34, true);
+  for (const offset of [-1, 1]) {
+    const end = z + offset * (depth / 2 - 2);
+    const face = x + direction * (width / 2 + 4);
+    batch.add('box', paint.dark, face, top - 4, end, 7, 21, 7, 0, -direction * 0.23);
+    batch.add('box', 0xc8aa7c, face + direction * 2.5, top + 1, end, 7, 2.4, 7.4);
   }
   const monitorY = top + 29;
   const monitorZ = z - 25;
@@ -970,11 +1022,23 @@ function buildTower(root, tower, clothTexture) {
   }
 
   const canopyY = deckY + tower.upperWalls[0].height + 1;
-  const roofRise = masonry ? (tower.supplyTower ? 13 : 19) : (tower.supplyTower ? 28 : 36);
-  const roofWidth = bounds.maxX - bounds.minX + (masonry ? 17 : 24);
-  const roofDepth = bounds.maxY - bounds.minY + (masonry ? 16 : 23);
-  cover.add('octagon', paint.dark, x, canopyY + 2, z, roofWidth - 2, 5, roofDepth - 2);
-  canopy(cover, paint.roof, snow, x, canopyY + 3, z, roofWidth, roofDepth, roofRise, !masonry);
+  const roofRise = masonry ? 12 : (tower.supplyTower ? 28 : 36);
+  const span = bounds.maxX - bounds.minX;
+  const depth = bounds.maxY - bounds.minY;
+  if (masonry) {
+    cover.add('octagon', paint.trim, x, canopyY + 1, z, span + 7, 5, depth + 7);
+    cover.add('octagon', snow, x, canopyY + 3.5, z, span, 1.8, depth);
+    buildCrenellations(cover, tower.upperWalls, canopyY + 2, paint);
+  } else {
+    cover.add('octagon', paint.dark, x, canopyY + 2, z, span + 22, 5, depth + 21);
+    canopy(cover, paint.roof, snow, x, canopyY + 3, z, span + 24, depth + 23, roofRise, true);
+    for (const offset of [-1, 1]) {
+      const px = x + offset * span * 0.42;
+      const pz = entrance + front * 4;
+      upper.add('box', paint.dark, px, deckY + 8, pz, 6.5, 27, 7, 0, 0, -front * 0.32);
+      upper.add('box', 0xb29575, px, deckY + 13, pz + front * 1.7, 7, 3.2, 7.8);
+    }
+  }
   if (tower.supplyTower) {
     lantern(upper, x - 12, deckY + 23, door.y + front * 5);
     lantern(upper, x + 12, deckY + 23, door.y + front * 5);
@@ -1041,42 +1105,47 @@ function buildTower(root, tower, clothTexture) {
 }
 
 function buildCamp(batch, site) {
-  const { x, y: z, radius, owner, frontline, stagingFor } = site;
+  const { x, y: z, radius, owner, frontline } = site;
   for (const edge of [-1, 1]) {
     for (let i = 0; i < 3; i++) {
       const px = x + edge * (radius + 10 + i * 3), pz = z - 24 + i * 16;
       if (iceAt(px, pz) || onRoad(px, pz, 5) > 0.22) continue;
       const y = groundAt(px, pz), height = 9 + i * 2;
-      batch.add('box', 0x8299a8, px, y + height / 2, pz, 8, height, 4.4, 0.3 - i * 0.18, edge * 0.09);
-      batch.add('box', snow, px, y + height, pz, 8.5, 1.7, 4.9, 0.3 - i * 0.18, edge * 0.09);
+      const yaw = 0.3 - i * 0.18, lean = edge * 0.09;
+      batch.add('quoin', 0x757b7a, px, y + 0.9, pz, 12, 3.2, 8, yaw);
+      batch.add('quoin', 0x8299a8, px, y + height / 2, pz, 7.5, height, 4.4, yaw, lean);
+      batch.add('quoin', snow, px - height * lean / 2, y + height - 0.4, pz, 7.8, 1.5, 4.8, yaw, lean);
     }
   }
   const post = structureSite(site, radius + 24);
   const { x: px, z: pz, elevation: y, angle } = post;
-  if (stagingFor) {
-    const hide = stagingFor === 'p' ? 0x708f8b : 0xa38a65;
-    batch.add('box', 0x5d554a, px, y + 1.5, pz, 43, 3, 35, angle);
-    batch.add('gable', hide, px, y + 15, pz, 44, 27, 35, angle);
-    batch.add('gable', 0xe1d1b2, px, y + 14, pz, 35, 23, 35.4, angle);
-    for (const edge of [-1, 1]) {
-      const mastX = px + edge * Math.sin(angle) * 18.4;
-      const mastZ = pz + edge * Math.cos(angle) * 18.4;
-      const foot = groundAt(mastX, mastZ);
-      const height = Math.max(2, y + 32 - foot);
-      batch.add('pillar', 0x544739, mastX, foot + height / 2, mastZ, 2.6, height, 2.6);
+  if (owner === 'e') {
+    const paint = shades.e;
+    const width = frontline ? 37 : 46, depth = frontline ? 35 : 42;
+    const height = frontline ? 19 : 23;
+    batch.add('battered', paint.stone[1], px, y + 1, pz, width + 5, 9, depth + 5, angle);
+    batch.add('box', paint.wall, px, y + height / 2 + 2, pz, width, height, depth, angle);
+    roof(batch, paint.roof, px, y + height + 2, pz, width + 11, depth + 10, 20, angle);
+    const nx = -Math.sin(angle), nz = -Math.cos(angle);
+    const faceX = px + nx * (depth / 2 + 0.8), faceZ = pz + nz * (depth / 2 + 0.8);
+    batch.add('quoin', paint.dark, faceX, y + 9, faceZ, 9, 15, 3.4, angle);
+    for (const offset of [-1, 1]) {
+      const x = faceX + offset * nz * width * 0.34, z = faceZ - offset * nx * width * 0.34;
+      windowInset(batch, x, y + 13, z, 4.5, 5.5, angle + Math.PI, paint.window);
+      batch.add('box', paint.dark, x + nx * 2, y + 8, z + nz * 2, 3.4, 18, 4, angle, offset * 0.16);
     }
+    lantern(batch, faceX + nx * 4 + nz * 7, y + 12, faceZ + nz * 4 - nx * 7);
   } else if (frontline) {
     const paint = shades[owner];
-    const timber = owner === 'e';
     batch.add('battered', paint.stone[1], px, y + 3, pz, 38, 9, 32, angle);
-    batch.add('octagon', timber ? paint.wall : paint.stone[0], px, y + 12, pz, 31, 13, 26, angle);
-    canopy(batch, paint.roof, snow, px, y + 18, pz, 39, 34, timber ? 12 : 7, timber);
+    batch.add('octagon', paint.stone[0], px, y + 12, pz, 31, 13, 26, angle);
+    roof(batch, paint.roof, px, y + 18, pz, 39, 34, 13, angle, 'hip');
     const yaw = angle + Math.PI;
     windowInset(batch, px + Math.sin(yaw) * 13.2, y + 12.5, pz + Math.cos(yaw) * 13.2,
       4.3, 4.7, yaw, paint.window);
   } else {
     const hospital = site.id === 'bridge-camp';
-    const body = hospital ? 0x9faeb1 : owner === 'e' ? 0x7e6753 : 0x778b95;
+    const body = hospital ? 0x9faeb1 : 0x778b95;
     const cap = hospital ? 0x4b777a : shades[owner].roof;
     const width = hospital ? 46 : 33, depth = hospital ? 38 : 27;
     batch.add('box', 0x566166, px, y + 1.5, pz, width + 3, 5, depth + 3, angle);
@@ -1094,6 +1163,40 @@ function buildCamp(batch, site) {
   batch.add('box', 0x514841, crateX, crateY + 7.5, crateZ, 10.3, 1.4, 9.5, angle);
 }
 
+function buildCaptainPost(root, batch, post) {
+  const { x, y: z, side } = post;
+  const paint = shades[side];
+  const { x: px, z: pz, elevation: y, angle } = structureSite(post, 36);
+  const timber = side === 'e';
+  roof(batch, paint.roof, px, y + 16, pz, 30, 24, timber ? 12 : 9, angle, 'hip');
+  for (const dx of [-11, 11]) {
+    for (const dz of [-8, 8]) {
+      const x = px + dx * Math.cos(angle) + dz * Math.sin(angle);
+      const z = pz - dx * Math.sin(angle) + dz * Math.cos(angle);
+      const foot = Math.min(y + 11, groundAt(x, z));
+      const height = y + 17 - foot;
+      batch.add(timber ? 'box' : 'quoin', timber ? paint.dark : paint.stone[1],
+        x, foot + height / 2, z, 4.5, height, 4.5, angle);
+    }
+  }
+  lantern(batch, px, y + 11, pz);
+  label(root, post.name, x, groundAt(x, z) + 42, z, 0.88);
+  return guardPostMarker(root, post, side);
+}
+
+function buildLandmarks(root, batch) {
+  for (const site of landmarks) {
+    const { x, y: z } = site;
+    label(root, site.name, x, groundAt(x, z) + 35, z, 0.94);
+    if (site.id === snowfield.id) continue;
+    for (const [dx, dz, width, height] of [[39, -17, 48, 44], [66, 6, 39, 37], [53, 29, 33, 24]]) {
+      const px = x + dx, pz = z + dz;
+      batch.add('ridge', 0xaaa294, px, groundAt(px, pz) - height * 0.18, pz,
+        width, height, width * 0.74, dx * 0.06, -0.22);
+    }
+  }
+}
+
 function buildMine(batch, site) {
   const { x, y: z, facing } = mineEntrances[site.id];
   const ground = groundAt(x, z), yaw = -facing * Math.PI / 2;
@@ -1103,8 +1206,19 @@ function buildMine(batch, site) {
   const ore = west ? 0x996b50 : 0x91bccc;
   batch.add('ridge', trim, x - facing * 21, ground + 15, z, 58, 63, 73, yaw, 0.11 * facing);
   batch.add('box', 0x202a31, x - facing * 6, ground + 15, z, 2.6, 32, 40);
-  batch.add('arch', rock, x, ground + 20, z, 57, 42, 10, yaw);
-  batch.add('arch', trim, x + facing * 5.4, ground + 20, z, 53, 41, 2.6, yaw);
+  if (west) {
+    stonePortal(batch, rock, shades.p.stone, x, ground - 1, z, 57, 42, 12, -yaw);
+  } else {
+    batch.add('arch', rock, x - facing * 3, ground + 20, z, 57, 42, 12, yaw);
+    for (const offset of [-1, 1]) {
+      batch.add('box', 0x523b31, x + facing * 4, ground + 15, z + offset * 19,
+        9.2, 34, 7.3, 0, offset * 0.13);
+      batch.add('box', 0x7d6049, x + facing * 9, ground + 23, z + offset * 15,
+        4.4, 17, 3.9, 0, -offset * 0.73);
+    }
+    batch.add('box', 0x6b4d3a, x + facing * 5, ground + 33, z, 10.5, 7, 47);
+    batch.add('box', snow, x + facing * 5, ground + 37, z, 11.5, 1.8, 49);
+  }
   for (const edge of [-1, 1]) {
     const footZ = z + edge * 23;
     const footY = Math.min(ground, groundAt(x + facing * 7, footZ));
@@ -1173,13 +1287,38 @@ function buildBoardwalk(batch) {
   }
 }
 
+function buildPineGorge(batch) {
+  for (let i = 1; i < pineGorgeRoad.length; i++) {
+    const a = pineGorgeRoad[i - 1], b = pineGorgeRoad[i];
+    const dx = b.x - a.x, dz = b.y - a.y;
+    const length = Math.hypot(dx, dz);
+    const yaw = -Math.atan2(dz, dx);
+    for (const side of [-1, 1]) {
+      for (let segment = 0; segment < 4; segment++) {
+        const t = (segment + 0.5) / 4;
+        const x = lerp(a.x, b.x, t) + side * 28 * dz / length;
+        const z = lerp(a.y, b.y, t) - side * 28 * dx / length;
+        const y = groundAt(x, z);
+        const block = length / 4 - 0.5;
+        batch.add('quoin', 0x607381, x, y - 2.8, z, block, 14.6, 7.5, yaw);
+        batch.add('quoin', snow, x, y + 4.7, z, block + 0.2, 1.6, 8, yaw);
+        if (segment === 1) lantern(batch, x, y + 9, z);
+      }
+    }
+  }
+}
+
 function buildPass(root, batch, pass) {
   const { x, y: z } = pass;
-  const boardwalk = pass.id === 'east-ledge';
+  label(root, pass.name, x, groundAt(x, z) + 39, z, 0.9);
+  if (pass.id === 'pine-gorge') {
+    buildPineGorge(batch);
+    return;
+  }
   for (const side of [-1, 1]) {
     const px = x + side * 23;
     const y = groundAt(px, z);
-    if (!boardwalk) {
+    if (pass.id === 'west-ridge') {
       batch.add('stone', 0x73818a, px, y + 3, z, 20, 11, 15);
       batch.add('stone', 0x889ba5, px + 2, y + 9, z - 1, 13, 9, 11, side * 0.25);
       batch.add('stone', snow, px + 1, y + 14, z - 1, 9, 6, 8, side * -0.12);
@@ -1187,7 +1326,6 @@ function buildPass(root, batch, pass) {
     batch.add('box', 0x6e5d4a, px, y + 10, z, 3, 20, 3, 0, side * 0.1);
     batch.add('box', 0xd4b479, px, y + 20, z, 5, 6, 5);
   }
-  label(root, pass.name, x, groundAt(x, z) + 39, z, 0.9);
 }
 
 function terrainRing(root, node) {
@@ -1302,12 +1440,13 @@ function objectiveMarker(root, site, texture) {
   const flag = bannerModel(anchor, texture, 0, 3.9, 0, mast, site.floor ? 16 : 23, site.floor ? 15 : 27);
   const gem = mesh(anchor, new THREE.OctahedronGeometry(2.6), new THREE.MeshBasicMaterial(), 0, mast + 5.6, 0);
   const { base, progress, divisions } = terrainRing(root, site);
-  const caption = label(root, site.name, site.x, anchor.position.y + mast + 16, site.y);
+  const caption = site.floor ? null : label(root, site.name, site.x, anchor.position.y + mast + 16, site.y);
   return {
     update(node, now) {
       const tint = sideColor[node.owner] || sideColor.neutral;
       const active = node.kind !== 'armory' || node.open;
-      anchor.visible = base.visible = caption.visible = !node.destroyed;
+      anchor.visible = base.visible = !node.destroyed;
+      if (caption) caption.visible = !node.destroyed;
       const shown = sideColor[node.capturing || node.burningBy] || tint;
       flag.fabric.material.color.setHex(shown);
       gem.material.color.setHex(!active ? 0x787b7c : node.kind === 'armory' ? 0xf2bb65 : shown);
@@ -1574,8 +1713,9 @@ export function mountFrostpassScene(view, root) {
   for (const crossing of crossings) buildCrossing(batch, crossing);
   buildBoardwalk(batch);
   for (const pass of passes) buildPass(landscape, batch, pass);
+  buildLandmarks(landscape, batch);
   const sides = ['p', 'e'];
-  const gates = {}, lamps = {}, recon = {}, posts = {};
+  const gates = {}, lamps = {}, recon = {}, posts = {}, captainMarkers = {};
   const buildings = new Map();
   const wagons = new Map(), markers = new Map(), towers = new Map();
   const cargo = salvageModels(root);
@@ -1588,6 +1728,7 @@ export function mountFrostpassScene(view, root) {
     lamps[side] = readinessLamps(landscape, fort);
     recon[side] = reconModel(root, side);
     posts[side] = fort.guardPosts.map(post => guardPostMarker(landscape, post, side));
+    captainMarkers[side] = buildCaptainPost(landscape, batch, captainPosts[side]);
     buildSupplyDepot(batch, fort);
     const height = groundAt(fort.x, fort.y);
     label(landscape, fort.name, fort.x, height + model.exteriorHeight + 19, fort.y, 1.30);
@@ -1621,6 +1762,7 @@ export function mountFrostpassScene(view, root) {
       lamps[side].update(sim.readiness[side]);
       const flight = sim.reconFlights?.find(flight => flight.side === side);
       recon[side].update(flight, now);
+      captainMarkers[side].visible = !sim.captains[side].dead;
       for (const [index, post] of posts[side].entries()) {
         post.visible = Boolean(sim.guards?.[side]?.[index] && !sim.guards[side][index].dead);
       }

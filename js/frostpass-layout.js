@@ -64,9 +64,11 @@ export const crossings = [
   ...crossing, x: riverCenterAt(crossing.y), span: 2 * (riverHalfWidthAt(crossing.y) + crossing.bank),
 }));
 
+const pineGorge = atGrade({ id: 'pine-gorge', name: '松脊关道', x: 836, y: 594 }, 72);
 export const passes = [
   atGrade({ id: 'west-ridge', name: '鸦梁山道', x: 483, y: 1172 }, 73),
   atGrade({ id: 'east-ledge', name: '霜壁栈道', x: 1125, y: 1295 }, 67),
+  pineGorge,
 ];
 export const ledgeBoardwalk = [
   waypoint(1082, 1177, 54), waypoint(1108, 1235, 63), passes[1],
@@ -207,12 +209,14 @@ function makeTower(id, name, side, x, y, { base, supplyTower = false, bypassSide
 }
 
 export const towerBuildings = Object.fromEntries([
-  makeTower('pine-beacon', '风钩哨塔', 'p', 940, 675, { base: 66, bypassSide: -1 }),
-  makeTower('slate-beacon', '折岩哨塔', 'e', 694, 1810, { base: 49 }),
+  makeTower('pine-beacon', '风钩哨塔', 'p', 953, 706, { base: 73, bypassSide: -1 }),
+  makeTower('slate-beacon', '折岩哨塔', 'e', 688, 1763, { base: 65 }),
   makeTower('snow-beacon', '雪垛哨塔', 'p', 623, 865, { base: 57 }),
   makeTower('rime-beacon', '雾凇哨塔', 'e', 989, 1575, { base: 52, bypassSide: -1 }),
   makeTower('drift-guard', '雪门哨塔', 'p', 925, 386, { base: 116, supplyTower: true, bypassSide: -1 }),
   makeTower('flint-guard', '火石哨塔', 'e', 971, 2180, { base: 55, supplyTower: true, bypassSide: -1 }),
+  makeTower('cairn-guard', '石垒哨塔', 'p', 802, 151, { base: 124, supplyTower: true }),
+  makeTower('ember-guard', '余烬哨塔', 'e', 755, 2478, { base: 110, supplyTower: true, bypassSide: -1 }),
 ].map(tower => [tower.id, tower]));
 
 function objective(id, name, kind, owner, x, y, radius, elevation, options) {
@@ -221,21 +225,34 @@ function objective(id, name, kind, owner, x, y, radius, elevation, options) {
 
 export const objectives = [
   ...Object.values(towerBuildings).map(tower => tower.flag),
-  objective('pine-camp', '松根营地', 'graveyard', 'p', 755, 356, 45, 112),
-  objective('shale-camp', '砾尾营地', 'graveyard', 'e', 665, 2355, 45, 91),
-  objective('bridge-camp', '谷心救护站', 'graveyard', null, 681, 1305, 44, 25),
-  objective('north-frontline', '白杉前哨', 'graveyard', 'p', 786, 786, 43, 48, { frontline: true }),
-  objective('south-frontline', '玄石前哨', 'graveyard', 'e', 947, 1885, 43, 36, { frontline: true }),
-  objective('spruce-staging', '雁松营地', 'graveyard', null, 997, 1100, 46, 43, { stagingFor: 'p' }),
-  objective('meltwater-staging', '冻泉营地', 'graveyard', null, 609, 1480, 46, 38, { stagingFor: 'e' }),
-  objective('iron-mine', '铁脊矿场', 'mine', null, 563, 534, 49, 105),
-  objective('silver-mine', '银凿矿场', 'mine', null, 1043, 2034, 49, 34),
+  objective('pine-camp', '松根营地', 'graveyard', 'p', 761, 331, 45, 121),
+  objective('shale-camp', '砾尾营地', 'graveyard', 'e', 657, 2298, 45, 85),
+  objective('bridge-camp', '谷心救护站', 'graveyard', null, 642, 1375, 44, 43),
+  objective('north-frontline', '白杉前哨', 'graveyard', 'p', 768, 764, 43, 54, { frontline: true }),
+  objective('south-frontline', '玄石前哨', 'graveyard', 'e', 949, 1814, 43, 43, { frontline: true }),
+  objective('iron-mine', '铁脊矿场', 'mine', null, 537, 461, 49, 118, { homeSide: 'p' }),
+  objective('silver-mine', '银凿矿场', 'mine', null, 1090, 2136, 49, 53, { homeSide: 'e' }),
   objective('bridge-armory', '石桥军械站', 'armory', null, 923, 1352, 48, 30),
 ];
 
+function captainPost(side, name, x, y, elevation) {
+  return atGrade({ id: side + '-captain', side, name, x, y, range: 64,
+    bounds: rectangle(x - 32, y - 32, x + 32, y + 32) }, elevation);
+}
+
+export const captainPosts = {
+  p: captainPost('p', '白杉队长', 823, 811, 47),
+  e: captainPost('e', '玄石队长', 915, 1752, 38),
+};
+
+const spruce = waypoint(997, 1100, 43), meltwater = waypoint(609, 1480, 38);
+const snowfield = atGrade({ id: 'windplain', name: '风凇雪原', x: 709, y: 1436 }, 26);
+const ridgeShelf = atGrade({ id: 'ashridge', name: '灰岩眺台', x: 1022, y: 1881 }, 66);
+export const landmarks = [snowfield, ridgeShelf];
+
 export const mineEntrances = {
-  'iron-mine': { x: 503, y: 534, facing: 1 },
-  'silver-mine': { x: 1113, y: 2042, facing: -1 },
+  'iron-mine': { x: 476, y: 461, facing: 1 },
+  'silver-mine': { x: 1152, y: 2139, facing: -1 },
 };
 const mineCuts = Object.values(mineEntrances).map(({ x, y, facing }) => [x + facing * 6, y, 36, 26, 25]);
 
@@ -258,12 +275,14 @@ function bump(x, y, cx, cy, rx, ry, height) {
 // Rock ribs divide the north approach and frame the passes around the open basin.
 const landforms = [
   [580, 192, 219, 170, 15], [1000, 381, 127, 149, 43],
-  [493, 510, 127, 161, 61], [728, 559, 139, 181, 113], [1002, 651, 134, 167, 88],
+  [463, 445, 87, 114, 61], [728, 559, 139, 181, 113], [1002, 651, 134, 167, 88],
+  [777, 605, 61, 91, 66], [905, 583, 64, 107, 82],
   [566, 825, 122, 163, 92], [907, 887, 134, 147, 113],
   [579, 1105, 113, 151, 97], [995, 1130, 86, 120, 71],
-  [551, 1283, 102, 149, 105], [1030, 1309, 81, 148, 104],
+  [551, 1283, 102, 149, 105], [625, 1363, 72, 88, 31], [1030, 1309, 81, 148, 104],
   [605, 1592, 101, 140, 86], [1067, 1697, 116, 162, 98],
-  [586, 1855, 110, 176, 75], [729, 1940, 122, 142, 104], [1142, 1998, 121, 164, 72],
+  [586, 1855, 110, 176, 75], [729, 1940, 122, 142, 104], [1090, 1900, 97, 86, 71],
+  [1170, 2141, 117, 127, 60],
   [754, 2235, 114, 141, 120], [994, 2354, 169, 161, 27],
 ];
 const ford = crossings.find(crossing => crossing.kind === 'ford');
@@ -357,26 +376,28 @@ function addTrail(points, width) {
 }
 
 const { 'drift-guard': drift, 'pine-beacon': pine, 'snow-beacon': snowBank, 'rime-beacon': rime,
-  'slate-beacon': slate, 'flint-guard': flint } = towerBuildings;
+  'slate-beacon': slate, 'flint-guard': flint, 'cairn-guard': cairn, 'ember-guard': ember } = towerBuildings;
 const northFork = waypoint(813, 347, 115), northBend = waypoint(859, 545, 83);
 const northMouth = waypoint(727, 752, 47), mineJunction = waypoint(620, 514, 108);
-addTrail([forts.p.spawn, northFork, waypoint(846, 448, 101), northBend, waypoint(817, 635, 63),
+export const pineGorgeRoad = [northBend, pineGorge, waypoint(817, 635, 63)];
+addTrail([forts.p.spawn, northFork, waypoint(846, 448, 101), ...pineGorgeRoad,
   northMouth, waypoint(714, 830, 41), waypoint(705, 900, 36), upper.p], 44);
 addTrail([northFork, waypoint(689, 401, 119), mineJunction, waypoint(615, 616, 93),
   waypoint(663, 691, 69), northMouth], 28);
 addTrail([northFork, byId['pine-camp']], 31);
+addTrail([forts.p.spawn, waypoint(876, 233, 122), cairn.bypass[1], cairn.bypass[0]], 30);
 addTrail([northFork, drift.bypass[0]], 29);
 addTrail([northBend, pine.bypass[0]], 29);
-addTrail([mineJunction, byId['iron-mine']], 33);
-addTrail([northMouth, byId['north-frontline']], 31);
+addTrail([mineJunction, waypoint(580, 463, 116), byId['iron-mine']], 34);
+addTrail([northMouth, byId['north-frontline'], captainPosts.p], 31);
 
 const armory = byId['bridge-armory'];
-const spruce = byId['spruce-staging'], meltwater = byId['meltwater-staging'];
 const westJunction = waypoint(713, 1240, 26), icebankRoad = waypoint(688, 1469, 29);
 const eastJunction = waypoint(907, 1091, 32);
+const westBank = waypoint(693, 1367, 24);
 addTrail([upper.p, waypoint(704, 1060, 29), waypoint(686, 1176, 25), westJunction, middle.p], 44);
-addTrail([westJunction, byId['bridge-camp']], 33);
-addTrail([westJunction, waypoint(693, 1367, 24), icebankRoad, waypoint(744, 1570, 35),
+addTrail([westBank, byId['bridge-camp']], 33);
+addTrail([westJunction, westBank, snowfield, icebankRoad, waypoint(744, 1570, 35),
   waypoint(773, 1640, 38), lower.p], 43);
 addTrail([upper.e, waypoint(874, 1031, 34), eastJunction, waypoint(929, 1198, 29), middle.e, armory,
   waypoint(899, 1434, 33), ...rime.bypass, lower.e], 40);
@@ -387,23 +408,31 @@ addTrail([snowBank.approach, waypoint(550, 799, 60), waypoint(531, 909, 64), way
 addTrail([eastJunction, spruce, waypoint(1048, 1126, 49), ...ledgeBoardwalk,
   waypoint(1067, 1505, 54), waypoint(1047, 1637, 50), rime.approach], 28);
 
+const southApproach = waypoint(902, 1775, 35);
 const southFork = waypoint(865, 1869, 35), southMineFork = waypoint(824, 2014, 32);
 const slopeFoot = waypoint(809, 2116, 38), slopeTurn = waypoint(727, 2353, 97);
-addTrail([lower.e, waypoint(902, 1775, 35), southFork, waypoint(841, 1939, 32), southMineFork,
+const mineBench = waypoint(1031, 2090, 46);
+addTrail([lower.e, southApproach, southFork, waypoint(841, 1939, 32), southMineFork,
   slopeFoot, waypoint(705, 2164, 50), waypoint(652, 2249, 68), waypoint(678, 2301, 83),
   slopeTurn, forts.e.spawn], 44);
 addTrail([lower.p, waypoint(786, 1727, 43), ...slate.bypass, southFork], 32);
-addTrail([southFork, byId['south-frontline']], 31);
-addTrail([southMineFork, waypoint(929, 1991, 33), byId['silver-mine']], 33);
+addTrail([southApproach, captainPosts.e, byId['south-frontline'], southFork], 31);
+addTrail([byId['south-frontline'], waypoint(1003, 1837, 51), ridgeShelf], 27);
+addTrail([southMineFork, waypoint(929, 2034, 36), mineBench, byId['silver-mine']], 34);
+addTrail([forts.e.spawn, waypoint(783, 2238, 72), waypoint(892, 2117, 43), mineBench], 32);
 addTrail([slopeFoot, flint.bypass[1]], 29);
-addTrail([slopeTurn, byId['shale-camp']], 31);
+addTrail([slopeTurn, byId['shale-camp'], waypoint(675, 2424, 101), ...ember.bypass], 31);
 
 export const roadSegments = roads;
 
 const buildings = [...Object.values(forts), ...Object.values(towerBuildings)];
-const respawnPads = [
-  ...objectives.filter(node => node.kind === 'graveyard').map(node => ({ location: node, radius: node.radius * 0.62 })),
+const gradedPads = [
+  ...objectives.filter(node => node.kind === 'graveyard').map(node => ({
+    location: node, radius: node.owner ? node.radius * 0.62 : node.radius + 4,
+  })),
   ...Object.values(forts).map(fort => ({ location: fort.spawn, radius: 25 })),
+  ...Object.values(captainPosts).map(location => ({ location, radius: 22 })),
+  ...objectives.filter(node => node.kind === 'mine').map(location => ({ location, radius: 25 })),
 ];
 
 function roadGround(x, y, elevation) {
@@ -426,7 +455,7 @@ function roadGround(x, y, elevation) {
 
 function valleyGround(x, y) {
   let elevation = roadGround(x, y, valleyTerrain(x, y));
-  for (const { location, radius } of respawnPads) {
+  for (const { location, radius } of gradedPads) {
     const gap = Math.hypot(x - location.x, y - location.y);
     if (gap >= radius + 22) continue;
     const base = grades.get(location);

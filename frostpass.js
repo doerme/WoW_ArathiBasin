@@ -1,5 +1,5 @@
 import {
-  canWalk, contains, elevationAt, forts, frostpassBounds, frostpassExpansion, groundAt, objectives,
+  approachDistances, canWalk, captainPosts, contains, elevationAt, forts, frostpassBounds, frostpassExpansion, groundAt, objectives,
   routeBetween, sameLevel, sight, stairBetween, towerBuildings,
 } from './js/frostpass-map.js';
 import { startRecon, updateRecon } from './js/frostpass-recon.js';
@@ -13,6 +13,9 @@ export const Frostpass = {
   burnTime: 30,
   towerLoss: 50,
   towerProtection: 0.30,
+  captainLoss: 60,
+  mineReinforcementInterval: 40,
+  mineReinforcements: 4,
   wagonInterval: 45,
   mineStockSize: 4,
   wagonSupply: 12,
@@ -102,6 +105,7 @@ function finishCapture(sim, node, side) {
     if (node.kind === 'mine') {
       node.dispatchAt = sim.t + Frostpass.wagonInterval;
       if (sim.isClassic) node.stock = 0;
+      else node.reinforceAt = sim.t + Frostpass.mineReinforcementInterval;
     }
     if (node.kind === 'armory') {
       node.open = false;
@@ -279,6 +283,21 @@ function updateMineStock(sim) {
   }
 }
 
+function updateMineReinforcements(sim) {
+  const interval = Frostpass.mineReinforcementInterval;
+  for (const mine of sim.mines) {
+    const side = mine.owner;
+    if (!side || sim.t < mine.reinforceAt) continue;
+    const batches = 1 + Math.floor((sim.t - mine.reinforceAt) / interval);
+    mine.reinforceAt += batches * interval;
+    if (sim.score[side] <= 0) continue;
+    const gained = Math.min(sim.scoreTarget - sim.score[side], batches * Frostpass.mineReinforcements);
+    if (gained <= 0) continue;
+    sim.score[side] += gained;
+    record(sim, mine.name + '为' + nameOf(side) + '补充 ' + gained + ' 援军');
+  }
+}
+
 function nearestPlatform(unit) {
   const stair = towerBuildings[unit.ramp]?.stair;
   if (!stair) return unit;
@@ -335,7 +354,7 @@ function updateSalvage(sim) {
     return false;
   });
 
-  if (sim.wagons.length || sim.armory?.open) return;
+  if (sim.armory?.open) return;
   for (const unit of sim.units) {
     let cargo = unit.frostOrder?.salvage;
     const mine = sim.isClassic ? unit.frostOrder?.mine : null;
@@ -464,21 +483,20 @@ function teamOrders(sim, side) {
   const ownGraves = sim.graveyards.filter(node => node.owner === side);
   const ownTowers = sim.towers.filter(node => node.owner === side && !node.destroyed);
   const breach = sim.fortGates[opponent];
+  const nearerHome = (a, b) => approachDistances[side].get(a.id) - approachDistances[side].get(b.id);
   const targets = sim.towers.filter(node => node.owner === opponent && !node.destroyed
     && (!node.supplyTower || (breach && !sim.isClassic)))
-    .sort((a, b) => distance(fort.spawn, a) - distance(fort.spawn, b));
+    .sort(nearerHome);
   const defend = [...ownTowers, ...ownGraves]
     .filter(node => node.burningBy || node.capturing === opponent || enemyPressure(node, side) >= 2)
     .sort((a, b) => enemyPressure(b, side) - enemyPressure(a, side))[0];
-  const front = ownGraves.filter(node => (node.frontline || node.stagingFor) && !node.contested && !node.capturing)
+  const front = ownGraves.filter(node => node.frontline && !node.contested && !node.capturing)
     .sort((a, b) => distance(targetFort.rally, a) - distance(targetFort.rally, b))[0];
   const enemyGraves = sim.graveyards.filter(node => node.owner !== side)
-    .sort((a, b) => distance(fort.spawn, a) - distance(fort.spawn, b));
+    .sort(nearerHome);
   const centralCamp = enemyGraves.find(node => node.id === 'bridge-camp');
-  const stagingCamp = enemyGraves.find(node => node.stagingFor === side);
-  const mines = sim.mines.filter(node => node.owner !== side)
-    .sort((a, b) => distance(fort.spawn, a) - distance(fort.spawn, b));
-  const mine = mines[0];
+  const localMine = sim.mines.find(node => node.homeSide === side);
+  const mine = sim.mines.filter(node => node.owner !== side).sort(nearerHome)[0];
   const logistics = sim.wagons.slice().sort((a, b) => Number(b.side === side) - Number(a.side === side))
     .map(wagon => order(wagon.side === side ? '护送 · 矿车' : '截击 · 矿车', wagon));
   const entry = breach
@@ -486,9 +504,11 @@ function teamOrders(sim, side) {
     : order('进攻 · ' + targetFort.name, targetFort.rally);
   const attack = target => target ? order('进攻 · ' + target.name, target) : entry;
   const siege = target => target?.burningBy === side ? order('驻守 · ' + target.name, target) : attack(target);
-  const advance = stagingCamp ? attack(stagingCamp) : siege(targets[1]);
+  const advance = sim.captains[opponent].dead ? siege(targets[1]) : attack(captainPosts[opponent]);
   const aid = breach ? entry : attack(targets[0] || enemyGraves[0]);
   const armory = sim.armory?.open ? attack(sim.armory) : null;
+  const mineOrder = !sim.isClassic && localMine.owner === side ? order('驻守 · ' + localMine.name, localMine)
+    : mine ? attack(mine) : armory || aid;
   const reserve = breach && targets.length && !armory ? attack(enemyGraves[0] || targets[0]) : null;
   return {
     groups: [
@@ -496,7 +516,7 @@ function teamOrders(sim, side) {
         : sim.fortGates[side] ? order('死守 · ' + fort.name, { ...fort.commander, radius: 24 })
           : front ? order('驻守 · ' + front.name, front) : order('死守 · ' + fort.name, fort.rally),
       siege(targets[0]), breach ? entry : advance,
-      logistics[0] || (mine ? attack(mine) : armory || aid),
+      logistics[0] || mineOrder,
       armory || (enemyGraves.length && !breach ? attack(centralCamp || enemyGraves[0]) : aid),
     ],
     split: logistics[1], reserve, support: breach ? entry : siege(targets[1] || targets[0]),
@@ -592,10 +612,15 @@ export function createFrostpassRules(profile = 'standard') {
         for (const mine of this.mines) Object.assign(mine, { stock: 0, dispatchAt: Infinity });
         this.nextSupport = { p: 'ground', e: 'ground' };
         this.supportLaunches = { p: { ground: 0, air: 0 }, e: { ground: 0, air: 0 } };
+      } else {
+        for (const mine of this.mines) Object.assign(mine, {
+          owner: mine.homeSide, dispatchAt: Frostpass.wagonInterval, reinforceAt: Frostpass.mineReinforcementInterval,
+        });
       }
       this.fortGates = { p: false, e: false };
       this.fortVersion = 0;
       this.commanders = {};
+      this.captains = {};
       this.guards = {};
       this.wagons = [];
       this.wagonId = 1;
@@ -615,6 +640,11 @@ export function createFrostpassRules(profile = 'standard') {
         commander.pDr = Frostpass.towerProtection * 2;
         commander.healTaken = -0.85;
         this.commanders[side] = commander;
+        const post = captainPosts[side];
+        const captain = addNpc(this, side, 'ranged', 'markhunter', post.name, 'captain',
+          post, { hp: 4.2, atk: 1.28 });
+        Object.assign(captain, { guardPost: post, guardRoom: post.bounds });
+        this.captains[side] = captain;
         this.guards[side] = forts[side].guardPosts.map((post, i) => {
           const [role, cls] = guardRoster[i];
           const guard = addNpc(this, side, role, cls, post.name, 'guard', post, { hp: 1.85, atk: 1.15 });
@@ -650,9 +680,19 @@ export function createFrostpassRules(profile = 'standard') {
     },
 
     onDeath(unit, killer) {
+      if (unit.dead) return;
       dropSalvage(this, unit, killer);
       if (unit.npc === 'commander') {
         record(this, unit.npcName + '阵亡');
+      } else if (unit.npc === 'captain') {
+        if (!isClassic) {
+          const loss = Math.min(this.score[unit.side], Frostpass.captainLoss);
+          this.score[unit.side] -= loss;
+          record(this, unit.npcName + '阵亡，' + nameOf(unit.side) + '损失 ' + loss + ' 援军');
+        } else {
+          record(this, unit.npcName + '阵亡');
+        }
+        this.allocTimer = 0;
       } else if (unit.npc === 'guard') {
         record(this, killer?.side === other(unit.side)
           ? nameOf(killer.side) + '击败' + unit.garrison + '的' + unit.npcName : unit.garrison + '的' + unit.npcName + '阵亡');
@@ -677,7 +717,10 @@ export function createFrostpassRules(profile = 'standard') {
       for (const node of this.nodes) updateCapture(this, node, dt);
       for (const tower of this.towers) updateTower(this, tower);
       if (isClassic) updateMineStock(this);
-      else updateWagons(this, dt);
+      else {
+        updateMineReinforcements(this);
+        updateWagons(this, dt);
+      }
       updateSalvage(this);
       updateSupport(this);
       updateRecon(this);
@@ -724,7 +767,7 @@ export function createFrostpassRules(profile = 'standard') {
     },
 
     allocate() {
-      const findSalvage = !this.wagons.length && !this.armory?.open;
+      const findSalvage = !this.armory?.open;
       for (const side of Frostpass.sides) {
         const { groups, split, reserve, support } = teamOrders(this, side);
         const reserved = new Set();
@@ -740,7 +783,9 @@ export function createFrostpassRules(profile = 'standard') {
           const group = Math.min(Math.floor(i / 8), groups.length - 1);
           unit.frostOrder = group === 3 && unit.frostSlot >= 4 && split ? split : groups[group];
           if (group === 4 && unit.frostSlot < 5 && reserve) unit.frostOrder = reserve;
-          if (findSalvage && group === 3 && unit.frostSlot < (isClassic ? 4 : 2) && !unit.dead && !unit.salvageCargo) {
+          const courier = (group === 3 && unit.frostSlot < (isClassic ? 4 : 2))
+            || (!isClassic && group === 4 && unit.frostSlot >= 6);
+          if (findSalvage && courier && !unit.dead && !unit.salvageCargo) {
             const mine = isClassic && unit.frostSlot < 2 ? mineStockFor(this, unit, reserved) : null;
             if (mine) {
               unit.frostOrder = { ...order('拾取 · 矿料', mine), mine };
@@ -766,7 +811,7 @@ export function createFrostpassRules(profile = 'standard') {
 
     act(unit, dt) {
       if (unit.transit) return this.goTo(unit, unit.transit, dt);
-      if (unit.npc === 'guard') return actGuard(this, unit, dt);
+      if (unit.npc === 'guard' || unit.npc === 'captain') return actGuard(this, unit, dt);
       if (unit.npc === 'commander') {
         const target = pickEnemy(this, unit, unit.range, forts[unit.side].commander);
         unit.tgt = target;
