@@ -752,6 +752,10 @@ export function createFrostpassRules(profile = 'standard') {
               }
             }
           }
+          /* 指挥官命令覆盖：active 命令压过 teamOrders 分工（allocate 每 2s 走一遍，
+             与命令总线节奏对齐；玩家命令延迟 ≤2.8s 生效，同阿拉希体感） */
+          const cmd = this.commandTask ? this.commandTask(unit) : null;
+          if (cmd) unit.frostOrder = cmd;
           i++;
         }
       }
@@ -762,6 +766,158 @@ export function createFrostpassRules(profile = 'standard') {
       if (unit.salvageCargo) return '回运 · ' + (unit.salvageCargo.kind === 'ore' ? '矿料' : '军资');
       if (unit.tgt && !unit.tgt.dead) return '交战';
       return unit.frostOrder?.label || '就位';
+    },
+
+    /* ---------------- 指挥官玩法接入（霜狼 · 与峡谷同一套命令总线）----------------
+       命令任务翻译：把总线的动词+目标翻成本战场的 frostOrder 任务单。
+       回运中的单位不打断（军资在身上，先交货）；开旗中的单位由
+       pickOrderUnits 侧排除，不会被征调，无需此处处理。 */
+    commandTask(unit) {
+      if (!this.orderActive || !this.orderActive(unit)) { unit.frostCmd = null; return null; }
+      if (unit.salvageCargo) return null;
+      const o = unit.order;
+      unit.frostCmd = o.id;
+      const foe = other(unit.side);
+      if (o.node === 'fort') {
+        const tf = forts[foe];
+        if (this.fortGates[foe]) return { ...order('突入 · ' + tf.name, tf.commander), siegeFort: tf };
+        return o.verb === 'defend'
+          ? order('压上 · ' + tf.name, tf.rally)
+          : order('进攻 · ' + tf.name, tf.rally);
+      }
+      const n = this.nodes.find(nd => nd.id === o.node);
+      if (!n) return null;
+      const tag = { assault: '开旗', steal: '开旗', defend: '驻守', support: '驻守',
+        regroup: '集结', retreat: '撤守' }[o.verb] || '开旗';
+      return order(tag + ' · ' + n.name, n);
+    },
+
+    /* 目标词表：全部据点（塔/墓地/矿场/军械站）+ 敌堡。destroyed 塔实时剔除。 */
+    commandTargets() {
+      const list = this.nodes.filter(n => !n.destroyed)
+        .map(n => ({ id: n.id, name: n.name, x: n.x, y: n.y, r: n.kind === 'tower' ? 30 : 44 }));
+      const foe = forts[other('p')];
+      list.push({ id: 'fort', name: '敌堡', x: foe.rally.x, y: foe.rally.y, r: 42 });
+      return list;
+    },
+
+    commandNodeAliases() {
+      return [
+        ...this.nodes.filter(n => !n.destroyed)
+          .map(n => ({ id: n.id, aliases: [n.name] })),
+        { id: 'iron-mine', aliases: ['铁脊', '铁矿'] },
+        { id: 'silver-mine', aliases: ['银凿', '银矿'] },
+        { id: 'bridge-armory', aliases: ['军械', '石桥', 'buff'] },
+        { id: 'north-frontline', aliases: ['白杉', '前线北', '北线'] },
+        { id: 'south-frontline', aliases: ['玄石', '前线南', '南线'] },
+        { id: 'spruce-staging', aliases: ['雁松', '集结点'] },
+        { id: 'meltwater-staging', aliases: ['冻泉', '渡口'] },
+        { id: 'bridge-camp', aliases: ['谷心', '救护'] },
+        { id: 'pine-camp', aliases: ['松根'] },
+        { id: 'shale-camp', aliases: ['砾尾'] },
+        { id: 'fort', aliases: ['敌堡', '敌要塞', '敌基地', 'fort'] },
+      ];
+    },
+
+    defaultCommandVerb(node, side) {
+      const n = this.nodes.find(nd => nd.id === node);
+      return n && n.owner === (side || 'p') ? 'defend' : 'assault';
+    },
+
+    /* 遵从率采样：frostCmd 记录生效中的命令 id，allocate 每轮刷新 */
+    orderObeyHit(u, o) {
+      return u.frostCmd === o.id;
+    },
+
+    /* 达成判定：突击目标易主（占领/烧塔完成）即达成；敌堡=破门瞬间 */
+    orderAchieved(o) {
+      if (o.verb === 'defend') return null;
+      if (o.node === 'fort') {
+        return this.fortGates[other(o.side)] ? '敌堡破门' : null;
+      }
+      const n = this.nodes.find(nd => nd.id === o.node);
+      return n && n.owner === o.side ? '占领 ' + n.name : null;
+    },
+
+    playerHelp() {
+      return '格式：谁 + 干什么 + 去哪 ｜ 例「6人 突击 敌堡」「3人 驻守 铁脊矿场」'
+        + '「治疗 支援 石桥军械站」「全员 集结 谷心救护站」「3人 撤回 松根营地」'
+        + ' ｜ 目标：各据点（塔/墓地/矿场/军械站）+ 敌堡'
+        + ' ｜ 动词：突击/驻守/偷点/支援/集结/撤退'
+        + ' ｜ 选人：N人/全员/性格名/近战·远程·治疗/一队·二队·三队/#序号';
+    },
+
+    /* ---------------- AI 指挥官（霜狼 · 老兵）----------------
+       慢思考 5.5~8s，只在关键时机介入：塔被烧（50 援军最贵）、
+       破门窗口（突入杀指挥官）、自家被破门（回防死守）。其余交还 teamOrders。 */
+    commanderThink(side) {
+      const foe = other(side);
+      const mine = this.units.filter(u => !u.dead && u.side === side && !u.npc);
+      if (!mine.length) return;
+      const ours = mine.length;
+      const theirs = this.units.filter(u => !u.dead && u.side === foe && !u.npc).length;
+      if (this.t < 9) {
+        this.finishThink(side, '开局分兵：主力推前线，后勤保矿车', 'iron-mine', 'assault',
+          '开局按 teamOrders 分工推进', null);
+        return;
+      }
+      /* 1) 自家塔被烧：塔=50 援军，立即回防救火 */
+      const burning = this.towers.find(t => !t.destroyed && t.owner === side
+        && t.burningBy === foe);
+      if (burning) {
+        const pick = this.pickOrderUnits(side, burning.id, 4, 'defend');
+        if (pick.length) {
+          const o = this.maintainOrder({ side, verb: 'defend', node: burning.id,
+            units: pick.map(u => u.id), life: 14, delay: 0.6,
+            reason: burning.name + '被烧，损毁扣 50 援军' }, pick.length);
+          this.finishThink(side, '回防 ' + burning.name, burning.id, 'defend',
+            '塔正被焚烧，援军告急', o);
+          return;
+        }
+      }
+      /* 2) 敌堡破门窗口：分团突入直取指挥官 */
+      if (this.fortGates[foe]) {
+        const want = Math.min(6, Math.max(3, Math.round(ours * 0.3)));
+        const pick = this.pickOrderUnits(side, 'fort', want, 'assault');
+        if (pick.length) {
+          const o = this.maintainOrder({ side, verb: 'assault', node: 'fort',
+            units: pick.map(u => u.id), life: 20, delay: 0.8,
+            reason: '敌堡已破门，突入击杀指挥官' }, want);
+          this.finishThink(side, '突入敌堡', 'fort', 'assault',
+            '敌堡大门洞开，直取' + commanderNames[foe], o);
+          return;
+        }
+      }
+      /* 3) 自家被破门：抽兵回防死守（回松根/砾尾方向的前出点集结回援） */
+      if (this.fortGates[side]) {
+        const want = Math.min(5, Math.max(3, Math.round(ours * 0.3)));
+        const homeCamp = side === 'p' ? 'pine-camp' : 'shale-camp';
+        const pick = this.pickOrderUnits(side, homeCamp, want, 'defend');
+        if (pick.length) {
+          const o = this.enqueueOrder({ side, verb: 'defend', node: homeCamp,
+            units: pick.map(u => u.id), life: 16, delay: 0.6,
+            reason: '要塞被破门，回防死守指挥官' });
+          this.finishThink(side, '回防要塞', homeCamp, 'defend',
+            '敌军突入我方要塞，指挥官危险', o);
+          return;
+        }
+      }
+      /* 4) 无时机：交还 teamOrders 分工 + 态势简报 */
+      this.finishThink(side, '稳住战线，由战场分工自行推进', 'iron-mine', 'hold',
+        '无告急资产，不占用机动兵力', null);
+      if (!this._briefT) this._briefT = {};
+      if (this.t - (this._briefT[side] || -99) >= 15) {
+        this._briefT[side] = this.t;
+        const burningCount = this.towers.filter(t => !t.destroyed && t.owner === side
+          && t.burningBy === foe).length;
+        const graves = this.graveyards.filter(g => g.owner === side).length;
+        this.pushReport('brief', '态势：援军 ' + Math.round(this.score[side]) + ':'
+          + Math.round(this.score[foe]) + ' · 墓地 ' + graves + '/' + this.graveyards.length
+          + ' · 燃烧塔 ' + burningCount
+          + ' · 敌门' + (this.fortGates[foe] ? '破' : '固')
+          + ' · 我门' + (this.fortGates[side] ? '破' : '固'),
+          { source: 'ai_commander', phase: 'brief' });
+      }
     },
 
     act(unit, dt) {
