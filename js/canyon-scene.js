@@ -1,6 +1,6 @@
 import * as THREE from '../lib/three/three.module.min.js';
 import { unitModelHeight } from './unit-forms.js';
-import { headquarters, routes, creek, dryGroundAt, groundAt, elevationAt, segmentDistance } from './canyon-map.js';
+import { headquarters, routes, dryGroundAt, groundAt, elevationAt, segmentDistance } from './canyon-map.js';
 
 const palette = {
   p: { flag: 0x65bfff, stone: 0x9ba6aa, beam: 0x586972, trim: 0xc9b48d, fabric: 0x386b92, spirit: 0xc7eeff },
@@ -85,7 +85,6 @@ function buildTerrain(root, width, depth) {
   const clay = new THREE.Color(0x936747), scrub = new THREE.Color(0xbfa36a);
   const soil = new THREE.Color(0xc4ad83), shale = new THREE.Color(0x687174);
   const sandstone = new THREE.Color(0xa77d61), scree = new THREE.Color(0x79766a);
-  const silt = new THREE.Color(0x626956);
   const color = new THREE.Color(), dryColor = new THREE.Color(), stone = new THREE.Color();
   const point = { x: 0, y: 0 };
   for (let i = 0; i < position.count; i++) {
@@ -99,10 +98,7 @@ function buildTerrain(root, width, depth) {
     const slope = Math.hypot(groundAt(x + 5, z) - height, groundAt(x, z + 5) - height) / 5;
     const exposed = THREE.MathUtils.smoothstep(Math.max(slope * 53, height - 25), 14, 79);
     const road = trackStrength(point);
-    const creekRadius = creek.radius(z);
-    const bank = creekRadius > 0 ? 1 - THREE.MathUtils.smoothstep(Math.abs(x - creek.x(z)), 10, creekRadius + 18) : 0;
     color.lerpColors(grass, moss, variation).lerp(dryColor.lerpColors(clay, scrub, variation), dry);
-    color.lerp(silt, bank * 0.62);
     color.lerp(soil, (road ** 1.35) * 0.83);
     const strata = 0.14 * (1 + Math.sin(height * 0.21 + x * 0.029 - z * 0.017));
     stone.lerpColors(shale, sandstone, dry).lerp(scree, strata);
@@ -114,47 +110,6 @@ function buildTerrain(root, width, depth) {
   geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   geometry.computeVertexNormals();
   mesh(root, geometry, new THREE.MeshLambertMaterial({ vertexColors: true }), width / 2, 0, depth / 2);
-}
-
-function buildCreek(root) {
-  const positions = [], colors = [], indices = [];
-  const shallow = new THREE.Color(0x69857e), water = new THREE.Color(0x426a67);
-  const color = new THREE.Color();
-  const segments = 144, strips = 6;
-  let previousRow = null;
-  for (let i = 0; i <= segments; i++) {
-    const z = THREE.MathUtils.lerp(creek.start, creek.end, i / segments);
-    const x = creek.x(z);
-    const waterLevel = 1 - creek.ford(z);
-    const radius = creek.radius(z) * 0.69 * Math.sqrt(waterLevel);
-    if (radius < 1) {
-      previousRow = null;
-      continue;
-    }
-    const row = positions.length / 3;
-    const y = groundAt(x, z) + 4.4 * waterLevel * Math.min(1, radius / 12);
-    for (let strip = 0; strip <= strips; strip++) {
-      const offset = 2 * strip / strips - 1;
-      positions.push(x + offset * radius, y + 0.16 * Math.sin(z * 0.27 + strip), z);
-      color.lerpColors(water, shallow, Math.abs(offset) * 0.72 + 0.12 * (1 + Math.sin(z * 0.18 + strip)));
-      color.toArray(colors, colors.length);
-      // 不跨越露出河床的浅滩连接水面。
-      if (previousRow !== null && strip > 0) {
-        const a = previousRow + strip - 1, b = row + strip - 1;
-        indices.push(a, b, a + 1, a + 1, b, b + 1);
-      }
-    }
-    previousRow = row;
-  }
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-  geometry.setIndex(indices);
-  geometry.computeVertexNormals();
-  const surface = mesh(root, geometry, new THREE.MeshLambertMaterial({
-    vertexColors: true, transparent: true, opacity: 0.83, depthWrite: false,
-  }), 0, 0, 0);
-  surface.name = 'creek';
 }
 
 function buildScenery(root) {
@@ -193,7 +148,7 @@ function buildScenery(root) {
       const angle = random() * Math.PI * 2, spread = Math.sqrt(random());
       const x = grove.x + Math.cos(angle) * spread * grove.rx;
       const z = grove.z + Math.sin(angle) * spread * grove.rz;
-      if (trackStrength({ x, y: z }) > 0.35 || Math.abs(x - creek.x(z)) < creek.radius(z) + 15) continue;
+      if (trackStrength({ x, y: z }) > 0.35) continue;
       plant(x, z, 20 + random() * 35);
     }
   }
@@ -209,11 +164,10 @@ function buildScenery(root) {
   for (let i = 0; i < 590; i++) {
     const x = 288 + random() * 944;
     const z = 283 + random() * 610;
-    const bank = Math.abs(x - creek.x(z)) - creek.radius(z);
-    if (bank < 9 || trackStrength({ x, y: z }) > 0.38) continue;
+    if (trackStrength({ x, y: z }) > 0.38) continue;
     const y = groundAt(x, z);
     if (y > 89) continue;
-    const size = 2.8 + random() * (bank < 42 ? 7 : 4);
+    const size = 2.8 + random() * 4;
     const color = dryGroundAt(x, z) > 0.58 ? 0x9f8652 : i % 3 === 0 ? 0x7e874a : 0x576747;
     place(brush, color, x, y - size * 0.14, z, size * 1.8, size, size * 0.8, random() * Math.PI);
   }
@@ -618,7 +572,6 @@ function buildTimberYard(root) {
 
 export function mountCanyonScene(view, root) {
   buildTerrain(root, view.W, view.H);
-  buildCreek(root);
   buildScenery(root);
   buildTimberYard(root);
   const sides = Object.keys(headquarters);

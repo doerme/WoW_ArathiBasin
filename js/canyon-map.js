@@ -159,21 +159,6 @@ const cliffBottom = Math.min(...ridges[1].feet) + 57;
 
 const falloff = (value, from, to) => smooth(clamp((value - from) / (to - from), 0, 1));
 const mix = (a, b, t) => a + (b - a) * t;
-const fords = [539, 449, 726];
-
-export const creek = {
-  start: 337,
-  end: 950,
-  x(y) { return 669 + (y - 320) * 0.25 + Math.sin((y - 372) * 0.0105) * 68; },
-  radius(y) {
-    const taper = falloff(y, this.start, this.start + 95) * falloff(y, this.end, this.end - 105);
-    return taper * (29 + 5 * Math.sin(y * 0.029));
-  },
-  ford(y) {
-    const distance = Math.min(Math.abs(y - fords[0]), Math.abs(y - fords[1]), Math.abs(y - fords[2]));
-    return 1 - falloff(distance, 8, 27);
-  },
-};
 
 export function dryGroundAt(x, y) {
   return falloff(x + 51 * Math.sin(y * 0.019) + 29 * Math.cos(y * 0.041 - x * 0.011), 575, 1110);
@@ -201,12 +186,6 @@ export function groundAt(x, y) {
   height += openGround * (3.9 * Math.sin(x * 0.017 + y * 0.03) + 2.6 * Math.cos(y * 0.046 - x * 0.012));
   const hollow = 1 - ((x - westGrave.x) / 112) ** 2 - ((y - westGrave.y) / 96) ** 2;
   if (hollow > 0) height -= 18 * smooth(Math.min(1, hollow * 1.4));
-  if (x > 550 && x < 960 && y > creek.start && y < creek.end) {
-    const offset = Math.abs(x - creek.x(y));
-    const radius = creek.radius(y);
-    if (offset < radius) height -= Math.min(1, radius / 20) * (10 - 7 * creek.ford(y))
-      * (1 - smooth(offset / radius));
-  }
   if (cliff > 0) height = Math.max(height, cliff);
   for (const terrace of terraces) {
     const dx = Math.max(terrace.left - x, x - terrace.right, 0);
@@ -301,10 +280,10 @@ export function onSameFloor(a, b) {
 
 const west = headquarters.p, east = headquarters.e;
 const fieldMiddle = [
-  [{ x: 510, y: 548 }, { x: 1030, y: 557 }],
-  [{ x: 500, y: 407 }, { x: 1014, y: 393 }],
-  [{ x: 548, y: 773 }, { x: 1001, y: 750 }],
-].map(([approach, exit], i) => [approach, { x: creek.x(fords[i]), y: fords[i] }, exit]);
+  [{ x: 510, y: 548 }, { x: 791, y: 539 }, { x: 1030, y: 557 }],
+  [{ x: 500, y: 407 }, { x: 750, y: 449 }, { x: 1014, y: 393 }],
+  [{ x: 548, y: 773 }, { x: 733, y: 726 }, { x: 1001, y: 750 }],
+];
 export const routes = [
   [west.tunnel.points, east.tunnel.points],
   [west.ridge, east.flank],

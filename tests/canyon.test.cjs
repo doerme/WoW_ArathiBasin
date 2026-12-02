@@ -4,7 +4,7 @@ const { join } = require('node:path');
 const { test } = require('node:test');
 
 const { Canyon, createCanyonRules } = require('../canyon.js');
-const { canWalk, creek, groundAt, headquarters, midfield, routeBetween, sight } = require('../js/canyon-map.js');
+const { canWalk, groundAt, headquarters, routeBetween, sight } = require('../js/canyon-map.js');
 const scripts = ['data.js', 'arathi-terrain.js', 'sim.js', 'arathi.js']
   .map(file => readFileSync(join(__dirname, '..', file), 'utf8'));
 const { createSimulation, ArathiRules, SQUAD_SIZE, lineupForMode, makeSquad } = new Function(scripts.join('\n') + `
@@ -182,13 +182,12 @@ test('双方可沿三条路线往返旗座，空路优先走中路，敌人堵�
   assert.notEqual(Canyon.safeLane(Sim, runner), 0);
 });
 
-test('浅滩位于三条路线的过溪点，山壁阻挡步行和击退', () => {
-  for (const crossing of midfield) {
-    const west = { x: crossing.x - 40, y: crossing.y };
-    const east = { x: crossing.x + 40, y: crossing.y };
-    assert.equal(creek.ford(crossing.y), 1);
-    assert.equal(crossing.x, creek.x(crossing.y));
-    assert.ok(canWalk(west, east));
+test('中场地面平缓且可直接通行，山壁阻挡步行和击退', () => {
+  for (const y of [490, 590, 680]) {
+    assert.ok(canWalk({ x: 690, y }, { x: 830, y }));
+    for (let x = 700; x <= 830; x += 10) {
+      assert.ok(Math.abs(groundAt(x, y) - groundAt(x - 10, y)) < 2);
+    }
   }
 
   Sim.reset();
