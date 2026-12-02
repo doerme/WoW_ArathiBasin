@@ -164,19 +164,20 @@
   }
   .camera-controls{position:absolute; z-index:3; left:9px; bottom:8px; display:flex; align-items:end; gap:6px}
   .camera-pan:not([hidden]){
-    display:grid; grid-template-columns:repeat(3,44px); grid-template-areas:". north ." "west south east";
+    display:grid; grid-template-columns:repeat(3,44px); grid-template-areas:". forward ." "left backward right";
     gap:3px; touch-action:none; user-select:none; -webkit-touch-callout:none;
   }
-  .camera-pan [data-camera-pan="north"]{grid-area:north}
-  .camera-pan [data-camera-pan="south"]{grid-area:south}
-  .camera-pan [data-camera-pan="west"]{grid-area:west}
-  .camera-pan [data-camera-pan="east"]{grid-area:east}
+  .camera-pan [data-camera-pan="forward"]{grid-area:forward}
+  .camera-pan [data-camera-pan="backward"]{grid-area:backward}
+  .camera-pan [data-camera-pan="left"]{grid-area:left}
+  .camera-pan [data-camera-pan="right"]{grid-area:right}
   .camera-actions{display:grid; justify-items:start; gap:4px}
   .camera-controls button, .squad-sides button{
     border:1px solid #697261; background:#161f1bee; color:#e5e8d8;
     border-radius:3px; padding:5px 8px; font:inherit; font-size:11px; cursor:pointer;
   }
   .camera-controls button:hover, .squad-sides button:hover{border-color:var(--gold); color:var(--gold)}
+  .camera-actions button[aria-pressed="true"]{border-color:var(--gold); color:var(--gold); background:#353021}
   .camera-pan button{min-width:44px; min-height:44px; padding:0 3px; white-space:nowrap}
   .camera-pan button:active{border-color:var(--gold); color:var(--gold); background:#353021}
   .touch-viewhint{display:none}
@@ -470,20 +471,24 @@
         <div class="ov ov-l" id="hud-p">15</div>
         <div class="ov ov-r" id="hud-e">15</div>
         <div class="camera-controls" role="group" aria-label="镜头">
-          <div class="camera-pan" id="camera-pan" role="group" aria-label="地图方向" hidden>
-            <button type="button" data-camera-pan="north" aria-label="向北平移">↑ 北</button>
-            <button type="button" data-camera-pan="west" aria-label="向西平移">← 西</button>
-            <button type="button" data-camera-pan="south" aria-label="向南平移">↓ 南</button>
-            <button type="button" data-camera-pan="east" aria-label="向东平移">→ 东</button>
+          <div class="camera-pan" id="camera-pan" role="group" aria-label="按当前视角平移" hidden>
+            <button type="button" data-camera-pan="forward" aria-label="向前平移">↑ 前</button>
+            <button type="button" data-camera-pan="left" aria-label="向左平移">← 左</button>
+            <button type="button" data-camera-pan="backward" aria-label="向后平移">↓ 后</button>
+            <button type="button" data-camera-pan="right" aria-label="向右平移">→ 右</button>
           </div>
           <div class="camera-actions">
             <button type="button" id="camera-overview">全图</button>
+            <button type="button" id="camera-perspective" aria-pressed="false" hidden>第一人称</button>
             <button type="button" id="camera-release" hidden>解除跟随</button>
           </div>
         </div>
         <div id="viewhint">
-          <span class="mouse-viewhint">左拖旋转 · 右拖或 WASD／方向键平移 · 滚轮缩放 · H 去向虚线</span>
-          <span class="touch-viewhint">单指旋转 · 双指缩放和平移</span>
+          <span id="orbit-viewhint">
+            <span class="mouse-viewhint">左拖旋转 · 右拖或 WASD／方向键平移 · 滚轮缩放 · H 去向虚线</span>
+            <span class="touch-viewhint">单指旋转 · 双指缩放和平移</span>
+          </span>
+          <span id="first-person-viewhint" hidden>第一人称 · 随单位转向 · Esc 解除跟随</span>
         </div>
       </div>
       <div id="bottom"></div>

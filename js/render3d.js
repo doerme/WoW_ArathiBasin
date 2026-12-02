@@ -162,6 +162,7 @@ var V3 = {
   showBattle(mode, sim) {
     if (this.sim === sim) return;
     const changed = this.mode !== mode;
+    const wasFirstPerson = this.isFirstPerson;
     this.battleCamera.clearInput();
     this.battleCamera.stopFollowing();
     this.sim = sim;
@@ -184,7 +185,7 @@ var V3 = {
       this.scene.fog.color.copy(this.scene.background);
     }
     this.map.reset?.(sim);
-    if (changed) this.resetCamera();
+    if (changed || wasFirstPerson) this.resetCamera();
   },
 
   setField({ w, h }) {
@@ -195,6 +196,9 @@ var V3 = {
     this.controls.maxDistance = this.fieldZoomLimit;
     this.camera.far = 7500 * scale;
     this.camera.updateProjectionMatrix();
+    const firstPersonCamera = this.battleCamera.firstPersonCamera;
+    firstPersonCamera.far = this.camera.far;
+    firstPersonCamera.updateProjectionMatrix();
 
     this.sun.position.set(-500 * scale, 900 * scale, -300 * scale);
     const shadow = this.sun.shadow.camera;
@@ -259,11 +263,11 @@ var V3 = {
     });
   },
 
-  focusPoint(x, z, elevation) {
+  focusPoint(x, z, elevation, range = 1) {
     if (!this.sim || !Number.isFinite(x) || !Number.isFinite(z)) return;
     this.map?.clearCutaway?.();
     const y = Number.isFinite(elevation) ? elevation : this.sim.groundAt(x, z);
-    const scale = this.map?.focusScale ?? 1;
+    const scale = (this.map?.focusScale ?? 1) * (Number.isFinite(range) && range > 0 ? range : 1);
     const bounds = [-82, 82].flatMap(dx => [-74, 74].map(dz =>
       new THREE.Vector3(x + dx * scale, y, z + dz * scale)));
     bounds.push(new THREE.Vector3(x, y + 68 * scale, z));
@@ -279,6 +283,8 @@ var V3 = {
 
   get followedUnitId() { return this.battleCamera?.followedUnitId ?? null; },
 
+  get isFirstPerson() { return this.battleCamera?.isFirstPerson ?? false; },
+
   followUnit(unitId) {
     if (!this.battleCamera || window.FXDEMO) return;
     if (unitId === null || unitId === this.followedUnitId) {
@@ -288,7 +294,12 @@ var V3 = {
     const unit = this.sim?.unitById(unitId);
     if (!unit) return;
     this.map?.clearCutaway?.();
-    this.battleCamera.follow(unit, this.sim);
+    this.battleCamera.follow(unit, this.sim, unit.dead ? 'third-person' : 'first-person');
+  },
+
+  toggleFirstPerson() {
+    if (!this.sim || window.FXDEMO) return;
+    this.battleCamera.toggleFirstPerson(this.sim);
   },
 
   canSee(entity) { return this.map?.visible?.(entity) ?? true; },
@@ -300,6 +311,9 @@ var V3 = {
     this.castHud.resize(w, h, this.renderer.getPixelRatio());
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
+    const firstPersonCamera = this.battleCamera.firstPersonCamera;
+    firstPersonCamera.aspect = this.camera.aspect;
+    firstPersonCamera.updateProjectionMatrix();
     this.updateOverviewZoomLimit();
     if (this.battleCamera.fitOnResize) this.battleCamera.setView(() => this.fitCamera());
   },
@@ -449,10 +463,12 @@ var V3 = {
   render(now, dt, sim, mode) {
     if (!this.renderer || !this.figures) return;
     this.showBattle(mode, sim);
+    const firstPersonUnit = this.battleCamera.firstPersonUnit(sim, () => this.overview());
     this.map.update?.(sim, now);
     const units = sim.units.filter(unit => this.canSee(unit));
     const totems = sim.totems.filter(totem => this.canSee(totem));
-    this.figures.sync(units, sim.t, sim.elevationAt, totems);
+    const firstPersonPose = this.figures.sync(units, sim.t, sim.elevationAt, totems, firstPersonUnit);
+    if (firstPersonPose) this.battleCamera.updateFirstPersonPose(firstPersonPose);
 
     this.syncOrderLines();
 
@@ -479,16 +495,17 @@ var V3 = {
 
     const overviewScale = this.map.overviewScale ?? 1;
     const followed = this.battleCamera.update(dt, sim, this.W, this.H, overviewScale);
-    this.followRing.visible = Boolean(followed && !followed.dead && this.canSee(followed));
+    this.followRing.visible = Boolean(!firstPersonUnit && followed && !followed.dead && this.canSee(followed));
     if (this.followRing.visible) {
       this.followRing.position.set(followed.x, sim.elevationAt(followed.x, followed.y, followed) + 1.5, followed.y);
     }
-    const distance = this.camera.position.distanceTo(this.controls.target);
+    const distance = firstPersonUnit ? 0 : this.camera.position.distanceTo(this.controls.target);
     this.scene.fog.near = Math.max(1600, distance - 250 * overviewScale);
     this.scene.fog.far = Math.max(2600, distance + 1500 * overviewScale);
-    this.renderer.render(this.scene, this.camera);
-    const showCastLabels = distance <= (mode.castLabelDistance ?? Infinity);
-    if (showCastLabels) this.castHud.render(sim, this.camera, now, sim.elevationAt, entity => this.canSee(entity));
+    const camera = this.battleCamera.activeCamera;
+    this.renderer.render(this.scene, camera);
+    const showCastLabels = !firstPersonUnit && distance <= (mode.castLabelDistance ?? Infinity);
+    if (showCastLabels) this.castHud.render(sim, camera, now, sim.elevationAt, entity => this.canSee(entity));
     else if (this.castLabelsVisible) this.castHud.reset();
     this.castLabelsVisible = showCastLabels;
   },
