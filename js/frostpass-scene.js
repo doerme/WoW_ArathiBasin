@@ -1,20 +1,28 @@
 import * as THREE from '../lib/three/three.module.min.js';
 import {
-  contains, crossings, elevationAt, forts, frostpassBounds, groundAt, iceAt, objectives, passes,
-  playableBounds, riverCenterAt, riverHalfWidthAt, roadSegments, towerBuildings, valleyCenterAt, valleyHalfWidthAt,
+  beveledFootprint, bridgeDeckAt, contains, containsBeveled, crossings, elevationAt, forts, frostpassBounds,
+  groundAt, iceAt, ledgeBoardwalk, mineEntrances, objectives, passes, playableBounds, riverCenterAt,
+  riverHalfWidthAt, roadSegments, towerBuildings, valleyCenterAt, valleyHalfWidthAt,
 } from './frostpass-layout.js';
+import { architectureShapes, bannerTexture, canopy, lantern, stoneCourses, stonePortal, timberFrame,
+  windowInset } from './frostpass-architecture.js';
 import { elevationAt as worldElevationAt, frostpassExpansion, frostpassScale, groundAt as worldGroundAt } from './frostpass-map.js';
 import { unitModelHeight } from './unit-forms.js';
 
 const sideColor = { p: 0x58b8ed, e: 0xe56542, neutral: 0xa2a8a7 };
 const snow = 0xd8e8ef;
 const shades = {
-  p: { wall: 0x75899a, dark: 0x415570, trim: 0xa9b9bd, roof: 0x4d657e },
-  e: { wall: 0x66534c, dark: 0x342c2c, trim: 0x9e7661, roof: 0x794a47 },
+  p: { wall: 0x7b92a0, dark: 0x485d6c, trim: 0x9aafbd, roof: 0x465a6b,
+    stone: [0x748c9c, 0x69818e, 0x8fa3ad, 0x7f979d, 0x687f91], window: 0x9bb7b5 },
+  e: { wall: 0x655a50, dark: 0x413833, trim: 0x98755b, roof: 0x663d34,
+    stone: [0x5d666a, 0x6b7170, 0x76807f, 0x545f64, 0x687273], window: 0xffb779 },
 };
 
 const clamp = THREE.MathUtils.clamp;
 const lerp = THREE.MathUtils.lerp;
+const roofSnowCover = 0.74;
+const hipRidge = 0.26;
+const hipSnowDepth = 2 * (hipRidge + (0.5 - hipRidge) * roofSnowCover);
 
 function randomSequence(seed) {
   return () => {
@@ -28,6 +36,33 @@ function createGable() {
   outline.moveTo(-0.5, -0.5);
   outline.lineTo(0.5, -0.5);
   outline.lineTo(0, 0.5);
+  outline.closePath();
+  return new THREE.ExtrudeGeometry(outline, { depth: 1, bevelEnabled: false }).translate(0, 0, -0.5);
+}
+
+function createHippedRoof(ridge = hipRidge) {
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute([
+    -0.5, -0.5, -0.5, 0.5, -0.5, -0.5, 0.5, -0.5, 0.5, -0.5, -0.5, 0.5,
+    0, 0.5, -ridge, 0, 0.5, ridge,
+  ], 3));
+  geometry.setIndex([0, 4, 1, 1, 4, 5, 1, 5, 2, 2, 5, 3, 3, 5, 4, 3, 4, 0, 0, 1, 2, 0, 2, 3]);
+  const roof = geometry.toNonIndexed();
+  geometry.dispose();
+  roof.computeVertexNormals();
+  return roof;
+}
+
+function createArch() {
+  const outline = new THREE.Shape();
+  outline.moveTo(-0.5, 0.5);
+  outline.lineTo(-0.5, -0.5);
+  for (let step = 0; step <= 10; step++) {
+    const angle = Math.PI * (1 - step / 10);
+    outline.lineTo(0.36 * Math.cos(angle), -0.5 + 0.79 * Math.sin(angle));
+  }
+  outline.lineTo(0.5, -0.5);
+  outline.lineTo(0.5, 0.5);
   outline.closePath();
   return new THREE.ExtrudeGeometry(outline, { depth: 1, bevelEnabled: false }).translate(0, 0, -0.5);
 }
@@ -63,13 +98,35 @@ function createRidge() {
   return geometry;
 }
 
+function createBough() {
+  const tips = Array.from({ length: 14 }, (_, i) => {
+    const turn = i * Math.PI / 7;
+    const radius = i % 2 ? 0.32 : 0.46 + 0.045 * Math.sin(i * 4.1);
+    return [Math.cos(turn) * radius, -0.38 + 0.09 * Math.cos(i * 3.2), Math.sin(turn) * radius];
+  });
+  const vertices = [];
+  for (let i = 0; i < tips.length; i++) {
+    const next = tips[(i + 1) % tips.length];
+    vertices.push(...tips[i], 0.03, 0.51, -0.04, ...next, 0, -0.43, 0, ...tips[i], ...next);
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
 const shapeGeometry = {
+  ...architectureShapes,
   box: () => new THREE.BoxGeometry(),
   fir: () => new THREE.ConeGeometry(0.5, 1, 6, 1),
+  bough: createBough,
   pillar: () => new THREE.CylinderGeometry(0.46, 0.5, 1, 6),
   stone: () => new THREE.DodecahedronGeometry(0.6, 0),
   wheel: () => new THREE.CylinderGeometry(0.5, 0.5, 1, 12),
   gable: createGable,
+  hip: createHippedRoof,
+  hipSnow: () => createHippedRoof(hipRidge / hipSnowDepth),
+  arch: createArch,
   ridge: createRidge,
 };
 
@@ -98,13 +155,16 @@ function newBatch() {
       const material = new THREE.MeshLambertMaterial();
       const tint = new THREE.Color();
       for (const [kind, entries] of batches) {
-        const surface = kind === 'ridge' ? new THREE.MeshLambertMaterial({ vertexColors: true }) : material;
-        const batch = new THREE.InstancedMesh(shapeGeometry[kind](), surface, entries.length);
+        const geometry = shapeGeometry[kind]();
+        let surface = material;
+        if (kind === 'glow') surface = new THREE.MeshBasicMaterial();
+        if (geometry.hasAttribute('color')) surface = new THREE.MeshLambertMaterial({ vertexColors: true });
+        const batch = new THREE.InstancedMesh(geometry, surface, entries.length);
         for (const [i, entry] of entries.entries()) {
           batch.setMatrixAt(i, entry.matrix);
           batch.setColorAt(i, tint.setHex(entry.color));
         }
-        batch.castShadow = castShadow;
+        batch.castShadow = castShadow && kind !== 'glow';
         batch.receiveShadow = true;
         root.add(batch);
       }
@@ -135,11 +195,21 @@ function terrainSamples(outerMin, nearMin, nearMax, outerMax) {
   }
   extendTo(nearMin - 255, 96);
   extendTo(nearMin, 24);
-  extendTo(nearMax, 9);
+  extendTo(nearMax, 8);
   extendTo(nearMax + 255, 24);
   extendTo(outerMax, 96);
   return points;
 }
+
+const summits = [
+  [-1, 73, 263, 438, 388, 246], [1, 255, 320, 562, 421, 177],
+  [-1, 585, 242, 457, 420, 218], [1, 645, 268, 416, 356, 284],
+  [-1, 1081, 327, 553, 487, 174], [1, 1167, 265, 425, 423, 211],
+  [-1, 1510, 249, 443, 359, 269], [1, 1621, 274, 561, 403, 167],
+  [-1, 1948, 315, 531, 405, 156], [1, 2066, 238, 438, 446, 235],
+].map(([side, z, offset, rx, rz, height]) => ({
+  x: valleyCenterAt(z) + side * (valleyHalfWidthAt(z) + offset), z, rx, rz, height,
+}));
 
 function sceneryElevation(x, z) {
   const center = valleyCenterAt(z);
@@ -148,15 +218,19 @@ function sceneryElevation(x, z) {
   const { minY, maxY } = playableBounds;
   const beyondValley = Math.max(minY - z, z - maxY, 0);
   const slope = THREE.MathUtils.smoothstep(beyondValley, 0, 245);
-  const endRidge = slope * (152 + 24 * Math.cos((x - center) / 57) + 9 * Math.sin(z / 53 + x / 80));
-  const exposedHeight = elevation - groundAt(center, z);
-  const ridge = THREE.MathUtils.smoothstep(shoulder, 49, 155)
-    * THREE.MathUtils.smoothstep(exposedHeight, 66, 140);
-  if (!ridge) return elevation + endRidge;
-  const crest = Math.sin(z / 127 + x / 244 + Math.sin(z / 194) * 1.4);
-  const rise = 32 * crest + 24 * (1 - Math.abs(Math.sin(z / 49 + x / 95 + crest)));
-  const folds = 6 * Math.cos(z / 48 + x / 53) + 4 * Math.sin(x / 32 - z / 62);
-  return elevation + endRidge + ridge * (rise + folds);
+  const endRidge = slope * (179 + 48 * Math.cos((x - center) / 105) + 12 * Math.sin(z / 42 + x / 51));
+  const skirt = THREE.MathUtils.smoothstep(shoulder, 82, 269);
+  if (!skirt) return elevation + endRidge;
+  let peak = 0;
+  for (const massif of summits) {
+    const dz = (z - massif.z) / massif.rz;
+    if (Math.abs(dz) >= 1) continue;
+    const dx = (x - massif.x) / massif.rx;
+    const distance = Math.hypot(dx + dz * 0.25, dz);
+    peak = Math.max(peak, Math.max(0, 1 - distance) ** 1.2 * massif.height);
+  }
+  const ribs = 20 * Math.sin(z / 62 + x / 104) + 12 * Math.sin(z / 31 - x / 79);
+  return elevation + endRidge + skirt * (peak + ribs);
 }
 
 function buildGround(root) {
@@ -164,38 +238,55 @@ function buildGround(root) {
   const { minX, maxX, minY, maxY } = playableBounds;
   const horizon = h * 0.65;
   const xs = terrainSamples(-horizon, minX, maxX, w + horizon);
-  const zs = terrainSamples(minY - 335, minY, maxY, maxY + 335);
+  const zs = terrainSamples(minY - horizon, minY, maxY, maxY + horizon);
   const positions = new Float32Array(xs.length * zs.length * 3);
   const colors = new Float32Array(positions.length);
+  const normals = new Float32Array(positions.length);
   const faces = [];
-  const drift = new THREE.Color(0xb7c8d0), fresh = new THREE.Color(0xe8eeee);
-  const shale = new THREE.Color(0x65737d), slab = new THREE.Color(0x94999a);
-  const ice = new THREE.Color(0x6791a8);
-  const compacted = new THREE.Color(0x9c8d7b), frost = new THREE.Color(0xbed6dd);
-  const colour = new THREE.Color();
+  const drift = new THREE.Color(0xacbfca), fresh = new THREE.Color(0xecf1f0);
+  const slate = new THREE.Color(0x485b6e), scree = new THREE.Color(0x675e57);
+  const granite = new THREE.Color(0x84949d), ice = new THREE.Color(0x3d7898);
+  const packedSnow = new THREE.Color(0xadb0a5), trailEarth = new THREE.Color(0x8c795b);
+  const riverbank = new THREE.Color(0x77989e), frost = new THREE.Color(0xa9d1dc);
+  const colour = new THREE.Color(), exposedRock = new THREE.Color(), trail = new THREE.Color();
   const ford = crossings.find(crossing => crossing.kind === 'ford');
   for (const [row, z] of zs.entries()) {
     const center = valleyCenterAt(z), halfWidth = valleyHalfWidthAt(z);
+    const river = riverCenterAt(z), riverWidth = riverHalfWidthAt(z);
+    const south = THREE.MathUtils.smoothstep(z, 1340, 1780);
+    const upland = Math.max(1 - THREE.MathUtils.smoothstep(z, 320, 860), south * 0.75);
+    const fordSnow = 1 - THREE.MathUtils.smoothstep(Math.abs(z - ford.y), 9, ford.width * 0.63);
+    exposedRock.lerpColors(slate, scree, south);
+    trail.lerpColors(packedSnow, trailEarth, south);
     for (const [column, x] of xs.entries()) {
       const elevation = sceneryElevation(x, z);
       const offset = (row * xs.length + column) * 3;
-      positions.set([x, elevation, z], offset);
+      positions[offset] = x;
+      positions[offset + 1] = elevation;
+      positions[offset + 2] = z;
+      const dx = sceneryElevation(x + 8, z) - sceneryElevation(x - 8, z);
+      const dz = sceneryElevation(x, z + 8) - sceneryElevation(x, z - 8);
+      const slope = Math.hypot(dx, dz) / 16;
+      const normal = 1 / Math.hypot(dx, 16, dz);
+      normals[offset] = -dx * normal;
+      normals[offset + 1] = 16 * normal;
+      normals[offset + 2] = -dz * normal;
       const shoulder = Math.abs(x - center) - halfWidth;
       const detail = 1 - THREE.MathUtils.smoothstep(shoulder, 62, 312);
-      const grain = 0.55 + 0.12 * Math.sin(x * 0.021 + z * 0.018)
-        + detail * (0.13 * Math.cos(x * 0.016 - z * 0.057) + 0.07 * Math.sin((x + z) * 0.13));
-      if (iceAt(x, z)) {
-        const shore = clamp(Math.abs(x - riverCenterAt(z)) / riverHalfWidthAt(z), 0, 1);
-        const fordSnow = 1 - THREE.MathUtils.smoothstep(Math.abs(z - ford.y), 4, ford.width * 0.62);
-        colour.lerpColors(ice, frost, clamp(shore ** 2 * 0.65 + grain * 0.28 + fordSnow * 0.28, 0, 1));
+      const grain = 0.62 + 0.12 * Math.sin(x * 0.021 + z * 0.011)
+        + detail * (0.11 * Math.cos(x * 0.019 - z * 0.049) + 0.075 * Math.sin((x + z) * 0.12));
+      const shore = Math.abs(x - river);
+      if (riverWidth > 0 && shore <= riverWidth) {
+        colour.lerpColors(ice, frost, clamp((shore / riverWidth) ** 2 * 0.59 + grain * 0.19 + fordSnow * 0.49, 0, 1));
       } else {
-        const slope = Math.hypot(sceneryElevation(x + 6, z) - elevation, sceneryElevation(x, z + 6) - elevation) / 6;
-        const fracture = Math.sin(elevation / 7.5 + z / 17 + x / 34 + Math.sin(x / 16 + z / 48));
-        const shelf = lerp(0.48, THREE.MathUtils.smoothstep(fracture + Math.sin(z / 39 - x / 57) * 0.32, -0.2, 0.6), detail);
-        const exposed = THREE.MathUtils.smoothstep(slope, 0.22, 0.98);
+        const fracture = Math.sin(elevation / 13 + z / 53 + x / 78 + Math.sin(x / 28 + z / 75) * 0.48);
+        const shelf = THREE.MathUtils.smoothstep(fracture, -0.67, 0.63);
+        const exposed = THREE.MathUtils.smoothstep(slope, 0.25, 1.05);
+        const bank = riverWidth > 0 ? (1 - THREE.MathUtils.smoothstep(shore - riverWidth, 0, 24)) * (1 - fordSnow) : 0;
         const traffic = onRoad(x, z);
-        colour.lerpColors(drift, fresh, grain).lerp(shale, exposed * (0.38 + shelf * 0.58));
-        colour.lerp(slab, exposed * (1 - shelf) * 0.22).lerp(compacted, traffic * (0.52 + grain * 0.20));
+        colour.lerpColors(drift, fresh, grain).lerp(exposedRock, exposed * (0.41 + shelf * 0.51));
+        colour.lerp(granite, exposed * (1 - shelf) * (0.21 + upland * 0.23));
+        colour.lerp(riverbank, bank * 0.43).lerp(trail, traffic * (0.53 + south * 0.21 + grain * 0.13));
       }
       colour.multiplyScalar(0.92 + grain * 0.13).toArray(colors, offset);
       if (row === zs.length - 1 || column === xs.length - 1) continue;
@@ -207,8 +298,8 @@ function buildGround(root) {
   const ground = new THREE.BufferGeometry();
   ground.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   ground.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  ground.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
   ground.setIndex(faces);
-  ground.computeVertexNormals();
   mesh(root, ground, new THREE.MeshLambertMaterial({ vertexColors: true }), 0, 0, 0);
 }
 
@@ -239,34 +330,39 @@ function buildAlpineScenery(subject) {
   const random = randomSequence(18041);
   const { minX, maxX, minY, maxY } = playableBounds;
   const pale = [0xa6bccd, 0xd2e1e9, 0xe2edf2];
-  const fern = [0x294b50, 0x365c62, 0x45696e];
+  const alpine = [0x294b50, 0x365c62, 0x45696e];
+  const woodland = [0x263e37, 0x335347, 0x4c6650];
   const rock = [0x637482, 0x798a95, 0x4e6278];
   const towers = Object.values(towerBuildings);
+  const portals = Object.values(mineEntrances);
   function onOpenGround(x, z) {
     return x >= minX - 60 && x <= maxX + 60 && z >= minY - 70 && z <= maxY + 70
       && !iceAt(x, z) && onRoad(x, z, 30) < 0.16
       && !objectives.some(node => Math.hypot(x - node.x, z - node.y) < node.radius + 25)
       && !towers.some(tower => contains(tower.bounds, { x, y: z }, -14))
+      && !portals.some(portal => Math.hypot(x - portal.x, z - portal.y) < 52)
       && !Object.values(forts).some(fort => Math.abs(x - fort.x) < fort.width / 2 + 65
         && Math.abs(z - fort.y) < fort.depth / 2 + 36);
   }
 
   const groves = [
-    [-1, 150, 76, 117, 46], [1, 308, 93, 126, 53],
-    [-1, 488, 91, 127, 42], [1, 612, 104, 125, 49],
-    [-1, 752, 75, 108, 40], [1, 890, 89, 101, 42],
-    [-1, 1070, 73, 159, 47], [1, 1192, 79, 137, 42],
-    [-1, 1368, 92, 119, 46], [1, 1505, 89, 112, 41],
-    [-1, 1672, 78, 142, 49], [1, 1811, 78, 124, 52],
-    [-1, 1976, 101, 137, 55], [1, 2155, 86, 111, 53],
+    [1, 215, 78, 114, 28], [-1, 334, 97, 107, 29],
+    [1, 531, 90, 161, 42], [-1, 649, 81, 98, 31],
+    [-1, 882, 52, 109, 21], [1, 992, 96, 116, 42],
+    [-1, 1264, 70, 119, 26], [1, 1432, 81, 115, 46],
+    [-1, 1610, 110, 151, 76], [1, 1684, 101, 132, 68],
+    [-1, 1875, 134, 178, 94], [1, 1972, 107, 128, 77],
+    [-1, 2141, 109, 133, 69], [1, 2198, 84, 99, 53],
   ];
   for (const [side, center, rx, rz, count] of groves) {
+    const south = center > 1440;
+    const fern = south ? woodland : alpine;
     for (let i = 0; i < count; i++) {
       const turn = random() * 2 * Math.PI, r = Math.sqrt(random());
       const z = center + Math.sin(turn) * r * rz;
-      const cx = valleyCenterAt(z) + side * (valleyHalfWidthAt(z) - 10);
+      const cx = valleyCenterAt(z) + side * (valleyHalfWidthAt(z) - (south ? 60 : 14));
       const x = cx + Math.cos(turn) * r * rx;
-      const height = 23 + random() * 45, y = groundAt(x, z);
+      const height = 24 + random() * (south ? 59 : 43), y = groundAt(x, z);
       const slope = Math.hypot(groundAt(x + 7, z) - y, groundAt(x, z + 7) - y) / 7;
       if (!onOpenGround(x, z) || slope > 1.1) continue;
       subject.add('pillar', 0x574945, x, y + height * 0.20, z, height * 0.09, height * 0.50, height * 0.09, turn);
@@ -274,12 +370,13 @@ function buildAlpineScenery(subject) {
         const width = height * (0.54 - layer * 0.13);
         const baseY = y + height * (0.39 + layer * 0.225);
         subject.add('fir', fern[layer], x, baseY, z, width, height * 0.52, width, turn + layer * 0.09);
-        subject.add('fir', pale[layer], x, baseY + height * 0.10, z,
-          width * 0.83, height * 0.42, width * 0.83, turn + layer * 0.09);
+        const crown = south ? 0.70 : 0.84;
+        subject.add('fir', pale[layer], x, baseY + height * (south ? 0.16 : 0.10), z,
+          width * crown, height * 0.42, width * crown, turn + layer * 0.09);
       }
     }
   }
-  for (let i = 0; i < 360; i++) {
+  for (let i = 0; i < 240; i++) {
     const z = minY + random() * (maxY - minY);
     const x = valleyCenterAt(z) + (random() * 2 - 1) * (valleyHalfWidthAt(z) + 44);
     if (!onOpenGround(x, z)) continue;
@@ -291,29 +388,60 @@ function buildAlpineScenery(subject) {
   }
 }
 
+function buildFortWindbreaks(batch) {
+  const trees = [
+    [476, 133, 109], [480, 232, 92], [530, 291, 78], [611, 52, 101], [695, 65, 95], [778, 106, 73],
+    [1069, 2071, 104], [1092, 2134, 126], [1073, 2214, 87], [972, 2267, 96], [835, 2269, 83],
+  ];
+  for (const [x, z, height] of trees) {
+    if (onRoad(x, z, 25) > 0.12) continue;
+    const y = sceneryElevation(x, z);
+    const yaw = (x + z) * 0.31;
+    batch.add('pillar', 0x555045, x, y + height * 0.42, z, height * 0.065, height * 0.88, height * 0.058, yaw);
+    for (let i = 0; i < 4; i++) {
+      const width = height * (0.33 - i * 0.056);
+      const centerY = y + height * (0.51 + i * 0.12);
+      const tint = z > 1500 ? 0x304e48 : 0x3b5e60;
+      const twist = yaw + i * 0.64;
+      batch.add('bough', tint, x, centerY, z, width, height * 0.28, width, twist);
+      batch.add('bough', 0xaebfca, x + width * 0.05, centerY + height * 0.057, z,
+        width * 0.74, height * 0.19, width * 0.86, twist + 0.26);
+    }
+  }
+}
+
 function buildOutcrops(root) {
   const random = randomSequence(63271);
   const stone = newBatch();
   for (const side of [-1, 1]) {
     for (let z = -70 + side * 26; z < frostpassBounds.h + 90; z += 60 + random() * 78) {
-      const x = valleyCenterAt(z) + side * (valleyHalfWidthAt(z) + 78 + random() * 67);
+      const x = valleyCenterAt(z) + side * (valleyHalfWidthAt(z) + 55 + random() * 119);
       const floor = sceneryElevation(x, z);
-      const height = 26 + random() * 32;
-      const width = 32 + random() * 42;
+      const height = 38 + random() * 65;
+      const width = 39 + random() * 51;
       const tilt = side * (0.10 + random() * 0.27);
-      stone.add('ridge', 0xf3f7f8, x, floor - height * 0.31, z,
+      stone.add('ridge', z < 1400 ? 0xddeaf6 : 0xd8c8b3, x, floor - height * 0.31, z,
         width, height, width * (0.76 + random() * 0.54), (random() - 0.5) * 0.58, tilt);
     }
+  }
+  for (const [x, z, width, height, depth, yaw] of [
+    [478, 407, 86, 99, 142, -0.2], [569, 1004, 87, 62, 122, 0.29],
+    [985, 1032, 65, 70, 101, -0.29], [586, 1254, 71, 55, 89, 0.27],
+    [983, 1261, 83, 61, 139, -0.2], [1113, 1550, 94, 82, 138, 0.54],
+    [599, 1568, 111, 89, 84, -0.51],
+  ]) {
+    stone.add('ridge', z < 1400 ? 0xc3d4e0 : 0xc0b3a5, x, sceneryElevation(x, z) - height * 0.23,
+      z, width, height, depth, yaw, 0.24);
   }
   stone.mount(root, false);
 }
 
-function roomBounds(rect, base, height) {
-  return [rect.minX, rect.maxX].flatMap(x => [rect.minY, rect.maxY].flatMap(z =>
+function roomBounds(rect, base, height, padding = 0) {
+  return [rect.minX - padding, rect.maxX + padding].flatMap(x => [rect.minY - padding, rect.maxY + padding].flatMap(z =>
     [base, base + height].map(y => new THREE.Vector3(x, y, z))));
 }
 
-function viewBounds() {
+function viewBounds(buildings) {
   const { minY, maxY } = playableBounds;
   const bounds = [];
   const centerZ = (minY + maxY) / 2;
@@ -325,8 +453,9 @@ function viewBounds() {
       bounds.push(new THREE.Vector3(x, groundAt(x, z), z));
     }
   }
-  for (const fort of Object.values(forts)) bounds.push(...roomBounds(fort.bounds, fort.base, 116));
-  for (const tower of Object.values(towerBuildings)) bounds.push(...roomBounds(tower.bounds, tower.base, 115));
+  for (const { layout, model } of buildings.values()) {
+    bounds.push(...roomBounds(layout.bounds, layout.base, model.exteriorHeight, 14));
+  }
   for (const site of objectives) {
     if (!site.floor) bounds.push(new THREE.Vector3(site.x, groundAt(site.x, site.y) + 64, site.y));
   }
@@ -334,18 +463,19 @@ function viewBounds() {
   return { bounds, center: new THREE.Vector3(centerX, groundAt(centerX, centerZ) + 18, centerZ) };
 }
 
-function structureBeam(batch, a, b, height, thickness, color, lift = 0) {
+function structureBeam(batch, a, b, height, thickness, color, lift = 0, grade = groundAt) {
   const dx = b.x - a.x, dz = b.y - a.y;
   const length = Math.hypot(dx, dz);
-  const startY = groundAt(a.x, a.y), endY = groundAt(b.x, b.y);
+  const startY = grade(a.x, a.y), endY = grade(b.x, b.y);
   batch.add('box', color, (a.x + b.x) / 2, (startY + endY) / 2 + height / 2 + lift, (a.y + b.y) / 2,
     thickness, height, Math.hypot(length, endY - startY), Math.atan2(dx, dz), 0, -Math.atan2(endY - startY, length));
 }
 
 function buildCrossing(batch, crossing) {
   const { x, y: z, width, span, kind } = crossing;
-  const deck = kind === 'stone' ? 0x96a4aa : 0x826b5a;
-  const pier = kind === 'stone' ? 0x667b88 : 0x48433e;
+  const stone = kind === 'stone';
+  const deck = stone ? 0x9dadae : 0x9d7955;
+  const pier = stone ? 0x596f7e : 0x4f453e;
   if (kind === 'ford') {
     for (const offset of [-1, 1]) {
       for (const xOffset of [-0.52, -0.32, 0.32, 0.52]) {
@@ -361,40 +491,63 @@ function buildCrossing(batch, crossing) {
     return;
   }
 
-  const length = span, deckWidth = width - 5;
-  const sections = kind === 'stone' ? 9 : 16;
-  const board = length / sections;
+  const grade = x => bridgeDeckAt(crossing, x);
+  const startX = x - span / 2;
+  const sections = stone ? 10 : 18;
+  const board = span / sections;
   for (let i = 0; i < sections; i++) {
-    const x1 = x - length / 2 + i * board, x2 = x1 + board;
-    structureBeam(batch, { x: x1 + 0.35, y: z }, { x: x2 - 0.35, y: z }, 4, deckWidth,
-      i % 3 ? deck : pier, -3.1);
+    const x1 = startX + i * board, x2 = x1 + board;
+    structureBeam(batch, { x: x1 + 0.16, y: z }, { x: x2 - 0.16, y: z }, 4, width + 0.4,
+      i % 3 ? deck : stone ? 0x889a9e : 0x82654d, -4, grade);
+  }
+  if (stone) {
+    const height = grade(x) - groundAt(x, z) + 5;
+    const roll = Math.atan2(grade(x + span / 2) - grade(startX), span);
+    batch.add('arch', pier, x, grade(x) - 3 - height / 2, z, span * 0.91, height, width - 5, 0, roll);
+    for (const edge of [-1, 1]) {
+      const border = z + edge * (width / 2 - 1.25);
+      batch.add('arch', 0x8496a2, x, grade(x) - 3 - height * 0.46, border,
+        span * 0.91, height * 0.92, 3.1, 0, roll);
+    }
+  } else {
+    for (const station of [-0.35, -0.11, 0.15, 0.38]) {
+      const px = x + span * station;
+      for (const edge of [-1, 1]) {
+        const pz = z + edge * (width / 2 - 5);
+        const bed = groundAt(px, pz) - 3;
+        const top = grade(px) - 2;
+        if (top <= bed) continue;
+        batch.add('box', pier, px, (top + bed) / 2, pz, 4.4, top - bed, 5.4);
+      }
+    }
   }
   for (const edge of [-1, 1]) {
-    const railZ = z + edge * (width / 2 - 1);
+    const railZ = z + edge * (width / 2 + 0.3);
     for (let i = 0; i < 5; i++) {
-      const x1 = x - length / 2 + i * length / 5;
-      const x2 = x1 + length / 5;
-      structureBeam(batch, { x: x1, y: railZ }, { x: x2, y: railZ }, kind === 'stone' ? 6 : 3, 5, pier, 3);
-      if (kind === 'stone') structureBeam(batch, { x: x1, y: railZ }, { x: x2, y: railZ }, 1.5, 5.9, snow, 9);
-      const baseY = groundAt(x1, railZ);
-      batch.add('box', pier, x1, baseY + 3, railZ, 7, 17, 8);
-      batch.add('box', snow, x1, baseY + 11.7, railZ, 7.8, 1.8, 8.6);
+      const a = { x: startX + i * span / 5, y: railZ };
+      const b = { x: a.x + span / 5, y: railZ };
+      structureBeam(batch, a, b, stone ? 6 : 2.9, stone ? 5.7 : 3.4, pier, stone ? 0 : 7, grade);
+      if (stone) structureBeam(batch, a, b, 1.4, 6.3, snow, 6, grade);
+      const y = grade(a.x);
+      batch.add('box', pier, a.x, y + 5, railZ, stone ? 7.5 : 3.9, 12, stone ? 8 : 4.6);
+      batch.add('box', snow, a.x, y + 11, railZ, stone ? 8 : 4.2, 1.8, stone ? 8.7 : 5.1);
     }
   }
   for (const end of [-1, 1]) {
-    const abutment = x + end * (span * 0.5 - 5);
+    const abutment = x + end * (span * 0.5 - 3.8);
     for (const side of [-1, 1]) {
       const edge = z + side * (width * 0.5 + 4);
-      const grade = groundAt(abutment, edge);
-      batch.add('box', pier, abutment, grade + 1, edge, 17, 13, 9);
-      batch.add('box', snow, abutment, grade + 8, edge, 18, 1.8, 9.5);
+      const y = grade(abutment);
+      batch.add('box', pier, abutment, y + 0.5, edge, 12, 15, 10);
+      batch.add('box', snow, abutment, y + 8, edge, 13, 1.8, 10.5);
     }
   }
 }
 
-function roof(batch, color, x, y, z, width, depth, rise, yaw = 0) {
-  batch.add('gable', color, x, y + rise / 2, z, width, rise, depth, yaw);
-  batch.add('gable', snow, x, y + rise * 0.59, z, width * 0.91, rise * 0.86, depth * 1.015, yaw);
+function roof(batch, color, x, y, z, width, depth, rise, yaw = 0, shape = 'gable') {
+  batch.add(shape, color, x, y + rise / 2, z, width, rise, depth, yaw);
+  batch.add(shape === 'hip' ? 'hipSnow' : 'gable', snow, x, y + rise * (1 - roofSnowCover / 2) + 0.7, z,
+    width * roofSnowCover, rise * roofSnowCover, depth * (shape === 'hip' ? hipSnowDepth : 1.007), yaw);
 }
 
 function floorSlab(batch, bounds, y, color, thickness = 2) {
@@ -403,77 +556,249 @@ function floorSlab(batch, bounds, y, color, thickness = 2) {
     maxX - minX, thickness, maxY - minY);
 }
 
+function clipSlab(polygon, axis, limit, direction) {
+  const result = [];
+  let previous = polygon.at(-1);
+  for (const point of polygon) {
+    const from = (previous[axis] - limit) * direction;
+    const to = (point[axis] - limit) * direction;
+    if (from * to < 0) {
+      const fraction = from / (from - to);
+      result.push({ x: lerp(previous.x, point.x, fraction), y: lerp(previous.y, point.y, fraction) });
+    }
+    if (to >= 0) result.push(point);
+    previous = point;
+  }
+  return result;
+}
+
+function beveledSlab(root, bounds, bevel, elevation, color, thickness, opening) {
+  const footprint = beveledFootprint(bounds, bevel);
+  let pieces = [footprint];
+  if (opening) {
+    const west = clipSlab(footprint, 'x', opening.maxX, -1);
+    pieces = [clipSlab(footprint, 'x', opening.maxX, 1),
+      clipSlab(west, 'y', opening.minY, -1), clipSlab(west, 'y', opening.maxY, 1)];
+  }
+  const shapes = pieces.map(piece => new THREE.Shape(piece.map(({ x, y }) => new THREE.Vector2(x, y))));
+  const geometry = new THREE.ExtrudeGeometry(shapes, { depth: thickness, bevelEnabled: false }).rotateX(Math.PI / 2);
+  mesh(root, geometry, new THREE.MeshLambertMaterial({ color }), 0, elevation, 0);
+}
+
 function wallMesh(batch, wall, y, color, height = wall.height) {
   const dx = wall.b.x - wall.a.x, dz = wall.b.y - wall.a.y;
   batch.add('box', color, (wall.a.x + wall.b.x) / 2, y + height / 2, (wall.a.y + wall.b.y) / 2,
     Math.hypot(dx, dz) + wall.thickness, height, wall.thickness, -Math.atan2(dz, dx));
 }
 
-function cutawayWalls(base, upper, walls, y, paint) {
+function cutawayWalls(base, upper, walls, y, paint, timber = false) {
   const sill = 8;
   for (const wall of walls) {
     wallMesh(base, wall, y, paint.dark, sill);
     wallMesh(upper, wall, y + sill, paint.wall, wall.height - sill);
-    wallMesh(upper, wall, y + wall.height, paint.trim, 2);
+    const stoneHeight = timber ? 11 : wall.height - sill - 2;
+    stoneCourses(upper, wall, y + sill, stoneHeight, paint.stone);
+    if (timber) timberFrame(upper, wall, y + sill + stoneHeight, wall.height - sill - stoneHeight, paint.dark);
+    wallMesh(upper, wall, y + wall.height - 2, paint.trim, 3.2);
   }
+}
+
+function fortWallDetails(batch, wall, base, paint, masonry) {
+  const { a, b, height, thickness } = wall;
+  const dx = b.x - a.x, dz = b.y - a.y;
+  const length = Math.hypot(dx, dz), yaw = -Math.atan2(dz, dx);
+  const count = Math.floor(length / (masonry ? 17 : 8));
+  if (masonry) {
+    wallMesh(batch, { ...wall, thickness: thickness + 4 }, base - 4, paint.dark, 9);
+    stoneCourses(batch, wall, base + 1, height - 4, paint.stone);
+    wallMesh(batch, wall, base + height - 3, paint.trim, 4);
+  } else {
+    wallMesh(batch, { ...wall, thickness: thickness + 2 }, base - 2, paint.stone[0], 6);
+    wallMesh(batch, { ...wall, thickness: thickness + 1 }, base + 10, paint.dark, 3);
+  }
+  for (let i = 1; i < count; i++) {
+    const x = a.x + dx * i / count, z = a.y + dz * i / count;
+    if (masonry) {
+      batch.add('quoin', paint.stone[i % paint.stone.length], x, base + height + 4, z, 11, 9, thickness + 3, yaw);
+      batch.add('quoin', snow, x, base + height + 8.4, z, 11.7, 1.8, thickness + 3.8, yaw);
+    } else {
+      const top = height - 1 + (i * 7 % 5) * 1.25;
+      batch.add('pillar', i % 3 ? paint.wall : paint.dark, x, base + top / 2, z, 7.7, top, 10.4, yaw, (i % 3 - 1) * 0.035);
+      batch.add('fir', paint.trim, x, base + top + 2.7, z, 7.8, 6.8, 10.4, yaw);
+    }
+  }
+}
+
+function buildCourtyard(batch, fort) {
+  const { side, base, direction, gate, yard } = fort;
+  const paint = shades[side];
+  const paving = side === 'p' ? 0xb1babc : 0x95816a;
+  for (let i = 1; i <= 4; i++) {
+    const x = lerp(yard.x, gate.x, i / 5);
+    batch.add('box', paving, x, base + 0.57, yard.y, 7.6, 0.3, 24 + i * 3);
+  }
+  for (const edge of [-1, 1]) {
+    const z = fort.y + edge * 65;
+    const x = yard.x - direction * (edge > 0 ? 4 : 6);
+    batch.add('box', paint.dark, x, base + 8.5, z, 24, 17, 20);
+    roof(batch, paint.roof, x, base + 17, z, 29, 24, side === 'p' ? 8 : 12, 0, 'hip');
+    batch.add('box', 0x9d7b54, x + direction * 16, base + 4, z + edge * 4, 8, 8, 9);
+    batch.add('box', 0xc3a477, x + direction * 16, base + 8, z + edge * 4, 8.6, 1.2, 9.5);
+  }
+}
+
+function buildFortGate(batch, moving, fort, wall, paint) {
+  const { gate, base, side, direction } = fort;
+  const { x, y: z, width } = gate;
+  const masonry = side === 'p';
+  const yaw = direction * Math.PI / 2;
+  wallMesh(moving, wall, base, paint.dark);
+  for (let slat = -5; slat <= 5; slat++) {
+    moving.add('box', slat % 2 ? paint.wall : paint.trim, x, base + 13, z + slat * 5.8,
+      wall.thickness + 1, 25.5, 4.8);
+  }
+  for (const lift of [6, 19]) {
+    moving.add('box', paint.dark, x, base + lift, z, wall.thickness + 2.5, 3.8, width);
+    for (const across of [-19, 0, 19]) {
+      moving.add('box', 0xa89b82, x + direction * 5.7, base + lift, z + across, 0.9, 1.6, 1.6);
+    }
+  }
+  if (masonry) {
+    stonePortal(batch, paint.dark, paint.stone, x, base - 1, z, width + 34, 60, 19, yaw);
+    batch.add('octagon', paint.trim, x, base + 57.5, z, 26, 6, width + 33);
+    batch.add('octagon', snow, x, base + 61.4, z, 27, 2.9, width + 34);
+  } else {
+    batch.add('box', paint.dark, x, base + 37, z, 23, 10, width + 27);
+    batch.add('box', paint.trim, x + direction * 10, base + 40, z, 5, 4.5, width + 27);
+    canopy(batch, paint.roof, snow, x, base + 41, z, 38, width + 34, 15, true);
+  }
+  for (const edge of [-1, 1]) {
+    const postZ = z + edge * (width / 2 + 8);
+    batch.add('battered', paint.dark, x, base + 6, postZ, 27, 14, 19);
+    batch.add(masonry ? 'octagon' : 'box', masonry ? paint.stone[0] : paint.trim,
+      x, base + 23.5, postZ, 21, 31, 14);
+    batch.add('box', paint.dark, x + direction * 13.5, base + 24, postZ, 11, 2.3, 3.5);
+    lantern(batch, x + direction * 17, base + 19.4, postZ);
+  }
+  for (let step = 0; step < 8; step++) {
+    const px = x + direction * (6 + step * 3.65);
+    const ground = groundAt(px, z);
+    batch.add('quoin', paint.stone[step % paint.stone.length], px, ground - 0.8, z,
+      51 + step * 0.7, 3.7, 4.5, yaw);
+  }
+}
+
+function buildBastions(batch, fort, paint) {
+  const { base, direction, side } = fort;
+  const masonry = side === 'p';
+  for (const { x, y: z, width, depth, height } of fort.bastions) {
+    const shoulder = height * 0.56;
+    batch.add('battered', paint.stone[1], x, base + shoulder / 2 - 2, z, width, shoulder + 5, depth);
+    for (const fraction of [0.23, 0.48, 0.73, 0.97]) {
+      const scale = 1.04 - fraction * 0.19;
+      batch.add('octagon', paint.stone[2], x, base + fraction * shoulder, z, width * scale, 1.65, depth * scale);
+    }
+    const shaftHeight = height - shoulder;
+    batch.add('octagon', masonry ? paint.stone[0] : paint.wall, x, base + shoulder + shaftHeight / 2, z,
+      width * 0.81, shaftHeight, depth * 0.81);
+    batch.add('octagon', paint.trim, x, base + shoulder + 1.4, z, width * 0.91, 3.2, depth * 0.91);
+    windowInset(batch, x + direction * width * 0.404, base + shoulder + shaftHeight * 0.56, z,
+      5, 9, direction * Math.PI / 2, paint.window);
+    const end = Math.sign(z - fort.y);
+    windowInset(batch, x, base + shoulder + shaftHeight * 0.56, z + end * depth * 0.404,
+      5, 9, end < 0 ? Math.PI : 0, paint.window);
+    canopy(batch, paint.roof, snow, x, base + height, z, width + 8, depth + 8,
+      masonry ? 13 : 20, !masonry);
+  }
+}
+
+function buildHallCanopy(batch, fort, paint) {
+  const { hall, gallery, base, hallHeight, galleryHeight, direction, y: z, side } = fort;
+  const masonry = side === 'p';
+  const x = (hall.minX + hall.maxX) / 2;
+  const width = hall.maxX - hall.minX, depth = hall.maxY - hall.minY;
+  const top = base + hallHeight;
+  batch.add('octagon', paint.dark, x, top + 1.5, z, width + 12, 5, depth + 10);
+  canopy(batch, paint.roof, snow, x, top + 2, z, width + 18, depth + 14, masonry ? 24 : 34, !masonry);
+  const galleryX = (gallery.minX + gallery.maxX) / 2;
+  roof(batch, paint.roof, galleryX, base + galleryHeight - 1, z, gallery.maxX - gallery.minX + 7,
+    gallery.maxY - gallery.minY + 10, masonry ? 10 : 17, 0, 'hip');
+  if (masonry) {
+    for (const across of [-40, 39]) {
+      batch.add('octagon', paint.stone[0], x - 14, top + 19, z + across, 13, 14, 14);
+      batch.add('quoin', snow, x - 14, top + 26.6, z + across, 15, 2.7, 15);
+    }
+    return hallHeight + 29;
+  }
+  const monitorY = top + 29;
+  const monitorZ = z - 25;
+  const monitorX = x + direction * 7;
+  batch.add('octagon', paint.dark, monitorX, monitorY + 6, monitorZ, 29, 13, 38);
+  windowInset(batch, monitorX + direction * 14.7, monitorY + 7, monitorZ, 7, 6,
+    direction * Math.PI / 2, paint.window);
+  windowInset(batch, monitorX, monitorY + 7, monitorZ - 19.2, 8, 6, Math.PI, paint.window);
+  canopy(batch, paint.roof, snow, monitorX, monitorY + 13, monitorZ, 44, 48, 18, true);
+  return hallHeight + 61;
 }
 
 function buildFort(batch, root, fort) {
   const { side, x, y: z, base, bounds, hall, gallery, direction } = fort;
   const paint = shades[side];
+  const masonry = side === 'p';
   const gate = new THREE.Group();
   const hallWalls = new THREE.Group();
   const roofs = new THREE.Group();
   root.add(gate, hallWalls, roofs);
   const movingGate = newBatch(), walls = newBatch(), covers = newBatch();
 
-  floorSlab(batch, bounds, base + 0.5, paint.trim);
+  floorSlab(batch, bounds, base + 0.5, masonry ? 0x91a0a4 : 0x806d5a);
   for (const wall of fort.walls) {
     if (wall.gateSide) {
-      wallMesh(movingGate, wall, base, paint.dark);
-      const length = wall.b.y - wall.a.y;
-      for (const lift of [7, 19]) {
-        batch.add('box', paint.trim, wall.a.x, base + 32 + lift, z - length / 2, 14, 8, 15);
-        batch.add('box', paint.trim, wall.a.x, base + 32 + lift, z + length / 2, 14, 8, 15);
-        movingGate.add('box', paint.trim, wall.a.x, base + lift, z, wall.thickness + 2, 3.5, length);
-      }
-      batch.add('box', paint.dark, wall.a.x, base + 45, z, 14, 8, length + 16);
+      buildFortGate(batch, movingGate, fort, wall, paint);
     } else {
-      wallMesh(batch, wall, base, paint.wall);
-      wallMesh(batch, wall, base + wall.height, paint.trim, 3);
-      const dx = wall.b.x - wall.a.x, dz = wall.b.y - wall.a.y;
-      const count = Math.floor(Math.hypot(dx, dz) / 15);
-      const yaw = -Math.atan2(dz, dx);
-      for (let i = 1; i < count; i++) {
-        batch.add('box', snow, wall.a.x + dx * i / count, base + 35, wall.a.y + dz * i / count,
-          7, 5, 9, yaw);
-      }
+      wallMesh(batch, wall, base, paint.wall, masonry ? wall.height : wall.height - 4);
+      fortWallDetails(batch, wall, base, paint, masonry);
     }
   }
 
-  cutawayWalls(batch, walls, fort.hallWalls, base, paint);
+  buildCourtyard(batch, fort);
+  cutawayWalls(batch, walls, fort.hallWalls, base, paint, !masonry);
   wallMesh(batch, fort.galleryWall, base, paint.dark);
   floorSlab(batch, gallery, base + 0.9, paint.wall);
-  floorSlab(batch, hall, base + 1.3, side === 'p' ? 0x7e6f62 : 0x886e55);
-  const hallX = (hall.minX + hall.maxX) / 2;
-  const hallWidth = hall.maxX - hall.minX;
-  const hallDepth = hall.maxY - hall.minY;
-  for (let plank = hall.minY + 8; plank < hall.maxY - 5; plank += 10) {
-    batch.add('box', 0x5b5048, hallX, base + 1.4, plank, hallWidth - 7, 0.3, 0.8);
+  floorSlab(batch, hall, base + 1.3, masonry ? 0x92908a : 0x886e55);
+  for (const post of fort.galleryPosts) {
+    const height = fort.galleryHeight - 1;
+    batch.add('quoin', paint.stone[1], post.x, base + 2.5, post.y, 8.2, 5.4, 8.1);
+    batch.add(masonry ? 'octagon' : 'box', masonry ? paint.trim : paint.dark,
+      post.x, base + height / 2, post.y, 5.4, height, 5.4);
+    batch.add('quoin', paint.trim, post.x, base + height - 1, post.y, 8.1, 3.8, 7.8);
   }
-  batch.add('box', paint.roof, fort.commander.x, base + 1.9, z, 25, 1.2, 40);
+  const hallX = (hall.minX + hall.maxX) / 2;
+  const hallDepth = hall.maxY - hall.minY;
+  const hallWidth = hall.maxX - hall.minX;
+  for (let plank = hall.minY + 8; plank < hall.maxY - 5; plank += 10) {
+    batch.add('box', masonry ? 0x6a787e : 0x55423b, hallX, base + 1.4, plank, hallWidth - 7, 0.3, 0.8);
+  }
+  batch.add('quoin', paint.roof, fort.commander.x, base + 1.9, z, 27, 1.2, 43);
+  batch.add('box', paint.trim, fort.commander.x, base + 2.6, z - 16, 25, 0.25, 1.8);
+  batch.add('box', paint.trim, fort.commander.x, base + 2.6, z + 16, 25, 0.25, 1.8);
   for (const offset of [-1, 1]) {
     const edge = z + offset * (hallDepth / 2 - 5);
     batch.add('box', sideColor[side], hallX - direction * 19, base + 11, edge, 12, 20, 1.4);
+    batch.add('box', paint.dark, hallX - direction * 19, base + 21, edge, 15, 1.7, 1.6);
+    for (const px of [hall.minX + 5, hall.maxX - 5]) {
+      walls.add('box', paint.trim, px, base + 22, edge, 6, 45, 6);
+    }
+    const armX = hallX + direction * 18;
+    batch.add('box', paint.dark, armX, base + 20, edge, 2.1, 1.6, 12);
+    lantern(batch, armX, base + 15, edge - offset * 5);
   }
   floorSlab(covers, hall, base + fort.hallHeight, paint.trim, 2);
-  roof(covers, paint.roof, hallX, base + fort.hallHeight + 2, z, hallWidth + 9, hallDepth + 9, 19);
-  floorSlab(covers, gallery, base + fort.galleryHeight, paint.roof, 4);
-  for (const px of [bounds.minX, bounds.maxX]) {
-    for (const pz of [bounds.minY, bounds.maxY]) {
-      batch.add('box', paint.dark, px, base + 20, pz, 13, 40, 13);
-      batch.add('box', snow, px, base + 41, pz, 15, 3, 15);
-    }
+  const exteriorHeight = buildHallCanopy(covers, fort, paint);
+  buildBastions(batch, fort, paint);
+  for (const across of [-60, 0, 60]) {
+    const face = x - direction * 16.3;
+    windowInset(walls, face, base + 25, z + across, 8, 10, direction * Math.PI / 2, paint.window);
   }
   const { spawn } = fort;
   const spawnY = groundAt(spawn.x, spawn.y);
@@ -485,6 +810,7 @@ function buildFort(batch, root, fort) {
   covers.mount(roofs);
   return {
     gate,
+    exteriorHeight,
     show(level) { roofs.visible = hallWalls.visible = level === 0; },
   };
 }
@@ -493,7 +819,18 @@ function buildSupplyDepot(batch, fort) {
   const depot = fort.supply;
   if (!depot) return;
   const y = groundAt(depot.x, depot.y);
-  batch.add('box', 0x798086, depot.x, y + 0.8, depot.y, 26, 1.6, 22);
+  const { side, direction } = fort;
+  const shelterX = depot.x + direction * 25, shelterZ = depot.y + direction * 19;
+  const shelterGround = groundAt(shelterX, shelterZ);
+  roof(batch, shades[side].roof, shelterX, shelterGround + 13, shelterZ, 31, 24, 10);
+  for (const dx of [-12, 12]) {
+    for (const dz of [-9, 9]) {
+      const ground = groundAt(shelterX + dx, shelterZ + dz);
+      const height = Math.max(4, shelterGround + 14 - ground);
+      batch.add('box', 0x655345, shelterX + dx, ground + height / 2, shelterZ + dz, 3, height, 3);
+    }
+  }
+  batch.add('box', shades[side].trim, depot.x, y + 0.8, depot.y, 26, 1.6, 22);
   for (const [dx, dz, height] of [[-6, -3, 8], [6, 4, 10], [6, -5, 6]]) {
     const x = depot.x + dx, z = depot.y + dz;
     batch.add('box', 0xa67d54, x, y + height / 2, z, 9, height, 8, dx * 0.025);
@@ -521,7 +858,10 @@ function structureSite(site, offset) {
   for (let i = 0; i < 12; i++) {
     const angle = i * Math.PI / 6;
     const x = site.x + Math.sin(angle) * offset, z = site.y + Math.cos(angle) * offset;
-    if (iceAt(x, z)) continue;
+    const point = { x, y: z };
+    if (!contains(playableBounds, point, 10) || iceAt(x, z)
+      || Object.values(forts).some(fort => contains(fort.bounds, point, -19))
+      || Object.values(towerBuildings).some(tower => contains(tower.bounds, point, -19))) continue;
     const elevation = groundAt(x, z);
     const slope = Math.hypot(groundAt(x + 9, z) - elevation, groundAt(x, z + 9) - elevation) / 9;
     const neighbors = objectives.some(node => node.id !== site.id
@@ -535,9 +875,32 @@ function structureSite(site, offset) {
   return best || { x: site.x + offset, z: site.y, elevation: groundAt(site.x + offset, site.y), angle: Math.PI / 2 };
 }
 
-function buildTower(root, tower) {
-  const { x, y: z, base, rise, bounds, platform, opening, stair, side } = tower;
+function buildWatchBand(batch, tower, deck, paint) {
+  const { x, y: z, side, upperWalls } = tower;
+  for (const wall of upperWalls) {
+    const { a, b } = wall;
+    const width = Math.hypot(b.x - a.x, b.y - a.y);
+    const midX = (a.x + b.x) / 2, midZ = (a.y + b.y) / 2;
+    let yaw = -Math.atan2(b.y - a.y, b.x - a.x);
+    if (Math.sin(yaw) * (midX - x) + Math.cos(yaw) * (midZ - z) < 0) yaw += Math.PI;
+    const nx = Math.sin(yaw), nz = Math.cos(yaw);
+    wallMesh(batch, { ...wall, thickness: 8 }, deck, paint.trim, 4.2);
+    wallMesh(batch, { ...wall, thickness: 8.3 }, deck + wall.height - 4, paint.dark, 5);
+    wallMesh(batch, { ...wall, thickness: 9.1 }, deck + wall.height + 1, snow, 1.7);
+    const slots = width > 32 ? [0.26, 0.5, 0.74] : [0.5];
+    for (const t of slots) {
+      const px = lerp(a.x, b.x, t) + nx * 2.9, pz = lerp(a.y, b.y, t) + nz * 2.9;
+      windowInset(batch, px, deck + 17, pz, side === 'p' ? 4.3 : 6.5, 8, yaw,
+        side === 'p' ? 0x748e97 : t === 0.5 ? paint.window : 0x8f633d);
+    }
+  }
+}
+
+function buildTower(root, tower, clothTexture) {
+  const { x, y: z, base, rise, bounds, bevel, platform, platformBevel, opening, stair, side } = tower;
   const paint = shades[side];
+  const masonry = side === 'p';
+  const front = masonry ? -1 : 1;
   const deckY = base + rise;
   const lowerWalls = new THREE.Group(), upperDeck = new THREE.Group();
   const upperWalls = new THREE.Group(), cap = new THREE.Group();
@@ -547,16 +910,32 @@ function buildTower(root, tower) {
   upperDeck.add(upperWalls);
   const ground = newBatch(), lower = newBatch(), deck = newBatch(), upper = newBatch(), cover = newBatch();
 
-  floorSlab(ground, bounds, base + 0.7, paint.trim);
-  cutawayWalls(ground, lower, tower.walls, base, paint);
-  cutawayWalls(deck, upper, tower.upperWalls, deckY, paint);
-  floorSlab(deck, { ...platform, minX: opening.maxX }, deckY, 0x89745d, 3.4);
-  floorSlab(deck, { ...opening, minY: platform.minY, maxY: opening.minY }, deckY, 0x89745d, 3.4);
-  floorSlab(deck, { ...opening, minY: opening.maxY, maxY: platform.maxY }, deckY, 0x89745d, 3.4);
+  beveledSlab(towerGroup, bounds, bevel, base + 0.65, paint.stone[1], 3.2);
+  cutawayWalls(ground, lower, tower.walls, base, paint, !masonry);
+  cutawayWalls(deck, upper, tower.upperWalls, deckY, paint, !masonry);
+  buildWatchBand(upper, tower, deckY, paint);
+  const entrance = z + front * 38.8;
+  if (masonry) {
+    stonePortal(lower, paint.dark, paint.stone, x, base, entrance, 52, 36, 8, front < 0 ? Math.PI : 0);
+  } else {
+    for (const offset of [-1, 1]) {
+      lower.add('quoin', paint.stone[0], x + offset * 21, base + 3, entrance, 10, 7.2, 11);
+      lower.add('box', paint.dark, x + offset * 21, base + 18, entrance, 6, 30, 10);
+    }
+    lower.add('box', paint.trim, x, base + 33, entrance, 51, 7, 12);
+  }
+  for (const offset of [-1, 1]) {
+    const px = x + offset * 24;
+    lower.add('box', paint.dark, px, base + 22, entrance + 3.5 * front, 2, 1.5, 8);
+    lantern(lower, px, base + 17, entrance + 7 * front);
+  }
+  beveledSlab(upperDeck, platform, platformBevel, deckY, masonry ? 0x77888a : 0x78614e, 3.3, opening);
   for (let pz = platform.minY + 4; pz < platform.maxY; pz += 6) {
-    const left = pz >= opening.minY && pz <= opening.maxY ? opening.maxX : platform.minX;
-    deck.add('box', 0x615748, (left + platform.maxX) / 2, deckY + 0.2, pz,
-      platform.maxX - left, 0.4, 0.6);
+    const corner = Math.max(0, platformBevel - Math.min(pz - platform.minY, platform.maxY - pz));
+    const left = pz >= opening.minY && pz <= opening.maxY ? opening.maxX : platform.minX + corner;
+    const right = platform.maxX - corner;
+    deck.add('box', masonry ? 0x66797e : 0x514236, (left + right) / 2, deckY + 0.15, pz,
+      right - left - 0.5, 0.3, 0.65);
   }
 
   const steps = 13;
@@ -565,7 +944,8 @@ function buildTower(root, tower) {
     const fraction = (i + 0.5) / steps;
     const pz = stair.a.y + run * fraction;
     const top = base + rise * fraction;
-    ground.add('box', i % 2 ? 0x816e56 : 0x927d64, stair.a.x, top - 1.6, pz,
+    const tread = masonry ? paint.stone[i % paint.stone.length] : i % 2 ? 0x816e56 : 0x927d64;
+    ground.add('box', tread, stair.a.x, top - 1.6, pz,
       stair.width, 3.2, Math.abs(run) / steps + 0.3);
     if (i % 3 === 0) {
       for (const edge of [-1, 1]) {
@@ -578,13 +958,15 @@ function buildTower(root, tower) {
       (stair.a.y + stair.b.y) / 2, 2.4, 2.4, Math.hypot(run, rise), 0, 0, Math.atan2(rise, -run));
   }
 
-  const roofHeight = tower.upperWalls[0].height;
-  roof(cover, paint.roof, x, deckY + roofHeight + 2, z, bounds.maxX - bounds.minX + 10,
-    bounds.maxY - bounds.minY + 10, tower.supplyTower ? 13 : 18);
-  upper.add('box', sideColor[side], x, deckY + 25, z + (side === 'p' ? -41 : 41), 15, 17, 1.7);
+  const canopyY = deckY + tower.upperWalls[0].height + 1;
+  const roofRise = masonry ? (tower.supplyTower ? 13 : 19) : (tower.supplyTower ? 28 : 36);
+  const roofWidth = bounds.maxX - bounds.minX + (masonry ? 17 : 24);
+  const roofDepth = bounds.maxY - bounds.minY + (masonry ? 16 : 23);
+  cover.add('octagon', paint.dark, x, canopyY + 2, z, roofWidth - 2, 5, roofDepth - 2);
+  canopy(cover, paint.roof, snow, x, canopyY + 3, z, roofWidth, roofDepth, roofRise, !masonry);
   if (tower.supplyTower) {
-    upper.add('box', 0xd59d64, x - 31, deckY + 23, z + (side === 'p' ? -42 : 42), 5, 7, 4);
-    upper.add('box', 0xd59d64, x + 31, deckY + 23, z + (side === 'p' ? -42 : 42), 5, 7, 4);
+    lantern(upper, x - 12, deckY + 25, z + front * 43);
+    lantern(upper, x + 12, deckY + 25, z + front * 43);
   }
 
   ground.mount(towerGroup);
@@ -592,10 +974,16 @@ function buildTower(root, tower) {
   deck.mount(upperDeck);
   upper.mount(upperWalls);
   cover.mount(cap);
-  const structure = [towerGroup, lowerWalls, upperDeck, upperWalls].flatMap(group =>
-    group.children.filter(object => object.isInstancedMesh)).map(object => object.material);
-  const marker = objectiveMarker(upperDeck, tower.flag);
-  const caption = label(towerGroup, tower.name, x, deckY + roofHeight + 35, z, 1.12);
+  const structure = new Map();
+  for (const group of [towerGroup, lowerWalls, upperDeck, upperWalls]) {
+    for (const object of group.children) {
+      if (object.isMesh) structure.set(object.material, object.material.color.clone());
+    }
+  }
+  const marker = objectiveMarker(upperDeck, tower.flag, clothTexture);
+  const roofTop = canopyY + roofRise + 4;
+  const standard = bannerModel(cap, clothTexture, x, roofTop - 1.5, z, 25, 15, 16, sideColor[side]);
+  const caption = label(towerGroup, tower.name, x, roofTop + 29, z, 1.12);
 
   const fire = new THREE.Group();
   towerGroup.add(fire);
@@ -617,13 +1005,19 @@ function buildTower(root, tower) {
   }
   return {
     show,
+    exteriorHeight: roofTop - base + 26,
     update(node, time, now) {
       if (burnt !== node.destroyed) {
         burnt = node.destroyed;
-        for (const material of structure) material.color.setHex(burnt ? 0x766362 : 0xffffff);
+        const tint = burnt ? new THREE.Color(0x776763) : null;
+        for (const [material, color] of structure) {
+          material.color.copy(color);
+          if (tint) material.color.multiply(tint);
+        }
         show(level);
       }
       marker.update(node, now);
+      if (cap.visible) standard.sway(now);
       fire.visible = !node.destroyed && node.burningUntil > time && level !== 1;
       if (!fire.visible) return;
       for (const [i, { flame, height }] of flames.entries()) {
@@ -635,83 +1029,149 @@ function buildTower(root, tower) {
   };
 }
 
-function buildSite(batch, node) {
-  const { x, y: z, kind, radius } = node;
-  const outside = radius + 15;
-  if (kind === 'graveyard') {
-    const stone = 0x8299a8;
-    for (const offset of [-1, 1]) {
-      for (let i = 0; i < 3; i++) {
-        const px = x + offset * (outside - 6 + i * 3), pz = z - outside * 0.52 + i * 17;
-        const y = groundAt(px, pz);
-        batch.add('box', stone, px, y + 6, pz, 8, 12 + i * 2, 4, 0.3 - i * 0.18, offset * 0.09);
-        batch.add('box', snow, px, y + 12 + i, pz, 8.5, 2.2, 4.5);
-      }
+function buildCamp(batch, site) {
+  const { x, y: z, radius, owner, frontline, stagingFor } = site;
+  for (const edge of [-1, 1]) {
+    for (let i = 0; i < 3; i++) {
+      const px = x + edge * (radius + 10 + i * 3), pz = z - 24 + i * 16;
+      if (iceAt(px, pz) || onRoad(px, pz, 5) > 0.22) continue;
+      const y = groundAt(px, pz), height = 9 + i * 2;
+      batch.add('box', 0x8299a8, px, y + height / 2, pz, 8, height, 4.4, 0.3 - i * 0.18, edge * 0.09);
+      batch.add('box', snow, px, y + height, pz, 8.5, 1.7, 4.9, 0.3 - i * 0.18, edge * 0.09);
     }
-    const post = structureSite(node, outside + 6);
-    const trim = shades[node.owner]?.trim || 0xaab4af;
-    if (node.stagingFor) {
-      batch.add('box', 0x726959, post.x, post.elevation + 4, post.z, 38, 9, 30, post.angle);
-      roof(batch, 0x688780, post.x, post.elevation + 9, post.z, 40, 32, 19, post.angle);
-      batch.add('box', 0xac9470, post.x + 29, groundAt(post.x + 29, post.z) + 4, post.z, 14, 8, 11);
-      batch.add('box', 0x8d755a, post.x + 26, groundAt(post.x + 26, post.z + 13) + 5, post.z + 13, 10, 10, 10);
-    } else if (node.frontline) {
-      batch.add('box', 0x6b747b, post.x, post.elevation + 2, post.z, 32, 4, 23, post.angle);
-      batch.add('box', 0x756857, post.x, post.elevation + 11, post.z, 22, 18, 16, post.angle);
-      roof(batch, 0x50666e, post.x, post.elevation + 20, post.z, 28, 23, 10, post.angle);
-    } else {
-      batch.add('box', 0x667272, post.x, post.elevation + 4, post.z, 25, 9, 19, post.angle);
-      batch.add('box', trim, post.x, post.elevation + 13, post.z, 20, 13, 18, post.angle);
-      roof(batch, 0x637574, post.x, post.elevation + 19, post.z, 25, 24, 12, post.angle);
+  }
+  const post = structureSite(site, radius + 24);
+  const { x: px, z: pz, elevation: y, angle } = post;
+  if (stagingFor) {
+    const hide = stagingFor === 'p' ? 0x708f8b : 0xa38a65;
+    batch.add('box', 0x5d554a, px, y + 1.5, pz, 43, 3, 35, angle);
+    batch.add('gable', hide, px, y + 15, pz, 44, 27, 35, angle);
+    batch.add('gable', 0xe1d1b2, px, y + 14, pz, 35, 23, 35.4, angle);
+    for (const edge of [-1, 1]) {
+      const mastX = px + edge * Math.sin(angle) * 18.4;
+      const mastZ = pz + edge * Math.cos(angle) * 18.4;
+      const foot = groundAt(mastX, mastZ);
+      const height = Math.max(2, y + 32 - foot);
+      batch.add('pillar', 0x544739, mastX, foot + height / 2, mastZ, 2.6, height, 2.6);
     }
-  } else if (kind === 'mine') {
-    const mine = structureSite(node, outside);
-    const { angle } = mine;
-    const at = (dx, dz) => ({
-      x: mine.x + dx * Math.cos(angle) + dz * Math.sin(angle),
-      z: mine.z - dx * Math.sin(angle) + dz * Math.cos(angle),
+  } else if (frontline) {
+    const paint = shades[owner];
+    const timber = owner === 'e';
+    batch.add('battered', paint.stone[1], px, y + 3, pz, 38, 9, 32, angle);
+    batch.add('octagon', timber ? paint.wall : paint.stone[0], px, y + 12, pz, 31, 13, 26, angle);
+    canopy(batch, paint.roof, snow, px, y + 18, pz, 39, 34, timber ? 12 : 7, timber);
+    const yaw = angle + Math.PI;
+    windowInset(batch, px + Math.sin(yaw) * 13.2, y + 12.5, pz + Math.cos(yaw) * 13.2,
+      4.3, 4.7, yaw, paint.window);
+  } else {
+    const hospital = site.id === 'bridge-camp';
+    const body = hospital ? 0x9faeb1 : owner === 'e' ? 0x7e6753 : 0x778b95;
+    const cap = hospital ? 0x4b777a : shades[owner].roof;
+    const width = hospital ? 46 : 33, depth = hospital ? 38 : 27;
+    batch.add('box', 0x566166, px, y + 1.5, pz, width + 3, 5, depth + 3, angle);
+    batch.add('box', body, px, y + 12, pz, width, 20, depth, angle);
+    roof(batch, cap, px, y + 22, pz, width + 5, depth + 5, 15, angle, 'hip');
+    if (hospital) {
+      const offset = depth / 2 + 0.3;
+      batch.add('box', cap, px - Math.sin(angle) * offset, y + 14, pz - Math.cos(angle) * offset,
+        width - 7, 5, 0.9, angle);
+    }
+  }
+  const crateX = px - Math.cos(angle) * 24, crateZ = pz + Math.sin(angle) * 24;
+  const crateY = groundAt(crateX, crateZ);
+  batch.add('box', 0x9b7d55, crateX, crateY + 3.5, crateZ, 10, 8, 9, angle);
+  batch.add('box', 0x514841, crateX, crateY + 7.5, crateZ, 10.3, 1.4, 9.5, angle);
+}
+
+function buildMine(batch, site) {
+  const { x, y: z, facing } = mineEntrances[site.id];
+  const ground = groundAt(x, z), yaw = -facing * Math.PI / 2;
+  const west = facing === 1;
+  const rock = west ? 0x586979 : 0x665c55;
+  const trim = west ? 0x73898c : 0x928374;
+  const ore = west ? 0x996b50 : 0x91bccc;
+  batch.add('ridge', trim, x - facing * 21, ground + 15, z, 58, 63, 73, yaw, 0.11 * facing);
+  batch.add('box', 0x202a31, x - facing * 6, ground + 15, z, 2.6, 32, 40);
+  batch.add('arch', rock, x, ground + 20, z, 57, 42, 10, yaw);
+  batch.add('arch', trim, x + facing * 5.4, ground + 20, z, 53, 41, 2.6, yaw);
+  for (const edge of [-1, 1]) {
+    const footZ = z + edge * 23;
+    const footY = Math.min(ground, groundAt(x + facing * 7, footZ));
+    batch.add('box', 0x6e533d, x + facing * 8, (footY + ground + 27) / 2, footZ, 9, ground + 27 - footY, 6.6);
+    batch.add('box', 0xe0ae64, x + facing * 13, ground + 17, footZ, 3, 6.7, 5.1);
+    const heapX = x + facing * (edge > 0 ? 31 : 18), heapZ = z + edge * 40;
+    const heapY = groundAt(heapX, heapZ);
+    batch.add('stone', rock, heapX, heapY + 5, heapZ, 27, 16, 32, edge * 0.23);
+    batch.add('stone', ore, heapX + facing * 5, heapY + 8, heapZ - edge * 3, 12, 9, 14, edge * 0.32);
+  }
+  batch.add('box', 0x7a5e43, x + facing * 7, ground + 28, z, 10, 5.6, 54);
+  batch.add('box', snow, x + facing * 7, ground + 31, z, 11, 1.8, 55);
+  for (let plank = 0; plank < 8; plank++) {
+    const start = x + facing * (3 + plank * 5.5), end = start + facing * 5.5;
+    batch.add('box', 0x6a5344, start, groundAt(start, z) + 0.7, z, 2.1, 1.6, 15);
+    for (const edge of [-1, 1]) {
+      const rail = z + edge * 4.8;
+      structureBeam(batch, { x: start, y: rail }, { x: end, y: rail }, 0.8, 1.3, 0x515d64, 1.25);
+    }
+  }
+}
+
+function buildSite(batch, site) {
+  const { x, y: z, kind, radius } = site;
+  if (kind === 'graveyard') return buildCamp(batch, site);
+  if (kind === 'mine') return buildMine(batch, site);
+
+  const y = groundAt(x, z);
+  const post = structureSite(site, radius + 11);
+  batch.add('pillar', 0x7b8589, x, y + 0.4, z, 35, 2, 35);
+  batch.add('box', 0x73675b, post.x, post.elevation + 12, post.z, 44, 24, 31, post.angle);
+  roof(batch, 0x56676d, post.x, post.elevation + 24, post.z, 49, 36, 16, post.angle, 'hip');
+  for (const edge of [-1, 1]) {
+    const px = post.x + edge * Math.cos(post.angle) * 28;
+    const pz = post.z - edge * Math.sin(post.angle) * 28;
+    const y = groundAt(px, pz);
+    batch.add('box', 0x95754c, px, y + 4, pz, 12, 8, 13, post.angle);
+    batch.add('box', 0x514c48, px, y + 8, pz, 12.5, 1.5, 13.5, post.angle);
+  }
+}
+
+function buildBoardwalk(batch) {
+  for (let i = 1; i < ledgeBoardwalk.length; i++) {
+    const a = ledgeBoardwalk[i - 1], b = ledgeBoardwalk[i];
+    const dx = b.x - a.x, dz = b.y - a.y;
+    const length = Math.hypot(dx, dz), count = Math.ceil(length / 5.3);
+    const at = (fraction, edge = 0) => ({
+      x: lerp(a.x, b.x, fraction) - edge * dz / length,
+      y: lerp(a.y, b.y, fraction) + edge * dx / length,
     });
-    const part = (shape, color, dx, dz, lift, width, height, depth, roll = 0) => {
-      const { x, z } = at(dx, dz);
-      batch.add(shape, color, x, mine.elevation + lift, z, width, height, depth, angle, roll);
-    };
-    const ore = 0x78a9bd;
-    part('stone', 0x566979, 1, 18, 5, 81, 34, 48, 0.16);
-    part('stone', snow, -22, 17, 23, 35, 12, 30, 0.1);
-    part('box', 0x333c41, 0, 1, 12, 32, 25, 5);
-    for (const offset of [-1, 1]) {
-      part('box', 0x78644f, offset * 14, -3, 13, 5, 26, 8, offset * 0.14);
-      part('stone', ore, offset * 32, -8, 3, 13, 9, 12, 0.25);
-      part('box', 0x716450, offset * 4, -17, 0.45, 1.4, 0.9, 22);
+    for (let plank = 0; plank < count; plank++) {
+      structureBeam(batch, at(plank / count), at((plank + 0.97) / count), 2.8, 27,
+        plank % 3 ? 0x85735e : 0x725d4a, -0.9);
     }
-    part('box', 0x6b5747, 0, -3, 26, 37, 6, 10);
-    part('box', snow, 0, -3, 30, 39, 2.5, 11);
-  } else if (kind === 'armory') {
-    const y = groundAt(x, z);
-    batch.add('pillar', 0x7b8589, x, y + 0.4, z, 35, 2, 35);
-    const post = structureSite(node, outside - 6);
-    batch.add('box', 0x6a777c, post.x, post.elevation + 10, post.z, 30, 20, 24, post.angle);
-    roof(batch, 0x68717a, post.x, post.elevation + 20, post.z, 33, 27, 11, post.angle);
-    batch.add('pillar', 0x746451, post.x - 17, post.elevation + 5, post.z + 3, 9, 10, 9);
-    batch.add('box', 0x967b5c, post.x + 17, post.elevation + 4, post.z - 3, 11, 8, 12, post.angle);
+    const next = ledgeBoardwalk[i + 1];
+    if (next) {
+      const yaw = Math.atan2(next.x - a.x, next.y - a.y);
+      batch.add('box', 0x796651, b.x, groundAt(b.x, b.y) + 1.6, b.y, 27, 1.1, 4.3, yaw);
+    }
+    for (let post = 0; post < count; post += 3) {
+      const edge = at(post / count, 13.7);
+      const y = groundAt(edge.x, edge.y);
+      batch.add('box', 0x5b5044, edge.x, y + 4, edge.y, 2.7, 15, 2.7);
+      structureBeam(batch, edge, at(Math.min(1, (post + 3) / count), 13.7), 2.0, 2.4, 0x75624c, 8.1);
+    }
   }
 }
 
 function buildPass(root, batch, pass) {
   const { x, y: z } = pass;
   const boardwalk = pass.id === 'east-ledge';
-  if (boardwalk) {
-    for (let step = -6; step <= 6; step++) {
-      const px = x + step * 0.9, pz = z + step * 6;
-      batch.add('box', step % 2 ? 0x716452 : 0x83705b, px, groundAt(px, pz) + 1.4, pz, 30, 2, 5.8);
-    }
-  }
   for (const side of [-1, 1]) {
     const px = x + side * 23;
     const y = groundAt(px, z);
     if (!boardwalk) {
-      batch.add('stone', 0x73818a, px, y + 3, z, 16, 10, 13);
-      batch.add('stone', 0xc9d9df, px + 2, y + 9, z - 1, 10, 9, 9, side * 0.25);
+      batch.add('stone', 0x73818a, px, y + 3, z, 20, 11, 15);
+      batch.add('stone', 0x889ba5, px + 2, y + 9, z - 1, 13, 9, 11, side * 0.25);
+      batch.add('stone', snow, px + 1, y + 14, z - 1, 9, 6, 8, side * -0.12);
     }
     batch.add('box', 0x6e5d4a, px, y + 10, z, 3, 20, 3, 0, side * 0.1);
     batch.add('box', 0xd4b479, px, y + 20, z, 5, 6, 5);
@@ -783,16 +1243,53 @@ function label(root, title, x, y, z, scale = 1) {
   return sprite;
 }
 
-function objectiveMarker(root, site) {
+function bannerModel(root, texture, x, base, z, mast, width, height, tint = 0xa2a8a7) {
+  const anchor = new THREE.Group();
+  root.add(anchor);
+  anchor.position.set(x, base, z);
+  anchor.rotation.y = -0.28;
+  const wood = new THREE.MeshLambertMaterial({ color: 0x544c40 });
+  const pole = mesh(anchor, new THREE.CylinderGeometry(1.2, 1.65, mast, 7), wood, 0, mast / 2, 0);
+  pole.castShadow = true;
+  const beam = new THREE.CylinderGeometry(0.73, 0.73, width + 5, 6).rotateZ(Math.PI / 2);
+  mesh(anchor, beam, wood, 0, mast - 3.3, 1.2);
+  const cloth = new THREE.PlaneGeometry(width, height, 7, 8);
+  const fabric = mesh(anchor, cloth, new THREE.MeshLambertMaterial({
+    map: texture, color: tint, alphaTest: 0.44, side: THREE.DoubleSide,
+  }), 0, mast - 3.6 - height / 2, 1.5);
+  const points = cloth.attributes.position;
+  return {
+    fabric,
+    sway(now) {
+      for (let i = 0; i < points.count; i++) {
+        const drape = 0.5 - points.getY(i) / height;
+        const ripple = Math.sin(now / 350 + points.getX(i) * 0.18 + drape * 2.1);
+        points.setZ(i, drape * (1.2 + ripple * width * 0.13));
+      }
+      points.needsUpdate = true;
+    },
+  };
+}
+
+function objectiveMarker(root, site, texture) {
   const anchor = groupAt(root, site.x, site.y);
   anchor.position.y = elevationAt(site.x, site.y, site);
-  const mast = site.floor ? 21 : 37;
-  const pole = mesh(anchor, new THREE.CylinderGeometry(1.5, 2.1, mast, 7),
-    new THREE.MeshLambertMaterial({ color: 0x4b5254 }), 0, mast / 2, 0);
-  pole.castShadow = true;
-  const geometry = new THREE.PlaneGeometry(19, 13);
-  const fabric = mesh(anchor, geometry, new THREE.MeshLambertMaterial({ side: THREE.DoubleSide }), 9.5, mast - 8, 0);
-  const gem = mesh(anchor, new THREE.OctahedronGeometry(3.5), new THREE.MeshBasicMaterial(), 0, mast + 2, 0);
+  const mast = site.floor ? 24 : 41;
+  const size = site.floor ? 12 : 23;
+  const plinth = newBatch();
+  let foot = -1.8;
+  if (!site.floor) {
+    for (const [dx, dz] of [[-10, 0], [10, 0], [0, -9], [0, 9]]) {
+      foot = Math.min(foot, groundAt(site.x + dx, site.y + dz) - anchor.position.y - 0.8);
+    }
+  }
+  plinth.add('battered', 0x626e72, 0, (foot + 1.7) / 2, 0, size, 1.7 - foot, size * 0.91);
+  plinth.add('octagon', 0x9caeb2, 0, 1.9, 0, size * 0.86, 1.65, size * 0.80);
+  plinth.add('quoin', 0xd0dce0, -size * 0.15, 2.6, size * 0.10, size * 0.49, 0.6, size * 0.26, -0.39);
+  plinth.add('octagon', 0x59676b, 0, 3.6, 0, size * 0.31, 2.0, size * 0.30);
+  plinth.mount(anchor, false);
+  const flag = bannerModel(anchor, texture, 0, 3.9, 0, mast, site.floor ? 16 : 23, site.floor ? 15 : 27);
+  const gem = mesh(anchor, new THREE.OctahedronGeometry(2.6), new THREE.MeshBasicMaterial(), 0, mast + 5.6, 0);
   const { base, progress, divisions } = terrainRing(root, site);
   const caption = label(root, site.name, site.x, anchor.position.y + mast + 16, site.y);
   return {
@@ -801,7 +1298,7 @@ function objectiveMarker(root, site) {
       const active = node.kind !== 'armory' || node.open;
       anchor.visible = base.visible = caption.visible = !node.destroyed;
       const shown = sideColor[node.capturing || node.burningBy] || tint;
-      fabric.material.color.setHex(shown);
+      flag.fabric.material.color.setHex(shown);
       gem.material.color.setHex(!active ? 0x787b7c : node.kind === 'armory' ? 0xf2bb65 : shown);
       base.material.color.setHex(tint);
       base.material.opacity = node.contested ? 0.45 + Math.sin(now / 140) * 0.15 : active ? 0.66 : 0.30;
@@ -809,12 +1306,7 @@ function objectiveMarker(root, site) {
       progress.visible = progressCount > 0;
       progress.geometry.setDrawRange(0, progressCount);
       progress.material.color.setHex(shown);
-      const points = geometry.attributes.position;
-      for (let i = 0; i < points.count; i++) {
-        const x = points.getX(i);
-        points.setZ(i, (x + 9.5) * Math.sin(now / 220 + x * 0.10) * 0.12);
-      }
-      points.needsUpdate = true;
+      if (anchor.visible) flag.sway(now);
     },
   };
 }
@@ -847,7 +1339,7 @@ function wagonModel(root) {
         anchor.rotation.y = forts[wagon.side].direction * -Math.PI / 2;
       }
       current = wagon;
-      anchor.position.set(wagon.x, worldGroundAt(wagon.x, wagon.y), wagon.y);
+      anchor.position.set(wagon.x, worldElevationAt(wagon.x, wagon.y), wagon.y);
       lamp.material.color.setHex(wagon.interceptProgress > 0 ? 0xffce63 : sideColor[wagon.side]);
     },
   };
@@ -991,11 +1483,15 @@ function observeBuildings(view, buildings) {
   function focus(building, next) {
     automatic = false;
     show(building, next);
-    const { bounds, hall, base, rise } = building.layout;
+    const { bounds, hall, base, rise, side, direction, x, y } = building.layout;
     const elevation = next === 2 ? base + rise : base;
     const rect = next && hall ? hall : bounds;
-    const size = next ? 32 : hall ? 68 : 103;
-    view.focusBounds(roomBounds(rect, elevation, size).map(point => point.multiplyScalar(frostpassScale)));
+    const size = next ? 32 : building.model.exteriorHeight;
+    const towardValley = Math.sign(valleyCenterAt(y) - x) || 1;
+    const exteriorOffset = hall ? [direction * 310, 232, side === 'p' ? 218 : -218]
+      : side === 'p' ? [towardValley * 255, 212, -235] : [towardValley * 302, 230, 171];
+    view.focusBounds(roomBounds(rect, elevation, size, next ? 0 : 18).map(point => point.multiplyScalar(frostpassScale)),
+      next ? undefined : exteriorOffset);
   }
 
   function clearCutaway() {
@@ -1030,7 +1526,7 @@ function observeBuildings(view, buildings) {
       const location = { x: unit.x / frostpassScale, y: unit.y / frostpassScale };
       for (const building of buildings.values()) {
         const { layout } = building;
-        if (contains(layout.hall || layout.bounds, location)
+        if (containsBeveled(layout.hall || layout.bounds, layout.bevel ?? 0, location)
             || (layout.gallery && contains(layout.gallery, location))) {
           show(building, 1);
           return;
@@ -1040,10 +1536,12 @@ function observeBuildings(view, buildings) {
     },
     visible(entity) {
       if (!level || !selected?.layout.stair) return true;
-      const { id, bounds } = selected.layout;
+      const { id, bounds, bevel } = selected.layout;
       if (entity.ramp === id) return true;
       const location = { x: entity.x / frostpassScale, y: (entity.worldY ?? entity.y) / frostpassScale };
-      if (entity.floor === id || contains(bounds, location)) return level === 2 ? entity.floor === id : entity.floor !== id;
+      if (entity.floor === id || containsBeveled(bounds, bevel, location)) {
+        return level === 2 ? entity.floor === id : entity.floor !== id;
+      }
       return true;
     },
     unmount() { controls.remove(); },
@@ -1051,7 +1549,7 @@ function observeBuildings(view, buildings) {
 }
 
 export function mountFrostpassScene(view, root) {
-  root.add(new THREE.HemisphereLight(0xc6e9ff, 0x8d9ba4, 0.50));
+  root.add(new THREE.HemisphereLight(0xc2e5ff, 0x738ba1, 0.53));
   const landscape = new THREE.Group();
   landscape.scale.setScalar(frostpassScale);
   root.add(landscape);
@@ -1060,15 +1558,17 @@ export function mountFrostpassScene(view, root) {
   buildIceCracks(landscape);
   const batch = newBatch();
   buildAlpineScenery(batch);
+  buildFortWindbreaks(batch);
 
   for (const crossing of crossings) buildCrossing(batch, crossing);
+  buildBoardwalk(batch);
   for (const pass of passes) buildPass(landscape, batch, pass);
   const sides = ['p', 'e'];
   const gates = {}, lamps = {}, recon = {}, posts = {};
   const buildings = new Map();
   const wagons = new Map(), markers = new Map(), towers = new Map();
   const cargo = salvageModels(root);
-  const { bounds, center } = viewBounds();
+  const cloth = bannerTexture();
   for (const side of sides) {
     const fort = forts[side];
     const model = buildFort(batch, landscape, fort);
@@ -1079,21 +1579,22 @@ export function mountFrostpassScene(view, root) {
     posts[side] = fort.guardPosts.map(post => guardPostMarker(landscape, post, side));
     buildSupplyDepot(batch, fort);
     const height = groundAt(fort.x, fort.y);
-    label(landscape, fort.name, fort.x, height + 116, fort.y, 1.30);
+    label(landscape, fort.name, fort.x, height + model.exteriorHeight + 19, fort.y, 1.30);
   }
   for (const site of objectives) {
     if (site.kind === 'tower') {
       const tower = towerBuildings[site.id];
-      const model = buildTower(landscape, tower);
+      const model = buildTower(landscape, tower, cloth);
       towers.set(site.id, model);
       buildings.set(site.id, { layout: tower, model });
     } else {
-      markers.set(site.id, objectiveMarker(landscape, site));
+      markers.set(site.id, objectiveMarker(landscape, site, cloth));
       buildSite(batch, site);
     }
     if (site.kind === 'mine') wagons.set(site.id, wagonModel(root));
   }
   batch.mount(landscape);
+  const { bounds, center } = viewBounds(buildings);
   for (const point of bounds) point.multiplyScalar(frostpassScale);
   center.multiplyScalar(frostpassScale);
   const observer = observeBuildings(view, buildings);

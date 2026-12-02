@@ -1631,7 +1631,7 @@ var Simulation = {
     const o = this.orderActive(u) ? u.order : null;
     const n = this.nodes[o ? o.node : u.task];
     if (!n) return null;
-    return { x: n.x, y: n.y, r: n.r, node: n.i,
+    return { x: n.x, y: n.y, r: n.r ?? n.radius ?? 0, node: n.i,
       verb: o ? o.verb : (n.owner === u.side ? 'defend' : 'assault'),
       ordered: !!o, flashAt: o ? o.startAt : 0 };
   },

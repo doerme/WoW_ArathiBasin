@@ -216,10 +216,17 @@ test('翼侧营地中立开局，占领方能在安全时就近复活', () => {
   }
 });
 
-test('冰沟只能经过渡口穿越，隔岸寻路会绕开冰面', () => {
+test('冰沟经桥面或冰渡穿越，隔岸寻路会绕开冰面', () => {
   for (const crossing of crossings) {
-    const x = crossing.span / 2;
-    assert.ok(canWalk({ x: crossing.x - x, y: crossing.y }, { x: crossing.x + x, y: crossing.y }));
+    const { x, y, span, width, kind } = crossing;
+    const banks = [{ x: x - span / 2, y }, { x: x + span / 2, y }];
+    assert.ok(canWalk(...banks));
+    const aboveBed = elevationAt(x, y) - groundAt(x, y);
+    if (kind === 'ford') assert.equal(aboveBed, 0);
+    else assert.ok(aboveBed > 50, crossing.name + '桥面应架在冰沟上方');
+    for (const bank of banks) assert.ok(elevationAt(bank.x, bank.y) - groundAt(bank.x, bank.y) < 3);
+    const beyondDeck = y + width / 2 + 1;
+    assert.equal(elevationAt(x, beyondDeck), groundAt(x, beyondDeck));
   }
 
   const [upstream, middle] = crossings;
@@ -250,7 +257,9 @@ test('完整堡门封锁行军，破门后绕过回廊进入大厅且墙体仍�
     assert.equal(path.at(-1), commander);
     assert.ok(path.length > 1 && path.every((p, i) => canWalk(path[i - 1] ?? rally, p, sim.fortGates)));
     assert.equal(sim.canAffect(rally, commander), false);
-    for (const [court, gallery, hall] of layout.forts[side].entries) {
+    const authored = layout.forts[side];
+    assert.equal(layout.canWalk(authored.yard, authored.bastions[0]), false);
+    for (const [court, gallery, hall] of authored.entries) {
       assert.ok(layout.canWalk(court, gallery) && layout.canWalk(gallery, hall));
     }
   }
@@ -260,6 +269,16 @@ test('所有哨塔都能由塔门进出并沿楼梯双向连续升降', () => {
   const sim = start();
   const unit = add(sim, 'p');
   for (const tower of sim.towers) {
+    const authored = layout.towerBuildings[tower.id];
+    const { maxX, minY } = authored.bounds;
+    const corner = { x: maxX - 1, y: minY + 1 };
+    const room = { x: maxX - 21, y: minY + 21 };
+    assert.ok(layout.canWalk(corner, { x: maxX + 6, y: minY - 3 }), tower.name);
+    assert.equal(layout.canWalk(corner, room), false, tower.name);
+    assert.equal(layout.sight(corner.x, corner.y, authored.base + 8,
+      room.x, room.y, authored.base + 8), false, tower.name);
+    const clippedDeck = { x: authored.platform.maxX - 1, y: authored.platform.minY + 1, floor: tower.id };
+    assert.equal(layout.canWalk(authored.flag, clippedDeck), false, tower.name);
     const { approach, stair } = towerBuildings[tower.id];
     const path = routeBetween(approach, tower, sim.fortGates);
     assert.ok(path.some((point, i) => stairBetween(path[i - 1] ?? approach, point)), tower.name);

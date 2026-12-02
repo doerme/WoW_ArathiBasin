@@ -1,5 +1,5 @@
 import { createFrostpassRules, Frostpass } from '../frostpass.js';
-import { crossings, forts, passes } from './frostpass-map.js';
+import { crossings, elevationAt, forts, passes } from './frostpass-map.js';
 import { mountFrostpassScene } from './frostpass-scene.js';
 
 const { teamNames, sides } = Frostpass;
@@ -31,7 +31,8 @@ const routes = [...crossings, ...passes].sort((a, b) => a.y - b.y);
 
 function routeRow(route) {
   return '<button type="button" class="nrow frost-objective" data-camera-x="' + route.x +
-    '" data-camera-y="' + route.y + '" title="定位' + route.name + '">' +
+    '" data-camera-y="' + route.y + '" data-camera-height="' + elevationAt(route.x, route.y) +
+    '" title="定位' + route.name + '">' +
     '<span class="nn">' + route.name + '</span></button>';
 }
 
@@ -92,9 +93,9 @@ export const frostpassMode = {
   objectiveHint: '点击定位',
   compactFeed: true,
   castLabelDistance: 850,
-  overviewOffset: [145, 1550, 545],
+  overviewOffset: [225, 1500, 600],
   overviewZoomLimit: 1.2,
-  focusOffset: [40, 510, 255],
+  focusOffset: [55, 475, 320],
   background: 0x8195a5,
   createSimulation: () => createSimulation(createFrostpassRules()),
   mountScene: mountFrostpassScene,

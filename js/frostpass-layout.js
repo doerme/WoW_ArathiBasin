@@ -1,6 +1,6 @@
 export const frostpassBounds = { w: 1520, h: 2320 };
 export const playableBounds = { minX: 345, maxX: 1180, minY: 60, maxY: 2260 };
-export const riverHalfWidth = 23;
+export const riverHalfWidth = 24;
 
 const { w, h } = frostpassBounds;
 const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
@@ -11,30 +11,18 @@ const smooth = value => {
   return t * t * (3 - 2 * t);
 };
 
-// Each section gives y, center x, half-width, and the floor elevation.
-// The banks and ridges follow this spine and define the movement boundaries.
-const sections = [
-  [0, 704, 236, 44],
-  [180, 715, 257, 42],
-  [325, 754, 269, 35],
-  [470, 820, 265, 26],
-  [640, 810, 243, 34],
-  [792, 732, 235, 45],
-  [916, 736, 268, 30],
-  [1060, 772, 303, 20],
-  [1176, 750, 310, 17],
-  [1294, 788, 300, 22],
-  [1450, 810, 273, 27],
-  [1600, 865, 260, 44],
-  [1735, 820, 250, 34],
-  [1850, 785, 288, 26],
-  [2000, 797, 277, 36],
-  [2138, 828, 245, 42],
-  [2320, 795, 217, 50],
+// y, center x, half-width, and base elevation of each glacial valley section.
+const valleySections = [
+  [0, 662, 205, 73], [167, 685, 231, 65], [310, 741, 247, 57],
+  [458, 792, 250, 42], [616, 783, 238, 33], [730, 752, 222, 37],
+  [864, 741, 279, 25], [1008, 758, 333, 14], [1158, 775, 348, 12],
+  [1310, 795, 278, 22], [1470, 832, 245, 34], [1615, 848, 224, 37],
+  [1750, 817, 284, 25], [1870, 805, 295, 22], [2020, 811, 268, 31],
+  [2144, 864, 253, 46], [2320, 889, 219, 56],
 ];
 
-function profileAt(y, column) {
-  if (y <= 0) return sections[0][column];
+function profileAt(sections, y, column) {
+  if (y <= sections[0][0]) return sections[0][column];
   for (let i = 1; i < sections.length; i++) {
     const end = sections[i];
     if (y > end[0]) continue;
@@ -45,40 +33,62 @@ function profileAt(y, column) {
   return sections.at(-1)[column];
 }
 
-export const valleyCenterAt = y => profileAt(y, 1);
-export const valleyHalfWidthAt = y => profileAt(y, 2);
+export const valleyCenterAt = y => profileAt(valleySections, y, 1);
+export const valleyHalfWidthAt = y => profileAt(valleySections, y, 2);
+const valleyFloorAt = y => profileAt(valleySections, y, 3);
 
-export function riverCenterAt(y) {
-  return valleyCenterAt(y) + 38 * Math.sin((y - 992) / 141) + 14 * Math.sin((y - 772) / 67);
-}
+// The ice channel cuts across the valley floor independently of the mountain walls.
+const riverSections = [
+  [738, 680, 0], [807, 707, 16], [858, 728, riverHalfWidth], [948, 780, 29],
+  [1045, 836, 36], [1122, 827, 41], [1240, 769, 35], [1322, 759, 27],
+  [1410, 773, 23], [1504, 809, 26], [1578, 840, 22], [1628, 851, 11], [1680, 829, 0],
+];
 
-export function riverHalfWidthAt(y) {
-  const basin = 1 + 0.52 * smooth(1 - Math.abs(y - 1118) / 160);
-  return riverHalfWidth * basin * smooth((y - 750) / 66) * smooth((1655 - y) / 68);
-}
+export const riverCenterAt = y => profileAt(riverSections, y, 1);
+export const riverHalfWidthAt = y => profileAt(riverSections, y, 2);
 
 export const crossings = [
-  { id: 'upper', name: '松坡栈桥', kind: 'timber', y: 830, width: 56 },
-  { id: 'center', name: '冷杉石桥', kind: 'stone', y: 1164, width: 69 },
-  { id: 'lower', name: '银滩冰渡', kind: 'ford', y: 1548, width: 64 },
+  { id: 'upper', name: '松坡栈桥', kind: 'timber', y: 858, width: 48, bank: 30 },
+  { id: 'center', name: '冷杉石桥', kind: 'stone', y: 1122, width: 58, bank: 38 },
+  { id: 'lower', name: '银滩冰渡', kind: 'ford', y: 1568, width: 69, bank: 27 },
 ].map(crossing => ({
-  ...crossing, x: riverCenterAt(crossing.y), span: 2 * riverHalfWidthAt(crossing.y) + 58,
+  ...crossing, x: riverCenterAt(crossing.y), span: 2 * (riverHalfWidthAt(crossing.y) + crossing.bank),
 }));
 
 export const passes = [
-  { id: 'west-ridge', name: '鸦梁山道', x: 475, y: 1028 },
-  { id: 'east-ledge', name: '霜壁栈道', x: 1041, y: 1173 },
+  { id: 'west-ridge', name: '鸦梁山道', x: 507, y: 1041 },
+  { id: 'east-ledge', name: '霜壁栈道', x: 1076, y: 1142 },
 ];
+export const ledgeBoardwalk = [point(1049, 1047), point(1065, 1090), passes[1], point(1069, 1205), point(1058, 1255)];
+const ledgeSegments = ledgeBoardwalk.slice(1).map((b, i) => ({ a: ledgeBoardwalk[i], b }));
+const ledgeX = ledgeBoardwalk.map(point => point.x);
+const ledgeBounds = rectangle(Math.min(...ledgeX), ledgeBoardwalk[0].y, Math.max(...ledgeX), ledgeBoardwalk.at(-1).y);
+const ledgeBlendRadius = 35;
 
 function rectangle(x1, y1, x2, y2) {
   return { minX: Math.min(x1, x2), minY: Math.min(y1, y2), maxX: Math.max(x1, x2), maxY: Math.max(y1, y2) };
 }
 
-function wallSegment(a, b, height, thickness, gateSide) {
-  return { a, b, height, thickness, gateSide, bounds: rectangle(a.x, a.y, b.x, b.y) };
+export function beveledFootprint({ minX, minY, maxX, maxY }, bevel) {
+  return [
+    point(minX + bevel, minY), point(maxX - bevel, minY),
+    point(maxX, minY + bevel), point(maxX, maxY - bevel),
+    point(maxX - bevel, maxY), point(minX + bevel, maxY),
+    point(minX, maxY - bevel), point(minX, minY + bevel),
+  ];
 }
 
-function perimeter(bounds, height, thickness, doorFace) {
+function wallSegment(a, b, height, thickness, gateSide) {
+  const dx = b.x - a.x, dy = b.y - a.y;
+  const wall = { a, b, height, thickness, gateSide, bounds: rectangle(a.x, a.y, b.x, b.y) };
+  if (dx && dy) {
+    const length = Math.hypot(dx, dy);
+    wall.diagonal = { ux: dx / length, uy: dy / length, bounds: rectangle(0, 0, length, 0) };
+  }
+  return wall;
+}
+
+function perimeter(bounds, height, thickness, doorFace, bevel = 0) {
   const { minX, minY, maxX, maxY } = bounds;
   const walls = [];
   function edge(vertical, fixed, start, end) {
@@ -92,10 +102,16 @@ function perimeter(bounds, height, thickness, doorFace) {
     }
     walls.push(wallSegment(at(start), at(end), height, thickness));
   }
-  edge(true, minX, minY, maxY);
-  edge(true, maxX, minY, maxY);
-  edge(false, minY, minX, maxX);
-  edge(false, maxY, minX, maxX);
+  edge(true, minX, minY + bevel, maxY - bevel);
+  edge(true, maxX, minY + bevel, maxY - bevel);
+  edge(false, minY, minX + bevel, maxX - bevel);
+  edge(false, maxY, minX + bevel, maxX - bevel);
+  if (bevel) {
+    const corners = beveledFootprint(bounds, bevel);
+    for (let i = 1; i < corners.length; i += 2) {
+      walls.push(wallSegment(corners[i], corners[(i + 1) % corners.length], height, thickness));
+    }
+  }
   return walls;
 }
 
@@ -108,9 +124,20 @@ function makeFort(side, name, x, y, direction) {
   const hall = rectangle(x - 88 * direction, y - 70, x - 20 * direction, y + 70);
   const gallery = rectangle(x - 20 * direction, y - 65, x + 16 * direction, y + 65);
   const hallHeight = 43, galleryHeight = 28;
+  const galleryPosts = [-57, -13, 13, 57].map(across => at(13, across));
   const doors = [-36, 36].map(across => ({ center: y + across, width: 32 }));
+  const bastions = [
+    [81, -71, 36, 37, side === 'p' ? 55 : 63], [81, 71, 36, 37, side === 'p' ? 55 : 63],
+    [-81, -84, 33, 24, side === 'p' ? 46 : 43], [-81, 84, 33, 24, side === 'p' ? 39 : 48],
+  ].map(([along, across, width, depth, height]) => {
+    const center = at(along, across);
+    const footprint = rectangle(center.x - width / 2, center.y - depth / 2, center.x + width / 2, center.y + depth / 2);
+    const bevel = depth * 0.24;
+    return { ...center, width, depth, height, walls: perimeter(footprint, height, 1, null, bevel) };
+  });
   return {
     id, side, name, x, y, direction, width, depth, bounds, gate, hall, gallery, hallHeight, galleryHeight,
+    bastions, galleryPosts,
     walls: perimeter(bounds, 30, 8, { vertical: true, fixed: gate.x, doors: [{ center: y, width: gate.width, gateSide: side }] }),
     hallWalls: perimeter(hall, hallHeight, 6, { vertical: true, fixed: at(-20).x, doors }),
     galleryWall: wallSegment(at(12, -17), at(12, 17), 16, 6),
@@ -128,8 +155,8 @@ function makeFort(side, name, x, y, direction) {
 }
 
 export const forts = {
-  p: makeFort('p', '松脊堡', 692, 178, 1),
-  e: makeFort('e', '霜砾堡', 865, 2138, -1),
+  p: makeFort('p', '松脊堡', 596, 167, 1),
+  e: makeFort('e', '霜砾堡', 925, 2144, -1),
 };
 
 function makeTower(id, name, side, x, y, supplyTower = false, bypassSide = 1) {
@@ -137,13 +164,15 @@ function makeTower(id, name, side, x, y, supplyTower = false, bypassSide = 1) {
   const bounds = rectangle(x - 40, y - 38, x + 40, y + 38);
   const platform = rectangle(x - 37, y - 35, x + 37, y + 35);
   const opening = rectangle(x - 37, y - 22, x - 15, y + 25);
+  const bevel = side === 'p' ? 16 : 13;
+  const platformBevel = bevel - 3;
   const rise = 38;
   return {
-    id, name, side, x, y, bounds, platform, opening, rise, supplyTower,
+    id, name, side, x, y, bounds, platform, opening, bevel, platformBevel, rise, supplyTower,
     walls: perimeter(bounds, rise, 5, {
       vertical: false, fixed: y + front * 38, doors: [{ center: x, width: 32 }],
-    }),
-    upperWalls: perimeter(bounds, 39, 5),
+    }, bevel),
+    upperWalls: perimeter(bounds, 32, 5, null, bevel),
     stair: { id, a: point(x - 26, y + 27), b: { ...point(x - 26, y - 24), floor: id }, width: 20 },
     stairApproach: point(x + 4, y + 29),
     landing: { ...point(x + 2, y - 24), floor: id },
@@ -156,12 +185,12 @@ function makeTower(id, name, side, x, y, supplyTower = false, bypassSide = 1) {
 }
 
 export const towerBuildings = Object.fromEntries([
-  makeTower('pine-beacon', '风钩哨塔', 'p', 1002, 541, false, -1),
-  makeTower('slate-beacon', '折岩哨塔', 'e', 636, 1794),
-  makeTower('snow-beacon', '雪垛哨塔', 'p', 622, 917),
-  makeTower('rime-beacon', '雾凇哨塔', 'e', 926, 1398, false, -1),
-  makeTower('drift-guard', '雪门哨塔', 'p', 644, 383, true),
-  makeTower('flint-guard', '火石哨塔', 'e', 950, 1957, true, -1),
+  makeTower('pine-beacon', '风钩哨塔', 'p', 966, 565, false, -1),
+  makeTower('slate-beacon', '折岩哨塔', 'e', 656, 1739),
+  makeTower('snow-beacon', '雪垛哨塔', 'p', 610, 790),
+  makeTower('rime-beacon', '雾凇哨塔', 'e', 961, 1445, false, -1),
+  makeTower('drift-guard', '雪门哨塔', 'p', 754, 355, true, -1),
+  makeTower('flint-guard', '火石哨塔', 'e', 946, 1946, true, -1),
 ].map(tower => [tower.id, tower]));
 
 function objective(id, name, kind, owner, x, y, radius, options) {
@@ -170,25 +199,32 @@ function objective(id, name, kind, owner, x, y, radius, options) {
 
 export const objectives = [
   ...Object.values(towerBuildings).map(tower => tower.flag),
-  objective('pine-camp', '松根营地', 'graveyard', 'p', 877, 329, 45),
-  objective('shale-camp', '砾尾营地', 'graveyard', 'e', 691, 2004, 45),
-  objective('bridge-camp', '谷心救护站', 'graveyard', null, 635, 1133, 44),
-  objective('north-frontline', '白杉前哨', 'graveyard', 'p', 618, 661, 43, { frontline: true }),
-  objective('south-frontline', '玄石前哨', 'graveyard', 'e', 1008, 1706, 43, { frontline: true }),
-  objective('spruce-staging', '雁松营地', 'graveyard', null, 908, 938, 46, { stagingFor: 'p' }),
-  objective('meltwater-staging', '冻泉营地', 'graveyard', null, 655, 1406, 46, { stagingFor: 'e' }),
-  objective('iron-mine', '铁脊矿场', 'mine', null, 624, 501, 49),
-  objective('silver-mine', '银凿矿场', 'mine', null, 1019, 1858, 49),
-  objective('bridge-armory', '石桥军械站', 'armory', null, 891, 1178, 48),
+  objective('pine-camp', '松根营地', 'graveyard', 'p', 831, 297, 45),
+  objective('shale-camp', '砾尾营地', 'graveyard', 'e', 756, 1970, 45),
+  objective('bridge-camp', '谷心救护站', 'graveyard', null, 678, 1086, 44),
+  objective('north-frontline', '白杉前哨', 'graveyard', 'p', 651, 653, 43, { frontline: true }),
+  objective('south-frontline', '玄石前哨', 'graveyard', 'e', 978, 1700, 43, { frontline: true }),
+  objective('spruce-staging', '雁松营地', 'graveyard', null, 924, 933, 46, { stagingFor: 'p' }),
+  objective('meltwater-staging', '冻泉营地', 'graveyard', null, 653, 1345, 46, { stagingFor: 'e' }),
+  objective('iron-mine', '铁脊矿场', 'mine', null, 600, 505, 49),
+  objective('silver-mine', '银凿矿场', 'mine', null, 1043, 1830, 49),
+  objective('bridge-armory', '石桥军械站', 'armory', null, 933, 1148, 48),
 ];
+
+export const mineEntrances = {
+  'iron-mine': { x: 532, y: 507, facing: 1 },
+  'silver-mine': { x: 1111, y: 1841, facing: -1 },
+};
+const mineCuts = Object.values(mineEntrances).map(({ x, y, facing }) => [x + facing * 6, y, 36, 26, 25]);
 
 export function iceAt(x, y) {
   const half = riverHalfWidthAt(y);
   return half > 0 && Math.abs(x - riverCenterAt(y)) <= half;
 }
 
-function crossingAt(y) {
-  return crossings.find(crossing => Math.abs(y - crossing.y) <= crossing.width / 2);
+function crossingAt(x, y) {
+  return crossings.find(crossing => Math.abs(y - crossing.y) <= crossing.width / 2
+    && Math.abs(x - crossing.x) <= crossing.span / 2);
 }
 
 function bump(x, y, cx, cy, rx, ry, height) {
@@ -197,26 +233,36 @@ function bump(x, y, cx, cy, rx, ry, height) {
   return height * smooth(1 - dx * dx - dy * dy);
 }
 
+// Broad terraces sit beneath narrower rock ribs, leaving the side trails in the saddles.
+const landforms = [
+  [580, 156, 251, 186, 33], [941, 357, 136, 171, 32], [468, 504, 111, 137, 70],
+  [553, 684, 74, 104, 49], [1026, 707, 95, 151, 74],
+  [575, 1006, 108, 151, 104], [994, 1020, 72, 119, 96], [1124, 1142, 77, 139, 52],
+  [688, 1088, 125, 133, 14], [578, 1252, 93, 133, 78], [996, 1261, 81, 141, 94],
+  [607, 1540, 112, 146, 88], [1114, 1547, 102, 147, 88],
+  [575, 1709, 99, 179, 52], [1155, 1842, 114, 138, 64], [967, 2189, 206, 163, 28],
+];
+const ford = crossings.find(crossing => crossing.kind === 'ford');
+
 function valleyTerrain(x, y) {
   const center = valleyCenterAt(y);
   const half = valleyHalfWidthAt(y);
-  const floor = profileAt(y, 3);
-  const west = x < center;
+  const floor = valleyFloorAt(y);
+  const west = x < center ? 1 : -1;
   const shoulder = Math.abs(x - center) - half;
-  const rise = smooth((shoulder + 4) / 144);
-  const crag = 25 * Math.sin(y / 46 + x / 57) + 32 * Math.cos(y / 87 + x / 76);
-  const crest = 176 + 40 * Math.sin(y / 63 + (west ? 1.6 : 0.2)) + crag;
-  const foothills = bump(x, y, 570, 1038, 100, 135, 100)
-    + bump(x, y, 961, 1050, 79, 137, 84)
-    + bump(x, y, 582, 1260, 101, 116, 89)
-    + bump(x, y, 983, 1268, 88, 146, 91);
-  const terrace = 6 * Math.sin((x - center) / 79) * Math.cos(y / 177);
+  const gully = 16 * Math.sin(y / 77 + west) + 10 * Math.cos(y / 31 + x / 39);
+  const rise = smooth((shoulder + gully * 0.33) / 133);
+  const fault = Math.abs(Math.sin(y / 113 - west * x / 207 + Math.sin(y / 263)));
+  const crest = 144 + 88 * fault + 22 * Math.cos(y / 189 + west * x / 119) + gully;
+  const foothills = landforms.reduce((height, feature) => height + bump(x, y, ...feature), 0);
+  const moraine = 4.8 * Math.sin((x + y * 0.44) / 43) + 3.5 * Math.cos(y / 79 - x / 65);
   const riverWidth = riverHalfWidthAt(y);
   const riverDistance = Math.abs(x - riverCenterAt(y));
-  const trench = riverWidth > 0 ? 14 * smooth((riverWidth + 20 - riverDistance) / 28) : 0;
-  const crossing = riverWidth > 0 && crossingAt(y);
-  const crossingBlend = crossing ? smooth((crossing.width / 2 - Math.abs(y - crossing.y)) / 14) : 0;
-  return floor + terrace + crest * rise + foothills - trench * (1 - crossingBlend);
+  const trench = (23 + 0.40 * riverWidth) * smooth(riverWidth / 17)
+    * smooth((riverWidth + 25 - riverDistance) / 37);
+  const fordCut = 0.10 + 0.90 * smooth((Math.abs(y - ford.y) - ford.width * 0.39) / 34);
+  const quarry = mineCuts.reduce((depth, cut) => depth + bump(x, y, ...cut), 0);
+  return floor + moraine + crest * rise + foothills - trench * fordCut - quarry;
 }
 
 const buildings = [...Object.values(forts), ...Object.values(towerBuildings)];
@@ -226,7 +272,25 @@ function valleyGround(x, y) {
   const elevation = valleyTerrain(x, y);
   for (const { base, bounds } of buildings) {
     const edge = Math.max(bounds.minX - x, x - bounds.maxX, bounds.minY - y, y - bounds.maxY);
-    if (edge < 27) return base + (elevation - base) * smooth((edge - 7) / 20);
+    if (edge < 39) return base + (elevation - base) * smooth((edge - 8) / 31);
+  }
+  if (contains(ledgeBounds, { x, y }, -ledgeBlendRadius)) {
+    // Cut a shelf across the slope so the planks sit on both sides of the trail.
+    let closest = ledgeBlendRadius, trailX, trailY;
+    for (const { a, b } of ledgeSegments) {
+      const dx = b.x - a.x, dy = b.y - a.y;
+      const along = unitFraction(((x - a.x) * dx + (y - a.y) * dy) / (dx * dx + dy * dy));
+      const tx = a.x + along * dx, ty = a.y + along * dy;
+      const gap = Math.hypot(x - tx, y - ty);
+      if (gap >= closest) continue;
+      closest = gap;
+      trailX = tx;
+      trailY = ty;
+    }
+    if (closest < ledgeBlendRadius) {
+      const trail = valleyTerrain(trailX, trailY);
+      return trail + (elevation - trail) * smooth((closest - 18) / (ledgeBlendRadius - 18));
+    }
   }
   return elevation;
 }
@@ -242,7 +306,7 @@ for (let row = 0; row < rows; row++) {
     heights[row * columns + column] = valleyGround(column * gridSize, row * gridSize);
   }
 }
-for (let y = 0; y <= h; y++) valleyFloors[y] = profileAt(y, 3);
+for (let y = 0; y <= h; y++) valleyFloors[y] = valleyFloorAt(y);
 
 export function groundAt(x, y) {
   if (x < 0 || x >= (columns - 1) * gridSize || y < 0 || y >= (rows - 1) * gridSize) return valleyGround(x, y);
@@ -258,11 +322,14 @@ const structures = buildings.map(building => ({
   bounds: building.bounds,
   base: building.base,
   stairs: building.opening,
-  walls: building.hall ? [...building.walls, ...building.hallWalls, building.galleryWall] : building.walls,
+  walls: building.hall ? [
+    ...building.walls, ...building.hallWalls, building.galleryWall, ...building.bastions.flatMap(bastion => bastion.walls),
+    ...building.galleryPosts.map(({ x, y }) => wallSegment(point(x, y - 1), point(x, y + 1), building.galleryHeight, 5)),
+  ] : building.walls,
   slabs: building.hall ? [
     { bounds: building.hall, y: building.base + building.hallHeight },
     { bounds: building.gallery, y: building.base + building.galleryHeight },
-  ] : [{ bounds: building.platform, opening: building.opening, y: building.base + building.rise }],
+  ] : [{ bounds: building.platform, bevel: building.platformBevel, opening: building.opening, y: building.base + building.rise }],
 }));
 const bothOpen = { p: true, e: true };
 const byId = Object.fromEntries(objectives.map(node => [node.id, node]));
@@ -270,6 +337,15 @@ const bridgeEnds = crossings.map(crossing => ({
   p: point(crossing.x - crossing.span / 2, crossing.y),
   e: point(crossing.x + crossing.span / 2, crossing.y),
 }));
+const bridgeHeights = Object.fromEntries(crossings.map((crossing, i) => [
+  crossing.id, [bridgeEnds[i].p, bridgeEnds[i].e].map(bank => groundAt(bank.x, bank.y)),
+]));
+
+export function bridgeDeckAt(crossing, x) {
+  const [west, east] = bridgeHeights[crossing.id];
+  const fraction = unitFraction((x - crossing.x) / crossing.span + 0.5);
+  return west + (east - west) * fraction + 0.6;
+}
 
 const roads = [];
 const footpaths = [];
@@ -282,7 +358,7 @@ function addFootpath(a, b, options) {
 }
 
 for (const [i, ends] of bridgeEnds.entries()) {
-  addRoad(ends.p, ends.e, i === 1 ? 60 : 45);
+  addRoad(ends.p, ends.e, crossings[i].width - 5);
 }
 for (const fort of Object.values(forts)) {
   addRoad(fort.approach, fort.rally, 43);
@@ -308,9 +384,6 @@ for (const tower of Object.values(towerBuildings)) {
 }
 
 const [upper, middle, lower] = bridgeEnds;
-const northFork = point(837, 395);
-const northBank = point(649, 760);
-const southBank = point(708, 1710);
 
 function addTrail(points, width) {
   for (let i = 1; i < points.length; i++) addRoad(points[i - 1], points[i], width);
@@ -318,24 +391,26 @@ function addTrail(points, width) {
 
 const { 'drift-guard': drift, 'pine-beacon': pine, 'snow-beacon': snowBank, 'rime-beacon': rime,
   'slate-beacon': slate, 'flint-guard': flint } = towerBuildings;
-addTrail([forts.p.spawn, byId['pine-camp'], northFork, point(725, 392), ...drift.bypass,
-  byId['iron-mine'], point(618, 577), byId['north-frontline'], northBank, upper.p], 43);
-addTrail([northFork, point(974, 425), ...pine.bypass, point(948, 690), point(833, 786), upper.e], 35);
+addTrail([forts.p.spawn, point(719, 270), ...drift.bypass, point(630, 449), byId['iron-mine'],
+  point(630, 578), byId['north-frontline'], ...snowBank.bypass, upper.p], 43);
+addTrail([forts.p.spawn, byId['pine-camp'], point(853, 389), point(839, 483), ...pine.bypass,
+  point(896, 696), point(839, 783), upper.e], 39);
 
-addTrail([upper.p, ...snowBank.bypass, point(656, 973), point(688, 1044), byId['bridge-camp'], middle.p], 43);
-addTrail([upper.e, point(830, 888), byId['spruce-staging'], point(887, 1041), byId['bridge-armory'], middle.e], 43);
-addTrail([byId['bridge-camp'], point(677, 1248), point(646, 1318), byId['meltwater-staging'],
-  point(688, 1479), lower.p], 43);
-addTrail([byId['bridge-armory'], point(897, 1260), ...rime.bypass, point(872, 1494), lower.e], 41);
-addTrail([snowBank.bypass[0], snowBank.approach, point(568, 863), point(520, 952), passes[0], point(485, 1102), point(492, 1240),
-  point(518, 1301), point(554, 1350), byId['meltwater-staging']], 26);
-addTrail([byId['spruce-staging'], point(983, 967), point(1018, 1048), passes[1], point(1056, 1268),
-  point(1033, 1338), point(1024, 1410), point(980, 1452), rime.approach, rime.bypass[1]], 28);
+const centerCamp = byId['bridge-camp'], armory = byId['bridge-armory'];
+const spruce = byId['spruce-staging'], meltwater = byId['meltwater-staging'];
+addTrail([upper.p, point(659, 920), point(698, 988), centerCamp, middle.p], 46);
+addTrail([upper.e, point(851, 881), spruce, point(936, 1024), armory, middle.e], 41);
+addTrail([centerCamp, point(692, 1191), point(677, 1270), meltwater, point(711, 1470), lower.p], 43);
+addTrail([armory, point(894, 1257), point(881, 1324), ...rime.bypass, lower.e], 40);
+addTrail([snowBank.bypass[0], snowBank.approach, point(557, 735), point(516, 849), point(490, 953),
+  passes[0], point(485, 1146), point(498, 1223), point(545, 1325), meltwater], 26);
+addTrail([spruce, point(974, 900), point(1033, 938), point(1061, 988), ...ledgeBoardwalk,
+  point(1061, 1357), point(1017, 1499),
+  rime.approach, rime.bypass[1]], 28);
 
-addTrail([lower.p, point(728, 1639), southBank, ...slate.bypass, point(673, 1910),
-  byId['shale-camp'], forts.e.spawn], 44);
-addTrail([lower.e, point(912, 1620), byId['south-frontline'], point(1007, 1784), byId['silver-mine'],
-  ...flint.bypass, point(857, 1985), byId['shale-camp']], 39);
+addTrail([lower.p, point(752, 1623), ...slate.bypass, point(712, 1877), byId['shale-camp'], forts.e.spawn], 44);
+addTrail([lower.e, point(925, 1628), byId['south-frontline'], point(1027, 1764), byId['silver-mine'],
+  point(1007, 1884), ...flint.bypass, byId['shale-camp']], 39);
 
 export const roadSegments = roads;
 
@@ -344,13 +419,21 @@ export function contains(bounds, point, inset = 0) {
     && point.y >= bounds.minY + inset && point.y <= bounds.maxY - inset;
 }
 
+export function containsBeveled(bounds, bevel, location) {
+  return contains(bounds, location) && Math.min(location.x - bounds.minX, bounds.maxX - location.x)
+    + Math.min(location.y - bounds.minY, bounds.maxY - location.y) >= bevel;
+}
+
 export function elevationAt(x, y, entity) {
   if (entity?.ramp) {
     const { base, rise, stair: { a, b } } = towerBuildings[entity.ramp];
     return base + rise * unitFraction((y - a.y) / (b.y - a.y));
   }
   const tower = towerBuildings[entity?.floor];
-  return tower ? tower.base + tower.rise : groundAt(x, y);
+  if (tower) return tower.base + tower.rise;
+  const ground = groundAt(x, y);
+  const crossing = crossingAt(x, y);
+  return crossing && crossing.kind !== 'ford' ? Math.max(ground, bridgeDeckAt(crossing, x)) : ground;
 }
 
 // Entry fraction for a segment crossing a wall's thickness or the stairwell opening.
@@ -368,12 +451,24 @@ function enters(a, b, box, padding) {
   return entry <= Math.min(1, farX, farY) ? entry : null;
 }
 
+function entersWall(a, b, wall, padding) {
+  const broad = enters(a, b, wall.bounds, padding * (wall.diagonal ? Math.SQRT2 : 1));
+  if (broad === null || !wall.diagonal) return broad;
+  const { ux, uy, bounds } = wall.diagonal;
+  const local = location => {
+    const x = location.x - wall.a.x, y = location.y - wall.a.y;
+    return point(x * ux + y * uy, y * ux - x * uy);
+  };
+  return enters(local(a), local(b), bounds, padding);
+}
+
 export function canWalk(a, b, gates = bothOpen) {
   const { minX, maxX, minY, maxY } = playableBounds;
   if (a.ramp || b.ramp || (a.floor || null) !== (b.floor || null)) return false;
   if (a.floor) {
     const tower = towerBuildings[a.floor];
-    return !!tower && contains(tower.platform, a) && contains(tower.platform, b)
+    return !!tower && containsBeveled(tower.platform, tower.platformBevel, a)
+      && containsBeveled(tower.platform, tower.platformBevel, b)
       && enters(a, b, tower.opening, 1) === null;
   }
   if (b.x < minX || b.x > maxX || b.y < minY || b.y > maxY) return false;
@@ -382,7 +477,7 @@ export function canWalk(a, b, gates = bothOpen) {
     if (structure.stairs && enters(a, b, structure.stairs, 1) !== null) return false;
     for (const wall of structure.walls) {
       if (wall.gateSide && gates[wall.gateSide]) continue;
-      if (enters(a, b, wall.bounds, wall.thickness / 2 + 2) !== null) return false;
+      if (entersWall(a, b, wall, wall.thickness / 2 + 2) !== null) return false;
     }
   }
   const steps = Math.max(1, Math.ceil(distance(a, b) / 12));
@@ -390,7 +485,7 @@ export function canWalk(a, b, gates = bothOpen) {
     const x = a.x + (b.x - a.x) * i / steps;
     const y = a.y + (b.y - a.y) * i / steps;
     if (groundAt(x, y) - valleyFloors[Math.round(y)] > 62) return false;
-    if (iceAt(x, y) && !crossingAt(y)) return false;
+    if (iceAt(x, y) && !crossingAt(x, y)) return false;
   }
   return true;
 }
@@ -403,11 +498,12 @@ export function sight(x, y, height, tx, ty, targetHeight, gates = bothOpen) {
       if ((height >= slab.y) === (targetHeight >= slab.y)) continue;
       const t = (slab.y - height) / (targetHeight - height);
       const cross = point(x + (tx - x) * t, y + (ty - y) * t);
-      if (contains(slab.bounds, cross) && (!slab.opening || !contains(slab.opening, cross))) return false;
+      if (containsBeveled(slab.bounds, slab.bevel ?? 0, cross)
+          && (!slab.opening || !contains(slab.opening, cross))) return false;
     }
     for (const wall of structure.walls) {
       if (wall.gateSide && gates[wall.gateSide]) continue;
-      const t = enters(a, b, wall.bounds, wall.thickness / 2);
+      const t = entersWall(a, b, wall, wall.thickness / 2);
       if (t === null) continue;
       if (height + (targetHeight - height) * t < structure.base + wall.height) return false;
     }

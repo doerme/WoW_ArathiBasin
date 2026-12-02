@@ -245,7 +245,7 @@ var V3 = {
     });
   },
 
-  focusBounds(bounds) {
+  focusBounds(bounds, offset = this.mode?.focusOffset || [0, 360, 350]) {
     this.battleCamera.clearInput();
     this.battleCamera.stopFollowing();
     this.battleCamera.fitOnResize = true;
@@ -253,7 +253,7 @@ var V3 = {
       this.cameraBounds = bounds;
       const center = new THREE.Box3().setFromPoints(bounds).getCenter(new THREE.Vector3());
       this.controls.target.copy(center);
-      const [dx, dy, dz] = this.mode?.focusOffset || [0, 360, 350];
+      const [dx, dy, dz] = offset;
       this.camera.position.set(center.x + dx, center.y + dy, center.z + dz);
       this.fitCamera();
     });
