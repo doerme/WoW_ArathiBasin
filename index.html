@@ -185,6 +185,62 @@
   .pc-feed div.bad{color:#e39a80; border-color:#a04b3c}
   .pc-feed div.ack{color:#8fd2b0; border-color:#4f8f6e}
   .pc-tip{margin-top:6px; font-size:9px; color:#6f775f; line-height:1.5}
+  /* ---------- 团队框架：8 小队 · 拖放编队 · 右键下令 ---------- */
+  .raid-toggle{background:transparent; border:1px solid var(--line2); color:var(--gold);
+    font-size:9px; padding:2px 6px; cursor:pointer; border-radius:2px}
+  .raid-grid{display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:5px}
+  .raid-grp{border:1px solid var(--line2); border-radius:2px; padding:3px;
+    background:rgba(255,255,255,.02); min-height:44px}
+  .raid-grp.over{border-color:var(--gold); background:rgba(201,161,59,.12)}
+  .raid-grp.has-order{border-color:#4f8f6e}
+  .raid-gh{display:flex; align-items:center; gap:3px; font-size:9px; color:#8f987e;
+    margin-bottom:3px; cursor:context-menu}
+  .raid-gh b{color:#c9cbb6; font-weight:600}
+  .raid-gh .ord{margin-left:auto; color:#8fd2b0; font-size:8px; white-space:nowrap;
+    overflow:hidden; text-overflow:ellipsis; max-width:52px}
+  .raid-slots{display:flex; gap:2px}
+  .raid-slot{position:relative; flex:1 1 0; min-width:0; height:25px; padding:2px 0 4px;
+    border:1px solid #343c30; border-radius:2px; background:#111710;
+    color:#d8d8c4; font:600 9px ui-monospace,monospace; text-align:center;
+    cursor:grab; user-select:none; overflow:hidden}
+  .raid-slot:active{cursor:grabbing}
+  .raid-slot.empty{border-style:dashed; color:#454d3d; cursor:default}
+  .raid-slot.dead{opacity:.38; filter:grayscale(1)}
+  .raid-slot.selected{border-color:var(--gold); box-shadow:0 0 0 1px rgba(201,161,59,.4)}
+  .raid-slot .hp{position:absolute; left:1px; right:1px; bottom:1px; height:2px;
+    background:#3a201c}
+  .raid-slot .hp i{display:block; height:100%; background:#5fae70}
+  .raid-slot .hp i.low{background:#d76d54}
+  .raid-slot .cl{display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+  .raid-slot .solo{position:absolute; right:1px; top:0; font:700 8px ui-monospace,monospace;
+    color:#ffd166; text-shadow:0 1px 2px #000}
+  #raid-menu button.cancel{color:#e39a80; border-top:1px dashed var(--line2); margin-top:2px}
+  #raid-menu button.cancel:hover{background:#3a221d; border-color:#a04b3c; color:#ffb59a}
+  .raid-reserve{margin-top:5px; display:flex; align-items:center; gap:4px; flex-wrap:wrap}
+  .raid-reserve .lbl{font-size:9px; color:#7c8469; flex:none}
+  .raid-reserve .raid-slots{display:contents}
+  .raid-reserve .raid-slot{flex:0 0 26px; height:22px}
+  .raid-callouts{display:flex; flex-wrap:wrap; gap:3px; margin-bottom:6px;
+    padding-bottom:6px; border-bottom:1px dashed var(--line2)}
+  .raid-callouts .cl-title{width:100%; font-size:9px; color:#8f987e; margin-bottom:1px}
+  .raid-callouts button{flex:1 1 auto; font-size:9px; padding:3px 4px; line-height:1.3;
+    white-space:nowrap; border:1px solid #4a6b82; background:rgba(74,107,130,.14);
+    color:#a6c4dd; cursor:pointer}
+  .raid-callouts button:hover{border-color:var(--gold); color:var(--gold);
+    background:rgba(201,161,59,.12)}
+  .raid-tip{margin-top:5px; font-size:9px; color:#6f775f; line-height:1.5}
+  #raid-panel.disabled #raid-body{opacity:.35; pointer-events:none}
+  .raid-slot.drag{opacity:.4}
+  #raid-menu{position:fixed; z-index:20; min-width:132px; display:none;
+    background:#161c14; border:1px solid #8a7440; box-shadow:0 8px 26px #000a;
+    padding:4px; font-size:10px}
+  #raid-menu .mt{color:var(--gold); padding:2px 5px 5px; border-bottom:1px dashed var(--line2);
+    margin-bottom:3px; white-space:nowrap}
+  #raid-menu button{display:block; width:100%; text-align:left; background:transparent;
+    border:1px solid transparent; color:#d2d5c0; padding:4px 6px; font-size:10px; cursor:pointer}
+  #raid-menu button:hover{background:#2b3125; border-color:var(--gold); color:var(--gold)}
+  #raid-menu button:disabled{opacity:.35; cursor:default}
+  #raid-menu button.cancel:disabled:hover{background:transparent; border-color:var(--line2); color:#e39a80}
   .ss.pc-order{color:#8fd2b0}
   /* file:// 直开时浏览器会拦掉 ES module，给一张说明卡，别让人对着黑屏 */
   #file-hint{
@@ -364,8 +420,35 @@
   }
   .spd button.on{background:rgba(220,190,106,.16); color:var(--gold); border-color:#7d6a3c}
 
-  /* ---------- 结算 ---------- */
-  #result{
+  /* ---------- 备战阶段（开场 60 秒调队 · 准备好了立刻开战） ---------- */
+  #prep{
+    position:fixed; inset:0; z-index:55; display:flex; align-items:center; justify-content:center;
+    pointer-events:none;
+  }
+  #prep.hidden{display:none}
+  .prep-box{
+    pointer-events:auto; text-align:center; padding:22px 34px 20px;
+    background:linear-gradient(180deg,rgba(28,35,25,.96),rgba(18,23,15,.96));
+    border:1px solid #4a553f; box-shadow:0 20px 60px rgba(0,0,0,.75);
+    animation:pin .26s ease-out;
+  }
+  @keyframes pin{from{opacity:0; transform:scale(.96)} to{opacity:1; transform:none}}
+  .prep-t{font-size:12px; letter-spacing:.3em; color:var(--gold); margin-bottom:8px}
+  .prep-clock{font:800 54px/1 ui-monospace,monospace; color:#f0e6c8;
+    font-variant-numeric:tabular-nums; text-shadow:0 0 26px rgba(220,190,106,.3)}
+  .prep-clock.urgent{color:#e8a07a}
+  .prep-sub{margin-top:6px; font-size:11px; color:#9aa287}
+  .prep-sub b{color:#cfe0b8; font-weight:600}
+  #prep-ready{
+    margin-top:16px; padding:11px 34px; font-size:14px; letter-spacing:.22em; font-weight:800;
+    background:linear-gradient(180deg,#3c4a30,#2a3523); border:1px solid #7d6a3c;
+    color:var(--gold); cursor:pointer; transition:.15s;
+  }
+  #prep-ready:hover{background:linear-gradient(180deg,#4a5a3a,#33402a); border-color:var(--gold);
+    box-shadow:0 0 22px rgba(220,190,106,.3)}
+  #prep-ready:active{transform:translateY(1px)}
+
+  /* ---------- 结算 ---------- */  #result{
     position:fixed; inset:0; z-index:60; display:flex; align-items:center; justify-content:center;
     background:rgba(4,6,4,.78); backdrop-filter:blur(3px); padding:20px;
   }
@@ -794,69 +877,36 @@
 
     <div class="side">
       <div class="panel" id="player-command-panel" hidden>
-        <div class="ph">玩 家 指 挥<span class="sub">文字指令 · 优先级 100</span></div>
+        <div class="ph">玩 家 指 挥<span class="sub"><button type="button" id="pc-advanced-toggle" class="raid-toggle">高级指令 ▾</button></span></div>
         <div class="pc-row" id="pc-delegate-row" style="display:flex; align-items:center; gap:8px; margin-bottom:6px;">
           <button id="pc-delegate" type="button" style="flex:none; border-color:var(--gold); color:var(--gold);">指挥托管：开</button>
           <span style="font-size:10px; color:#8a927a; line-height:1.4;">开启后我方部队由 AI 指挥官全权调度，玩家指挥停用；关闭则自由发挥并恢复指挥</span>
         </div>
-        <div class="pc-row">
-          <input id="pc-input" type="text" autocomplete="off" spellcheck="false"
-            placeholder="例：3人 突击 矿洞 / 勇猛 防守 铁匠铺">
-          <button id="pc-send" type="button">下达</button>
-        </div>
-        <div id="pc-pad" class="pc-pad">
-          <div class="grp"><span class="lbl">数量</span>
-            <button type="button" data-k="who" data-v="1人">1</button>
-            <button type="button" data-k="who" data-v="2人">2</button>
-            <button type="button" data-k="who" data-v="3人">3</button>
-            <button type="button" data-k="who" data-v="5人">5</button>
-            <button type="button" data-k="who" data-v="8人">8</button>
-            <button type="button" data-k="who" data-v="10人">10</button>
-            <button type="button" data-k="who" data-v="全员">全员</button>
+        <div id="pc-advanced-body" hidden>
+          <div class="pc-row">
+            <input id="pc-input" type="text" autocomplete="off" spellcheck="false"
+              placeholder="例：治疗 防守 铁匠铺 / 潜行 偷点 农场 / 5人 突击矿洞">
+            <button id="pc-send" type="button">下达</button>
           </div>
-          <div class="grp"><span class="lbl">小队</span>
-            <button type="button" data-k="who" data-v="一队">一队(1-5)</button>
-            <button type="button" data-k="who" data-v="二队">二队(6-10)</button>
-            <button type="button" data-k="who" data-v="三队">三队(11-15)</button>
-          </div>
-          <div class="grp"><span class="lbl">人选</span>
-            <button type="button" data-k="who" data-v="勇猛">勇猛</button>
-            <button type="button" data-k="who" data-v="稳重">稳重</button>
-            <button type="button" data-k="who" data-v="游击">游击</button>
-            <button type="button" data-k="who" data-v="死忠">死忠</button>
-            <button type="button" data-k="who" data-v="治疗">治疗</button>
-            <button type="button" data-k="who" data-v="坦克">坦克</button>
-            <button type="button" data-k="who" data-v="近战">近战</button>
-            <button type="button" data-k="who" data-v="远程">远程</button>
-            <button type="button" data-k="who" data-v="潜行">潜行</button>
-            <button type="button" data-k="clear">✕清空</button>
-          </div>
-          <div class="grp"><span class="lbl">动作</span>
-            <button type="button" data-k="verb" data-v="突击">突击</button>
-            <button type="button" data-k="verb" data-v="防守">防守</button>
-            <button type="button" data-k="verb" data-v="偷点">偷点</button>
-            <button type="button" data-k="verb" data-v="支援">支援</button>
-            <button type="button" data-k="verb" data-v="集结">集结</button>
-            <button type="button" data-k="verb" data-v="撤退">撤退</button>
-          </div>
-          <div class="grp"><span class="lbl">据点</span><span style="display:contents">
-            <button type="button" data-k="node" data-v="fm">伐木场</button>
-            <button type="button" data-k="node" data-v="kd">矿洞</button>
-            <button type="button" data-k="node" data-v="t">铁匠铺</button>
-            <button type="button" data-k="node" data-v="nc">农场</button>
-            <button type="button" data-k="node" data-v="sl">马厩</button>
-          </span></div>
-        </div>
-        <div id="pc-quick" class="pc-quick">
-          <button type="button" data-cmd="3人 突击 矿洞">3人突击矿洞</button>
-          <button type="button" data-cmd="勇猛 突击 铁匠铺">勇猛抢铁</button>
-          <button type="button" data-cmd="稳重 防守 马厩">稳重守马厩</button>
-          <button type="button" data-cmd="游击 偷点 农场">游击偷农场</button>
-          <button type="button" data-cmd="全员 集结 铁匠铺">全员集结</button>
-          <button type="button" data-cmd="help">指令说明</button>
+          <div class="pc-tip">按职业 · 性格 · 人数选人（团队框架做不到的场景）｜ 一队~八队读真实编队 ｜ 打「help」看全部别名</div>
         </div>
         <div id="pc-feed" class="pc-feed"></div>
-        <div class="pc-tip">选人三行拼指令，点满动作+据点自动下达 ｜ 一队 1–5 · 二队 6–10 · 三队 11–15</div>
+      </div>
+      <div class="panel" id="raid-panel">
+        <div class="ph">团 队 框 架<span class="sub"><button type="button" id="raid-toggle" class="raid-toggle">收起</button></span></div>
+        <div id="raid-body">
+          <div id="raid-callouts" class="raid-callouts">
+            <span class="cl-title">常用话术 · 一点即下达整句</span>
+            <button type="button" data-callout="1铁2木3矿，4队猎人守家">1铁2木3矿·4队守家</button>
+            <button type="button" data-callout="盗贼去偷农场">盗贼偷农场</button>
+            <button type="button" data-callout="盗贼去偷矿洞">盗贼偷矿洞</button>
+            <button type="button" data-callout="铁被开了，全员回防铁匠铺">全员回防铁</button>
+            <button type="button" data-callout="全队来矿">全队来矿</button>
+          </div>
+          <div id="raid-grid" class="raid-grid"></div>
+          <div id="raid-reserve" class="raid-reserve"><span class="lbl">预备队</span></div>
+          <div class="raid-tip">拖动头像编队 · 右键标题/空位=整队下令，右键头像=单人（覆盖队伍令），Alt+右键=整队<br>右键菜单底部「取消指令」：单人取消后跟随队伍令，队伍取消则全员自由 · 头像「单」= 有单独指令</div>
+        </div>
       </div>
       <div class="panel" id="commander-panel">
         <div class="ph">指 挥 官 战 报<span class="sub">AI · 老兵</span></div>
@@ -883,6 +933,17 @@
         </div>
       </div>
     </div>
+  </div>
+</div>
+
+<div id="raid-menu"></div>
+
+<div id="prep" class="hidden">
+  <div class="prep-box">
+    <div class="prep-t">备 战</div>
+    <div class="prep-clock" id="prep-clock">60</div>
+    <div class="prep-sub">拖动团队框架调整编队 · 提前就绪点 <b>准备好了</b> 立刻开战</div>
+    <button id="prep-ready" type="button">准 备 好 了</button>
   </div>
 </div>
 

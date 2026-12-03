@@ -409,6 +409,8 @@ export { Canyon };
 export function createCanyonRules() {
   return {
     battlefield: 'canyon',
+    /* 峡谷支持玩家指挥（敌旗/己旗/中场/旗座动态词表）；远端 sim 默认 false，必须显式开 */
+    supportsPlayerCommand: true,
     defaultTarget: Canyon.target,
     defaultTime: Canyon.time,
     defaultRespawn: 8,

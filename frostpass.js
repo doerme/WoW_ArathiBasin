@@ -592,6 +592,8 @@ export function createFrostpassRules(profile = 'standard') {
   const isClassic = profile === 'classic';
   return {
     battlefield: 'frostpass',
+    /* 霜狼支持玩家指挥（据点+敌堡动态词表）；远端 sim 默认 false，必须显式开 */
+    supportsPlayerCommand: true,
     field: frostpassBounds,
     isClassic,
     defaultTarget: Frostpass.reinforcements,
