@@ -3,6 +3,9 @@
 .flag-status[data-status="dropped"]{color:#e39a80; font-variant-numeric:tabular-nums}
 .ctf-feed{display:flex; order:1; flex:1 1 100%}
 .ctf-feed:empty{display:none}
+.canyon-terrain{margin-top:8px;color:#c4c8b8}
+.canyon-terrain summary{padding:5px 2px;cursor:pointer}
+.canyon-terrain-side{padding:7px 2px 3px;color:#dfd0a8;font-size:11px}
 @media (max-width:860px){
   .wrap[data-battlefield="canyon"] #stage3d{min-height:0; aspect-ratio:4/3}
   .ctf-feed span:not(:first-child){display:none}

@@ -233,16 +233,44 @@ test('战斗中追击与风筝都使用步行速度', () => {
 
 test('峡谷按剩余路点判断长途，骑手进隧道立即下马', () => {
   const sim = start(createCanyonRules());
-  const u = soldier(sim, { x: 405, y: 570 });
+  const exit = headquarters.p.tunnel.points[1];
+  const u = soldier(sim, { x: exit.x, y: exit.y + 8 });
   assert.equal(sim.canMountAt(u), true);
   assert.equal(sim.canMountAt(headquarters.p.flag), false);
   const next = Canyon.routePoint(u, false, 0);
   assert.ok(Canyon.remainingDistance(u, next) > 800);
   mount(sim, u);
-  sim.advance(u, { x: 383, y: 570 }, 0.12, 1);
+  sim.advance(u, { x: exit.x, y: exit.y - 12 }, 0.25, 1);
   assert.equal(sim.canMountAt(u), false);
   assert.equal(u.mounted, false);
   assert.equal(sim.prepareMount(u, 1200), false);
+});
+
+test('右斜坡宽度内可以骑乘上下，路肩到谷底连续降高', () => {
+  const sim = start(createCanyonRules());
+  for (const camp of Object.values(headquarters)) {
+    const ramp = camp.links.find(link => link.outer);
+    const { a, b } = ramp;
+    const rider = soldier(sim, { ...b, x: b.x + 18 });
+    rider.mounted = rider.mountTravel = true;
+    sim.moveControlled(rider, 0, -camp.direction, 0.25);
+    assert.equal(rider.ramp, ramp);
+    let last = sim.elevationAt(rider.x, rider.y, rider);
+    for (let i = 0; i < 200 && rider.ramp; i++) {
+      sim.moveControlled(rider, 0, -camp.direction, 1 / 30);
+      const height = sim.elevationAt(rider.x, rider.y, rider);
+      assert.ok(height >= last && height - last < 2);
+      assert.equal(rider.mounted, true);
+      last = height;
+    }
+    assert.equal(rider.floor, a.floor);
+    assert.equal(rider.x, a.x + 18);
+    for (let i = 0; i < 200 && rider.floor; i++) sim.moveControlled(rider, 0, camp.direction, 1 / 30);
+    assert.equal(rider.floor, null);
+    assert.equal(rider.mounted, true);
+    assert.equal(sim.elevationAt(rider.x, rider.y, rider), sim.groundAt(b.x, b.y));
+    assert.equal(sim.groundAt(b.x, b.y + 72 * camp.direction), 0);
+  }
 });
 
 test('开旗、拾旗和归还己旗的结算会先取消坐骑', () => {
@@ -256,14 +284,15 @@ test('开旗、拾旗和归还己旗的结算会先取消坐骑', () => {
 
   const canyon = start(createCanyonRules());
   const carrier = soldier(canyon, Canyon.bases.e);
+  carrier.floor = Canyon.bases.e.floor;
   carrier.mounted = true;
   Canyon.updateFlags(canyon);
   assert.equal(canyon.flags.e.carrier, carrier);
   assert.equal(carrier.mounted, false);
   assert.equal(canyon.prepareMount(carrier, 1200), false);
-  Object.assign(carrier, { x: 750, y: 570 });
+  Object.assign(carrier, { x: 640, y: 840, floor: null });
   Canyon.drop(canyon, carrier);
-  const defender = Object.assign(canyon.add('e', 'melee', 'steady', null, 'warrior'), { x: 750, y: 570 });
+  const defender = Object.assign(canyon.add('e', 'melee', 'steady', null, 'warrior'), { x: 640, y: 840 });
   defender.mountCastUntil = 3;
   Canyon.updateFlags(canyon);
   assert.equal(canyon.flags.e.status, 'home');

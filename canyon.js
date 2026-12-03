@@ -1,11 +1,23 @@
 /* 峡谷夺旗规则。旗帜、AI、路线和楼层状态属于当前对局。 */
 import { headquarters, groundAt, elevationAt, sight, canMountAt, canWalk, onSameFloor,
-  routes, midfield, findLink, routeBetween, segmentDistance, canyonBounds as FIELD } from './js/canyon-map.js';
+  routes, midfield, findLink, routeBetween, segmentDistance, canyonBuffs,
+  canyonBounds as FIELD } from './js/canyon-map.js';
 
 const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
 const dist = (ax, ay, bx, by) => Math.hypot(ax - bx, ay - by);
 const distance = (a, b) => dist(a.x, a.y, b.x, b.y);
-const controlLinks = Object.values(headquarters).flatMap(camp => camp.links);
+const ramps = Object.values(headquarters).flatMap(camp => camp.links);
+const outerRamps = ramps.filter(ramp => ramp.outer);
+const controlLinks = ramps.filter(ramp => !ramp.outer);
+const controlJumps = Object.values(headquarters).flatMap(camp => camp.jumps);
+const buffTimers = { spd: 'spdT', heal: 'healT', dmg: 'dmgT' };
+const buffDuration = 15, buffRespawn = 24;
+
+function escortPoint(carrier, xOffset, yOffset) {
+  if (carrier.transit) return carrier.transit.to;
+  const point = { x: carrier.x + xOffset, y: carrier.y + yOffset, floor: carrier.floor };
+  return canWalk(carrier, point) ? point : carrier;
+}
 /* 自己是不是扛着敌旗（旗手身份判定，供「不主动接战」用） */
 const enemyFlagOf = (sim, unit) => sim.flags[Canyon.other(unit.side)].carrier === unit;
 
@@ -137,13 +149,13 @@ const Canyon = {
   },
 
   path(side, towardHome, lane) {
-    const westbound = (side === 'p') === towardHome;
-    return westbound ? routes[lane].slice().reverse() : routes[lane];
+    const northbound = (side === 'p') === towardHome;
+    return northbound ? routes[lane].slice().reverse() : routes[lane];
   },
 
   remainingPath(unit, towardHome, lane) {
     const path = this.path(unit.side, towardHome, lane);
-    // 从当前楼层最接近的那段路线接入，经过楼梯的路线点不能仅按 x 跳过。
+    // 从当前楼层最接近的路段接入，保留必要的换层节点。
     let next = 1, best = Infinity;
     for (let i = 1; i < path.length; i++) {
       const a = path[i - 1], b = path[i];
@@ -193,6 +205,10 @@ const Canyon = {
       for (let i = 1; i < points.length; i++) {
         const a = points[i - 1], b = points[i];
         cost += Math.hypot(distance(a, b), (elevationAt(b.x, b.y, b) - elevationAt(a.x, a.y, a)) * 1.5);
+        if (i > 1 && !a.floor && !b.floor && sim.canyonBuffs.some(buff =>
+          buff.kind === 'spd' && sim.t >= buff.readyAt && segmentDistance(buff, a, b) <= 12)) {
+          cost -= distance(a, b) / 2;
+        }
       }
       for (const enemy of sim.units) {
         if (enemy.dead || enemy.stealth || enemy.side === carrier.side) continue;
@@ -240,7 +256,7 @@ const Canyon = {
         .sort((a, b) => b.maxHp - a.maxHp || a.id - b.id);
       const camp = headquarters[side];
       const [ridgeLane, flankLane] = [camp.ridge, camp.flank]
-        .map(branch => routes.findIndex(route => route.includes(branch[0])));
+        .map(branch => routes.findIndex(route => route.includes(branch.at(-1))));
       const lanes = [ridgeLane, flankLane, 0, ridgeLane, 0];
       attackers.forEach((u, i) => {
         u.canyonRole = 'attack';
@@ -269,11 +285,11 @@ const Canyon = {
     const base = this.bases[side];
     const slot = unit.canyonLane || 0;
     const mid = midfield[slot] || midfield[0];
-    const direction = side === 'p' ? 1 : -1;
+    const direction = headquarters[side].direction;
     const verb = unit.order.verb, node = unit.order.node;
     if (verb === 'retreat' || node === 'base') return { kind: 'guard', point: base };
     if (verb === 'regroup' || node === 'mid') {
-      return { kind: 'intercept', point: { x: mid.x - 102 * direction, y: mid.y, floor: mid.floor } };
+      return { kind: 'intercept', point: { x: mid.x, y: mid.y - 102 * direction } };
     }
     if (node === 'hf') {
       if (hf.status === 'dropped') return { kind: 'recover', point: hf, rush: true };
@@ -286,11 +302,7 @@ const Canyon = {
     /* node === 'ef'：突击 / 偷点 / 支援 → 夺敌旗 */
     if (ef.carrier && ef.carrier.side === side) {
       const c = ef.carrier;
-      const point = {
-        x: c.x + (unit.id % 2 ? 22 : -22) * direction,
-        y: c.y + (unit.id % 3 - 1) * 15,
-        floor: c.floor,
-      };
+      const point = escortPoint(c, (unit.id % 3 - 1) * 15, (unit.id % 2 ? 22 : -22) * direction);
       return { kind: 'escort', point, rush: distance(unit, c) > 126 };
     }
     if (ef.status === 'dropped') return { kind: 'attack', point: ef, rush: true };
@@ -307,8 +319,9 @@ const Canyon = {
     const side = unit.side;
     const home = sim.flags[side];
     const enemyFlag = sim.flags[this.other(side)];
-    const direction = side === 'p' ? 1 : -1;
+    const direction = headquarters[side].direction;
     const slot = unit.canyonLane || 0;
+    const intercept = { x: midfield[slot].x, y: midfield[slot].y - 102 * direction };
     /* 优势判断：可用人数差 ≥2 才算明确的优/劣。
        劣势收缩防守（突击组压回中场，不强行进攻）；优势全军压上冲旗。 */
     const alive = s => sim.units.filter(u => !u.dead && u.side === s).length;
@@ -330,19 +343,16 @@ const Canyon = {
         // 持旗者已安全回营仍无法交旗时，拆出先遣队取回己旗。
         const relief = unit.canyonPriority < 3 && home.status !== 'home'
           && sim.t >= enemyFlag.pickedAt + 20
-          && dist(carrier.x, carrier.y, this.bases[side].x, this.bases[side].y) < 157;
+          && distance(carrier, this.bases[side]) < 157;
         if (relief && home.status === 'dropped') return { kind: 'recover', point: home, rush: true };
         if (relief && home.carrier) {
-          const acrossField = (home.carrier.x - unit.x) * direction > 400;
+          const acrossField = (home.carrier.y - unit.y) * direction > 400;
           const point = acrossField ? this.routePoint(unit, false, slot) : home.carrier;
           return { kind: 'pursue', point, rush: dist(unit.x, unit.y, home.carrier.x, home.carrier.y) > 190 };
         }
         unit.canyonJourney = null;
-        const point = {
-          x: carrier.x + (unit.canyonPriority % 2 ? 22 : -22) * direction,
-          y: carrier.y + (unit.canyonPriority - 2) * 15,
-          floor: carrier.floor,
-        };
+        const point = escortPoint(carrier, (unit.canyonPriority - 2) * 15,
+          (unit.canyonPriority % 2 ? 22 : -22) * direction);
         return { kind: 'escort', point, rush: dist(unit.x, unit.y, point.x, point.y) > 126 };
       }
       const runner = !sim.units.some(u => !u.dead && u.side === side
@@ -351,7 +361,7 @@ const Canyon = {
          优势压上：全军 rush 直奔敌旗。 */
       if (enemyFlag.status !== 'dropped' && enemyFlag.status !== 'carried'
           && outnumbered && unit.canyonPriority >= 1) {
-        return { kind: 'intercept', point: { x: midfield[slot].x - 102 * direction, y: midfield[slot].y } };
+        return { kind: 'intercept', point: intercept };
       }
       const point = enemyFlag.status === 'dropped' ? enemyFlag : this.routePoint(unit, false, slot);
       return { kind: 'attack', point, rush: runner || advantage };
@@ -363,7 +373,7 @@ const Canyon = {
         rush: dist(unit.x, unit.y, home.carrier.x, home.carrier.y) > 190,
       };
       if (home.status === 'dropped') return { kind: 'recover', point: home, rush: true };
-      return { kind: 'intercept', point: { x: midfield[slot].x - 102 * direction, y: midfield[slot].y } };
+      return { kind: 'intercept', point: intercept };
     }
     if (home.status === 'dropped' && dist(unit.x, unit.y, home.x, home.y) < 260) {
       return { kind: 'recover', point: home, rush: true };
@@ -409,6 +419,7 @@ export { Canyon };
 export function createCanyonRules() {
   return {
     battlefield: 'canyon',
+    field: FIELD,
     /* 峡谷支持玩家指挥（敌旗/己旗/中场/旗座动态词表）；远端 sim 默认 false，必须显式开 */
     supportsPlayerCommand: true,
     defaultTarget: Canyon.target,
@@ -429,6 +440,7 @@ export function createCanyonRules() {
     resetObjectives() {
       this.nodes = [];
       this.flags = Canyon.createFlags();
+      this.canyonBuffs = canyonBuffs.map(buff => ({ ...buff, readyAt: 0 }));
       this.flagEvents = [];
       this.respawnPulse = { p: -Infinity, e: -Infinity };
     },
@@ -450,6 +462,18 @@ export function createCanyonRules() {
     },
     onDeath(unit) { Canyon.drop(this, unit); },
     afterProjectiles() { Canyon.updateFlags(this); },
+    updateBattlefieldSupplies() {
+      for (const buff of this.canyonBuffs) {
+        if (this.t < buff.readyAt) continue;
+        const unit = this.units.find(candidate => !candidate.dead && distance(candidate, buff) <= 12
+          && this.canAffect(candidate, buff));
+        if (!unit) continue;
+        buff.readyAt = this.t + buffRespawn;
+        unit[buffTimers[buff.kind]] = this.t + buffDuration;
+        unit.buffKind = buff.kind;
+        unit.buffColor = buff.color;
+      }
+    },
     carriesObjective(unit) { return this.flags[Canyon.other(unit.side)].carrier === unit; },
     canMountAt,
     allocate() { Canyon.allocate(this); },
@@ -511,6 +535,48 @@ export function createCanyonRules() {
     },
 
     moveControlled(unit, dx, dy, dt) {
+      const reach = this.movementSpeed(unit) * dt;
+      if (!unit.ramp && this.control?.unit === unit && this.controlJumpActive(this.control)) {
+        for (const jump of controlJumps) {
+          const { a, b, width } = jump;
+          if (!onSameFloor(unit, a) || Math.abs(unit.y - a.y) > reach + 4
+              || Math.abs(unit.x - a.x) > width / 2 || Math.sign(b.y - a.y) * dy < 0.45) continue;
+          const launch = { ...a, x: unit.x }, land = { ...b, x: unit.x };
+          if (!canWalk(unit, launch)) continue;
+          this.dismount(unit);
+          unit.y = launch.y;
+          unit.ramp = { ...jump, a: launch, b: land };
+          unit.transit = { to: land, committed: true };
+          return this.advance(unit, land, dt, 1);
+        }
+      }
+      if (!unit.ramp) {
+        for (const ramp of outerRamps) {
+          const { a, b, width } = ramp;
+          const [from, to] = unit.floor === a.floor ? [a, b] : [b, a];
+          if (!onSameFloor(unit, from) || Math.abs(unit.y - from.y) > reach + 3
+              || Math.abs(unit.x - from.x) > width / 2 - 5 || Math.sign(to.y - from.y) * dy < 0.45
+              || !canWalk(unit, { ...from, x: unit.x })) continue;
+          unit.y = from.y;
+          unit.ramp = ramp;
+          break;
+        }
+      }
+      if (unit.ramp?.outer) {
+        const { a, b, width } = unit.ramp;
+        unit.x = clamp(unit.x + dx * reach, a.x - width / 2 + 5, a.x + width / 2 - 5);
+        if (!dy) return;
+        const end = dy * (b.y - a.y) > 0 ? b : a;
+        const to = { ...end, x: unit.x };
+        if (unit.y === to.y) {
+          unit.floor = to.floor;
+          unit.ramp = unit.transit = null;
+        } else {
+          unit.transit = { to };
+          this.advance(unit, to, dt * Math.abs(dy), 1);
+        }
+        return;
+      }
       this.walkControlledLayer(unit, dx, dy, dt, controlLinks, canWalk, to => ({ to }));
     },
 
@@ -552,7 +618,7 @@ export function createCanyonRules() {
         const ramp = findLink(route.previous, next);
         if (!ramp) { unit.route = null; return; }
         unit.ramp = ramp;
-        unit.transit = { to: next };
+        unit.transit = { to: next, committed: ramp.jump };
       } else if (!canWalk(unit, next)) {
         unit.route = null;
         return;
@@ -616,7 +682,7 @@ export function createCanyonRules() {
        id：ef=敌旗 hf=己旗 mid=中场 base=旗座 */
     commandTargets() {
       const ef = this.flags[Canyon.other('p')], hf = this.flags.p;
-      const mid = midfield[1] || midfield[0];
+      const mid = midfield[0];
       const base = Canyon.bases.p;
       return [
         { id: 'ef', name: '敌旗', x: ef.x, y: ef.y, r: 30 },

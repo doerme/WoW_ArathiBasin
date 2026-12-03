@@ -4,7 +4,8 @@ const { join } = require('node:path');
 const { test } = require('node:test');
 
 const { Canyon, createCanyonRules } = require('../canyon.js');
-const { canWalk, groundAt, headquarters, routeBetween, sight } = require('../js/canyon-map.js');
+const { canMountAt, canWalk, canyonBounds, canyonHollows, canyonRim, canyonYard,
+  elevationAt, findLink, groundAt, headquarters, midfield, routeBetween, sight } = require('../js/canyon-map.js');
 const scripts = ['data.js', 'arathi-terrain.js', 'sim.js', 'arathi.js']
   .map(file => readFileSync(join(__dirname, '..', file), 'utf8'));
 const { createSimulation, ArathiRules, SQUAD_SIZE, lineupForMode, makeSquad } = new Function(scripts.join('\n') + `
@@ -22,6 +23,7 @@ function place(unit, point) {
   unit.y = point.y;
   unit.floor = point.floor || null;
   unit.ramp = unit.transit = unit.route = null;
+  unit.canyonJourney = null;
 }
 
 function steal(unit, owner) {
@@ -163,8 +165,9 @@ test('双方可沿三条路线往返旗座，空路优先走中路，敌人堵�
         for (let ticks = 0; ticks < 2000; ticks++) {
           const point = Canyon.routePoint(unit, towardHome, lane);
           Sim.goTo(unit, point, dt);
-          if (Math.abs(unit.x - 760) < 30 && Math.abs(unit.y - Canyon.lanes[lane].y) < 28) reachedMid = true;
-          if (Math.hypot(unit.x - destination.x, unit.y - destination.y) < 14) {
+          const mid = Canyon.lanes[lane];
+          if (Math.hypot(unit.x - mid.x, unit.y - mid.y) < 30) reachedMid = true;
+          if (unit.floor === destination.floor && Math.hypot(unit.x - destination.x, unit.y - destination.y) < 14) {
             reachedBase = true;
             break;
           }
@@ -178,28 +181,29 @@ test('双方可沿三条路线往返旗座，空路优先走中路，敌人堵�
   const runner = add('p');
   place(runner, Canyon.bases.e);
   assert.equal(Canyon.safeLane(Sim, runner), 0);
-  for (const x of [500, 620, 760, 900]) place(add('e'), { x, y: 570 });
+  for (const y of [600, 730, 840, 990, 1100]) place(add('e'), { x: midfield[0].x, y });
   assert.notEqual(Canyon.safeLane(Sim, runner), 0);
 });
 
 test('中场地面平缓且可直接通行，山壁阻挡步行和击退', () => {
-  for (const y of [490, 590, 680]) {
-    assert.ok(canWalk({ x: 690, y }, { x: 830, y }));
-    for (let x = 700; x <= 830; x += 10) {
-      assert.ok(Math.abs(groundAt(x, y) - groundAt(x - 10, y)) < 2);
-    }
-  }
+  const { x, y } = midfield[0];
+  assert.ok(canWalk({ x: x - 180, y }, { x: x + 180, y }));
+  assert.ok(canWalk({ x, y: y - 245 }, { x, y: y + 245 }));
+  assert.equal(groundAt(x, y), 0);
 
   Sim.reset();
   const unit = add('p');
-  for (const [foot, cliff] of [[300, 240], [945, 995]]) {
-    place(unit, { x: 760, y: foot });
-    const destination = { x: 760, y: cliff };
-    assert.ok(groundAt(760, cliff) > groundAt(760, foot));
-    assert.ok(!canWalk(unit, destination));
+  const { west, east } = canyonRim(y);
+  for (const [foot, cliff] of [[west + 48, west - 30], [east - 48, east + 30]]) {
+    place(unit, { x: foot, y });
+    const destination = { x: cliff, y };
+    assert.ok(groundAt(cliff, y) >= 10 * canyonYard);
+    assert.ok(groundAt(cliff, y) > groundAt(foot, y));
+    assert.equal(canWalk(unit, destination), false);
+    assert.equal(canWalk(destination, unit), false);
     Sim.displace(unit, destination.x, destination.y);
-    assert.notEqual(unit.y, cliff);
-    assert.ok(canWalk({ x: 760, y: foot }, unit));
+    assert.notEqual(unit.x, cliff);
+    assert.ok(canWalk({ x: foot, y }, unit));
   }
 });
 
@@ -268,37 +272,123 @@ test('双方各自的楼梯和外坡可双向通行，抵达各自楼层的高�
     for (const link of camp.links) {
       place(unit, link.a);
       walkTo(unit, link.b);
-      const height = link.outer ? groundAt(link.b.x, link.b.y) : camp.decks[Number(link.b.floor[1]) - 1].height;
+      const height = elevationAt(link.b.x, link.b.y, link.b);
       assert.equal(Sim.elevationAt(unit.x, unit.y, unit), height);
       walkTo(unit, link.a);
     }
   }
 });
 
-test('部落隧道需要转弯，错高的旗厅和相反方向的墓地采用各自的地形', () => {
+test('南北地形镜像，隧道平接谷底并经独立分支上旗台', () => {
   const { p, e } = headquarters;
-  const mouth = e.tunnel.points.at(-1);
-  assert.ok(canWalk(p.flag, p.tunnel.points.at(-1)));
-  assert.ok(!canWalk(e.flag, mouth));
-  assert.ok(routeBetween(e.flag, mouth).slice(0, -1).some(point => e.tunnel.points.includes(point)));
-  for (const camp of [p, e]) {
-    const { flag, grave } = camp;
-    const hall = camp.decks[0];
-    assert.equal(groundAt(flag.x, flag.y), hall.height);
-    assert.ok(routeBetween(grave, flag).length > 0);
-    assert.ok((grave.y - flag.y) * (camp.side === 'p' ? 1 : -1) > 0);
+  assert.deepEqual(Sim.field, canyonBounds);
+  for (let x = 0; x <= canyonBounds.w; x += 40) {
+    for (let y = 0; y <= canyonBounds.h / 2; y += 20) {
+      assert.equal(groundAt(x, y), groundAt(x, canyonBounds.h - y));
+    }
   }
-  assert.ok(e.decks[0].height > p.decks[0].height);
+  assert.equal(p.flag.x, e.flag.x);
+  assert.equal(p.flag.y + e.flag.y, canyonBounds.h);
+  for (const camp of [p, e]) {
+    const { flag, grave, lookouts, buffs, direction } = camp;
+    for (const [point, yards] of [[flag, 14], [grave, 8], [lookouts[0], 22], ...buffs.map(buff =>
+      [buff, buff.hut ? 4 : 2])]) {
+      assert.equal(elevationAt(point.x, point.y, point), yards * canyonYard);
+    }
+    const { points: [entry, end, mouth], branch } = camp.tunnel;
+    assert.ok(canWalk(entry, mouth));
+    assert.equal(canMountAt(buffs[0]), false);
+    for (let y = entry.y; y !== end.y; y += direction) assert.equal(groundAt(entry.x, y), 2 * canyonYard);
+    assert.equal(groundAt(mouth.x, mouth.y), 0);
+    assert.equal(canWalk(flag, mouth), false);
+    assert.ok(routeBetween(entry, flag).includes(branch.a));
+    assert.ok(routeBetween(grave, flag).length > 0);
+    assert.equal(canWalk(grave, flag), false);
+    assert.equal(canWalk(buffs[0], { x: buffs[0].x + 42, y: buffs[0].y }), false);
+    assert.equal(sight(buffs[0].x, buffs[0].y, 18, buffs[0].x + 42, buffs[0].y, 18), false);
+  }
+  for (const hollow of canyonHollows) {
+    const a = { x: hollow.x, y: hollow.y - hollow.ry - 2 };
+    const b = { x: hollow.x, y: hollow.y + hollow.ry + 2 };
+    assert.equal(groundAt(hollow.x, hollow.y), hollow.height * canyonYard);
+    assert.ok(canWalk(a, b) && canWalk(b, a));
+  }
+  const [a, b] = canyonHollows;
+  assert.equal(sight(a.x, a.y, groundAt(a.x, a.y) + 12, b.x, b.y, groundAt(b.x, b.y) + 12), false);
+  assert.equal(sight(a.x, a.y, 14, b.x, b.y, 14), true);
+});
 
+test('两处安全跳点只向下开放，手动起跳后松键也会完成落地，旗台外缘拦住跳跃和击退', () => {
+  for (const side of Canyon.sides) {
+    Sim.reset();
+    Sim.t = 30;
+    const camp = headquarters[side];
+    const unit = add('p');
+    for (const jump of camp.jumps) {
+      const { a, b } = jump;
+      assert.equal(findLink(a, b), jump);
+      assert.equal(findLink(b, a), undefined);
+      assert.ok(!canWalk(a, b));
+      assert.ok(routeBetween(a, b).includes(b));
+      const uphill = routeBetween(b, a);
+      assert.ok(uphill.length > 2);
+      place(unit, { ...a, x: a.x + 6 });
+      Sim.releaseControl();
+      assert.ok(Sim.takeControl(unit.id, Math.atan2(b.x - a.x, b.y - a.y)));
+      Sim.setControlInput(1, 0);
+      Sim.queueControlJump();
+      Sim.updateUnit(unit, 1 / 60);
+      assert.ok(unit.transit?.committed);
+      Sim.setControlInput(0, 0);
+      for (let i = 0; i < 90 && unit.transit; i++) {
+        Sim.t += 1 / 60;
+        Sim.updateUnit(unit, 1 / 60);
+      }
+      assert.equal(unit.floor, b.floor);
+      assert.equal(unit.hp, unit.maxHp);
+      assert.equal(unit.transit, null);
+      Sim.t += 1;
+    }
+
+    const start = { x: 641, y: camp.flag.y + 53 * camp.direction, floor: camp.flag.floor };
+    const beyond = { x: start.x, y: start.y + 120 * camp.direction };
+    place(unit, start);
+    Sim.displace(unit, beyond.x, beyond.y);
+    assert.equal(unit.floor, start.floor);
+    assert.ok((camp.decks[1][camp.direction > 0 ? 'bottom' : 'top'] - unit.y) * camp.direction > 0);
+    Sim.releaseControl();
+    assert.ok(Sim.takeControl(unit.id, Math.atan2(0, camp.direction)));
+    Sim.queueControlJump();
+    Sim.setControlInput(1, 0);
+    for (let i = 0; i < 60; i++) {
+      Sim.t += 1 / 60;
+      Sim.updateUnit(unit, 1 / 60);
+    }
+    assert.equal(unit.floor, start.floor);
+    assert.ok((camp.decks[1][camp.direction > 0 ? 'bottom' : 'top'] - unit.y) * camp.direction > 0);
+  }
+});
+
+test('隧道和小屋的增益在固定位置拾取，按各自的计时重新刷新', () => {
   Sim.reset();
-  const unit = add('e');
-  const { right, height } = e.decks[0];
-  const from = { x: right - 18, y: 674 }, to = { x: right + 30, y: 674 };
-  place(unit, from);
-  Sim.displace(unit, to.x, to.y);
-  assert.ok(unit.x < right);
-  assert.ok(!sight(from.x, from.y, height + 32, to.x, to.y, height + 32));
-  assert.ok(sight(from.x, from.y, height + 50, to.x, to.y, height + 50));
+  const unit = add('p');
+  Sim.t = 10;
+  for (const buff of Sim.canyonBuffs.filter(buff => buff.side === 'p')) {
+    const key = { spd: 'spdT', heal: 'healT', dmg: 'dmgT' }[buff.kind];
+    place(unit, { ...buff, floor: 'p2' });
+    Sim.updateBattlefieldSupplies();
+    assert.equal(buff.readyAt, 0);
+    place(unit, buff);
+    Sim.updateBattlefieldSupplies();
+    assert.ok(unit[key] > Sim.t);
+    assert.ok(buff.readyAt > unit[key]);
+    unit[key] = 0;
+    Sim.updateBattlefieldSupplies();
+    assert.equal(unit[key], 0);
+    Sim.t = buff.readyAt;
+    Sim.updateBattlefieldSupplies();
+    assert.ok(unit[key] > Sim.t);
+  }
 });
 
 test('隔楼板无法拾取或攻击，三楼掉旗后可在原楼层接力', () => {
@@ -321,7 +411,7 @@ test('隔楼板无法拾取或攻击，三楼掉旗后可在原楼层接力', ()
   place(relay, lookout);
   Canyon.updateFlags(Sim);
   assert.equal(Sim.flags.e.carrier, relay);
-  place(relay, { ...Canyon.bases.p, floor: 'p2' });
+  place(relay, { ...Canyon.bases.p, floor: null });
   Canyon.updateFlags(Sim);
   assert.equal(Sim.score.p, 0);
   place(relay, Canyon.bases.p);
@@ -355,7 +445,7 @@ test('峡谷复活波按实际复活的阵营触发，两个战场实例交替�
   assert.equal(Sim.respawnPulse.e, -Infinity);
   assert.equal(ally.dead, false);
   assert.equal(enemy.dead, false);
-  assert.equal(ally.face, 1);
+  assert.equal(ally.floor, headquarters.p.grave.floor);
   assert.ok(Math.hypot(ally.x - headquarters.p.grave.x, ally.y - headquarters.p.grave.y) <= 28);
   assert.equal(arathi.t, 0.04);
 });

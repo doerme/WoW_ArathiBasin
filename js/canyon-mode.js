@@ -1,9 +1,35 @@
 import { Canyon, createCanyonRules } from '../canyon.js';
+import { canyonBounds, canyonHollows, canyonYard, elevationAt, headquarters, midfield } from './canyon-map.js';
 import { mountCanyonScene } from './canyon-scene.js';
+
+function terrainRow(name, point, building = '') {
+  const height = elevationAt(point.x, point.y, point);
+  const yards = height / canyonYard;
+  const label = (yards > 0 ? '+' : '') + yards + ' 码';
+  return '<button type="button" class="nrow" data-camera-x="' + point.x +
+    '" data-camera-y="' + point.y + '" data-camera-height="' + height +
+    '" data-camera-building="' + building + '"><span class="nn">' + name +
+    '</span><span class="flag-status">' + label + '</span></button>';
+}
+
+function terrainCallouts() {
+  return '<details class="canyon-terrain"><summary>地形报点 · 相对高差</summary>' +
+    terrainRow('中路平地', midfield[0]) +
+    Canyon.sides.map(side => {
+      const camp = headquarters[side];
+      const hollow = canyonHollows[1];
+      return '<div class="canyon-terrain-side">' + (side === 'p' ? '北 · 银翼要塞' : '南 · 战歌伐木场') + '</div>' +
+        terrainRow('楼上', camp.lookouts[0], side + '-loft') +
+        terrainRow('旗房 / 旗台', camp.flag, side + '-flag') +
+        terrainRow('墓地台', camp.grave) +
+        camp.buffs.map(buff => terrainRow(buff.name, buff, buff.hut ? '' : side + '-tunnel')).join('') +
+        terrainRow('沟里', { x: hollow.x, y: side === 'p' ? hollow.y : canyonBounds.h - hollow.y });
+    }).join('') + '</details>';
+}
 
 export const canyonMode = {
   id: 'canyon',
-  name: '峡谷夺旗',
+  name: '战歌峡谷',
   subtitle: '10 对 10 · 双旗攻防',
   size: Canyon.size,
   saveKey: 'canyon_run_v1',
@@ -34,7 +60,7 @@ export const canyonMode = {
       return '<button type="button" class="nrow" id="flag-row-' + side + '" title="定位' + name + '">' +
         '<i class="ndot ' + side + '"></i><span class="nn">' + name +
         '</span><span class="flag-status" id="flag-' + side + '"></span></button>';
-    }).join('');
+    }).join('') + terrainCallouts();
   },
 
   refreshObjectives(sim, $) {
@@ -45,6 +71,7 @@ export const canyonMode = {
       button.dataset.cameraX = point.x;
       button.dataset.cameraY = point.y;
       button.dataset.cameraHeight = sim.elevationAt(point.x, point.y, point);
+      button.dataset.cameraBuilding = flag.status === 'home' ? side + '-flag' : '';
       const value = $('flag-' + side);
       value.textContent = flag.status === 'home' ? '在座' : flag.status === 'carried'
         ? Canyon.teamNames[flag.carrier.side] + ' ' + CLASSES[flag.carrier.cls].name + ' 持旗'
