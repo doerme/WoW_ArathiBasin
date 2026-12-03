@@ -1023,6 +1023,24 @@ var Simulation = {
     this.control.request = { id, target, deaths: target?.deaths };
   },
 
+  queueControlMount() {
+    if (this.controlledUnit()) this.control.request = { mount: true };
+  },
+
+  toggleControlMount(unit, moving) {
+    if (unit.mounted || unit.mountCastUntil) {
+      const message = unit.mounted ? '已下马' : '已取消召唤坐骑';
+      this.dismount(unit);
+      return message;
+    }
+    if (moving) return '请停下后召唤坐骑';
+    if (!this.canMountAt(unit)) return '此处无法召唤坐骑';
+    if (this.t < unit.riseUntil || this.mountBlocked(unit, true)) return '当前无法召唤坐骑';
+    this.breakStealth(unit, 'mount');
+    unit.mountCastUntil = this.t + this.mountCastTime;
+    return '';
+  },
+
   targetableForControl(unit, target) {
     return target && !target.dead && this.t >= (target.cycloneT || 0)
       && (target.side === unit.side || (this.t >= (target.feignT || 0) && !this.isHidden(target, unit)));
@@ -1201,7 +1219,9 @@ var Simulation = {
     const request = c.request;
     c.request = null;
     let used = false;
-    if (request) {
+    if (request?.mount) {
+      c.message = this.toggleControlMount(u, moving);
+    } else if (request) {
       const entry = this.controlSkills(u).find(entry => entry.id === request.id);
       const target = request.target?.deaths === request.deaths ? request.target : null;
       c.message = this.controlSkillError(u, entry, target, moving);
@@ -1209,6 +1229,7 @@ var Simulation = {
         used = this.castControlled(u, entry, target, c.yaw);
         c.message = used ? entry.skill.name : '当前条件无法施放';
         if (used) {
+          this.dismount(u);
           this.interruptObjective(u, false);
           u.capLockT = Math.max(u.capLockT || 0, this.t + 0.4);
         }
@@ -1217,6 +1238,17 @@ var Simulation = {
     }
     if (u.dead || this.t < u.riseUntil || this.t < u.dissolveT || this.t < u.cycloneT
         || this.t < u.ccT || this.t < u.blindT) return;
+    if (moving && u.mountCastUntil) {
+      this.dismount(u);
+      c.message = '移动取消召唤坐骑';
+    }
+    this.finishMountCast(u);
+    u.mountTravel = Boolean(u.mounted || u.mountCastUntil);
+    if (u.mountCastUntil) {
+      u.state = 'idle';
+      u.moving = false;
+      return;
+    }
     if (moving) {
       this.interruptObjective(u, false);
       u.state = 'move';
@@ -2907,9 +2939,8 @@ var Simulation = {
       // 读条照常推进，但人继续往前游，别杵在水面上。
     }
 
-    // 只有实际选择长途调动的 AI 分支会授权本帧使用坐骑速度。
+    // 手动骑乘和实际选择长途调动的 AI 都可使用坐骑速度。
     if (control) {
-      u.mountTravel = u.mounted;
       this.updateControlled(u, dt);
     } else {
       u.mountTravel = false;
@@ -3127,8 +3158,8 @@ var Simulation = {
     u.mountCombatUntil = this.t + MOUNT_COMBAT_DELAY;
   },
 
-  mountBlocked(u) {
-    return !u.role || u.npc || u.dead || u.stealth || u.capNode || u.castKind
+  mountBlocked(u, ignoreStealth = false) {
+    return !u.role || u.npc || u.dead || (!ignoreStealth && u.stealth) || u.capNode || u.castKind
       || this.t < u.foodT || this.t < u.ghostWolfUntil || this.t < u.feignT
       || this.t < u.ccT || this.t < u.blindT || this.t < u.cycloneT
       || this.t < u.rootT || this.t < u.dissolveT || this.t < u.silenceT
@@ -3146,15 +3177,16 @@ var Simulation = {
       if (u.mounted || u.mountCastUntil) this.dismount(u);
       return false;
     }
-    if (!u.mounted) {
-      if (!u.mountCastUntil) u.mountCastUntil = this.t + this.mountCastTime;
-      if (this.t >= u.mountCastUntil) {
-        u.mountCastUntil = 0;
-        u.mounted = true;
-      }
-    }
+    if (!u.mounted && !u.mountCastUntil) u.mountCastUntil = this.t + this.mountCastTime;
+    this.finishMountCast(u);
     u.mountTravel = true;
     return !u.mounted;
+  },
+
+  finishMountCast(u) {
+    if (!u.mountCastUntil || this.t < u.mountCastUntil) return;
+    u.mountCastUntil = 0;
+    u.mounted = true;
   },
 
   movementSpeed(u, base = u.speed) {
@@ -6326,7 +6358,7 @@ var Simulation = {
     if (why === 'hit') this.stat.breakHit++;
     else if (why === 'cap' || why === 'flag') this.stat.breakCap++;
     else if (why === 'food') this.stat.breakFood++;
-    else this.stat.breakAtk++;
+    else if (why !== 'mount') this.stat.breakAtk++;
     this.fx.push({ kind: 'unstealth', x: u.x, y: u.y - 14, ...this.mapPosition(u), t: 0, side: u.side });
     if (u.side === 'p') {
       const tag = why === 'food' ? '吃喝' : why === 'cap' ? '开旗' : '';

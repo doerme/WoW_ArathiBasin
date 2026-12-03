@@ -20,6 +20,7 @@ export class CharacterControls {
     this.panel = this.doc.querySelector('#character-panel');
     this.touch = this.doc.querySelector('#character-touch');
     this.skills = this.doc.querySelector('#character-skills');
+    this.mountButton = this.doc.querySelector('#character-mount');
     this.healthHud = this.doc.querySelector('#chase-hud');
     this.selfHud = this.doc.querySelector('#chase-self');
     this.targetHud = this.doc.querySelector('#chase-target');
@@ -38,6 +39,7 @@ export class CharacterControls {
   bind() {
     const win = this.doc.defaultView;
     this.button.addEventListener('click', () => this.toggle());
+    this.mountButton.addEventListener('click', () => this.useMount());
     this.panel.addEventListener('click', event => {
       const skill = event.target.closest('[data-skill]');
       if (skill) this.useSkill(Number(skill.dataset.skill));
@@ -114,7 +116,8 @@ export class CharacterControls {
     if (!this.canSelect() || event.target.closest?.(EDITABLE) || event.altKey || event.ctrlKey || event.metaKey) return;
     const direction = DIRECTIONS[event.code];
     const target = { Tab: 'enemy', KeyQ: 'ally', KeyF: 'self' }[event.code];
-    const skill = /^Digit[1-8]$/.test(event.code) ? Number(event.code.slice(-1)) - 1 : -1;
+    const number = /^(Digit|Numpad)([1-8])$/.exec(event.code);
+    const skill = number && (number[1] === 'Digit' || number[2] === event.key) ? Number(number[2]) - 1 : -1;
     if (!target && (!this.actor || !direction && skill < 0)) return;
     event.preventDefault();
     if (event.repeat) return;
@@ -232,6 +235,13 @@ export class CharacterControls {
     this.refresh(true);
   }
 
+  useMount() {
+    if (!this.canInput()) return;
+    if (this.state().paused) this.sim.control.message = '战斗已暂停';
+    else this.sim.queueControlMount();
+    this.refresh(true);
+  }
+
   refresh(force = false) {
     const state = this.state();
     if (state.sim !== this.sim) {
@@ -290,12 +300,17 @@ export class CharacterControls {
       const button = this.doc.createElement('button');
       button.type = 'button';
       button.dataset.skill = index;
+      button.setAttribute('aria-label', skill.name);
+      button.setAttribute('aria-keyshortcuts', String(index + 1));
       button.title = [TARGET_LABELS[target], skill.desc].filter(Boolean).join(' · ');
       const key = this.doc.createElement('kbd');
       key.textContent = index + 1;
       const name = this.doc.createElement('span');
+      name.className = 'character-skill-name';
       name.textContent = skill.name;
       const status = this.doc.createElement('small');
+      status.id = 'character-skill-status-' + index;
+      button.setAttribute('aria-describedby', status.id);
       button.append(key, name, status);
       return button;
     }));
@@ -307,15 +322,21 @@ export class CharacterControls {
     this.setText('#character-status', resource ? resource + ' ' + Math.floor(actor.rage) + '/' + actor.rageMax : '');
     const cast = actor.castKind ? actor.castName + ' ' + Math.max(0, actor.castT - sim.t).toFixed(1) + ' 秒' : '';
     this.setText('#character-message', paused ? '战斗已暂停' : cast || sim.control.message);
+    const mounting = actor.mountCastUntil > sim.t;
+    this.setText('#character-mount-name', mounting ? '取消召唤' : actor.mounted ? '下马' : '召唤坐骑');
+    this.setText('#character-mount-status', mounting ? (actor.mountCastUntil - sim.t).toFixed(1) + ' 秒' : '');
+    this.mountButton.classList.toggle('mount-active', mounting || actor.mounted);
     for (const [index, button] of Array.from(this.skills.children).entries()) {
       const entry = this.entries[index];
       const cooldown = sim.controlCooldown(actor, entry);
       const cost = entry.skill.cost;
-      const status = [TARGET_LABELS[entry.target], cost ? '耗 ' + cost : '', cooldown > 0.05 ? cooldown.toFixed(1) + ' 秒' : '']
+      const cooldownText = cooldown > 0.05 ? cooldown.toFixed(1) : '';
+      const status = [TARGET_LABELS[entry.target], cost ? '耗 ' + cost : '', cooldownText ? cooldownText + ' 秒' : '']
         .filter(Boolean).join(' · ');
       const label = button.lastElementChild;
       if (label.textContent !== status) label.textContent = status;
-      button.classList.toggle('on-cooldown', cooldown > 0.05);
+      if (button.dataset.cooldown !== cooldownText) button.dataset.cooldown = cooldownText;
+      button.classList.toggle('on-cooldown', Boolean(cooldownText));
     }
   }
 
