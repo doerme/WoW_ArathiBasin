@@ -250,6 +250,21 @@ test('每个专精共有六个护甲槽，经典套装与原有款式均可选',
   assert.ok(!equipment.choices('warrior', '战士', 'head').some(item => item.id === 'judgement-head'));
 });
 
+test('30 个专精的出场预设引用各自的完整套装，专属单件按专精和手位筛选', () => {
+  const presets = JSON.parse(readFileSync(new URL('../config/spec-equipment.json', import.meta.url), 'utf8'));
+  assert.deepEqual(validateOutfit(presets), presets);
+  for (const cls of CLASS_ORDER) {
+    const { name, slots } = equipment.specTemplateFor(cls);
+    assert.deepEqual(presets[cls][0], { id: 'starter', name, slots });
+    for (const slot of ['head', 'shoulder', 'chest', 'legs', 'back', 'hands', 'mainHand']) {
+      assert.equal(equipment.item(slots[slot]).spec, cls);
+    }
+  }
+  const gear = equipment.specTemplateFor('fdk').slots;
+  assert.throws(() => validateOutfit({ bdk: { head: gear.head } }), /无法使用/);
+  assert.throws(() => validateOutfit({ fdk: { mainHand: gear.offHand } }), /无法使用/);
+});
+
 test('经典武器覆盖全部类别，新式握法按专精和左右手筛选', () => {
   assert.equal(new Set(classic.weapons.map(weapon => weapon.type)).size, 17);
   for (const weapon of classic.weapons) {

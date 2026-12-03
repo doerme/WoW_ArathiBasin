@@ -15,6 +15,7 @@
   </script>
   <script defer src="data.js"></script>
   <script defer src="js/classic-equipment.js"></script>
+  <script defer src="js/spec-equipment.js"></script>
   <script defer src="js/equipment-appearances.js"></script>
   <script defer src="js/visual-rules.js"></script>
   <script type="module" src="js/visual-editor.js"></script>
@@ -83,6 +84,9 @@
               </div>
               <p id="gear-preset-note" class="help" hidden>每名角色出场时从已保存的预设中独立抽取。</p>
             </div>
+            <div class="gear-template" id="gear-spec-template" hidden>
+              <button type="button" id="gear-apply-spec"></button>
+            </div>
             <div id="gear-template" class="gear-template" hidden>
               <button type="button" id="gear-apply-template"></button>
               <a id="gear-template-source" class="gear-source" target="_blank" rel="noreferrer">套装出处 ↗</a>
@@ -133,7 +137,7 @@
           <span class="help">拖动旋转 · 滚轮缩放</span>
           <span class="help" id="gear-cloak-note" hidden>披风在龙人形态隐藏，切回人形后显示。</span>
           <label class="pose" id="gear-form-field" hidden>形态<select id="gear-form">
-            <option value="fitting">人形试穿</option><option value="battle">战场形态</option>
+            <option value="battle">战场形态</option><option value="fitting">人形试穿</option>
           </select></label>
           <label class="pose">动作<select id="pose">
             <option value="idle">站立</option><option value="walk">行走</option>

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from '../lib/three/addons/controls/OrbitControls.js';
 import { defaultEquipment, UnitFigures } from './unit-figures.js';
 import { unitForm, unitModelHeight } from './unit-forms.js';
+import { isWearableForm } from './unit-biped.js';
 
 export function createModelPreview(panel) {
   const scene = new THREE.Scene();
@@ -69,7 +70,7 @@ export function createModelPreview(panel) {
       const form = unitForm(unit, 0, settings || {});
       const height = unitModelHeight(unit, 0, settings || {}, form);
       const grip = outfit?.weaponLoadout?.grip ?? settings?.equipment?.grip ?? defaultEquipment(unit, form).grip;
-      const needsRoom = grip === 'twoHanded' || grip === 'staff';
+      const needsRoom = !unit.mounted && isWearableForm(form) && (grip === 'twoHanded' || grip === 'staff');
       if (height !== modelHeight || fitting !== fittingMode || needsRoom !== raisedWeapon) {
         const offset = camera.position.clone().sub(controls.target);
         const padding = needsRoom ? 12 : fitting ? 5 : 8;

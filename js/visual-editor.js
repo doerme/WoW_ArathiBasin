@@ -71,6 +71,9 @@ function renderPresets() {
   options($('gear-preset'), items.length ? items : [['', '默认外观']], preset?.id);
   $('gear-preset').disabled = $('gear-copy').disabled = $('gear-rename').disabled = $('gear-delete').disabled = !preset;
   $('gear-preset-note').hidden = items.length < 2;
+  const specTemplate = equipment.specTemplateFor(cls);
+  $('gear-spec-template').hidden = !specTemplate;
+  if (specTemplate) $('gear-apply-spec').textContent = '套用「' + specTemplate.name + '」';
   const template = currentTemplate();
   $('gear-template').hidden = !template;
   if (template) {
@@ -388,7 +391,7 @@ function updatePreview() {
       const form = unitForm({ cls }, 0, model);
       const hasEquipment = isWearableForm(form);
       $('gear-form-field').hidden = hasEquipment;
-      $('gear-form').options[1].textContent = '战场形态 · ' + formNames[form];
+      $('gear-form').options[0].textContent = '战场形态 · ' + formNames[form];
       const appearance = !hasEquipment && $('gear-form').value === 'fitting' ? { ...model, form: 'humanoid' } : model;
       const pose = $('pose').value;
       const outfit = equipment.resolve(settings());
@@ -663,6 +666,13 @@ $('gear-rename-form').addEventListener('submit', event => {
   draftChanged(true);
 });
 $('gear-rename-cancel').addEventListener('click', () => $('gear-rename-dialog').close());
+$('gear-apply-spec').addEventListener('click', () => {
+  const template = equipment.specTemplateFor(cls);
+  const preset = currentPreset() || addPreset(template.name);
+  preset.slots = { ...template.slots };
+  gearNotice('');
+  draftChanged(true);
+});
 $('gear-apply-template').addEventListener('click', () => {
   const template = currentTemplate();
   const preset = currentPreset() || addPreset(template.name);

@@ -2,17 +2,18 @@ import * as THREE from '../lib/three/three.module.min.js';
 import { drawMoonkin, drawQuadruped, drawTree, formHeight, modelScale, riderLift, unitForm, unitModelHeight } from './unit-forms.js';
 import { meleeLoadout, strikeMotion } from './melee-loadouts.js';
 import { BipedPose, drawBiped, isWearableForm } from './unit-biped.js';
-import { hasClassicGear } from './classic-gear-models.js';
+import { hasDetailedEquipment } from './unit-wearables.js';
+import { hasSpecFormGear } from './spec-form-armor.js';
 import { EquipmentDetail } from './equipment-detail.js';
 
 import { modelOverride } from './visual-config.js';
 
 const HUNTERS = new Set(['hunter', 'markhunter', 'survhunter', 'bmhunter']);
 const TEAM = { p: 0x73c3f5, e: 0xf08361 };
-// Worst cases include segmented armor, a riding pose, and dragon claws.
+// Per-unit capacity includes detailed armor, a mount, and dragon claws.
 const MAX_PARTS = {
-  block: 48, head: 36, shield: 2, taper: 24, panel: 60, blade: 30,
-  gearPlate: 16, gearArc: 12, gearRing: 8, ring: 1,
+  block: 56, head: 56, shield: 2, taper: 24, panel: 60, blade: 32,
+  gearPlate: 28, gearArc: 26, gearRing: 24, gearEdge: 30, gearHook: 12, gearHookLeft: 8, gearKite: 20, gearPennon: 12, ring: 1,
 };
 const BODY_SHAPES = Object.keys(MAX_PARTS).filter(shape => shape !== 'ring');
 const EYE_HEIGHT = {
@@ -23,6 +24,8 @@ const STEED_COATS = {
   p: { coat: 0x926749, mane: 0x4a3028, muzzle: 0xc69a70, metal: 0xe9b54d },
   e: { coat: 0x60535b, mane: 0x30282e, muzzle: 0x997d7c, metal: 0xd49e83 },
 };
+const HOOK_PROFILE = [[-0.34, -0.5], [0.31, -0.46], [0.49, -0.17], [0.45, 0.16], [0.23, 0.38], [-0.38, 0.5],
+  [-0.15, 0.34], [0.09, 0.14], [0.14, -0.07], [0.02, -0.24], [-0.4, -0.37]];
 function extrudedPart(points, bevel = 0) {
   const outline = new THREE.Shape();
   outline.moveTo(...points[0]);
@@ -267,6 +270,14 @@ export class UnitFigures {
       gearArc: extrudedPart([[-0.5, -0.39], [-0.47, 0.1], [-0.32, 0.37], [0, 0.5], [0.32, 0.37],
         [0.47, 0.1], [0.5, -0.39], [0.26, -0.5], [0.22, -0.04], [0, 0.13], [-0.22, -0.04], [-0.26, -0.5]]),
       gearRing: new THREE.TorusGeometry(0.38, 0.12, 4, 12).scale(1, 1, 4.16),
+      gearEdge: extrudedPart([[-0.36, -0.48], [0.36, -0.48], [0.46, -0.27], [0.38, 0.23], [0, 0.48],
+        [-0.38, 0.23], [-0.46, -0.27]], 0.025),
+      gearHook: extrudedPart(HOOK_PROFILE, 0.025),
+      gearHookLeft: extrudedPart(HOOK_PROFILE.map(([x, y]) => [-x, y]), 0.025),
+      gearKite: extrudedPart([[-0.34, 0.46], [0.34, 0.46], [0.47, 0.24], [0.37, -0.17], [0.09, -0.46],
+        [-0.09, -0.46], [-0.37, -0.17], [-0.47, 0.24]], 0.035),
+      gearPennon: extrudedPart([[-0.45, 0.5], [0.45, 0.5], [0.5, -0.22], [0.39, -0.43], [0.17, -0.39],
+        [0, -0.5], [-0.24, -0.48], [-0.46, -0.33], [-0.5, 0.14]]),
       ring: new THREE.RingGeometry(8.8, 10.1, 24).rotateX(-Math.PI / 2),
     };
     this.opaqueMaterial = new THREE.MeshLambertMaterial();
@@ -421,16 +432,16 @@ export class UnitFigures {
       case 'bear':
       case 'cat':
       case 'wolf':
-        drawQuadruped(this, batch, form, stride, team, motion.force, color);
+        drawQuadruped(this, batch, form, stride, team, motion.force, color, outfit);
         break;
       case 'moonkin': {
         const duration = CLASSES.bdruid.skills.burst.burstT;
         const flare = !unit.dead && unit.burstT - time > duration - 0.85;
-        drawMoonkin(this, batch, stride, casting, team, flare, time, color);
+        drawMoonkin(this, batch, stride, casting, team, flare, time, color, outfit);
         break;
       }
       case 'tree':
-        drawTree(this, batch, stride, casting, team, color);
+        drawTree(this, batch, stride, casting, team, color, outfit);
         break;
       default:
         drawBiped(this, batch, unit, form, mounted ? 0 : stride, casting, loadout, motion, team,
@@ -562,10 +573,12 @@ export class UnitFigures {
       this.views.delete(unit);
     }
     const detailUnits = this.gearDetail.update(units, detailView, unit => {
-      if (unit.dead || !hasClassicGear(this.equipmentFor?.(unit))) return null;
+      if (unit.dead) return null;
+      const outfit = this.equipmentFor?.(unit);
+      if (!outfit) return null;
       const appearance = this.modelFor(unit.cls);
       const form = unitForm(unit, time, appearance);
-      if (!isWearableForm(form)) return null;
+      if (!(isWearableForm(form) ? hasDetailedEquipment(outfit) : hasSpecFormGear(outfit, form))) return null;
       return {
         floor: elevationAt(unit.x, unit.y, unit),
         height: unitModelHeight(unit, time, appearance, form),

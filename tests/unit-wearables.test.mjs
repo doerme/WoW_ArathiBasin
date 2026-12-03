@@ -9,7 +9,8 @@ import { riderLift, unitForm } from '../js/unit-forms.js';
 import { isWearableForm } from '../js/unit-biped.js';
 
 const classData = readFileSync(new URL('../data.js', import.meta.url), 'utf8');
-globalThis.CLASSES = new Function(classData + '\nreturn CLASSES;')();
+const { CLASSES, CLASS_ORDER } = new Function(classData + '\nreturn { CLASSES, CLASS_ORDER };')();
+globalThis.CLASSES = CLASSES;
 
 const appearances = equipment.appearances();
 const draw = (figures, form, outfit, unit = {}, pose = {}) => figures.drawUnit(
@@ -32,7 +33,7 @@ function signature(figures) {
 }
 
 test('全部目录外观可绘制，同槽同类具有不同的实例几何', () => {
-  const figures = new UnitFigures(new Scene(), 1, { showIndicators: false });
+  const figures = new UnitFigures(new Scene(), 1, { showIndicators: false, forceEquipmentDetail: true });
   const groups = new Map();
   for (const item of appearances) {
     assert.ok(item.geometry, item.id);
@@ -41,11 +42,12 @@ test('全部目录外观可绘制，同槽同类具有不同的实例几何', ()
     if (item.grip) {
       assert.equal(item.geometry.model, item.model, item.id);
       assert.ok(Number.isInteger(item.geometry.cut), item.id);
-      slots = item.grip === 'shield' || item.grip === 'focus'
-        ? { mainHand: 'miststeel-sword', offHand: item.id }
-        : item.id === 'wow-32838' || item.id === 'wow-18202'
-          ? { mainHand: item.model === 'glaive' ? 'miststeel-glaive' : 'wow-18203', offHand: item.id }
-          : { mainHand: item.id };
+      if (item.mainHand) slots = { mainHand: item.id };
+      else {
+        const match = appearances.find(candidate => candidate.model === item.model && candidate.mainHand);
+        const mainHand = item.spec ? equipment.specTemplateFor(item.spec).slots.mainHand : match?.id ?? 'miststeel-sword';
+        slots = { mainHand, offHand: item.id };
+      }
       group = item.model + ':' + item.grip;
     } else {
       const { slot, width, length } = item.geometry;
@@ -118,6 +120,10 @@ test('满套混搭、挥击、展翼和骑乘可在实例批次内绘制', () =>
     ['dracthyr', { cls: 'devastation', role: 'ranged' }, {
       ...equipment.templateFor('唤魔师').slots, mainHand: 'wow-22631',
     }],
+    ...CLASS_ORDER.map(cls => {
+      const unit = { cls, role: CLASSES[cls].role };
+      return [unitForm(unit, 1, {}), unit, equipment.specTemplateFor(cls).slots];
+    }),
   ];
   for (const [form, unit, slots] of builds) {
     const outfit = equipment.resolve(slots);
@@ -130,9 +136,37 @@ test('满套混搭、挥击、展翼和骑乘可在实例批次内绘制', () =>
         if (action.mounted) assert.ok(pose.top >= 30 + riderLift(actualForm, {}) - 1.15);
       }
       for (const mesh of figures.meshes) {
-        assert.ok(mesh.count <= mesh.instanceMatrix.count, form + ' ' + mesh.name);
+        assert.ok(mesh.count <= mesh.instanceMatrix.count, `${unit.cls}/${actualForm} ${mesh.name}`);
         assert.ok(mesh.instanceMatrix.array.slice(0, mesh.count * 16).every(Number.isFinite));
       }
+    }
+  }
+});
+
+test('四种德鲁伊形态只显示为该形态制作的装备，近景追加细节', () => {
+  const figures = new UnitFigures(new Scene(), 1, { showIndicators: false });
+  for (const cls of ['gdruid', 'fdruid', 'rdruid', 'bdruid']) {
+    const unit = { cls, role: CLASSES[cls].role, castKind: 'attack' };
+    const form = unitForm(unit, 1, {});
+    const { head, shoulder, chest } = equipment.specTemplateFor(cls).slots;
+    reset(figures);
+    draw(figures, form, undefined, unit);
+    const base = signature(figures);
+    const other = cls === 'gdruid' ? 'fdruid' : 'gdruid';
+    reset(figures);
+    draw(figures, form, equipment.resolve(equipment.specTemplateFor(other).slots), unit);
+    assert.equal(signature(figures), base, cls);
+    for (const [slot, id] of Object.entries({ head, shoulder, chest })) {
+      reset(figures);
+      const outfit = equipment.resolve({ [slot]: id });
+      draw(figures, form, outfit, unit);
+      const far = signature(figures);
+      assert.notEqual(far, base, `${cls}/${slot}`);
+      figures.forceEquipmentDetail = true;
+      reset(figures);
+      draw(figures, form, outfit, unit);
+      assert.notEqual(signature(figures), far, `${cls}/${slot}`);
+      figures.forceEquipmentDetail = false;
     }
   }
 });
