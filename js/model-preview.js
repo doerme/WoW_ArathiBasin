@@ -4,6 +4,10 @@ import { defaultEquipment, UnitFigures } from './unit-figures.js';
 import { unitForm, unitModelHeight } from './unit-forms.js';
 import { isWearableForm } from './unit-biped.js';
 
+const PREVIEW_CAST_TIME = 1.5;
+const PREVIEW_RELEASE_TIME = 0.30;
+const PREVIEW_CAST_PAUSE = 0.75;
+
 export function createModelPreview(panel) {
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x111810);
@@ -52,8 +56,17 @@ export function createModelPreview(panel) {
     requestAnimationFrame(frame);
     if (!unit || panel.hidden) return;
     const now = timestamp / 1000;
-    const elapsed = now - poseStart;
-    unit.castKind = pose === 'cast' ? 'attack' : '';
+    const elapsed = Math.max(0, now - poseStart);
+    const showSpell = pose === 'cast' || pose === 'instant';
+    const castTime = pose === 'cast' ? PREVIEW_CAST_TIME : 0;
+    const phase = elapsed % (castTime + PREVIEW_RELEASE_TIME + PREVIEW_CAST_PAUSE);
+    unit.castKind = phase < castTime ? 'attack' : '';
+    unit.castDur = castTime;
+    unit.castT = now - phase + castTime;
+    unit.spellPoseAt = unit.castT;
+    unit.spellPoseUntil = showSpell && !unit.castKind ? unit.spellPoseAt + PREVIEW_RELEASE_TIME : 0;
+    unit.spellPoseFromCast = castTime > 0;
+    unit.handGlowSchool = unit.castStyle;
     unit.mountCastUntil = pose === 'summon' ? Infinity : 0;
     unit.mounted = pose === 'ride';
     unit.y = pose === 'walk' || unit.mounted ? Math.sin(elapsed * 2) * 7 : 0;

@@ -67,6 +67,8 @@ test('瞬发施法、引导和召唤坐骑会结束旧挥击，并保留双持�
   Sim.melee(attacker, target, { s: lightningBolt });
   assert.equal(attacker.weaponStrike, null);
   assert.equal(attacker.spellPoseUntil, Sim.t + 0.3);
+  assert.equal(attacker.spellPoseAt, Sim.t);
+  assert.equal(attacker.spellPoseFromCast, false);
   assert.equal(attacker.handGlowSchool, 'bolt');
   Sim.melee(attacker, target, { s: lavaLash });
   assert.equal(attacker.weaponStrike.hand, -1);
@@ -114,8 +116,57 @@ test('读条转为瞬发、瞬发治疗和没有弹道的法术都记录手光�
   assert.equal(shaman.castStyle, 'bolt');
   Sim.finishCast(shaman);
   assert.equal(shaman.handGlowSchool, 'earth');
+  assert.equal(shaman.spellPoseFromCast, false);
   assert.equal(Sim.castSupport(shaman, friend, CLASSES.rstsham.skills.support, true), true);
   assert.equal(shaman.handGlowSchool, 'water');
   Sim.castTactical(dk, shaman, CLASSES.fdk.skills.tactical);
   assert.equal(dk.handGlowSchool, 'shadow');
+});
+
+test('读条和引导成功结束时触发释放动作，打断或失去目标时直接收势', () => {
+  Sim.reset();
+  Sim.t = 10;
+  const mage = Sim.add('p', 'ranged', 'steady', null, 'firemage');
+  const shaman = Sim.add('p', CLASSES.rstsham.role, 'steady', null, 'rstsham');
+  const dh = Sim.add('p', 'scout', 'steady', null, 'havoc');
+  const enemy = Sim.add('e', 'melee', 'steady', null, 'warrior');
+  for (const caster of [mage, shaman, dh]) Object.assign(caster, { x: 300, y: 300 });
+  Object.assign(enemy, { x: 318, y: 300 });
+  const fireball = CLASSES.firemage.skills.attacks[0];
+  const finish = (unit, school) => {
+    Sim.t = unit.castT;
+    Sim.finishCast(unit);
+    assert.equal(unit.castKind, '');
+    assert.equal(unit.spellPoseAt, Sim.t);
+    assert.equal(unit.spellPoseUntil, Sim.t + 0.3);
+    assert.equal(unit.handGlowSchool, school);
+    assert.equal(unit.spellPoseFromCast, true);
+  };
+
+  Sim.beginCast(mage, 'attack', fireball, false, enemy, null, 1);
+  assert.equal(mage.spellPoseUntil, 0);
+  finish(mage, 'fire');
+  assert.equal(Sim.shots.at(-1).skill, fireball);
+
+  mage.hp = mage.maxHp * 0.55;
+  Sim.beginCast(shaman, 'heal', CLASSES.rstsham.skills.heal, false, null, [mage]);
+  finish(shaman, 'water');
+  assert.ok(mage.hp > mage.maxHp * 0.55);
+
+  const eyeBeam = CLASSES.havoc.skills.burst;
+  Sim.beginCast(dh, 'attack', eyeBeam, true, enemy, null, 1);
+  assert.equal(dh.castKind, 'channel');
+  finish(dh, 'fel');
+
+  Sim.beginCast(dh, 'attack', eyeBeam, true, enemy, null, 1);
+  assert.ok(Sim.breakCast(dh, dh, 'movement'));
+  Sim.finishCast(dh);
+  assert.equal(dh.spellPoseUntil, 0);
+
+  Sim.beginCast(mage, 'attack', fireball, false, enemy, null, 1);
+  enemy.dead = true;
+  Sim.t = mage.castT;
+  Sim.finishCast(mage);
+  assert.equal(mage.spellPoseUntil, 0);
+  assert.equal(Sim.shots.length, 1);
 });

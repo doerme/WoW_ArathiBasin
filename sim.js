@@ -11,7 +11,7 @@ var EPIC_MOUNT_SPEED = 2;
    折算，而是统一用 MOUNT_SPEED 绝对速度 —— 现实里也没人骑马比马本身快。 */
 var MOUNT_SPEED = 84;
 var MOUNT_COMBAT_DELAY = 3;
-var INSTANT_SPELL_POSE_TIME = 0.30;
+var SPELL_RELEASE_POSE_TIME = 0.30;
 const CONTROL_JUMP_DURATION = 0.5;
 const CONTROL_JUMP_HEIGHT = 10;
 const CONTROL_RANGE_MESSAGE = '目标超出射程';
@@ -891,6 +891,8 @@ var Simulation = {
     u.weaponStrike = null;
     u.lastWeaponHand = -1;
     u.spellPoseUntil = 0;
+    u.spellPoseAt = 0;
+    u.spellPoseFromCast = false;
     u.handGlowSchool = '';
     this.onSpawn(u, base);
     u.cd = Math.random() * 0.6;
@@ -4565,12 +4567,13 @@ var Simulation = {
     const lockedFriends = u.castFriends;
     const manual = u.manualCast;
     const directional = manual?.entry.target === 'direction';
+    const fromCast = u.castDur > 0;
     u.castKind = ''; u.castSkill = null; u.castTgt = null; u.castFriends = null;
     u.manualCast = null;
     if (!s) return;
     if (manual && !this.manualCastTargetValid(u, manual)) return;
     if (kind === 'channel') {
-      if (!u.castDur) this.playSpellPose(u, s, u.castStyle);
+      this.playSpellPose(u, s, u.castStyle, fromCast);
       /* 眼棱完整引导：伤害已在每一跳结算，这里只负责触发恶魔变形。
          被打断时 cast 状态被 stun/silence 清掉，根本走不到这里。 */
       u.channelSkill = null; u.channelNext = 0;
@@ -4611,8 +4614,8 @@ var Simulation = {
         friends = (s.targets || 1) > 1 ? this.chainPick(u, alive, s)
           : alive.filter(o => dist(u.x, u.y, o.x, o.y) <= R);
       }
+      if (friends.length || s.coneHeal) this.playSpellPose(u, s, u.castStyle, fromCast);
       if (!friends.length) return;
-      if (!u.castDur) this.playSpellPose(u, s, u.castStyle);
       let cnt = Math.min(s.targets || 1, friends.length);
       /* 时光停滞：回响 / 梦境吐息同时作用双倍目标 */
       if (this.t < (u.timeStopT || 0)) cnt = Math.min(cnt * 2, friends.length);
@@ -4644,7 +4647,7 @@ var Simulation = {
       this.stat.heals++;
     } else {
       if (!directional && (!t || t.dead || !this.canHit(u, t))) return;
-      if (!u.castDur) this.playSpellPose(u, s, u.castStyle);
+      this.playSpellPose(u, s, u.castStyle, fromCast);
       const mul = s.dmg || 1;
       const dmg = u.castDmg || u.atk * mul * (0.9 + Math.random() * 0.2);
       /* 资源结算：读条完成的这一下才算真出手，漩涡/怒气在这里加扣。
@@ -6252,10 +6255,12 @@ var Simulation = {
     return dist(x, y, tgt.x, tgt.y);
   },
 
-  playSpellPose(u, skill, fallback) {
-    if (u.dead) return;
+  playSpellPose(u, skill, fallback, fromCast = false) {
+    if (u.dead || u.castKind) return;
     u.weaponStrike = null;
-    u.spellPoseUntil = this.t + INSTANT_SPELL_POSE_TIME;
+    u.spellPoseAt = this.t;
+    u.spellPoseUntil = this.t + SPELL_RELEASE_POSE_TIME;
+    u.spellPoseFromCast = fromCast;
     u.handGlowSchool = spellHandSchool(skill, fallback);
   },
 

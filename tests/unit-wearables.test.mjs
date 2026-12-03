@@ -47,6 +47,7 @@ test('手光分别跟随两只手，随施法派系换色，并在施法结束�
 
   reset(figures);
   draw(figures, 'robe', undefined, { spellPoseUntil: 1.28, handGlowSchool: 'bolt' });
+  assert.equal(glows.count, 1);
   const fullSize = sizeOf();
   glows.getColorAt(0, tint);
   const lightning = new Color(projectileColors.lightning);
@@ -60,6 +61,48 @@ test('手光分别跟随两只手，随施法派系换色，并在施法结束�
     reset(figures);
     draw(figures, 'humanoid', undefined, { ...action, handGlowSchool: 'fire' });
     assert.equal(glows.count, 0);
+  }
+});
+
+test('释放时只抬右手并保留右手光效，随后平滑落下', () => {
+  const figures = new UnitFigures(new Scene(), 1, { showIndicators: false });
+  const pose = figures.biped;
+  const place = pose.place.bind(pose);
+  const wrists = [];
+  pose.place = (name, ...args) => {
+    const matrix = place(name, ...args);
+    if (name === 'wrist') wrists.push(new Vector3().setFromMatrixPosition(matrix));
+    return matrix;
+  };
+  const handPositions = unit => {
+    reset(figures);
+    wrists.length = 0;
+    draw(figures, 'humanoid', undefined, unit);
+    return wrists.slice();
+  };
+  const ready = handPositions({ castKind: 'attack' });
+  assert.equal(figures.handGlows.count, 2);
+  const resting = handPositions({});
+  const releaseAtPeak = { spellPoseAt: 0.90, spellPoseUntil: 1.20, handGlowSchool: 'fire' };
+  const peak = handPositions({ ...releaseAtPeak, spellPoseFromCast: true });
+  assert.equal(figures.handGlows.count, 1);
+  assert.ok(peak[1].y > ready[1].y + 4);
+  assert.ok(peak[0].y < ready[0].y);
+  const matrix = new Matrix4();
+  figures.handGlows.getMatrixAt(0, matrix);
+  assert.ok(new Vector3().setFromMatrixPosition(matrix).distanceTo(peak[1]) < 2);
+  const instant = handPositions(releaseAtPeak);
+  assert.deepEqual(instant[0], resting[0]);
+  assert.ok(instant[1].y > resting[1].y + 8);
+  const end = handPositions({ ...releaseAtPeak, spellPoseAt: 0.701, spellPoseUntil: 1.001 });
+  assert.ok(end[1].distanceTo(resting[1]) < 0.1);
+
+  for (const form of ['robe', 'dracthyr', 'moonkin', 'tree', 'bear', 'cat', 'wolf']) {
+    reset(figures);
+    draw(figures, form, undefined, releaseAtPeak);
+    assert.equal(figures.handGlows.count, 1, form);
+    figures.handGlows.getMatrixAt(0, matrix);
+    assert.ok(new Vector3().setFromMatrixPosition(matrix).x > 0, form);
   }
 });
 

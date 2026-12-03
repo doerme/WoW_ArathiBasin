@@ -1,3 +1,4 @@
+import { MathUtils } from '../lib/three/three.module.min.js';
 import { modelOverride } from './visual-config.js';
 import { drawSpecFormGear } from './spec-form-armor.js';
 
@@ -60,7 +61,7 @@ const ANIMALS = {
   },
 };
 
-export function drawQuadruped(rig, batch, form, stride, team, attack = 0, color, outfit, handGlow) {
+export function drawQuadruped(rig, batch, form, stride, team, attack = 0, color, outfit, handGlow, release) {
   const shape = ANIMALS[form];
   const { mane, muzzle, torso, chest, chestY, noseZ, head, muzzleSize, legs, hipY, pawX, gait } = shape;
   const coat = color ?? shape.coat;
@@ -80,10 +81,13 @@ export function drawQuadruped(rig, batch, form, stride, team, attack = 0, color,
     rig.drawPart(batch, body, 'block', form === 'wolf' ? 0xe5ffff : 0x352821,
       side * head[0] * 0.57, headY + 0.8, headZ + head[2] * 0.65, 1.05, 0.9, 0.60);
     for (const end of [-1, 1]) {
-      const leg = rig.setPivot(side * pawX, hipY, end * 6.3, stride * gait * side * end);
+      const frontRight = end === 1 && side === 1;
+      const lift = frontRight ? release?.lift ?? 0 : 0;
+      const pitch = MathUtils.lerp(stride * gait * side * end, -1.08, lift);
+      const leg = rig.setPivot(side * pawX, hipY, end * 6.3, pitch);
       rig.drawPart(batch, leg, 'block', coat, 0, -(hipY - 2) / 2, 0, legs[0], hipY - 1, legs[1]);
       rig.drawPart(batch, leg, 'block', mane, 0, 1.4 - hipY, 0.85, legs[0] + 0.6, 2.8, legs[2]);
-      if (handGlow && end === 1) rig.drawHandGlow(leg, handGlow, 0, 2.1 - hipY, 1.5);
+      if (handGlow && end === 1 && (!release || frontRight)) rig.drawHandGlow(leg, handGlow, 0, 2.1 - hipY, 1.5);
     }
   }
   rig.drawPart(batch, body, 'block', team, 0, chestY + 5.3, 8, 6.3, 1.5, 2.4, -0.26);
@@ -101,7 +105,7 @@ export function drawQuadruped(rig, batch, form, stride, team, attack = 0, color,
   drawSpecFormGear(rig, batch, form, outfit, headY, headZ);
 }
 
-export function drawMoonkin(rig, batch, stride, casting, team, flare, phase, color, outfit, handGlow) {
+export function drawMoonkin(rig, batch, stride, casting, team, flare, phase, color, outfit, handGlow, release) {
   const body = rig.root.matrix;
   const headY = 27.5;
   const headZ = 2;
@@ -116,12 +120,15 @@ export function drawMoonkin(rig, batch, stride, casting, team, flare, phase, col
     const foot = rig.setPivot(side * 3.6, 7, 0, side * stride * 0.35);
     rig.drawPart(batch, foot, 'block', 0x8b674c, 0, -3.6, 0, 3.6, 7, 3);
     rig.drawPart(batch, foot, 'head', 0xd3a664, 0, -5.5, 1.5, 2.6, 1.5, 3.6);
-    const wing = rig.setPivot(side * 8.3, 22.6, 0, casting ? -0.75 : -side * stride * 0.3,
-      side * (casting ? 0.69 : 0.22));
+    const charge = release?.charge ?? Number(casting);
+    const lift = side === 1 ? release?.lift ?? 0 : 0;
+    const pitch = MathUtils.lerp(-side * stride * 0.3, -0.75, charge);
+    const wing = rig.setPivot(side * 8.3, 22.6, 0, MathUtils.lerp(pitch, -1.84, lift),
+      side * MathUtils.lerp(0.22, 0.69, Math.max(charge, lift)));
     rig.drawPart(batch, wing, 'head', 0x554175, 0, -4.7, -1.1, 3.4, 7.8, 4.4);
     rig.drawPart(batch, wing, 'head', team, 0, 0, 0.55, 3.7, 2.3, 3.7);
     rig.drawPart(batch, wing, 'head', 0xb395ce, side * 1.9, -8.75, 0.35, 1.0, 4.7, 2.65, -0.2, side * 0.17);
-    if (handGlow) rig.drawHandGlow(wing, handGlow, side * 1.9, -9.15, 1.3);
+    if (handGlow && (!release || side === 1)) rig.drawHandGlow(wing, handGlow, side * 1.9, -9.15, 1.3);
   }
   if (flare) {
     for (let i = 0; i < 3; i++) {
@@ -223,7 +230,7 @@ export function drawDracthyr(rig, batch, head, stride, casting, team, skin, ches
   rig.drawPart(batch, body, 'block', gold, fin.x, fin.y + 1.1, fin.z - 0.6, 0.2, 2.2, 1.2, 0, tailSwing * 0.9);
 }
 
-export function drawTree(rig, batch, stride, casting, team, color, outfit, handGlow) {
+export function drawTree(rig, batch, stride, casting, team, color, outfit, handGlow, release) {
   const body = rig.root.matrix;
   const headY = 27;
   const headZ = 1.7;
@@ -238,11 +245,14 @@ export function drawTree(rig, batch, stride, casting, team, color, outfit, handG
     const root = rig.setPivot(side * 3.8, 9, 0, side * stride * 0.35);
     rig.drawPart(batch, root, 'taper', dark, 0, -4.2, 0, 3, 9, 3, -0.14, side * 0.21);
     rig.drawPart(batch, root, 'head', bark, side * 0.8, -7.6, 2.6, 3.2, 1.55, 3.6);
-    const branch = rig.setPivot(side * 5.6, 24.3, 0, casting ? -1.0 : -side * stride * 0.37, side * 0.59);
+    const charge = release?.charge ?? Number(casting);
+    const lift = side === 1 ? release?.lift ?? 0 : 0;
+    const pitch = MathUtils.lerp(-side * stride * 0.37, -1.0, charge);
+    const branch = rig.setPivot(side * 5.6, 24.3, 0, MathUtils.lerp(pitch, -1.86, lift), side * 0.59);
     rig.drawPart(batch, branch, 'taper', bark, 0, -5.5, 0, 2.55, 12, 2.15, 0, side * 0.12);
     rig.drawPart(batch, branch, 'block', bark, side * 2.5, -8.1, 0.7, 1.6, 6.2, 1.45, 0, side * 0.85);
     rig.drawPart(batch, branch, 'head', newLeaf, side * 2.5, -11.2, 0.9, 3.1, 2.8, 2.5);
-    if (handGlow) rig.drawHandGlow(branch, handGlow, side * 2.5, -11.4, 1.8);
+    if (handGlow && (!release || side === 1)) rig.drawHandGlow(branch, handGlow, side * 2.5, -11.4, 1.8);
     rig.drawPart(batch, branch, 'head', team, side * 1.0, -0.8, 1.8, 2.55, 1.7, 2.05);
   }
   drawSpecFormGear(rig, batch, 'tree', outfit, headY, headZ);

@@ -53,19 +53,31 @@ function handGlowMaterial() {
   });
 }
 
-function castingHandGlow(unit, time) {
+function spellReleaseMotion(unit, time) {
+  const start = unit.spellPoseAt ?? unit.spellPoseUntil - 0.30;
+  const progress = THREE.MathUtils.clamp((time - start) / (unit.spellPoseUntil - start), 0, 1);
+  const falling = 1 - THREE.MathUtils.smoothstep(progress, 0.32, 1);
+  return {
+    lift: THREE.MathUtils.smoothstep(progress, 0, 0.30) * falling,
+    charge: unit.spellPoseFromCast ? 1 - THREE.MathUtils.smoothstep(progress, 0, 0.78) : 0,
+    fade: falling,
+  };
+}
+
+function castingHandGlow(unit, time, release) {
   const skill = unit.castSkill;
   const school = spellSchool({ school: unit.castKind
     ? skill?.handGlowSchool || skill?.fxSchool || skill?.style || unit.castStyle || (unit.castKind === 'heal' ? 'holy' : 'arcane')
     : unit.handGlowSchool || 'arcane' });
   const charge = unit.castKind && unit.castDur > 0
     ? 1 - THREE.MathUtils.clamp((unit.castT - time) / unit.castDur, 0, 1) : 0;
-  const fade = unit.castKind ? 1 : THREE.MathUtils.smoothstep(unit.spellPoseUntil - time, 0, 0.20);
+  const fade = release?.fade ?? 1;
+  const flash = release ? release.lift * 0.46 + fade * 0.14 : 0;
   const pulse = Math.sin(time * 17 + (unit.id || 0)) * 0.09;
   return {
     color: projectileColors[school] ?? projectileColors.arcane,
-    size: (7.4 + charge * 2.0 + pulse * 5) * (0.65 + 0.35 * fade),
-    strength: (0.95 + charge * 0.26 + pulse) * fade * (unit.stealth ? 0.5 : 1),
+    size: (7.4 + charge * 2.0 + pulse * 5 + flash * 2.4) * (0.65 + 0.35 * fade),
+    strength: (0.95 + charge * 0.26 + pulse + flash) * fade * (unit.stealth ? 0.5 : 1),
   };
 }
 
@@ -451,15 +463,17 @@ export class UnitFigures {
     const stride = unit.dead ? 0 : Math.sin(state.stride) * state.gait;
     const mounted = unit.mounted && !unit.dead;
     const mounting = !unit.dead && unit.mountCastUntil > time;
-    const casting = !unit.dead && (unit.castKind || unit.spellPoseUntil > time);
-    const handGlow = casting && !mounted && !mounting ? castingHandGlow(unit, time) : null;
+    const canShowCast = !unit.dead && !mounted && !mounting;
+    const casting = canShowCast && Boolean(unit.castKind);
+    const release = canShowCast && !casting && unit.spellPoseUntil > time ? spellReleaseMotion(unit, time) : null;
+    const handGlow = casting || release ? castingHandGlow(unit, time, release) : null;
     /* 坐姿吃喝：state='food' 时强制原地坐姿 —— 禁止站立进食，
        并绑定轻微休闲动画（呼吸起伏），杜绝僵硬静止。
        任何战斗/位移/开旗都会让 unit.state 变掉，姿态下一帧自动切走。 */
     const eating = !unit.dead && unit.state === 'food';
     const loadout = (isWearableForm(form) && (outfit?.weaponLoadout || appearance?.equipment)) || defaultEquipment(unit, form);
     const color = form === 'wolf' ? undefined : appearance?.color;
-    const strike = unit.dead || casting || mounting || mounted || eating ? null : unit.weaponStrike;
+    const strike = unit.dead || casting || release || mounting || mounted || eating ? null : unit.weaponStrike;
     const motion = strikeMotion(strike, time, loadout.grip);
     this.hitFlash = !unit.dead && unit.hitFlash > 0 ? 0.63 : 0;
     this.shade = unit.dead ? 1 - fall * 0.52 : 1;
@@ -490,20 +504,20 @@ export class UnitFigures {
       case 'bear':
       case 'cat':
       case 'wolf':
-        drawQuadruped(this, batch, form, stride, team, motion.force, color, outfit, handGlow);
+        drawQuadruped(this, batch, form, stride, team, motion.force, color, outfit, handGlow, release);
         break;
       case 'moonkin': {
         const duration = CLASSES.bdruid.skills.burst.burstT;
         const flare = !unit.dead && unit.burstT - time > duration - 0.85;
-        drawMoonkin(this, batch, stride, casting, team, flare, time, color, outfit, handGlow);
+        drawMoonkin(this, batch, stride, casting, team, flare, time, color, outfit, handGlow, release);
         break;
       }
       case 'tree':
-        drawTree(this, batch, stride, casting, team, color, outfit, handGlow);
+        drawTree(this, batch, stride, casting, team, color, outfit, handGlow, release);
         break;
       default:
         drawBiped(this, batch, unit, form, mounted ? 0 : stride, casting, loadout, motion, team,
-          color, outfit, mounted, eating ? time : 0, mounting, handGlow);
+          color, outfit, mounted, eating ? time : 0, mounting, handGlow, release);
     }
     if (chase) {
       const top = this.root.position.y + formHeight(form, appearance) * rise;
