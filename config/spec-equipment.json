@@ -1,1 +1,464 @@
-{}
+{
+  "warrior": [
+    {
+      "id": "starter",
+      "name": "愤怒 · 双手剑",
+      "slots": {
+        "head": "wrath-head",
+        "shoulder": "wrath-shoulder",
+        "chest": "wrath-chest",
+        "legs": "wrath-legs",
+        "hands": "wrath-hands",
+        "back": "wow-15138",
+        "mainHand": "wow-22691"
+      }
+    }
+  ],
+  "pwar": [
+    {
+      "id": "starter",
+      "name": "愤怒 · 剑盾",
+      "slots": {
+        "head": "wrath-head",
+        "shoulder": "ironhold-shoulder",
+        "chest": "wrath-chest",
+        "legs": "wrath-legs",
+        "hands": "wrath-hands",
+        "back": "wow-15138",
+        "mainHand": "wow-19019",
+        "offHand": "wow-32375"
+      }
+    }
+  ],
+  "hpal": [
+    {
+      "id": "starter",
+      "name": "审判 · 治疗锤盾",
+      "slots": {
+        "head": "judgement-head",
+        "shoulder": "judgement-shoulder",
+        "chest": "judgement-chest",
+        "legs": "judgement-legs",
+        "hands": "judgement-hands",
+        "back": "emberfall",
+        "mainHand": "wow-46017",
+        "offHand": "amberlight-shield"
+      }
+    }
+  ],
+  "retpal": [
+    {
+      "id": "starter",
+      "name": "审判 · 双手战锤",
+      "slots": {
+        "head": "judgement-head",
+        "shoulder": "judgement-shoulder",
+        "chest": "judgement-chest",
+        "legs": "judgement-legs",
+        "hands": "redforge-hands",
+        "back": "emberfall",
+        "mainHand": "wow-17182"
+      }
+    }
+  ],
+  "markhunter": [
+    {
+      "id": "starter",
+      "name": "巨龙追猎者 · 战弩",
+      "slots": {
+        "head": "dragonstalker-head",
+        "shoulder": "dragonstalker-shoulder",
+        "chest": "dragonstalker-chest",
+        "legs": "dragonstalker-legs",
+        "hands": "dragonstalker-hands",
+        "back": "wow-15138",
+        "mainHand": "wow-19361"
+      }
+    }
+  ],
+  "survhunter": [
+    {
+      "id": "starter",
+      "name": "巨龙追猎者 · 长矛",
+      "slots": {
+        "head": "dragonstalker-head",
+        "shoulder": "dragonstalker-shoulder",
+        "chest": "reedwatch-chest",
+        "legs": "dragonstalker-legs",
+        "hands": "dragonstalker-hands",
+        "back": "pineveil",
+        "mainHand": "wow-19106"
+      }
+    }
+  ],
+  "bmhunter": [
+    {
+      "id": "starter",
+      "name": "巨龙追猎者 · 猎弓",
+      "slots": {
+        "head": "dragonstalker-head",
+        "shoulder": "dragonstalker-shoulder",
+        "chest": "dragonstalker-chest",
+        "legs": "reedwatch-legs",
+        "hands": "dragonstalker-hands",
+        "back": "pineveil",
+        "mainHand": "wow-18713"
+      }
+    }
+  ],
+  "assassin": [
+    {
+      "id": "starter",
+      "name": "血牙 · 双匕首",
+      "slots": {
+        "head": "bloodfang-head",
+        "shoulder": "bloodfang-shoulder",
+        "chest": "bloodfang-chest",
+        "legs": "bloodfang-legs",
+        "hands": "bloodfang-hands",
+        "back": "emberfall",
+        "mainHand": "wow-18816",
+        "offHand": "amberlight-dagger"
+      }
+    }
+  ],
+  "subtlety": [
+    {
+      "id": "starter",
+      "name": "血牙 · 雾钢双匕",
+      "slots": {
+        "head": "bloodfang-head",
+        "shoulder": "bloodfang-shoulder",
+        "chest": "bloodfang-chest",
+        "legs": "bloodfang-legs",
+        "hands": "ashstride-hands",
+        "back": "wow-15138",
+        "mainHand": "miststeel-dagger",
+        "offHand": "wow-18816"
+      }
+    }
+  ],
+  "discpriest": [
+    {
+      "id": "starter",
+      "name": "卓越 · 治疗法杖",
+      "slots": {
+        "head": "transcendence-head",
+        "shoulder": "transcendence-shoulder",
+        "chest": "transcendence-chest",
+        "legs": "transcendence-legs",
+        "hands": "transcendence-hands",
+        "back": "pineveil",
+        "mainHand": "wow-22631"
+      }
+    }
+  ],
+  "shadowpriest": [
+    {
+      "id": "starter",
+      "name": "卓越 · 魔杖与宝珠",
+      "slots": {
+        "head": "transcendence-head",
+        "shoulder": "transcendence-shoulder",
+        "chest": "starweave-chest",
+        "legs": "transcendence-legs",
+        "hands": "transcendence-hands",
+        "back": "wow-15138",
+        "mainHand": "wow-19861",
+        "offHand": "wow-19366"
+      }
+    }
+  ],
+  "rstsham": [
+    {
+      "id": "starter",
+      "name": "无尽风暴 · 治疗锤盾",
+      "slots": {
+        "head": "ten-storms-head",
+        "shoulder": "ten-storms-shoulder",
+        "chest": "ten-storms-chest",
+        "legs": "ten-storms-legs",
+        "hands": "ten-storms-hands",
+        "back": "pineveil",
+        "mainHand": "wow-46017",
+        "offHand": "miststeel-shield"
+      }
+    }
+  ],
+  "elsham": [
+    {
+      "id": "starter",
+      "name": "无尽风暴 · 元素法杖",
+      "slots": {
+        "head": "ten-storms-head",
+        "shoulder": "ten-storms-shoulder",
+        "chest": "ten-storms-chest",
+        "legs": "ten-storms-legs",
+        "hands": "rainward-hands",
+        "back": "wow-15138",
+        "mainHand": "miststeel-staff"
+      }
+    }
+  ],
+  "ensham": [
+    {
+      "id": "starter",
+      "name": "无尽风暴 · 双斧",
+      "slots": {
+        "head": "ten-storms-head",
+        "shoulder": "ten-storms-shoulder",
+        "chest": "ten-storms-chest",
+        "legs": "rainward-legs",
+        "hands": "ten-storms-hands",
+        "back": "wow-15138",
+        "mainHand": "wow-17068",
+        "offHand": "miststeel-axe"
+      }
+    }
+  ],
+  "firemage": [
+    {
+      "id": "starter",
+      "name": "灵风 · 琥炬法杖",
+      "slots": {
+        "head": "netherwind-head",
+        "shoulder": "netherwind-shoulder",
+        "chest": "dawnweave-chest",
+        "legs": "netherwind-legs",
+        "hands": "netherwind-hands",
+        "back": "emberfall",
+        "mainHand": "amberlight-staff"
+      }
+    }
+  ],
+  "frostmage": [
+    {
+      "id": "starter",
+      "name": "灵风 · 雾钢法杖",
+      "slots": {
+        "head": "netherwind-head",
+        "shoulder": "netherwind-shoulder",
+        "chest": "netherwind-chest",
+        "legs": "netherwind-legs",
+        "hands": "netherwind-hands",
+        "back": "wow-15138",
+        "mainHand": "miststeel-staff"
+      }
+    }
+  ],
+  "affwarlock": [
+    {
+      "id": "starter",
+      "name": "复仇 · 魔杖与宝珠",
+      "slots": {
+        "head": "nemesis-head",
+        "shoulder": "nemesis-shoulder",
+        "chest": "nemesis-chest",
+        "legs": "nemesis-legs",
+        "hands": "nemesis-hands",
+        "back": "wow-15138",
+        "mainHand": "wow-19861",
+        "offHand": "wow-19366"
+      }
+    }
+  ],
+  "deswarlock": [
+    {
+      "id": "starter",
+      "name": "复仇 · 琥炬法杖",
+      "slots": {
+        "head": "nemesis-head",
+        "shoulder": "nemesis-shoulder",
+        "chest": "nemesis-chest",
+        "legs": "nemesis-legs",
+        "hands": "dawnweave-hands",
+        "back": "emberfall",
+        "mainHand": "amberlight-staff"
+      }
+    }
+  ],
+  "wwmonk": [
+    {
+      "id": "starter",
+      "name": "天神助祭 · 双爪",
+      "slots": {
+        "head": "august-acolyte-head",
+        "shoulder": "august-acolyte-shoulder",
+        "chest": "august-acolyte-chest",
+        "legs": "august-acolyte-legs",
+        "back": "august-acolyte-back",
+        "hands": "august-acolyte-hands",
+        "mainHand": "wow-18203",
+        "offHand": "wow-18202"
+      }
+    }
+  ],
+  "mwmonk": [
+    {
+      "id": "starter",
+      "name": "天神助祭 · 治疗法杖",
+      "slots": {
+        "head": "august-acolyte-head",
+        "shoulder": "august-acolyte-shoulder",
+        "chest": "august-acolyte-chest",
+        "legs": "august-acolyte-legs",
+        "back": "august-acolyte-back",
+        "hands": "thornleaf-hands",
+        "mainHand": "wow-22631"
+      }
+    }
+  ],
+  "gdruid": [
+    {
+      "id": "starter",
+      "name": "怒风 · 守护法杖",
+      "slots": {
+        "head": "stormrage-head",
+        "shoulder": "stormrage-shoulder",
+        "chest": "stormrage-chest",
+        "legs": "stormrage-legs",
+        "hands": "stormrage-hands",
+        "back": "pineveil",
+        "mainHand": "miststeel-staff"
+      }
+    }
+  ],
+  "fdruid": [
+    {
+      "id": "starter",
+      "name": "怒风 · 琥炬长杖",
+      "slots": {
+        "head": "stormrage-head",
+        "shoulder": "stormrage-shoulder",
+        "chest": "stormrage-chest",
+        "legs": "stormrage-legs",
+        "hands": "thornleaf-hands",
+        "back": "pineveil",
+        "mainHand": "amberlight-staff"
+      }
+    }
+  ],
+  "rdruid": [
+    {
+      "id": "starter",
+      "name": "怒风 · 治疗法杖",
+      "slots": {
+        "head": "stormrage-head",
+        "shoulder": "stormrage-shoulder",
+        "chest": "thornleaf-chest",
+        "legs": "stormrage-legs",
+        "hands": "stormrage-hands",
+        "back": "pineveil",
+        "mainHand": "wow-22631"
+      }
+    }
+  ],
+  "bdruid": [
+    {
+      "id": "starter",
+      "name": "怒风 · 星月法杖",
+      "slots": {
+        "head": "stormrage-head",
+        "shoulder": "stormrage-shoulder",
+        "chest": "stormrage-chest",
+        "legs": "ashstride-legs",
+        "hands": "stormrage-hands",
+        "back": "wow-15138",
+        "mainHand": "miststeel-staff"
+      }
+    }
+  ],
+  "fdk": [
+    {
+      "id": "starter",
+      "name": "苍白骑士 · 双剑",
+      "slots": {
+        "head": "pale-rider-head",
+        "shoulder": "pale-rider-shoulder",
+        "chest": "pale-rider-chest",
+        "legs": "pale-rider-legs",
+        "back": "pale-rider-back",
+        "hands": "pale-rider-hands",
+        "mainHand": "miststeel-sword",
+        "offHand": "wow-19019"
+      }
+    }
+  ],
+  "bdk": [
+    {
+      "id": "starter",
+      "name": "苍白骑士 · 双手战斧",
+      "slots": {
+        "head": "pale-rider-head",
+        "shoulder": "pale-rider-shoulder",
+        "chest": "pale-rider-chest",
+        "legs": "pale-rider-legs",
+        "back": "emberfall",
+        "hands": "redforge-hands",
+        "mainHand": "wow-49623"
+      }
+    }
+  ],
+  "havoc": [
+    {
+      "id": "starter",
+      "name": "虚无行者 · 双持埃辛诺斯",
+      "slots": {
+        "head": "netherwalker-head",
+        "shoulder": "netherwalker-shoulder",
+        "chest": "netherwalker-chest",
+        "legs": "netherwalker-legs",
+        "back": "netherwalker-back",
+        "hands": "netherwalker-hands",
+        "mainHand": "wow-32837",
+        "offHand": "wow-32838"
+      }
+    }
+  ],
+  "vengeance": [
+    {
+      "id": "starter",
+      "name": "虚无行者 · 雾钢战刃",
+      "slots": {
+        "head": "netherwalker-head",
+        "shoulder": "netherwalker-shoulder",
+        "chest": "netherwalker-chest",
+        "legs": "netherwalker-legs",
+        "back": "wow-15138",
+        "hands": "ashstride-hands",
+        "mainHand": "miststeel-glaive",
+        "offHand": "wow-32838"
+      }
+    }
+  ],
+  "devastation": [
+    {
+      "id": "starter",
+      "name": "大地守护者 · 琥炬法杖",
+      "slots": {
+        "head": "earth-warder-head",
+        "shoulder": "earth-warder-shoulder",
+        "chest": "earth-warder-chest",
+        "legs": "reedwatch-legs",
+        "back": "earth-warder-back",
+        "hands": "earth-warder-hands",
+        "mainHand": "amberlight-staff"
+      }
+    }
+  ],
+  "preservation": [
+    {
+      "id": "starter",
+      "name": "大地守护者 · 治疗法杖",
+      "slots": {
+        "head": "earth-warder-head",
+        "shoulder": "earth-warder-shoulder",
+        "chest": "earth-warder-chest",
+        "legs": "earth-warder-legs",
+        "back": "earth-warder-back",
+        "hands": "rainward-hands",
+        "mainHand": "wow-22631"
+      }
+    }
+  ]
+}
