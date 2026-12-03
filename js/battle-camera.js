@@ -11,13 +11,22 @@ const VIEW_DIRECTIONS = {
 };
 const PAN_STEP_SECONDS = 0.15;
 const PAN_HOLD_DELAY = 180;
+const CHASE_PITCH = -0.22;
+export const CHASE_PITCH_LIMIT = 0.58;
+const CHASE_CLEARANCE = 2;
+const UP = new Vector3(0, 1, 0);
 const EDITABLE = 'input, select, textarea, [contenteditable]:not([contenteditable="false"])';
 const DIALOG = '#lineup-modal:not(.hidden), #result:not(.hidden)';
 
 export class BattleCamera {
   constructor(camera, controls, container, directionPad) {
     this.camera = camera;
-    this.firstPersonCamera = new PerspectiveCamera(65, camera.aspect, 1, camera.far);
+    this.chaseCamera = new PerspectiveCamera(65, camera.aspect, 1, camera.far);
+    this.chaseEye = new Vector3();
+    this.chasePivot = new Vector3();
+    this.chaseDirection = new Vector3();
+    this.chaseProbe = new Vector3();
+    this.chaseDistance = null;
     this.controls = controls;
     this.container = container;
     this.keys = new Set();
@@ -46,10 +55,14 @@ export class BattleCamera {
     win.addEventListener('keydown', event => {
       if (!this.keyboardAvailable(event.target) || event.altKey || event.ctrlKey || event.metaKey) return;
       if (event.code === 'Escape' && this.followedUnitId !== null) {
+        if (this.onEscape?.()) {
+          event.preventDefault();
+          return;
+        }
         this.stopFollowing();
         return;
       }
-      if (this.isFirstPerson || !MOVEMENT_KEYS.has(event.code)) return;
+      if (this.isChaseView || !MOVEMENT_KEYS.has(event.code)) return;
       event.preventDefault();
       if (!event.repeat) this.keys.add(event.code);
     });
@@ -81,7 +94,7 @@ export class BattleCamera {
     for (const button of pad.querySelectorAll('[data-camera-pan]')) {
       const direction = VIEW_DIRECTIONS[button.dataset.cameraPan];
       button.addEventListener('pointerdown', event => {
-        if (event.button !== 0 || !event.isPrimary || this.panPress || this.isFirstPerson || !this.inputAvailable()) return;
+        if (event.button !== 0 || !event.isPrimary || this.panPress || this.isChaseView || !this.inputAvailable()) return;
         button.setPointerCapture(event.pointerId);
         this.panPress = { button, direction, id: event.pointerId, startedAt: performance.now(), holding: false };
       });
@@ -96,7 +109,7 @@ export class BattleCamera {
       });
       button.addEventListener('click', event => {
         // Pointer activation is handled above. Keep native keyboard and assistive clicks.
-        if (event.detail === 0 && !this.isFirstPerson && this.inputAvailable()) this.panSteps.add(direction);
+        if (event.detail === 0 && !this.isChaseView && this.inputAvailable()) this.panSteps.add(direction);
       });
     }
   }
@@ -163,15 +176,16 @@ export class BattleCamera {
     }
   }
 
-  get isFirstPerson() { return this.viewMode === 'first-person'; }
+  get isChaseView() { return this.viewMode === 'chase'; }
 
-  get activeCamera() { return this.isFirstPerson ? this.firstPersonCamera : this.camera; }
+  get activeCamera() { return this.isChaseView ? this.chaseCamera : this.camera; }
 
   selectUnit(id, mode) {
     if (this.followedUnitId === id && this.viewMode === mode) return;
     this.followedUnitId = id;
     this.viewMode = mode;
-    this.controls.enabled = !this.isFirstPerson;
+    this.chaseDistance = null;
+    this.controls.enabled = !this.isChaseView;
     this.container.dispatchEvent(new CustomEvent('battle-camera-change', {
       detail: { followedUnitId: id, viewMode: mode },
     }));
@@ -186,7 +200,7 @@ export class BattleCamera {
     this.clearInput();
     this.fitOnResize = false;
     this.wasDead = unit.dead;
-    this.observedDeaths = mode === 'first-person' ? unit.deaths : null;
+    this.observedDeaths = mode === 'chase' ? unit.deaths : null;
     this.setView(() => {
       const offset = this.delta.copy(this.camera.position).sub(this.controls.target);
       offset.clampLength(this.controls.minDistance, 510);
@@ -196,14 +210,14 @@ export class BattleCamera {
     this.selectUnit(unit.id, mode);
   }
 
-  toggleFirstPerson(sim) {
+  toggleChaseView(sim) {
     const unit = this.followedUnitId === null ? null : sim.unitById(this.followedUnitId);
     if (!unit || unit.dead) return;
-    this.follow(unit, sim, this.isFirstPerson ? 'third-person' : 'first-person');
+    this.follow(unit, sim, this.isChaseView ? 'third-person' : 'chase');
   }
 
-  firstPersonUnit(sim, restoreOverview) {
-    if (!this.isFirstPerson) return null;
+  chaseUnit(sim, restoreOverview) {
+    if (!this.isChaseView) return null;
     const unit = sim.unitById(this.followedUnitId);
     if (unit && !unit.dead && unit.deaths === this.observedDeaths) return unit;
     this.stopFollowing();
@@ -211,9 +225,31 @@ export class BattleCamera {
     return null;
   }
 
-  updateFirstPersonPose({ x, y, z, yaw }) {
-    this.firstPersonCamera.position.set(x, y, z);
-    this.firstPersonCamera.lookAt(x + Math.sin(yaw), y, z + Math.cos(yaw));
+  updateChasePose({ x, y, z, yaw, height, top }, pitch = 0, dt = 0, occlusion) {
+    const eye = this.chaseEye.set(x, y, z);
+    const lift = Math.max(3, top + 5 - y);
+    const headroom = occlusion?.distance(eye, UP, lift + CHASE_CLEARANCE) ?? lift + CHASE_CLEARANCE;
+    const pivot = this.chasePivot.copy(eye);
+    pivot.y += Math.min(lift, Math.max(0, headroom - CHASE_CLEARANCE));
+
+    const angle = CHASE_PITCH + MathUtils.clamp(pitch, -CHASE_PITCH_LIMIT, CHASE_PITCH_LIMIT);
+    const horizontal = Math.cos(angle);
+    const back = this.chaseDirection.set(-Math.sin(yaw) * horizontal, -Math.sin(angle), -Math.cos(yaw) * horizontal);
+    const desired = Math.max(42, height * 2.4);
+    let allowed = desired;
+    if (occlusion) {
+      for (const side of [0, -CHASE_CLEARANCE, CHASE_CLEARANCE]) {
+        const origin = this.chaseProbe.copy(pivot);
+        origin.x += Math.cos(yaw) * side;
+        origin.z -= Math.sin(yaw) * side;
+        const clear = occlusion.distance(origin, back, allowed + CHASE_CLEARANCE);
+        allowed = Math.max(0.05, Math.min(allowed, clear - CHASE_CLEARANCE));
+      }
+    }
+    this.chaseDistance = this.chaseDistance === null || allowed <= this.chaseDistance
+      ? allowed : MathUtils.lerp(this.chaseDistance, allowed, 1 - Math.exp(-8 * dt));
+    this.chaseCamera.position.copy(pivot).addScaledVector(back, this.chaseDistance);
+    this.chaseCamera.lookAt(pivot);
   }
 
   update(dt, sim, width, depth, overviewScale = 1) {

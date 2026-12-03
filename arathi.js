@@ -68,9 +68,54 @@ function fallDamageAtHeight(cls, height) {
   return fallDamageFor(cls) * clamp((height - 12) / (96 - 12), 0, 1);
 }
 
+var ARATHI_DETOUR_POINTS = [
+  ...ARATHI_WALLS.flatMap(({ centerX, centerY, cos, sin, halfX, halfY }) =>
+    [-1, 1].flatMap(sx => [-1, 1].map(sy => {
+      const x = sx * (halfX + 5), y = sy * (halfY + 5);
+      return { x: centerX + x * cos + y * sin, y: centerY - x * sin + y * cos };
+    }))),
+  ...ROAD_PATHS.flatMap(path => path.map(([x, y]) => ({ x, y }))),
+  ...RAMPS.flatMap(ramp => [{ x: ramp.x1, y: ramp.y1 }, { x: ramp.x2, y: ramp.y2 }]),
+].filter(point => arathiCanStand(point.x, point.y));
+
+function arathiObstacleRoute(unit, goal) {
+  const near = ARATHI_DETOUR_POINTS.filter(point => dist(point.x, point.y, unit.x, unit.y) < 145);
+  const fromWater = inRiver(unit.x, unit.y), toWater = inRiver(goal.x, goal.y);
+  const canConnect = (a, b) => arathiClearSegment(a, b)
+    && (fromWater || toWater || !segCrossRiver(a.x, a.y, b.x, b.y));
+  const points = [unit, ...near, goal];
+  const last = points.length - 1;
+  const cost = points.map(() => Infinity), previous = points.map(() => -1);
+  const pending = new Set(points.keys());
+  cost[0] = 0;
+  while (pending.size) {
+    let current = -1, best = Infinity;
+    for (const i of pending) {
+      const estimate = cost[i] + dist(points[i].x, points[i].y, goal.x, goal.y);
+      if (estimate < best) { current = i; best = estimate; }
+    }
+    if (current < 0) return [];
+    if (current === last) {
+      const path = [];
+      for (let i = last; i > 0; i = previous[i]) path.push(points[i]);
+      return path.reverse();
+    }
+    pending.delete(current);
+    const a = points[current];
+    for (const i of pending) {
+      const b = points[i], next = cost[current] + dist(a.x, a.y, b.x, b.y);
+      if (next >= cost[i] || !canConnect(a, b)) continue;
+      cost[i] = next;
+      previous[i] = current;
+    }
+  }
+  return [];
+}
+
 
 var ArathiRules = {
   battlefield: 'arathi',
+  supportsPlayerCommand: true,
   defaultTarget: 2000,
   defaultTime: 200,
   defaultRespawn: RESPAWN_WAVE,
@@ -85,11 +130,25 @@ var ArathiRules = {
   sight: hasTerrainSight,
   shouldDisengage(unit, distance) { return distance > this.chaseLimit(unit); },
   interruptObjective(unit, hit) { if (unit.capNode) this.cancelUnitCap(unit, hit); },
+  controlObjective(unit) {
+    if (unit.capNode) {
+      unit.state = 'capture';
+      return true;
+    }
+    const node = this.nodes.find(n => Math.hypot(unit.x - n.x, (unit.y - n.y) / 0.86) <= n.r * 0.95
+      && this.canCapture(unit, n));
+    if (!node) return false;
+    unit.state = 'capture';
+    this.beginCap(node, unit);
+    return true;
+  },
   prepareKnockback(source, target, distance) {
     return this.knockOff(source, target, distance) ? { x: target.x, y: target.y } : null;
   },
   finishKnockback(source, target, origin) {
     if (!origin) return;
+    const start = heightAt(origin.x, origin.y), end = heightAt(target.x, target.y);
+    if (start === 'r' || end === 'r' || end >= start) return;
     this.dropDown(target, inRiver(target.x, target.y),
       dropHeight(origin.x, origin.y, target.x, target.y), source, 'knockDropT');
     this.stat.knockoff = (this.stat.knockoff || 0) + 1;
@@ -99,8 +158,35 @@ var ArathiRules = {
     const id = unit.respawnGraveyard ?? this.graveyardAt(unit.side, unit.deathX ?? unit.x, unit.deathY ?? unit.y);
     return ARATHI_GRAVEYARDS[id];
   },
-  onSpawn(unit) { unit.respawnGraveyard = null; },
+  onSpawn(unit, base) {
+    unit.respawnGraveyard = null;
+    unit.arathiDetour = null;
+    if (!arathiCanStand(unit.x, unit.y)) {
+      unit.x = base.x;
+      unit.y = base.y;
+    }
+  },
   onDeath(unit) { unit.respawnGraveyard = this.graveyardAt(unit.side, unit.x, unit.y); },
+  petSpawnPoint(unit) {
+    const point = { x: unit.x + (unit.side === 'p' ? -18 : 18), y: unit.y + 10 };
+    return arathiClearSegment(unit, point) ? point : { x: unit.x, y: unit.y };
+  },
+  movePet(pet, anchor, x, y, dt) {
+    if (x === pet.x && y === pet.y) return;
+    const step = traceArathiGround(pet.x, pet.y, x, y);
+    if (step.block || pet.arathiDetour?.points.length) {
+      this.moveTo(pet, anchor.x, anchor.y, dt, 1, false, undefined, false, false);
+    }
+    else { pet.x = step.x; pet.y = step.y; }
+  },
+  displace(unit, x, y, knockback) {
+    const step = traceArathiGround(unit.x, unit.y, x, y);
+    const landing = knockback && step.downhill ? arathiDropLanding(unit.x, unit.y, x, y) : null;
+    unit.x = (landing || step).x;
+    unit.y = (landing || step).y;
+    unit.h = heightAt(unit.x, unit.y);
+    unit.arathiDetour = null;
+  },
   updateBattlefieldAlerts() { this.updateAlerts(); },
   updateBattlefieldSupplies(dt) { this.updateCrates(dt); },
   beforeProjectiles(dt) { this.updateNodes(dt); },
@@ -1901,7 +1987,7 @@ var ArathiRules = {
     if (pct > 0) this.hurt(u, u.maxHp * pct, from || null);
   },
 
-  moveTo(u, tx, ty, dt, mul, noNav) {
+  moveTo(u, tx, ty, dt, mul, noNav, _goal, manual = false, allowDrop = true) {
     let gx = tx, gy = ty, dropOK = false;
     if (!noNav) {
       const c = u.nav;
@@ -1914,116 +2000,96 @@ var ArathiRules = {
       }
     }
 
+    const goal = { x: gx, y: gy };
+    const route = manual ? null : u.arathiDetour;
+    if (route && dist(route.goal.x, route.goal.y, gx, gy) < 18) {
+      while (route.points.length && dist(u.x, u.y, route.points[0].x, route.points[0].y) < 0.6) route.points.shift();
+      if (route.points.length) {
+        ({ x: gx, y: gy } = route.points[0]);
+        dropOK = false;
+      }
+    } else if (!manual) {
+      u.arathiDetour = null;
+    }
+
     const dx = gx - u.x, dy = gy - u.y;
     const d = Math.hypot(dx, dy);
-    if (d < 0.6) return;
+    if (d < 0.6 || dt <= 0) return;
     u.tryMove = true;
 
-    // 高度层：低处爬不上去，高处掉下去要摔
     const h0 = heightAt(u.x, u.y);
-    if (h0 === 'r') { const r0 = onRampAt(u.x, u.y); if (r0) u.lastRamp = r0; }
-    const sp = this.movementSpeed(u) * (mul || 1) * walkingSpeedFactor(u.x, u.y, dx, dy, h0);
-    const k = Math.min(1, (sp * dt) / d);
-
-    const nx = u.x + dx * k, ny = u.y + dy * k;
-    const h1 = heightAt(nx, ny);
-
-    /* 挡不挡，两条：
-       1) 真要往上爬一层；
-       2) 从台地外面跨进台地（精确边界，不看栅格）。
-       第 2 条是因为台地的边正好压在 8px 栅格的格线上：贴着崖线的那一圈格子
-       常常被算成平地，人能一步「穿」进崖壁里，然后就一半在台上、一半在崖外，
-       导航在「在岛上」和「在水里」两套判断之间来回翻，磨到比赛结束都不动。
-       按精确边界卡一下，台地的边就真是一条墙，想上去只能走坡道。 */
-    const climb = h0 !== 'r' && h1 !== 'r' && h0 !== h1 && h1 > h0;
-    const wallIn = h0 !== 'r' && h1 !== 'r'
-      && terrainK(u.x, u.y, TERRAIN_BS) > 1 && terrainK(nx, ny, TERRAIN_BS) <= 1;
-    const fall = h0 !== 'r' && h1 !== 'r' && h0 !== h1 && h1 < h0;
-    /* 跳崖只有在两种情况下才真的往下跃：
-         1) 导航明确判为「危急、绕路太远」（navTo 给的 drop 标记，canRiskDrop 已挡掉残血）；
-         2) 落点是水，扑进去只是溅水花、不扣血（canDive 挡掉残血，水速太慢等于送死）。
-       其余跨层踏空一律当成撞墙：贴着崖边横移找坡道，绝不白丢 50% 血。
-       以前这里 fall 无条件真跳，基地开在坑边/台地凸角上，人一出生朝桥头走
-       就切过坑缘掉下去，一局能白白重伤好几个人。 */
-    let landingX = nx, landingY = ny, fallHeight = 0, intoWater = false, willDrop = false;
-    if (fall) {
-      const jump = Math.min(30, d);
-      const jx = u.x + (dx / d) * jump, jy = u.y + (dy / d) * jump;
-      if (heightAt(jx, jy) === h1) { landingX = jx; landingY = jy; }
-      fallHeight = dropHeight(u.x, u.y, landingX, landingY);
-      intoWater = inRiver(landingX, landingY);
-      willDrop = intoWater ? this.canDive(u) : dropOK && this.canRiskDrop(u, fallHeight);
+    if (h0 === 'r') {
+      const ramp = onRampAt(u.x, u.y);
+      if (ramp) u.lastRamp = ramp;
     }
-    if (climb || wallIn || fall) {
-      if (climb || wallIn || (fall && !willDrop)) {
-        /* 崖壁挡着，往上爬不上去，就贴着崖壁横着挪，绕不过去也该先挪到坡道口。
-           两个坑都在这儿：
-           1) 侧移方向以前是现算的 `u.face >= 0 ? 1 : -1`，而 u.face 又被
-              侧移本身改写 —— 一挪就翻面，下一帧镜像往另一边挪，一左一右
-              1px，看着就是人在崖边哆嗦。改成进门时锁一个方向（u.slipSide），
-              顺利走起来才解锁。
-           2) 蹭了半秒还挪不动，就别再试着「贴着墙滑」了：直接朝脚下
-              最宽敞的方向迈一步（clearDir）。那是真正在位移，不是原地磨。 */
-        u.blockT = (u.blockT || 0) + dt;
-        if (u.slipSide == null) u.slipSide = u.face >= 0 ? 1 : -1;
-        const side = u.slipSide;
-
-        const slip = (list, keepFace) => {
-          for (const ang of list) {
-            const ca = Math.cos(ang), sa = Math.sin(ang) * side;
-            const tx2 = dx * ca - dy * sa, ty2 = dx * sa + dy * ca;
-            const td = Math.hypot(tx2, ty2) || 1;
-            const sx = u.x + (tx2 / td) * sp * dt, sy = u.y + (ty2 / td) * sp * dt;
-            if (heightAt(sx, sy) !== h0) continue;
-            u.x = sx; u.y = sy;
-            u.moving = true;
-            u.walk = (u.walk || 0) + (dt * sp) / 24;
-            if (keepFace) u.face = tx2 >= 0 ? 1 : -1;
-            return true;
-          }
-          return false;
-        };
-
-        if (u.blockT < 0.55 && slip([0.7, 1.05, 1.4, 1.75, 2.1, 2.45, 2.7], false)) {
-          if (u.blockT > 1) { u.nav = null; u.blockT = 0; u.slipSide = null; }
-          return;
-        }
-        if (u.blockT < 0.55 && slip([1.1, 1.5, 1.9, 2.3], true)) {
-          if (u.blockT > 1) { u.nav = null; u.blockT = 0; u.slipSide = null; }
-          return;
-        }
-        /* 贴着墙也挪不动：朝最宽敞的方向迈一步，然后把导航缓存丢掉重算。
-           连 24px 的出路都没有就退而求其次找 6px —— 走一小步也好过杵着。 */
-        const cp = this.clearDirCached(u) || this.clearDir(u, 6);
-        if (cp) {
-          const cd2 = Math.hypot(cp.x - u.x, cp.y - u.y) || 1;
-          const step = Math.min(cd2, sp * dt);
-          u.x += ((cp.x - u.x) / cd2) * step;
-          u.y += ((cp.y - u.y) / cd2) * step;
-          u.moving = true;
-          u.walk = (u.walk || 0) + (dt * sp) / 24;
-        }
-        u.nav = null;
-        u.blockT = 0;
-        return;
-      }
-
-      u.x = landingX;
-      u.y = landingY;
+    const sp = this.movementSpeed(u, u.speed ?? 260) * (mul || 1)
+      * walkingSpeedFactor(u.x, u.y, dx, dy, h0);
+    const fraction = Math.min(1, sp * dt / d);
+    const nx = u.x + dx * fraction, ny = u.y + dy * fraction;
+    const step = traceArathiGround(u.x, u.y, nx, ny);
+    const advance = (x, y) => {
+      const moved = dist(u.x, u.y, x, y);
+      if (!moved) return false;
+      u.x = x; u.y = y;
+      if (u.mounted && inRiver(x, y)) this.dismount(u);
       u.moving = true;
+      u.walk = (u.walk || 0) + moved / 24;
+      return true;
+    };
+
+    if (allowDrop && step.downhill && (dropOK || this.canDive(u))) {
+      const reach = Math.min(30, d) / d;
+      const landing = arathiDropLanding(u.x, u.y, u.x + dx * reach, u.y + dy * reach);
+      if (landing) {
+        const height = dropHeight(u.x, u.y, landing.x, landing.y);
+        const wet = inRiver(landing.x, landing.y);
+        if (wet ? this.canDive(u) : dropOK && this.canRiskDrop(u, height)) {
+          advance(landing.x, landing.y);
+          u.face = dx >= 0 ? 1 : -1;
+          this.dropDown(u, wet, height);
+          return;
+        }
+      }
+    }
+
+    if (!step.block) {
+      advance(step.x, step.y);
       u.face = dx >= 0 ? 1 : -1;
-      this.dropDown(u, intoWater, fallHeight);
+      u.blockT = 0;
+      u.slipSide = null;
       return;
     }
 
-    u.x = nx;
-    u.y = ny;
-    if (u.mounted && inRiver(nx, ny)) this.dismount(u);
-    u.moving = true;
-    u.face = dx >= 0 ? 1 : -1;
-    u.walk = (u.walk || 0) + (dt * sp) / 24;
+    if (advance(step.x, step.y) || manual) return;
+    if ((step.block === 'wall' || step.block === 'slope') &&
+        (!route || route.points.length || this.t >= route.retryAt)) {
+      const points = arathiObstacleRoute(u, goal);
+      u.arathiDetour = { goal, points, retryAt: this.t + 0.8 };
+      if (points.length) return;
+    }
+
+    // Cliff edges still use the tactical path and its established escape behaviour.
+    u.blockT = (u.blockT || 0) + dt;
+    if (u.slipSide == null) u.slipSide = u.face >= 0 ? 1 : -1;
+    if (u.blockT < 0.55) {
+      for (const angle of [0.7, 1.05, 1.4, 1.75, 2.1, 2.45, 2.7]) {
+        const cos = Math.cos(angle), sin = Math.sin(angle) * u.slipSide;
+        const x = u.x + (dx * cos - dy * sin) * sp * dt / d;
+        const y = u.y + (dx * sin + dy * cos) * sp * dt / d;
+        if (heightAt(x, y) !== h0 || traceArathiGround(u.x, u.y, x, y).block) continue;
+        advance(x, y);
+        return;
+      }
+    }
+    const cp = this.clearDirCached(u) || this.clearDir(u, 6);
+    if (cp) {
+      const cd = dist(u.x, u.y, cp.x, cp.y) || 1;
+      const f = Math.min(1, sp * dt / cd);
+      const escape = traceArathiGround(u.x, u.y, u.x + (cp.x - u.x) * f, u.y + (cp.y - u.y) * f);
+      advance(escape.x, escape.y);
+    }
+    u.nav = null;
     u.blockT = 0;
-    u.slipSide = null;   // 走通了，下次撞墙重新挑方向
   },
 
   /* 远程被贴脸时边打边退。
@@ -2047,8 +2113,9 @@ var ArathiRules = {
     const ux = -dx / d, uy = -dy / d;    // 「远离敌人」的单位向量
     const go = (vx, vy, a) => {
       const step = sp * dt * walkingSpeedFactor(u.x, u.y, vx * HG_CELL, vy * HG_CELL, h0);
-      u.x += vx * step; u.y += vy * step;
-      u.moving = true;
+      const next = traceArathiGround(u.x, u.y, u.x + vx * step, u.y + vy * step);
+      if (next.x === u.x && next.y === u.y) return;
+      u.x = next.x; u.y = next.y; u.moving = true;
       u.kiteA = a;
       if (!wet && inRiver(u.x, u.y)) this.dropDown(u, true);   // 溅水花，不摔伤
       u.face = dx >= 0 ? 1 : -1;
@@ -2062,8 +2129,7 @@ var ArathiRules = {
       for (let s = 20; s <= 54; s += 17) {
         const px = u.x + vx * s, py = u.y + vy * s;
         if (px < 34 || px > FIELD.w - 34 || py < 34 || py > FIELD.h - 34) { clear = false; break; }
-        const hh = heightAt(px, py);
-        if (h0 !== 'r' && hh !== 'r' && hh !== h0) { clear = false; break; }
+        if (traceArathiGround(u.x, u.y, px, py).block) { clear = false; break; }
         if (!wet && inRiver(px, py)) { clear = false; break; }
       }
       if (!clear) break;
@@ -2079,12 +2145,13 @@ var ArathiRules = {
         const a = k * 0.35;
         const ca = Math.cos(a), sa = Math.sin(a);
         const vx = ux * ca - uy * sa, vy = ux * sa + uy * ca;
+        let px0 = u.x, py0 = u.y;
         for (let s = 12; s <= 48; s += 12) {
           const px = u.x + vx * s, py = u.y + vy * s;
           if (px < 30 || px > FIELD.w - 30 || py < 30 || py > FIELD.h - 30) break;
-          const hh = heightAt(px, py);
-          if (h0 !== 'r' && hh !== 'r' && hh !== h0) break;   // 中间隔着一层崖，跳不过去
+          if (traceArathiGround(px0, py0, px, py).block) break;
           if (inRiver(px, py)) { if (Math.abs(a) < ba) { ba = Math.abs(a); bw = { vx, vy, a }; } break; }
+          px0 = px; py0 = py;
         }
       }
       if (bw) { go(bw.vx, bw.vy, bw.a); return; }
@@ -2097,13 +2164,14 @@ var ArathiRules = {
       const ca = Math.cos(a), sa = Math.sin(a);
       const vx = ux * ca - uy * sa, vy = ux * sa + uy * ca;
       let run = 0;
+      let px0 = u.x, py0 = u.y;
       for (let s = 9; s <= 54; s += 9) {
         const px = u.x + vx * s, py = u.y + vy * s;
         if (px < 34 || px > FIELD.w - 34 || py < 34 || py > FIELD.h - 34) break;
-        const hh = heightAt(px, py);
-        if (h0 !== 'r' && hh !== 'r' && hh !== h0) break;      // 跨层
+        if (traceArathiGround(px0, py0, px, py).block) break;
         if (!wet && inRiver(px, py)) break;                    // 陆地上不往水里退
         run = s;
+        px0 = px; py0 = py;
       }
       if (run < 9) continue;
       let sc = Math.min(run, 54) + ca * 46;
@@ -2120,10 +2188,7 @@ var ArathiRules = {
     const cp = this.clearDirCached(u) || this.clearDir(u, 6);
     if (cp) {
       const cdd = Math.hypot(cp.x - u.x, cp.y - u.y) || 1;
-      const st = Math.min(cdd, sp * dt * walkingSpeedFactor(u.x, u.y, cp.x - u.x, cp.y - u.y, h0));
-      u.x += ((cp.x - u.x) / cdd) * st;
-      u.y += ((cp.y - u.y) / cdd) * st;
-      u.moving = true;
+      go((cp.x - u.x) / cdd, (cp.y - u.y) / cdd, null);
     }
     u.kiteA = null;
     u.face = dx >= 0 ? 1 : -1;
@@ -2181,6 +2246,7 @@ var ArathiRules = {
     u.stuckCount = (u.stuckCount || 0) + 1;
     u.cp = undefined;
     u.nav = null;
+    u.arathiDetour = null;
     u.crate = null;
     u.kiteA = null;
     if (u.stuckCount >= 3) {
@@ -2208,20 +2274,20 @@ var ArathiRules = {
      放到 6px —— 走一小步也胜过原地杵着。 */
   clearDir(u, minRun) {
     const need = minRun || 24;
-    const h0 = heightAt(u.x, u.y);
     const wet0 = inRiver(u.x, u.y);
     let best = null, bd = 0;
     for (let i = 0; i < 24; i++) {
       const a = (i * Math.PI) / 12;
       const cx = Math.cos(a), cy = Math.sin(a);
       let run = 0;
+      let px = u.x, py = u.y;
       for (let s = 8; s <= 96; s += 8) {
         const x = u.x + cx * s, y = u.y + cy * s;
         if (x < 40 || x > FIELD.w - 40 || y < 40 || y > FIELD.h - 40) break;
-        const hh = heightAt(x, y);
-        if (h0 !== 'r' && hh !== 'r' && hh !== h0) break;   // 跨层
+        if (traceArathiGround(px, py, x, y).block) break;
         if (!wet0 && inRiver(x, y)) break;                  // 别往水里走
         run = s;
+        px = x; py = y;
       }
       if (run > bd) {
         bd = run;
@@ -2304,7 +2370,7 @@ var ArathiRules = {
       const r = n.r + 2 + Math.random() * 26;
       const x = n.x + Math.cos(a) * r, y = n.y + Math.sin(a) * r * 0.86;
       if (x < 40 || x > FIELD.w - 40 || y < 40 || y > FIELD.h - 40) continue;
-      if (inRiver(x, y) || heightAt(x, y) !== h0) continue;
+      if (inRiver(x, y) || heightAt(x, y) !== h0 || !arathiCanStand(x, y)) continue;
       let near = false;
       for (const c of this.crates) if (c && c.node === n.i && dist(c.x, c.y, x, y) < 60) near = true;
       if (near) continue;
@@ -2312,7 +2378,8 @@ var ArathiRules = {
                bob: Math.random() * 6.28, claimP: null, claimE: null };
     }
     // 实在找不到（矿坑边上全是坑）就贴着旗放
-    return { node: n.i, x: n.x + n.r * 0.7, y: n.y, kind, taken: false, respawnAt: 0,
+    const fallbackX = n.x + n.r * 0.7;
+    return { node: n.i, x: arathiCanStand(fallbackX, n.y) ? fallbackX : n.x, y: n.y, kind, taken: false, respawnAt: 0,
              born: initial ? 0 : this.t, bob: 0, claimP: null, claimE: null };
   },
 
@@ -2433,7 +2500,7 @@ var ArathiRules = {
             || this.t < (u.blindT || 0);
           /* 中断：离开旗圈 / 硬控 / 不再执行开旗 —— 只断自己这一条，
              旁边的人继续读（敌人站在圈里本身不会打断谁）。 */
-          if (!inRing || hardCC || u.state !== 'capture' || u.task !== n.i) {
+          if (!inRing || hardCC || u.state !== 'capture' || (u.manualYaw === undefined && u.task !== n.i)) {
             this.cancelUnitCap(u, false);
             continue;
           }
@@ -2454,7 +2521,7 @@ var ArathiRules = {
           /* 新的人随时可以加入竞速（不排他）：条件满足就起自己的一条 */
           if (n.lockT <= 0) {
             for (const u of this.units) {
-              if (u.dead || u.capNode || u.state !== 'capture' || u.task !== n.i) continue;
+              if (u.dead || u.capNode || u.manualYaw !== undefined || u.state !== 'capture' || u.task !== n.i) continue;
               if (u.capLockT > this.t) continue;
               if (Math.hypot(u.x - n.x, (u.y - n.y) / 0.86) > n.r * 0.95) continue;
               if (this.t < (u.ccT || 0) || this.t < (u.cycloneT || 0) || this.t < (u.blindT || 0)) continue;

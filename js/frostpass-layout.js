@@ -1,3 +1,5 @@
+import { groundSamplesClear, groundSlope } from './ground-slope.js';
+
 export const frostpassBounds = { w: 1520, h: 2600 };
 export const playableBounds = { minX: 345, maxX: 1180, minY: 60, maxY: 2540 };
 export const frostpassExpansion = 2;
@@ -612,7 +614,6 @@ export function bridgeDeckAt(crossing, x) {
 }
 
 const structures = buildings.map(building => ({
-  bounds: building.bounds,
   base: building.base,
   stairs: building.opening,
   walls: building.hall ? [
@@ -623,7 +624,13 @@ const structures = buildings.map(building => ({
     { bounds: building.hall, y: building.base + building.hallHeight },
     { bounds: building.gallery, y: building.base + building.galleryHeight },
   ] : [{ bounds: building.platform, bevel: building.platformBevel, opening: building.opening, y: building.base + building.rise }],
-}));
+})).map(structure => {
+  const endpoints = structure.walls.flatMap(({ a, b }) => [a, b]);
+  return { ...structure, bounds: rectangle(
+    Math.min(...endpoints.map(p => p.x)), Math.min(...endpoints.map(p => p.y)),
+    Math.max(...endpoints.map(p => p.x)), Math.max(...endpoints.map(p => p.y)),
+  ) };
+});
 const bothOpen = { p: true, e: true };
 
 export function contains(bounds, point, inset = 0) {
@@ -712,6 +719,29 @@ function entersWall(a, b, wall, padding) {
   return enters(local(a), local(b), bounds, padding);
 }
 
+const walkCorridors = [...roads, ...footpaths]
+  .filter(({ a, b, stair }) => !a.floor && !b.floor && !stair)
+  .map(({ a, b, width }) => {
+    const dx = b.x - a.x, dy = b.y - a.y;
+    return { a, dx, dy, lengthSquared: dx * dx + dy * dy, half: width ? width / 2 + 4 : 9,
+      bounds: rectangle(a.x, a.y, b.x, b.y) };
+  });
+const steepGround = groundSlope(w, h, groundAt, (x, y) => {
+  if (crossingAt(x, y)) return true;
+  const river = riverHalfWidthAt(y);
+  if (river && Math.abs(x - riverCenterAt(y)) <= river + 24) return true;
+  const location = point(x, y);
+  if (buildings.some(({ bounds }) => contains(bounds, location, -12))) return true;
+  if (gradedPads.some(({ location: center, radius }) => distance(location, center) <= radius)) return true;
+  return walkCorridors.some(({ a, dx, dy, lengthSquared, half, bounds }) => {
+    if (!contains(bounds, location, -half)) return false;
+    const px = x - a.x, py = y - a.y;
+    const t = unitFraction((px * dx + py * dy) / (lengthSquared || 1));
+    return (px - dx * t) ** 2 + (py - dy * t) ** 2 <= half ** 2;
+  });
+});
+const clearGroundSlope = (x, y) => !steepGround(x, y);
+
 export function canWalk(a, b, gates = bothOpen) {
   const { minX, maxX, minY, maxY } = playableBounds;
   if (a.ramp || b.ramp || (a.floor || null) !== (b.floor || null)) return false;
@@ -725,7 +755,7 @@ export function canWalk(a, b, gates = bothOpen) {
   }
   if (b.x < minX || b.x > maxX || b.y < minY || b.y > maxY) return false;
   for (const structure of structures) {
-    if (enters(a, b, structure.bounds, 7) === null) continue;
+    if (enters(a, b, structure.bounds, 10) === null) continue;
     if (structure.stairs && enters(a, b, structure.stairs, 1) !== null) return false;
     for (const wall of structure.walls) {
       if (wall.gateSide && gates[wall.gateSide]) continue;
@@ -739,7 +769,7 @@ export function canWalk(a, b, gates = bothOpen) {
     if (groundAt(x, y) - valleyFloors[Math.round(y)] > 62) return false;
     if (iceAt(x, y) && !crossingAt(x, y)) return false;
   }
-  return true;
+  return groundSamplesClear(a, b, clearGroundSlope);
 }
 
 export function sight(x, y, height, tx, ty, targetHeight, gates = bothOpen) {
@@ -773,6 +803,7 @@ const segments = [...roads, ...footpaths];
 const vertices = [...new Set(segments.flatMap(({ a, b }) => [a, b]))];
 const roadVertices = new Set(roads.flatMap(({ a, b }) => [a, b]));
 const links = vertices.map(() => []);
+const routeGoalCosts = new Map();
 for (const { a, b, gateSide, stair, width } of segments) {
   if (!stair && !canWalk(a, b, bothOpen)) continue;
   const start = vertices.indexOf(a), end = vertices.indexOf(b);
@@ -789,11 +820,20 @@ export function routeBetween(origin, goal, gates = bothOpen, followRoads = false
     if (followRoads && originId >= 0) return i === originId ? 0 : Infinity;
     return canWalk(origin, vertex, gates) ? distance(origin, vertex) : Infinity;
   });
-  const remaining = vertices.map((vertex, i) => {
-    if (followRoads && !roadVertices.has(vertex)) return Infinity;
-    if (followRoads && goalId >= 0) return i === goalId ? 0 : Infinity;
-    return canWalk(vertex, goal, gates) ? distance(vertex, goal) : Infinity;
-  });
+  // Formation slots and objectives are stable across frames even when different
+  // soldiers approach them. Only the connections from their current positions change.
+  const goalKey = [goal.x, goal.y, goal.floor || '', goal.ramp || '',
+    Number(!!gates.p), Number(!!gates.e), followRoads ? goalId : 'direct'].join(':');
+  let remaining = routeGoalCosts.get(goalKey);
+  if (!remaining) {
+    remaining = vertices.map((vertex, i) => {
+      if (followRoads && !roadVertices.has(vertex)) return Infinity;
+      if (followRoads && goalId >= 0) return i === goalId ? 0 : Infinity;
+      return canWalk(vertex, goal, gates) ? distance(vertex, goal) : Infinity;
+    });
+    if (routeGoalCosts.size >= 384) routeGoalCosts.delete(routeGoalCosts.keys().next().value);
+    routeGoalCosts.set(goalKey, remaining);
+  }
   const previous = vertices.map(() => -1);
   const visited = vertices.map(() => false);
   let best = -1, bestCost = Infinity;

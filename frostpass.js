@@ -36,6 +36,7 @@ const commanderNames = { p: '砾盾指挥官', e: '松影指挥官' };
 const other = side => side === 'p' ? 'e' : 'p';
 const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
+const controlLinks = Object.values(transitions);
 const nameOf = side => Frostpass.teamNames[side];
 const supportRoster = [
   ['melee', 'pwar', '先锋盾卫'],
@@ -60,7 +61,7 @@ function canChannel(sim, unit) {
   return !unit.npc && !unit.dead && sim.t >= (unit.ccT || 0) && sim.t >= (unit.blindT || 0)
     && sim.t >= (unit.cycloneT || 0) && sim.t >= (unit.feignT || 0)
     && sim.t >= (unit.dissolveT || 0) && sim.t >= (unit.immuneT || 0)
-    && sim.t >= (unit.capLockT || 0) && !unit.castKind;
+    && sim.t >= (unit.capLockT || 0) && !unit.castKind && (unit.manualYaw === undefined || !unit.tryMove);
 }
 
 function inObjective(sim, unit, node) {
@@ -591,6 +592,8 @@ export function createFrostpassRules(profile = 'standard') {
   const isClassic = profile === 'classic';
   return {
     battlefield: 'frostpass',
+    /* 霜狼支持玩家指挥（据点+敌堡动态词表）；远端 sim 默认 false，必须显式开 */
+    supportsPlayerCommand: true,
     field: frostpassBounds,
     isClassic,
     defaultTarget: Frostpass.reinforcements,
@@ -1048,6 +1051,17 @@ export function createFrostpassRules(profile = 'standard') {
       this.goTo(unit, goal || { x, y, floor: unit.floor }, dt, multiplier);
     },
 
+    moveControlled(unit, dx, dy, dt) {
+      this.walkControlledLayer(unit, dx, dy, dt, controlLinks,
+        (from, to) => canWalk(from, to, this.fortGates), to => to);
+    },
+
+    controlObjective(unit) {
+      if (!unit.capNode) return false;
+      unit.state = 'capture';
+      return true;
+    },
+
     moveAway(unit, dx, dy, dt, kite) {
       const length = Math.hypot(dx, dy) || 1;
       const hall = unit.frostOrder?.siegeFort?.hall;
@@ -1117,10 +1131,13 @@ export function createFrostpassRules(profile = 'standard') {
       const next = { x: unit.x + dx * fraction, y: unit.y + dy * fraction, floor: unit.floor };
       if (!onStairs && !canWalk(unit, next, this.fortGates)) {
         if (unit.frostRoute) unit.frostRoute.points.length = 0;
-        return;
+        const x = unit.x, y = unit.y;
+        this.displace(unit, next.x, next.y);
+        if (unit.x === x && unit.y === y) return;
+      } else {
+        unit.x = next.x;
+        unit.y = next.y;
       }
-      unit.x = next.x;
-      unit.y = next.y;
       if (onStairs && fraction === 1) {
         unit.floor = goal.floor || null;
         unit.ramp = unit.transit = null;

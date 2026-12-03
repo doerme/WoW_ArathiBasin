@@ -417,11 +417,10 @@ function buildHeadquarters(root, camp) {
     return floor;
   });
   const wallMeshes = camp.walls.map(wall => {
-    const { a, b, level, height, kind, baseA, baseB } = wall;
+    const { a, b, level, height, kind, baseA, baseB, thickness } = wall;
     const length = Math.hypot(b.x - a.x, b.y - a.y);
     const slope = (baseB - baseA) / length;
     const segment = segmentGroup(groups[level - 1], a, b, (baseA + baseB) / 2);
-    const thickness = kind === 'rail' ? 6 : 9;
     const base = gradedBox(segment, timber ? beam : stone, 0, (height - 6) / 2, thickness, height + 6, length, slope);
     const cap = gradedBox(segment, trim, 0, height, thickness + 3, 2.4, length, slope);
     const cut = gradedBox(segment, stone, 0, 3.4, thickness, 7, length, slope);
@@ -655,7 +654,7 @@ export function mountCanyonScene(view, root) {
         for (const { wall, base, cap, cut } of wallMeshes) {
           const deck = layout.decks[wall.level - 1];
           const front = wall.a.y === wall.b.y && wall.a.y === deck.bottom;
-          const hidden = wall.kind !== 'tunnel' && (cutaway && wall.level === level || front && !view.isFirstPerson);
+          const hidden = wall.kind !== 'tunnel' && (cutaway && wall.level === level || front && !view.isChaseView);
           base.visible = cap.visible = !hidden;
           cut.visible = hidden;
         }
@@ -670,7 +669,7 @@ export function mountCanyonScene(view, root) {
         banner.visible = drawn;
         banner.position.set(point.x - (carrier ? carrier.face * 9 : 0), floor + (carrier ? 8 : 0), point.y);
         banner.rotation.y = carrier?.face < 0 ? Math.PI : 0;
-        badge.visible = Boolean(carrier && drawn && (!view.isFirstPerson || carrier.id !== view.followedUnitId));
+        badge.visible = Boolean(carrier && drawn && !view.isChaseView);
         if (badge.visible) badge.position.set(point.x, floor + unitModelHeight(carrier, sim.t) + 31, point.y);
         const vertices = cloth.geometry.attributes.position;
         for (let i = 0; i < vertices.count; i++) {

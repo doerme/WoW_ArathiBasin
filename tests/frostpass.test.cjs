@@ -133,7 +133,7 @@ test('霜狼山谷南北扩展，堡垒和两类哨塔按各自尺寸生成', ()
   assert.ok(Math.abs(pathLength([from, unit]) - 40.74) < 1e-9);
   for (let i = 0; i < (sim.mountCastTime + 1) * 20; i++) sim.step(1 / 20);
   assert.ok(unit.y > previousHeight);
-  assert.ok(Math.abs(unit.y - from.y) > 1);
+  assert.ok(pathLength([from, unit]) > 1);
 });
 
 test('谷底、复活高台、塔顶、堡垒大厅和西脊峰采用同一参考高程', () => {

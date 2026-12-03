@@ -31,6 +31,69 @@ function mount(sim, unit) {
   assert.equal(unit.mounted, true);
 }
 
+test('三个战场的接管角色可以原地召唤坐骑、骑乘移动并主动下马', () => {
+  for (const [rules, point] of [
+    [ArathiRules, BASES.p],
+    [createCanyonRules(), { x: 750, y: 570 }],
+    [createFrostpassRules(), forts.p.spawn],
+  ]) {
+    const sim = start(rules);
+    const unit = soldier(sim, point);
+    sim.t = 5;
+    assert.equal(sim.takeControl(unit.id, Math.PI / 2), true);
+    sim.queueControlMount();
+    sim.updateUnit(unit, step);
+    assert.equal(unit.mountCastUntil, 8, sim.battlefield);
+    assert.equal(unit.mounted, false);
+    assert.equal(unit.moving, false);
+    sim.t = unit.mountCastUntil;
+    sim.updateUnit(unit, step);
+    assert.equal(unit.mounted, true);
+    assert.equal(sim.movementSpeed(unit), 84);
+    sim.setControlInput(1, 0);
+    sim.updateUnit(unit, step);
+    assert.ok(unit.x > point.x);
+    sim.queueControlMount();
+    sim.updateUnit(unit, step);
+    assert.equal(unit.mounted, false);
+    assert.equal(sim.control.message, '已下马');
+  }
+});
+
+test('手动召唤可取消，移动和受击会打断，交战与地形仍限制骑乘', () => {
+  const sim = start(ArathiRules);
+  const unit = soldier(sim, BASES.p, 'subtlety');
+  sim.t = 5;
+  unit.stealth = true;
+  sim.takeControl(unit.id, Math.PI / 2);
+  const summon = () => {
+    sim.queueControlMount();
+    sim.updateUnit(unit, step);
+  };
+  summon();
+  assert.equal(unit.stealth, false);
+  assert.equal(unit.mountCastUntil, 8);
+  summon();
+  assert.equal(unit.mountCastUntil, 0);
+  summon();
+  sim.setControlInput(1, 0);
+  sim.updateUnit(unit, step);
+  assert.equal(unit.mountCastUntil, 0);
+  assert.equal(sim.control.message, '移动取消召唤坐骑');
+  summon();
+  assert.match(sim.control.message, /请停下/);
+  sim.setControlInput(0, 0);
+  summon();
+  sim.hurt(unit, 1, null);
+  assert.equal(unit.mountCastUntil, 0);
+  summon();
+  assert.equal(unit.mountCastUntil, 0);
+  sim.t = unit.mountCombatUntil;
+  sim.canMountAt = () => false;
+  summon();
+  assert.equal(sim.control.message, '此处无法召唤坐骑');
+});
+
 test('三张图的平地步行减半，史诗骑乘恢复原速，加速不叠加骑乘、减速照常生效', () => {
   const maps = [
     [ArathiRules, BASES.p, (sim, u, goal) => sim.moveTo(u, goal.x, goal.y, step, 1, true)],

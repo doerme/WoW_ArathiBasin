@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { PerspectiveCamera, Vector3 } from '../lib/three/three.module.min.js';
+import { BoxGeometry, Group, InstancedMesh, Matrix4, Mesh, MeshBasicMaterial, PerspectiveCamera, PlaneGeometry, Vector3 } from '../lib/three/three.module.min.js';
 import { BattleCamera } from '../js/battle-camera.js';
+import { CameraOcclusion } from '../js/camera-occlusion.js';
 
 const DIRECTIONS = [
   ['forward', 'ArrowUp', 'KeyW'],
@@ -139,32 +140,36 @@ test('键盘或辅助技术激活按钮时也按视角移动一步', () => {
   assertPan(tick(), [0, 0], 0, '一次激活后的下一帧');
 });
 
-test('第一人称使用独立镜头，切换后仍跟随同一单位并恢复平移', () => {
+test('背后视角使用独立镜头，切换后仍跟随同一单位并恢复平移', () => {
   const { win, buttons, container, camera, controls, rig, sim, tick } = setup();
   const unit = { id: 1, x: 1000, y: 1000, dead: false, deaths: 0 };
   sim.unitById = id => id === unit.id ? unit : null;
   const changes = [];
   container.addEventListener('battle-camera-change', event => changes.push(event.detail));
-  rig.follow(unit, sim, 'first-person');
-  rig.updateFirstPersonPose({ x: 1000, y: 132, z: 1000, yaw: Math.PI / 2 });
+  rig.follow(unit, sim, 'chase');
+  rig.updateChasePose({ x: 1000, y: 132, z: 1000, yaw: Math.PI / 2, height: 30, top: 135 });
 
   assert.equal(controls.enabled, false);
   assert.notEqual(rig.activeCamera, camera);
-  assert.deepEqual(rig.activeCamera.position.toArray(), [1000, 132, 1000]);
-  assert.ok(rig.activeCamera.getWorldDirection(new Vector3()).distanceTo(new Vector3(1, 0, 0)) < 1e-8);
-  rig.updateFirstPersonPose({ x: 1004, y: 135, z: 1006, yaw: 0 });
-  assert.deepEqual(rig.activeCamera.position.toArray(), [1004, 135, 1006]);
-  assert.ok(rig.activeCamera.getWorldDirection(new Vector3()).distanceTo(new Vector3(0, 0, 1)) < 1e-8);
+  assert.deepEqual(rig.chaseEye.toArray(), [1000, 132, 1000]);
+  assert.ok(rig.activeCamera.position.x < 1000 && rig.activeCamera.position.y > 135);
+  assert.ok(Math.abs(rig.activeCamera.position.z - 1000) < 1e-8);
+  const direction = rig.activeCamera.getWorldDirection(new Vector3());
+  assert.ok(direction.x > 0.95 && direction.y < 0);
+  rig.updateChasePose({ x: 1004, y: 135, z: 1006, yaw: 0, height: 30, top: 138 });
+  assert.equal(rig.activeCamera.position.x, 1004);
+  assert.ok(rig.activeCamera.position.z < 1006);
+  assert.ok(rig.activeCamera.getWorldDirection(new Vector3()).z > 0.95);
   dispatch(win, 'keydown', { code: 'KeyW' });
   dispatch(buttons.right, 'click', { detail: 0 });
-  assertPan(tick(), [0, 0], 0, '第一人称平移输入');
+  assertPan(tick(), [0, 0], 0, '背后视角平移输入');
 
-  rig.toggleFirstPerson(sim);
+  rig.toggleChaseView(sim);
   assert.equal(rig.followedUnitId, unit.id);
   assert.equal(rig.activeCamera, camera);
   assert.equal(controls.enabled, true);
   assert.deepEqual(changes, [
-    { followedUnitId: unit.id, viewMode: 'first-person' },
+    { followedUnitId: unit.id, viewMode: 'chase' },
     { followedUnitId: unit.id, viewMode: 'third-person' },
   ]);
   dispatch(win, 'keydown', { code: 'KeyW' });
@@ -172,20 +177,78 @@ test('第一人称使用独立镜头，切换后仍跟随同一单位并恢复�
   assert.equal(rig.followedUnitId, null);
 });
 
-test('切换目标会更新第一人称对象，Esc 恢复自由镜头', () => {
+test('背后视角按模型高度调整距离，角色在画面下方且朝向对齐', () => {
+  const { rig } = setup();
+  const pose = { x: 10, y: 27, z: 20, yaw: 0, height: 30, top: 30 };
+  rig.chaseCamera.aspect = 0.72;
+  rig.chaseCamera.updateProjectionMatrix();
+  rig.updateChasePose(pose);
+  const before = rig.chaseDistance;
+  const camera = rig.chaseCamera;
+  camera.updateMatrixWorld();
+  const top = new Vector3(pose.x, pose.top, pose.z).project(camera);
+  const feet = new Vector3(pose.x, 0, pose.z).project(camera);
+  assert.ok(Math.abs(top.x) < 1e-8 && top.y < 0 && feet.y > -1);
+  rig.updateChasePose({ ...pose, y: 42, height: 45, top: 45 }, 0, 2);
+  assert.ok(rig.chaseDistance > before);
+  assert.ok(camera.position.y > 45);
+});
+
+test('背后镜头遇到墙壁立即收近，遮挡移开后平滑回拉', () => {
+  const { rig } = setup();
+  const pose = { x: 1000, y: 132, z: 1000, yaw: 0, height: 30, top: 135 };
+  const map = new Group();
+  const wall = new Mesh(new BoxGeometry(80, 120, 4), new MeshBasicMaterial());
+  wall.position.set(1000, 164, 975);
+  wall.visible = false;
+  map.add(wall);
+  const occlusion = new CameraOcclusion(map);
+  rig.updateChasePose(pose, 0, 1 / 60, occlusion);
+  const open = rig.chaseDistance;
+  wall.visible = true;
+  rig.updateChasePose(pose, 0, 1 / 60, occlusion);
+  const blocked = rig.chaseDistance;
+  assert.ok(blocked < open && rig.chaseCamera.position.z > 977);
+  wall.visible = false;
+  rig.updateChasePose(pose, 0, 1 / 60, occlusion);
+  assert.ok(rig.chaseDistance > blocked && rig.chaseDistance < open);
+  rig.updateChasePose(pose, 0, 2, occlusion);
+  assert.ok(Math.abs(rig.chaseDistance - open) < 1e-4);
+});
+
+test('地图遮挡索引识别实际地面、实例化建筑和剖面可见状态', () => {
+  const map = new Group();
+  const floor = new Mesh(new PlaneGeometry(256, 256, 60, 60).rotateX(-Math.PI / 2), new MeshBasicMaterial());
+  map.add(floor);
+  const gate = new Group();
+  map.add(gate);
+  const sections = new InstancedMesh(new BoxGeometry(4, 20, 16), new MeshBasicMaterial(), 2);
+  sections.setMatrixAt(0, new Matrix4().makeTranslation(20, 10, 0));
+  sections.setMatrixAt(1, new Matrix4().makeTranslation(40, 10, 40));
+  gate.add(sections);
+  const occlusion = new CameraOcclusion(map);
+  const origin = new Vector3(0, 10, 0);
+  assert.equal(occlusion.distance(origin, new Vector3(0, -1, 0), 20), 10);
+  const across = new Vector3(1, 0, 0);
+  assert.equal(occlusion.distance(origin, across, 60), 18);
+  gate.visible = false;
+  assert.equal(occlusion.distance(origin, across, 60), 60);
+});
+
+test('切换目标会更新背后视角对象，Esc 恢复自由镜头', () => {
   const { win, camera, controls, rig, sim } = setup();
   const a = { id: 1, x: 1000, y: 1000, dead: false, deaths: 0 };
   const b = { id: 2, x: 1200, y: 1150, dead: true, deaths: 2 };
   sim.unitById = id => id === a.id ? a : b;
   const overview = () => assert.fail('有效目标无需切回全图');
-  rig.follow(a, sim, 'first-person');
-  assert.equal(rig.firstPersonUnit(sim, overview), a);
+  rig.follow(a, sim, 'chase');
+  assert.equal(rig.chaseUnit(sim, overview), a);
   rig.follow(b, sim);
-  rig.toggleFirstPerson(sim);
+  rig.toggleChaseView(sim);
   assert.equal(rig.viewMode, 'third-person');
   b.dead = false;
-  rig.toggleFirstPerson(sim);
-  assert.equal(rig.firstPersonUnit(sim, overview), b);
+  rig.toggleChaseView(sim);
+  assert.equal(rig.chaseUnit(sim, overview), b);
 
   dispatch(win, 'keydown', { code: 'Escape' });
   assert.equal(rig.followedUnitId, null);
@@ -194,7 +257,7 @@ test('切换目标会更新第一人称对象，Esc 恢复自由镜头', () => {
   assert.equal(controls.enabled, true);
 });
 
-test('第一人称目标阵亡、同帧复活或离场时只返回一次全图', () => {
+test('背后视角目标阵亡、同帧复活或离场时只返回一次全图', () => {
   for (const lose of [
     unit => { unit.dead = true; },
     unit => { unit.deaths++; },
@@ -203,12 +266,12 @@ test('第一人称目标阵亡、同帧复活或离场时只返回一次全图',
     const { camera, controls, rig, sim } = setup();
     const unit = { id: 1, x: 1000, y: 1000, dead: false, deaths: 0 };
     sim.unitById = () => unit;
-    rig.follow(unit, sim, 'first-person');
+    rig.follow(unit, sim, 'chase');
     let overviewCount = 0;
     const overview = () => { overviewCount++; };
     lose(unit, sim);
-    assert.equal(rig.firstPersonUnit(sim, overview), null);
-    assert.equal(rig.firstPersonUnit(sim, overview), null);
+    assert.equal(rig.chaseUnit(sim, overview), null);
+    assert.equal(rig.chaseUnit(sim, overview), null);
     assert.equal(overviewCount, 1);
     assert.equal(rig.followedUnitId, null);
     assert.equal(rig.activeCamera, camera);

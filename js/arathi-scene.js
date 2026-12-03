@@ -248,7 +248,8 @@ const ArathiScene = {
     const mine = new THREE.Group();
     mine.name = 'mine-entrance';
     // 装卸区留在旗圈和物资箱刷新带的外侧。
-    const x = node.x + 108, z = node.y - 68;
+    const building = ARATHI_BUILDINGS.mine;
+    const x = node.x + building.x, z = node.y + building.z;
     mine.position.set(x, this.groundY(x, z), z);
 
     const rock = new THREE.MeshLambertMaterial({ color: 0x746454, flatShading: true });
@@ -277,19 +278,21 @@ const ArathiScene = {
       mine.add(mesh);
     }
     const opening = new THREE.Shape();
-    opening.moveTo(-24, 0);
-    opening.lineTo(24, 0);
-    opening.lineTo(24, 24);
-    opening.lineTo(15, 35);
-    opening.lineTo(-15, 35);
-    opening.lineTo(-24, 24);
+    const [, width, height, , , , facadeZ] = building.parts[0];
+    opening.moveTo(-width / 2, 0);
+    opening.lineTo(width / 2, 0);
+    opening.lineTo(width / 2, 24);
+    opening.lineTo(15, height);
+    opening.lineTo(-15, height);
+    opening.lineTo(-width / 2, 24);
     opening.closePath();
     const tunnel = new THREE.Mesh(new THREE.ShapeGeometry(opening), new THREE.MeshBasicMaterial({ color: 0x15100b }));
-    tunnel.position.z = 7;
+    tunnel.position.z = facadeZ;
     mine.add(tunnel);
+    for (const [, w, h, d, px, py, pz, tilt] of building.parts.slice(1)) {
+      addBox(wood, w, h, d, px, py, pz).rotation.z = tilt;
+    }
     for (const side of [-1, 1]) {
-      const post = addBox(wood, 6, 34, 7, side * 23, 17, 11);
-      post.rotation.z = side * 0.12;
       addBox(iron, 2.5, 1.2, 76, side * 7, 2, 45);
     }
     addBox(wood, 48, 6, 9, 0, 34, 11);

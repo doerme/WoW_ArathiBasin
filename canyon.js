@@ -5,6 +5,7 @@ import { headquarters, groundAt, elevationAt, sight, canMountAt, canWalk, onSame
 const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
 const dist = (ax, ay, bx, by) => Math.hypot(ax - bx, ay - by);
 const distance = (a, b) => dist(a.x, a.y, b.x, b.y);
+const controlLinks = Object.values(headquarters).flatMap(camp => camp.links);
 /* 自己是不是扛着敌旗（旗手身份判定，供「不主动接战」用） */
 const enemyFlagOf = (sim, unit) => sim.flags[Canyon.other(unit.side)].carrier === unit;
 
@@ -408,6 +409,8 @@ export { Canyon };
 export function createCanyonRules() {
   return {
     battlefield: 'canyon',
+    /* 峡谷支持玩家指挥（敌旗/己旗/中场/旗座动态词表）；远端 sim 默认 false，必须显式开 */
+    supportsPlayerCommand: true,
     defaultTarget: Canyon.target,
     defaultTime: Canyon.time,
     defaultRespawn: 8,
@@ -507,6 +510,10 @@ export function createCanyonRules() {
       this.goTo(unit, goal || { x, y, floor: unit.floor }, dt, multiplier);
     },
 
+    moveControlled(unit, dx, dy, dt) {
+      this.walkControlledLayer(unit, dx, dy, dt, controlLinks, canWalk, to => ({ to }));
+    },
+
     moveAway(unit, dx, dy, dt, kite) {
       const length = Math.hypot(dx, dy) || 1;
       for (const turn of [0, 0.85, -0.85, 1.55, -1.55]) {
@@ -563,8 +570,14 @@ export function createCanyonRules() {
       const speed = this.movementSpeed(unit, unit.speed || 260) * multiplier
         * clamp(1 - rise / Math.min(8, length) * 0.55, 0.48, 1.12);
       const fraction = Math.min(1, speed * dt / length);
-      unit.x += dx * fraction;
-      unit.y += dy * fraction;
+      const next = { x: unit.x + dx * fraction, y: unit.y + dy * fraction, floor: unit.floor };
+      if (!unit.transit && !canWalk(unit, next)) {
+        const x = unit.x, y = unit.y;
+        this.displace(unit, next.x, next.y);
+        if (unit.x === x && unit.y === y) return;
+      } else {
+        unit.x = next.x; unit.y = next.y;
+      }
       unit.tryMove = unit.moving = true;
       unit.face = dx >= 0 ? 1 : -1;
       unit.walk = (unit.walk || 0) + dt * speed / 24;

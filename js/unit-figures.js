@@ -1,5 +1,5 @@
 import * as THREE from '../lib/three/three.module.min.js';
-import { drawMoonkin, drawQuadruped, drawTree, drawDracthyr, modelScale, riderLift, unitForm, unitModelHeight } from './unit-forms.js';
+import { drawMoonkin, drawQuadruped, drawTree, drawDracthyr, formHeight, modelScale, riderLift, unitForm, unitModelHeight } from './unit-forms.js';
 import { meleeLoadout, strikeMotion } from './melee-loadouts.js';
 
 import { modelOverride } from './visual-config.js';
@@ -33,18 +33,21 @@ function makeHealthBar() {
   return { sprite, texture, context: canvas.getContext('2d'), lastFill: -1 };
 }
 
-function updateHealthBar(bar, unit, floor, height) {
-  bar.sprite.visible = !unit.dead && unit.hp < unit.maxHp - 0.5;
+function updateHealthBar(bar, unit, floor, height, enemyHud = false) {
+  bar.sprite.visible = !unit.dead && (enemyHud || unit.hp < unit.maxHp - 0.5);
   if (!bar.sprite.visible) return;
   bar.sprite.position.set(unit.x, floor + height + 7, unit.y);
+  bar.sprite.material.depthTest = enemyHud;
+  const color = enemyHud ? '#e56752' : unit.side === 'e' ? '#d06a4c' : '#66b0e6';
   const fill = Math.round(62 * THREE.MathUtils.clamp(unit.hp / unit.maxHp, 0, 1));
-  if (fill === bar.lastFill) return;
+  if (fill === bar.lastFill && color === bar.lastColor) return;
   bar.lastFill = fill;
+  bar.lastColor = color;
   const ctx = bar.context;
   ctx.clearRect(0, 0, 64, 10);
   ctx.fillStyle = 'rgba(0,0,0,.70)';
   ctx.fillRect(0, 0, 64, 10);
-  ctx.fillStyle = unit.side === 'p' ? '#66b0e6' : '#d06a4c';
+  ctx.fillStyle = color;
   ctx.fillRect(1, 1, fill, 8);
   bar.texture.needsUpdate = true;
 }
@@ -326,7 +329,9 @@ export class UnitFigures {
     const move = !unit.dead && !reviving && distance >= 0.12 && distance < 40;
     if (!unit.dead) {
       const tx = aim ? target.x - unit.x : dx, tz = aim ? target.y - unit.y : dz;
-      if ((aim || move) && tx * tx + tz * tz > 0.01) {
+      if (unit.manualYaw !== undefined) {
+        state.yaw = unit.manualYaw;
+      } else if ((aim || move) && tx * tx + tz * tz > 0.01) {
         const difference = Math.atan2(tx, tz) - state.yaw;
         state.yaw += Math.atan2(Math.sin(difference), Math.cos(difference)) * Math.min(1, elapsed * 18);
       }
@@ -341,7 +346,7 @@ export class UnitFigures {
     });
   }
 
-  drawUnit(unit, state, time, floor, elevationAt, appearance, outfit, firstPerson) {
+  drawUnit(unit, state, time, floor, appearance, outfit, chase) {
     if (unit.dead && unit.deadT >= 1.6) return;
     const team = TEAM[unit.side];
     const form = state.form;
@@ -363,7 +368,7 @@ export class UnitFigures {
     this.hitFlash = !unit.dead && unit.hitFlash > 0 ? 0.63 : 0;
     this.shade = unit.dead ? 1 - fall * 0.52 : 1;
     this.root.position.set(unit.x, floor + fall * 3.6, unit.y);
-    const yaw = motion.force > 0 ? strike.yaw : state.yaw;
+    const yaw = unit.manualYaw ?? (motion.force > 0 ? strike.yaw : state.yaw);
     this.root.rotation.set(-fall * Math.PI / 2, yaw, -0.15 * motion.sweep, 'YXZ');
     if (eating) {
       /* 重心下坐 + 轻微呼吸起伏；人形坐得深（腿折向前），异形浅坐趴歇 */
@@ -377,17 +382,13 @@ export class UnitFigures {
     if (mounted) {
       const bounce = Math.cos(state.stride * 2) * state.gait * 1.15;
       this.root.position.y += bounce;
-      if (!firstPerson) {
-        this.root.scale.setScalar(1);
-        this.root.updateMatrix();
-        this.drawMount(batch, unit.side, team, state.stride, state.gait);
-      }
+      this.root.scale.setScalar(1);
+      this.root.updateMatrix();
+      this.drawMount(batch, unit.side, team, state.stride, state.gait);
       this.root.position.y += riderLift(form, appearance);
     }
-    this.root.scale.set(scale, scale * (0.72 + 0.28 * revive), scale);
-    if (firstPerson) {
-      return { x: unit.x, y: this.root.position.y + EYE_HEIGHT[form] * this.root.scale.y, z: unit.y, yaw };
-    }
+    const rise = 0.72 + 0.28 * revive;
+    this.root.scale.set(scale, scale * rise, scale);
     this.root.updateMatrix();
     switch (form) {
       case 'bear':
@@ -411,7 +412,11 @@ export class UnitFigures {
       default:
         this.drawHumanoid(unit, batch, mounted ? 0 : stride, casting, loadout, motion, team,
           form === 'robe', color, outfit, mounted, eating ? time : 0);    }
-    if (this.showIndicators && !unit.dead) this.drawTeamRing(unit, floor, team, elevationAt);
+    if (chase) {
+      const top = this.root.position.y + formHeight(form, appearance) * rise;
+      return { x: unit.x, y: this.root.position.y + EYE_HEIGHT[form] * this.root.scale.y, z: unit.y,
+        yaw, height: top - floor, top };
+    }
   }
 
   drawMount(batch, side, team, phase, gait) {
@@ -675,7 +680,7 @@ export class UnitFigures {
     }
   }
 
-  sync(units, time, elevationAt, totems = [], firstPersonUnit = null) {
+  sync(units, time, elevationAt, totems = [], chaseUnit = null, chaseLift = 0) {
     const wolfPacks = totems.filter(totem => totem.kind === 'wolves' && totem.hp > 0 && time < totem.until);
     const capacity = units.length + wolfPacks.length * 2;
     if (capacity > this.capacity) this.configureBatches(Math.max(capacity, this.capacity * 2));
@@ -711,7 +716,7 @@ export class UnitFigures {
       }
       this.views.delete(unit);
     }
-    let firstPersonPose = null;
+    let chasePose = null;
     for (const unit of units) {
       let view = this.views.get(unit);
       if (!view) {
@@ -726,17 +731,21 @@ export class UnitFigures {
       this.updatePose(unit, view.state, time);
       const appearance = this.modelFor(unit.cls);
       if (!unit.dead || !view.state.form) view.state.form = unitForm(unit, time, appearance);
-      const firstPerson = unit === firstPersonUnit;
-      const pose = this.drawUnit(unit, view.state, time, floor, elevationAt, appearance, this.equipmentFor?.(unit), firstPerson);
-      if (firstPerson) {
-        firstPersonPose = pose;
-        view.bar.sprite.visible = view.capBar.sprite.visible = view.resBar.sprite.visible = view.chargeBar.sprite.visible = false;
+      const chase = unit === chaseUnit;
+      const pose = this.drawUnit(unit, view.state, time, floor + (chase ? chaseLift : 0),
+        appearance, this.equipmentFor?.(unit), chase);
+      if (chase) chasePose = pose;
+      if (!this.showIndicators) continue;
+      const height = unitModelHeight(unit, time, appearance, view.state.form);
+      if (chaseUnit) {
+        if (unit.side !== chaseUnit.side) updateHealthBar(view.bar, unit, floor, height, true);
+        else view.bar.sprite.visible = false;
+        view.capBar.sprite.visible = view.resBar.sprite.visible = view.chargeBar.sprite.visible = false;
         if (view.healRing) view.healRing.mesh.visible = false;
         if (view.atkRing) view.atkRing.mesh.visible = false;
         continue;
       }
-      if (!this.showIndicators) continue;
-      const height = unitModelHeight(unit, time, appearance, view.state.form);
+      if (!unit.dead) this.drawTeamRing(unit, floor, TEAM[unit.side], elevationAt);
       updateHealthBar(view.bar, unit, floor, height);
       updateCapBar(view.capBar, unit, floor, height);
       updateResBar(view.resBar, unit, floor, height);
@@ -749,6 +758,6 @@ export class UnitFigures {
       mesh.instanceMatrix.needsUpdate = true;
       mesh.instanceColor.needsUpdate = true;
     }
-    return firstPersonPose;
+    return chasePose;
   }
 }

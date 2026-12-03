@@ -191,6 +191,72 @@ var BASES = {
   e: { x: 1310, y: 1015, r: 48 },   // 部落 · 污染者之穴（东南）
 };
 
+// Wall and support dimensions are shared by the scene and ground movement.
+var ARATHI_BUILDINGS = {
+  mill: { x: -82, z: -56, parts: [
+    ['timber', 66, 26, 4, 0, 15, -17],
+    ...[-32, 0, 32].map(x => ['darkWood', 5, 32, 6, x, 17, 17]),
+    ...[-32, 32].map(x => ['timber', 5, 30, 29, x, 16, -5]),
+  ] },
+  bs: { x: -67, z: -55, parts: [
+    ['stone', 62, 25, 34, 0, 12.5, -4],
+    ...[-22, 6].map(x => ['darkWood', 4, 18, 4, x, 9, 28]),
+    ['stone', 19, 12, 10, -8, 6, 17],
+  ] },
+  farm: { x: 90, z: -59, parts: [['clay', 69, 28, 41, 0, 14, 0]] },
+  st: { x: -89, z: 47, parts: [
+    ['timber', 70, 26, 4, 0, 13, -18],
+    ...[-33, -11, 11, 33].flatMap(x => [
+      ['darkWood', 4, 27, 5, x, 13.5, 18], ['timber', 3, 10, 34, x, 5, 0],
+    ]),
+  ] },
+  mine: { x: 108, z: -68, parts: [
+    ['facade', 48, 35, 2, 0, 0, 7],
+    ...[-1, 1].map(side => ['wood', 6, 34, 7, side * 23, 17, 11, side * 0.12]),
+  ] },
+  p: { x: -68, z: -16, yaw: 0.9, parts: [
+    ...[-28, 28].map(x => ['stone', 21, 37, 25, x, 10, 0]),
+  ] },
+  e: { x: 68, z: 16, yaw: Math.PI + 0.9, parts: [
+    ...[-29, 29].flatMap(x => [-14, 14].map(z => ['post', 10, 44, 10, x, 13, z])),
+  ] },
+};
+
+var ARATHI_WALLS = Object.entries(ARATHI_BUILDINGS).flatMap(([id, building]) => {
+  const site = BASES[id] || NODES.find(node => node.id === id);
+  const cos = Math.cos(building.yaw || 0), sin = Math.sin(building.yaw || 0);
+  return building.parts.map(([, w, h, d, x, , z, tilt]) => {
+    const halfX = w / 2 + (tilt ? Math.abs(Math.sin(tilt)) * h / 2 : 0) + 1;
+    const halfY = d / 2 + 1;
+    const centerX = site.x + building.x + cos * x + sin * z;
+    const centerY = site.y + building.z - sin * x + cos * z;
+    const extentX = Math.abs(cos) * halfX + Math.abs(sin) * halfY;
+    const extentY = Math.abs(sin) * halfX + Math.abs(cos) * halfY;
+    return { centerX, centerY, cos, sin, halfX, halfY, extentX, extentY };
+  });
+});
+
+function arathiWallHit(x, y, tx, ty, wall) {
+  const { centerX, centerY, cos, sin, halfX, halfY, extentX, extentY } = wall;
+  if (Math.max(x, tx) < centerX - extentX || Math.min(x, tx) > centerX + extentX
+      || Math.max(y, ty) < centerY - extentY || Math.min(y, ty) > centerY + extentY) return null;
+  const ax = (x - centerX) * cos - (y - centerY) * sin;
+  const ay = (x - centerX) * sin + (y - centerY) * cos;
+  const dx = (tx - x) * cos - (ty - y) * sin;
+  const dy = (tx - x) * sin + (ty - y) * cos;
+  if ((!dx && Math.abs(ax) > halfX) || (!dy && Math.abs(ay) > halfY)) return null;
+  const entryX = dx ? ((dx > 0 ? -halfX : halfX) - ax) / dx : 0;
+  const entryY = dy ? ((dy > 0 ? -halfY : halfY) - ay) / dy : 0;
+  const exitX = dx ? ((dx > 0 ? halfX : -halfX) - ax) / dx : 1;
+  const exitY = dy ? ((dy > 0 ? halfY : -halfY) - ay) / dy : 1;
+  const entry = Math.max(0, entryX, entryY);
+  return entry <= Math.min(1, exitX, exitY) ? entry : null;
+}
+
+function arathiWallOnSegment(x, y, tx, ty) {
+  return ARATHI_WALLS.some(wall => arathiWallHit(x, y, tx, ty, wall) !== null);
+}
+
 /* 墓地落点沿用 spawn 的 12 单位起始半径，额外散开最多 8 单位。 */
 var ARATHI_GRAVEYARDS = {
   mill: { x: 300,  y: 870, spread: 8 },
@@ -457,13 +523,14 @@ function blobIdAt(x, y) {
 /* 坡道判定用「长方形」而不是「圆头线段」：
    圆头会在两端各多顶出一个半径 30 的圆，把旁边的台地、桥面也吞进去，
    结果旗子底下被判成坡道、开旗开不了。 */
-function onRampAt(x, y) {
+function onRampAt(x, y, endClearance = 0) {
   for (const r of RAMPS) {
     const dx = r.x2 - r.x1, dy = r.y2 - r.y1;
     const L2 = dx * dx + dy * dy;
     if (L2 < 1) continue;
     const t = ((x - r.x1) * dx + (y - r.y1) * dy) / L2;
-    if (t < -0.015 || t > 1.015) continue;
+    const extension = 0.015 + endClearance / (r.length || Math.sqrt(L2));
+    if (t < -extension || t > 1 + extension) continue;
     const px = r.x1 + dx * t, py = r.y1 + dy * t;
     if (Math.hypot(x - px, y - py) <= r.half) return r;
   }
@@ -612,6 +679,96 @@ function surfaceElevationAt(x, y) {
   }
   const elevation = terrainElevationAt(x, y);
   return elevation < WATER_LEVEL && inRiver(x, y) ? WATER_LEVEL : elevation;
+}
+
+var ARATHI_STEEP_TRIANGLES = (() => {
+  const { cols, rows, dx, dy, values } = ELEVATION_GRID;
+  const steep = new Uint8Array(cols * rows);
+  const exceedsGrade = (sx, sy) => (sx / dx) ** 2 + (sy / dy) ** 2 > 0.75 ** 2;
+  for (let row = 0; row < rows; row++) {
+    for (let col = 0; col < cols; col++) {
+      const index = row * (cols + 1) + col;
+      const a = values[index], b = values[index + 1];
+      const c = values[index + cols + 1], d = values[index + cols + 2];
+      steep[row * cols + col] = Number(exceedsGrade(b - a, c - a))
+        | (Number(exceedsGrade(d - c, d - b)) << 1);
+    }
+  }
+  return steep;
+})();
+
+function arathiSteepGround(x, y) {
+  const { cols, rows, dx, dy } = ELEVATION_GRID;
+  const gx = Math.max(0, Math.min(cols, x / dx)), gy = Math.max(0, Math.min(rows, y / dy));
+  const col = Math.min(cols - 1, gx | 0), row = Math.min(rows - 1, gy | 0);
+  const triangle = gx - col + gy - row <= 1 ? 1 : 2;
+  if (!(ARATHI_STEEP_TRIANGLES[row * cols + col] & triangle)) return false;
+  if (onRampAt(x, y, HG_CELL) || onBridgeAt(x, y) || onBridgePad(x, y) || inRiver(x, y)) return false;
+  // The shoreline is a connection to the swim surface. Its submerged bank is
+  // steeper in the height grid than the height the character actually walks.
+  return !(terrainElevationAt(x, y) < WATER_LEVEL + 3 && heightAt(x, y) === 0
+    && waterK(x, y) < 1.06);
+}
+
+function arathiGroundBlock(x, y, tx, ty, layer, nextLayer) {
+  if (layer !== 'r' && nextLayer !== 'r' && layer !== nextLayer) {
+    return nextLayer < layer ? 'drop' : 'cliff';
+  }
+  if (layer !== 'r' && nextLayer !== 'r' && nextLayer === 1 && inIsland(tx, ty)
+      && terrainK(x, y, TERRAIN_BS) > 1 && terrainK(tx, ty, TERRAIN_BS) <= 1) return 'cliff';
+  return arathiSteepGround(tx, ty) ? 'slope' : null;
+}
+
+function traceArathiGround(x, y, tx, ty) {
+  const dx = tx - x, dy = ty - y, length = Math.hypot(dx, dy);
+  if (length === 0) return { x, y, block: null };
+  let wallT = Infinity;
+  for (const wall of ARATHI_WALLS) {
+    const entry = arathiWallHit(x, y, tx, ty, wall);
+    if (entry !== null) wallT = Math.min(wallT, entry);
+  }
+  const steps = Math.ceil(length / (HG_CELL / 2));
+  const wallStop = Math.max(0, wallT - 0.02 / length);
+  let px = x, py = y, layer = heightAt(x, y);
+  for (let i = 1; i <= steps; i++) {
+    const limit = Math.min(i / steps, wallStop);
+    const nx = x + dx * limit, ny = y + dy * limit;
+    const nextLayer = heightAt(nx, ny);
+    const block = arathiGroundBlock(px, py, nx, ny, layer, nextLayer);
+    if (block) return { x: px, y: py, block, downhill: block === 'drop'
+      || block === 'slope' && surfaceElevationAt(nx, ny) < surfaceElevationAt(px, py) };
+    if (limit === wallStop) return { x: nx, y: ny, block: 'wall' };
+    px = nx; py = ny; layer = nextLayer;
+  }
+  return { x: tx, y: ty, block: null };
+}
+
+function arathiClearSegment(a, b) {
+  return !traceArathiGround(a.x, a.y, b.x, b.y).block;
+}
+
+function arathiCanStand(x, y) {
+  return !arathiSteepGround(x, y) && !arathiWallOnSegment(x, y, x, y);
+}
+
+function arathiDropLanding(x, y, tx, ty) {
+  const layer = heightAt(x, y);
+  if (layer === 'r' || layer <= -1) return null;
+  const dx = tx - x, dy = ty - y;
+  const steps = Math.ceil(Math.hypot(dx, dy) / (HG_CELL / 2));
+  let lower = null;
+  for (let i = 1; i <= steps; i++) {
+    const nx = x + dx * i / steps, ny = y + dy * i / steps;
+    const next = heightAt(nx, ny);
+    if (next === 'r' || next > layer || (lower !== null && next !== lower)) return null;
+    if (next === layer) continue;
+    lower = next;
+    if (!arathiCanStand(nx, ny)) continue;
+    if (arathiWallOnSegment(x, y, nx, ny)) return null;
+    const landing = traceArathiGround(nx, ny, tx, ty);
+    return { x: landing.x, y: landing.y };
+  }
+  return null;
 }
 
 function hasTerrainSight(x, y, elevation, tx, ty, targetElevation) {
