@@ -7,6 +7,9 @@ var TRAVEL_DELAY = 2.0;  // 旅行形态：脱战多久才变旅行（真实是�
 var TRAVEL_SAFE_R = 130; // 旅行形态：这个半径内有可见敌人就退回熊形态（同吃喝安全半径）
 var FOOT_SPEED = 0.5;
 var EPIC_MOUNT_SPEED = 2;
+/* 坐骑速度全职业一致：骑乘时不再按职业脚程（盗贼/DH 120、近战 84、法系 74）
+   折算，而是统一用 MOUNT_SPEED 绝对速度 —— 现实里也没人骑马比马本身快。 */
+var MOUNT_SPEED = 84;
 var MOUNT_COMBAT_DELAY = 3;
 const CONTROL_SKILL_SLOTS = ['attacks', 'heal', 'burst', 'survival', 'tactical', 'interrupt', 'support',
   'mobility', 'mitigate', 'taunt', 'breath', 'fur', 'springTotem'];
@@ -18,6 +21,12 @@ const CONTROL_COOLDOWNS = { burst: 'burstCd', survival: 'survCd', tactical: 'tac
    下游的仲裁、执行器、单位 AI 对来源完全无感。
    四级优先级：物理硬状态 > 命令 > 生存反射(2s) > 单位意愿。 */
 var CMD_PRIORITY = { player: 100, script: 90, ai_commander: 80 };
+/* commanderMode → 各边指挥官开关（reset 时用；运行期由托管开关改写） */
+function commanderModeSides(mode) {
+  return mode === 2 ? { p: true, e: true }
+    : mode === 1 ? { p: true, e: false }
+    : { p: false, e: false };
+}
 var CMD_REFLEX = 2.0;      // 生存反射：挨打后 2 秒内允许还手/追击，之后必须归队
 var CMD_THINK_MIN = 5.5;   // 指挥官慢思考节拍下限
 var CMD_THINK_VAR = 2.5;   // 上限 = MIN + VAR（5.5~8 秒）
@@ -31,11 +40,11 @@ var PC_LIFE = 18;          // 玩家任务单寿命：短命令，绝不把人�
    玩家写「谁 + 干什么 + 去哪」，解析成一条 source='player' 的普通任务单，
    走与 AI 指挥官完全相同的命令总线。 */
 var PC_NODE_ALIAS = [
-  ['伐木场', '伐木', '木场', 'mill'],
-  ['矿洞', '金矿', '矿坑', '矿', 'mine'],
-  ['铁匠铺', '铁匠', '铁', 'bs', '中路', '中央'],
-  ['农场', '农', 'farm'],
-  ['马厩', '兽栏', '马', 'st'],
+  ['伐木场', '伐木', '木场', 'fm', 'mill'],
+  ['矿洞', '金矿', '矿坑', 'kd', '矿', 'mine'],
+  ['铁匠铺', '铁匠', 't', '铁', 'bs', '中路', '中央'],
+  ['农场', '农', 'nc', 'farm'],
+  ['马厩', '兽栏', 'sl', '马', 'st'],
 ];
 /* 别名按长度倒序匹配；组的先后决定同长度时的优先级 */
 var PC_VERB_ALIAS = [
@@ -188,6 +197,12 @@ var Simulation = {
     this.wave = opts.wave || 1;
     /* 命令总线状态：每次开局彻底清空，绝不跨局残留 */
     this.commanderMode = opts.commanderMode != null ? opts.commanderMode : 0;
+    /* 每边指挥官开关：commanderMode 兼容旧语义（1=仅我方 / 2=双边），
+       运行期由指挥托管开关改写 cmdSides.p ——
+       托管开 = 我方 AI 指挥官全权调度、玩家指挥停用；
+       托管关 = 我方回退旧调度器自由发挥、玩家指挥恢复。敌方指挥官不受影响。 */
+    this.cmdSides = commanderModeSides(opts.commanderMode);
+    this.delegate = this.cmdSides.p;
     this.orders = []; this.reports = []; this.cmdSeq = 1;
     this.cmdThinkT = { p: 9, e: 9 };
     this.cmdIntent = { p: null, e: null };
@@ -892,7 +907,7 @@ var Simulation = {
     u.cycloneT = 0;   // 旋风（恢复德）：吹上天期间无法行动/免伤/免治疗/不可锁定
     u.vengT = 0; u.reflectT = 0; u.reflectMul = 0;
     u.wrathT = 0; u.wrathCd = 0;   // wrathMul 是被动值，复活不清
-    u.procT = 0; u.procMul = 1; u.silenceT = 0;
+    u.procT = 0; u.procMul = 1; u.silenceT = 0; u.fleeZone = null; u.fleeZoneUntil = 0;
     u.atoneT = 0; u.atoneBy = 0; u.dissolveT = 0;   // 牧师：救赎标记 / 消散自锁
     u.formStep = 0; u.formTgt = 0; u.formT = -99; u.formHits = 0; u.formBonus = 0;
     u.cloneT = 0; u.karmaT = 0; u.karmaPool = 0; u.disarmT = 0;
@@ -1297,6 +1312,57 @@ var Simulation = {
       regroup: '集结', retreat: '撤退', support: '支援' }[v] || '前往';
   },
 
+  /* ---------------- 命令目标点抽象 ----------------
+     阿拉希：node 是 nodes[i] 索引（默认实现）。
+     其他战场：提供 commandTargets()（动态目标点词表，坐标每次实时解析，
+     支持旗/矿车这类移动实体）覆盖下面几个钩子即可接入命令总线。 */
+  commandTargetOf(node) {
+    if (typeof node === 'number') {
+      const n = this.nodes && this.nodes[node];
+      return n ? { ...n, r: n.r ?? n.radius ?? 24 } : null;
+    }
+    const t = (this.commandTargets ? this.commandTargets() : [])
+      .find(t => t.id === node);
+    return t ? { x: t.x, y: t.y, r: t.r || 26, name: t.name } : null;
+  },
+
+  /* 命令达成判定：阿拉希=占点语义（拿下/突袭）。defend 永不自动达成，守到期满。 */
+  orderAchieved(o, n) {
+    if (!n || n.owner == null) return null;
+    const mine = n.owner === o.side && !n.assaultBy;
+    const won = mine || n.assaultBy === o.side;
+    if (won && o.verb !== 'defend') return (mine ? '拿下 ' : '突袭 ') + n.name;
+    return null;
+  },
+
+  /* 遵从率采样：阿拉希=岗位等于命令目标；其他战场自行定义（如峡谷=覆盖生效中） */
+  orderObeyHit(u, o) {
+    return u.task === o.node;
+  },
+
+  /* 目标词表匹配：战场提供 commandNodeAliases 则用之（动态实体目标），
+     否则用阿拉希五据点别名。一律最长别名优先。返回目标 id 或 -1。 */
+  matchCommandTarget(raw, low) {
+    const vocab = this.commandNodeAliases
+      ? this.commandNodeAliases()
+      : PC_NODE_ALIAS.map((aliases, id) => ({ id, aliases }));
+    const flat = [];
+    for (const entry of vocab) {
+      for (const a of entry.aliases) flat.push({ a: String(a).toLowerCase(), id: entry.id });
+    }
+    flat.sort((x, y) => y.a.length - x.a.length);
+    for (const f of flat) {
+      if (low.indexOf(f.a) >= 0) return f.id;
+    }
+    return -1;
+  },
+
+  /* 未写动词时的默认动作：阿拉希=己方点守/敌方点攻 */
+  defaultCommandVerb(node, side) {
+    const n = this.nodes && this.nodes[node];
+    return n && n.owner === (side || 'p') ? 'defend' : 'assault';
+  },
+
   /* ---------------- 玩家指挥官（文字指令 → 命令总线） ----------------
      玩家只写「谁 × 干什么 × 去哪」，不点地图、不框选、不微操。
      同一条命令落到不同性格 / 专精的人身上，执行风格不同（见 orderStyleFor），
@@ -1353,13 +1419,13 @@ var Simulation = {
       return { ok: false, help: true, message: this.playerHelp() };
     const low = raw.toLowerCase();
     const mine = this.playerRoster(side || 'p');
-    let node = -1;
-    for (let i = 0; i < PC_NODE_ALIAS.length && node < 0; i++) {
-      for (const a of PC_NODE_ALIAS[i]) {
-        if (low.indexOf(a.toLowerCase()) >= 0) { node = i; break; }
-      }
+    const node = this.matchCommandTarget(raw, low);
+    if (node == null || node === -1) {
+      const names = this.commandTargets
+        ? this.commandTargets().map(t => t.name).join(' / ')
+        : '伐木场 / 矿洞 / 铁匠铺 / 农场 / 马厩';
+      return { ok: false, message: '没听清目标据点（' + names + '）' };
     }
-    if (node < 0) return { ok: false, message: '没听清目标据点（伐木场 / 矿洞 / 铁匠铺 / 农场 / 马厩）' };
     let verb = '';
     const flat = [];
     for (let g = 0; g < PC_VERB_ALIAS.length; g++) {
@@ -1369,7 +1435,7 @@ var Simulation = {
     for (const f of flat) {
       if (low.indexOf(f.a.toLowerCase()) >= 0) { verb = f.v; break; }
     }
-    if (!verb) verb = this.nodes[node].owner === (side || 'p') ? 'defend' : 'assault';
+    if (!verb) verb = this.defaultCommandVerb(node, side || 'p');
 
     let pool = mine.slice(), matched = '', squadSel = false;
     const idxM = raw.match(/#(\d+)/);
@@ -1432,8 +1498,10 @@ var Simulation = {
       : verb === 'steal' ? 2 : verb === 'regroup' ? 4 : 3;
     if (all) count = pool.length;
     count = Math.max(1, Math.min(15, count));
-    const n = this.nodes[node];
-    pool.sort((a, b) => Math.hypot(a.x - n.x, a.y - n.y) - Math.hypot(b.x - n.x, b.y - n.y));
+    const n = this.commandTargetOf(node);
+    if (n) {
+      pool.sort((a, b) => Math.hypot(a.x - n.x, a.y - n.y) - Math.hypot(b.x - n.x, b.y - n.y));
+    }
     let units = pool.slice(0, count).map(u => u.id);
     if (!units.length) {
       units = this.pickOrderUnits(side || 'p', node, count, verb).map(u => u.id);
@@ -1448,16 +1516,33 @@ var Simulation = {
   playerCommand(text, opts) {
     opts = opts || {};
     const side = opts.side || 'p';
+    /* 托管中：玩家指挥停用，给明确回执 */
+    if (side === 'p' && this.delegate) {
+      const msg = '指挥托管中：部队由 AI 指挥官全权调度，关闭托管后再下达命令';
+      this.pushReport('player', msg, { source: 'player', ok: false, text: String(text || '') });
+      return { ok: false, message: msg };
+    }
     const p = this.parsePlayerCommand(text, side);
     if (!p.ok) {
       this.pushReport('player', (p.help ? '' : '指令未执行：') + p.message,
         { source: 'player', ok: false, text: String(text || '') });
       return p;
     }
+    /* 命令寿命 = 基础寿命 + 行军时间：矿洞→伐木场这种长途（~25s），
+       18s 基础寿命会在半路到期，人变成无令状态，路过敌方据点立刻被
+       接战逻辑拖进绞肉机。按最远受令人的路程补偿（按 70px/s 慢速估算）。 */
+    let travel = 0;
+    const tgtPos = this.commandTargetOf(p.node);
+    if (tgtPos) {
+      for (const id of p.units) {
+        const u = this.unitById(id);
+        if (u && !u.dead) travel = Math.max(travel, Math.hypot(u.x - tgtPos.x, u.y - tgtPos.y) / 45);
+      }
+    }
     const o = this.enqueueOrder({
       source: 'player', side, verb: p.verb, node: p.node, units: p.units,
       delay: opts.delay != null ? opts.delay : 0.8,
-      life: opts.life != null ? opts.life : PC_LIFE,
+      life: opts.life != null ? opts.life : Math.min(90, PC_LIFE + travel),
       reason: p.reason, text: p.text, stagger: true,
     });
     if (!o) {
@@ -1466,14 +1551,18 @@ var Simulation = {
       return { ok: false, message: msg };
     }
     this.cmdStat.playerIssued++;
-    const styles = {};
+    /* 回执列出受令人职业：谁接到命令一目了然。
+       「潜行」筛选只会选潜行系（盗贼/浩劫）——其他单位去同一据点
+       是 AI 指挥官或调度器自己的安排，回执写清楚免得算到玩家头上。 */
+    const clsCount = {};
     for (const id of o.units) {
-      const st = o.style && o.style[id];
-      if (st) styles[st.label] = (styles[st.label] || 0) + 1;
+      const u = this.unitById(id);
+      const nm = u ? (CLASSES[u.cls] || {}).name || u.cls : '?';
+      clsCount[nm] = (clsCount[nm] || 0) + 1;
     }
-    const ack = Object.keys(styles).map(k => k + '×' + styles[k]).join(' · ');
+    const ack = Object.keys(clsCount).map(k => k + '×' + clsCount[k]).join(' · ');
     const msg = '已下达：' + p.matched + ' ' + this.verbText(p.verb)
-      + this.nodes[p.node].name + '（' + o.units.length + ' 人 · 优先级 100 · 覆盖 AI 命令）';
+      + ((this.commandTargetOf(p.node) || {}).name || '') + '（' + o.units.length + ' 人 · 优先级 100 · 覆盖 AI 命令）';
     this.pushReport('player', msg + (ack ? ' ｜ 回执 ' + ack : ''),
       { source: 'player', ok: true, node: p.node, verb: p.verb, units: o.units.length,
         orderId: o.id, ack, text: p.text });
@@ -1483,7 +1572,7 @@ var Simulation = {
   /* 写命令：同单位身上优先级更低/相等的命令被覆盖；高优先级（玩家）不动。
      玩家接管那天只改 source，执行链一行都不用动。 */
   enqueueOrder(spec) {
-    if (!spec || spec.node == null || !this.nodes[spec.node]) return null;
+    if (!spec || spec.node == null || !this.commandTargetOf(spec.node)) return null;
     const units = (spec.units || []).slice();
     if (!units.length) return null;
     const o = {
@@ -1552,7 +1641,7 @@ var Simulation = {
     this.orders.push(o);
     this.cmdStat.issued++;
     this.pushReport('order', '已传达：' + o.units.length + ' 人 '
-      + this.verbText(o.verb) + this.nodes[o.node].name
+      + this.verbText(o.verb) + ((this.commandTargetOf(o.node) || {}).name || '')
       + '（约 ' + Math.round(o.startAt - this.t) + ' 秒后行动）',
       { source: o.source, node: o.node, verb: o.verb, priority: o.priority,
         units: o.units.length, orderId: o.id });
@@ -1608,7 +1697,7 @@ var Simulation = {
       return { text: '血量过低', retry: false };
     /* 死守性格 + 命令要求离开己方据点：确定性抗命，玩家学得会规律 */
     if (u.trait === 'turtle' && (o.verb === 'assault' || o.verb === 'steal')) {
-      const hn = this.nodes[u.task];
+      const hn = this.nodes && this.nodes[u.task];
       if (hn && hn.owner === u.side) return { text: '死守性格拒不离岗', retry: false };
     }
     return null;
@@ -1619,6 +1708,7 @@ var Simulation = {
   applyOrderTask(u, node) {
     u.task = node;
     u.lastTask = node;
+    u.lastOrderNode = node;          // 选人连续性：下次同点任务优先还是他
     u.lastTaskT = -999;
     u.taskT = -999;
     u.commitTask = null; u.commitT = 0;
@@ -1681,31 +1771,48 @@ var Simulation = {
         u.orderAt = this.t;
         this.applyOrderTask(u, o.node);
       }
-      const n = this.nodes[o.node];
-      for (const id of o.units) {
-        if (o.arrived[id]) continue;
-        const u = this.unitById(id);
-        if (u && !u.dead && dist(u.x, u.y, n.x, n.y) <= n.r + 12) {
-          o.arrived[id] = this.t;
-          this.cmdStat.arrived++;
-          if (this.t - o.startAt <= 12) this.cmdStat.fastArrive++;
+      const n = this.commandTargetOf(o.node);
+      if (n) {
+        for (const id of o.units) {
+          if (o.arrived[id]) continue;
+          const u = this.unitById(id);
+          if (u && !u.dead && dist(u.x, u.y, n.x, n.y) <= n.r + 12) {
+            o.arrived[id] = this.t;
+            this.cmdStat.arrived++;
+            if (this.t - o.startAt <= 12) this.cmdStat.fastArrive++;
+          }
+        }
+        const verdict = this.orderAchieved(o, n);
+        if (verdict && !o.achieved && o.verb !== 'defend') {
+          o.achieved = true;
+          this.cmdStat.achieved++;
+          if (o.source === 'player') this.cmdStat.playerAchieved++;
+          this.pushReport('result', verdict + '，命令达成',
+            { source: o.source, node: o.node, verb: o.verb });
         }
       }
-      const mine = n.owner === o.side && !n.assaultBy;
-      const won = mine || n.assaultBy === o.side;
-      if (won && !o.achieved && o.verb !== 'defend') {
-        o.achieved = true;
-        this.cmdStat.achieved++;
-        if (o.source === 'player') this.cmdStat.playerAchieved++;
-        this.pushReport('result', (mine ? '拿下 ' : '突袭 ') + n.name + '，命令达成',
-          { source: o.source, node: o.node, verb: o.verb });
-      }
-      if (this.t >= o.until || (o.achieved && (o.verb === 'assault' || o.verb === 'steal'))) {
+      /* 命令达成即释放 —— 但玩家命令例外：还没到场的受令人不许提前放走。
+         否则目标点被队友顺手开下来的瞬间，assault 命令当场作废，
+         半路上的人全部脱岗、被调度器 2 秒内改派别处 ——
+         这就是「命令下了人半天不来」的主根：不是走得慢，是走一半命令蒸发了。
+         玩家命令钉到「全员到场 / 阵亡 / 寿命到期」为止。 */
+      const settled = o.units.every(id => o.arrived[id]
+        || !this.unitById(id) || this.unitById(id).dead);
+      if (this.t >= o.until
+          || (o.achieved && (o.verb === 'assault' || o.verb === 'steal')
+              && (o.source !== 'player' || settled))) {
         o.status = 'done';
         if (!o.achieved) this.cmdStat.expired++;
         for (const id of o.units) {
           const u = this.unitById(id);
-          if (u && u.order === o) { u.order = null; u.orderReflexT = 0; }
+          if (u && u.order === o) {
+            u.order = null; u.orderReflexT = 0;
+            /* 命令到期 ≠ 立刻听调度器的：在现岗位挂一份 12 秒衰减惯性，
+               否则 applyOrderTask 清掉的 taskT/lastTaskT 让人零惯性，
+               调度器下一帧就把他拽去别的点 —— 指挥官下一个窗口又把
+               他叫回来，A↔B 无限拉扯就是「受令人全场徘徊」的主源。 */
+            u.taskT = this.t;
+          }
         }
         const it = this.cmdIntent[o.side];
         if (it && it.node === o.node && it.orderId === o.id) this.cmdIntent[o.side] = null;
@@ -1719,7 +1826,7 @@ var Simulation = {
         const u = this.unitById(id);
         if (!u || u.dead) continue;
         this.cmdStat.obeySamples++;
-        if (u.task === o.node) this.cmdStat.obeyHits++;
+        if (this.orderObeyHit(u, o)) this.cmdStat.obeyHits++;
       }
     }
     if (this.orders.length > 40) {
@@ -1729,7 +1836,18 @@ var Simulation = {
   },
 
   commanderSides() {
-    return this.commanderMode === 1 ? ['p'] : this.commanderMode === 2 ? ['p', 'e'] : [];
+    return Object.keys(this.cmdSides || {}).filter(s => this.cmdSides[s]);
+  },
+
+  /* 指挥托管开关：开 = 我方交给 AI 指挥官，玩家指挥停用；关 = 回到
+     旧调度器自由发挥，玩家指挥恢复。敌方指挥官始终独立运行。 */
+  setDelegate(on) {
+    this.delegate = !!on;
+    this.cmdSides.p = !!on;
+    this.pushReport(on ? 'info' : 'result',
+      on ? '指挥托管开启：部队由 AI 指挥官全权调度，玩家指挥停用'
+         : '指挥托管关闭：部队自由发挥，玩家指挥恢复',
+      { side: 'p' });
   },
 
   updateCommander() {
@@ -1747,16 +1865,21 @@ var Simulation = {
   /* 选人：只调机动部队（常驻守军默认不动），按「离目标近 + 性格适配」排序。
      已受令 / 正在开旗 / 死亡的人不重复征调。 */
   pickOrderUnits(side, node, count, verb) {
-    const n = this.nodes[node];
+    const n = this.commandTargetOf(node);
+    if (!n) return [];
     const pool = this.units.filter(u => !u.dead && u.side === side
       && !this.orderActive(u) && u.state !== 'capture' && !(u.capNode && u.capT > 0)
-      && !this.isDefender(u, this.nodes[u.task]));
+      && !(this.nodes && this.isDefender && this.nodes[u.task]
+        && this.isDefender(u, this.nodes[u.task])));
     for (const u of pool) {
       const tr = TRAITS[u.trait] || TRAITS.steady;
       let fit = 0;
       if (verb === 'defend') fit = tr.hold * 12;
       else if (verb === 'steal') fit = (tr.sneak || 0) * 16 + (this.stealthOf(u) ? 30 : 0);
       else fit = tr.push * 12 + (u.trait === 'brave' ? 8 : 0);
+      /* 连续性：上次就派去这个点的人优先 —— 换一批新人等于凭空多两趟
+         全图行军，是「指挥官和调度器互相拉扯」的另一半来源。 */
+      if (u.lastOrderNode === node) fit += 15;
       u._cmdFit = fit - Math.hypot(u.x - n.x, u.y - n.y) * 0.055;
     }
     pool.sort((a, b) => b._cmdFit - a._cmdFit);
@@ -1794,7 +1917,7 @@ var Simulation = {
       at: this.t, orderId: order ? order.id : 0, title, reason };
     const phase = this.t < 40 ? 'opening' : (this.timeLimit - this.t < 40 ? 'endgame' : 'midgame');
     this.pushReport('intent', '意图：' + title + '（' + reason + '）',
-      { source: 'ai_commander', node, verb, phase });
+      { source: 'ai_commander', side, node, verb, phase });
   },
 
   /* 老兵 AI 指挥官：慢思考（5.5~8 秒），产出「谁 × 干什么 × 去哪」。
@@ -1925,23 +2048,29 @@ var Simulation = {
     }
   },
 
-  /* 去向虚线的数据源：有命令取命令目标，没命令取当前岗位。
-     渲染层只读这个，不碰命令内部实现 —— 玩家接管后虚线自动指向玩家命令。 */
+  /* 去向虚线的数据源：有命令取命令目标（动态解析，跟随旗/矿车移动），
+     没命令取当前岗位。渲染层只读这个，不碰命令内部实现。 */
   lineTarget(u) {
     if (!u || u.dead) return null;
     const o = this.orderActive(u) ? u.order : null;
-    const n = this.nodes[o ? o.node : u.task];
+    if (o) {
+      const t = this.commandTargetOf(o.node);
+      if (t) return { x: t.x, y: t.y, r: t.r, node: o.node,
+        verb: o.verb, ordered: true, flashAt: o.startAt };
+    }
+    const n = this.nodes && this.nodes[u.task];
     if (!n) return null;
     return { x: n.x, y: n.y, r: n.r ?? n.radius ?? 0, node: n.i,
-      verb: o ? o.verb : (n.owner === u.side ? 'defend' : 'assault'),
-      ordered: !!o, flashAt: o ? o.startAt : 0 };
+      verb: n.owner === u.side ? 'defend' : 'assault',
+      ordered: false, flashAt: 0 };
   },
 
   /* 当前作战意图（UI 横幅用），只取 active 命令的意图，不残留幽灵文本 */
   intentText(side) {
     const po = this.orders.find(o => o.side === (side || 'p') && o.source === 'player'
       && (o.status === 'active' || o.status === 'pending') && this.t < o.until);
-    if (po) return '玩家指令 · ' + (po.text || (this.verbText(po.verb) + this.nodes[po.node].name));
+    if (po) return '玩家指令 · ' + (po.text || (this.verbText(po.verb)
+      + ((this.commandTargetOf(po.node) || {}).name || '')));
     const it = this.cmdIntent[side || 'p'];
     if (!it || this.t - it.at > 18) return '';
     return it.title + ' · ' + it.reason;
@@ -2725,6 +2854,8 @@ var Simulation = {
           || (u.foodTask !== undefined && u.task !== u.foodTask)
           || this.orderBusy(u)) {          // 命令下达，吃喝立刻中断
         u.foodT = 0;
+      } else if (u.hp >= u.maxHp) {
+        u.foodT = 0;   // 吃满了：提前起身回岗位，别坐满 6 秒发呆
       } else {
         this.heal(u, u.maxHp * FOOD_HEAL / FOOD_TIME * (1 + (u.foodMul || 0)) * dt);
         u.state = 'food';
@@ -2775,9 +2906,52 @@ var Simulation = {
     }
 
     // 只有实际选择长途调动的 AI 分支会授权本帧使用坐骑速度。
-    u.mountTravel = Boolean(control && u.mounted);
-    if (control) this.updateControlled(u, dt);
-    else this.act(u, dt);
+    if (control) {
+      u.mountTravel = u.mounted;
+      this.updateControlled(u, dt);
+    } else {
+      u.mountTravel = false;
+      /* 日光束里站着 = 晒日光浴：被沉默的法系在圈内零输出、纯挨打，
+         第一时间沿径向走出去（统一层处理，三个战场共用）。
+         近战沉默不影响平砍，留在圈内照常打。
+         逃脱带 1.6 秒承诺：否则沉默一断 act 又把人拽回圈里追目标，
+         在束边来回拉锯，永远走不干净。开旗不受影响（开旗不吃沉默）。 */
+      if (u.state !== 'capture' && (ROLES[u.role] || {}).range >= 60) {
+        const zIn = (this.zones || []).find(z => z.kind !== 'freeze' && z.side !== u.side
+          && this.distanceBetween(u, z) <= z.r + 8);
+        if (zIn && this.t < (u.silenceT || 0)) {
+          u.fleeZone = { x: zIn.x, y: zIn.y, r: zIn.r };
+          u.fleeZoneUntil = this.t + 1.6;
+        }
+        const fz = u.fleeZone;
+        if (fz && this.t < (u.fleeZoneUntil || 0)) {
+          const d0 = Math.hypot(u.x - fz.x, u.y - fz.y);
+          /* 正好站在束心的人没有「径向」可言（方向向量是 0,0，moveTo 原地
+             = 晒死）。用单位 id 做个固定扇角散开，避免所有人挤同一出口。 */
+          const ang = d0 > 1 ? Math.atan2(u.y - fz.y, u.x - fz.x)
+            : ((u.id * 2.39996) % (Math.PI * 2));   // 黄金角散开
+          if (d0 <= fz.r + 24) {
+            u.mountTravel = true;
+            this.moveTo(u, fz.x + Math.cos(ang) * (fz.r + 36),
+              fz.y + Math.sin(ang) * (fz.r + 36), dt, 1, true);
+            return;
+          }
+          u.fleeZone = null;
+        }
+      }
+      /* 河里不打架：水中移速腰斩，风筝/追击/走位全失效，交战双方会钉在
+         河心互耗到天荒地老。只要人在水里且处于交战状态，就近游泳上岸
+         再打（截击/追击上岸后照常继续）。开旗、过河赶路不受影响。 */
+      if ((u.tgt || u.engaged > 0) && u.state !== 'capture' && this.inWater(u.x, u.y)) {
+        const g = this.shoreGoal(u);
+        if (g) {
+          u.mountTravel = true;
+          this.moveTo(u, g.x, g.y, dt, 1, true);
+          return;
+        }
+      }
+      this.act(u, dt);
+    }
     if ((u.mounted || u.mountCastUntil) && (!u.mountTravel || !this.canMountAt(u))) this.dismount(u);
   },
 
@@ -2875,6 +3049,14 @@ var Simulation = {
       }
     } else {
       if (d > role.range * 0.9 && !rooted) {
+        /* 岸边别追下水：目标泡在水里、我在岸上，追进去就是水速腰斩，
+           而且「河里不打架」的上岸反射会把我拽回来 —— 岸线拉锯。
+           站在岸上等：对面同样交战状态会被 shoreGoal 拉上岸，
+           上岸那一刻照常接着打。 */
+        if (!this.inWater(u.x, u.y) && this.inWater(tgt.x, tgt.y)) {
+          u.engaged = 0.7;
+          return;
+        }
         this.chase(u, tgt, d, dt);
       } else if (u.cd <= 0 && this.canHit(u, tgt)) {
         this.melee(u, tgt);
@@ -2954,7 +3136,7 @@ var Simulation = {
 
   prepareMount(u, remaining) {
     const footSpeed = u.speed * FOOT_SPEED;
-    const ridingSpeed = footSpeed * EPIC_MOUNT_SPEED;
+    const ridingSpeed = MOUNT_SPEED;               // 全职业骑乘速度一致
     // 守护德在长途徒步中会进入旅行形态，开局的短暂等待也按全程形态估算。
     const travelSpeed = footSpeed * (1 + (u.travelMul || 0));
     const shortTrip = !u.mounted && remaining / travelSpeed <= this.mountCastTime + remaining / ridingSpeed;
@@ -2978,9 +3160,14 @@ var Simulation = {
     const riding = !wet && u.mounted && u.mountTravel && this.canMountAt(u);
     const ground = u.role && !u.npc && !wet ? FOOT_SPEED : 1;
     const travel = !riding && u.role && this.isTraveling(u) ? 1 + u.travelMul : 1;
-    return base * ground * (riding ? EPIC_MOUNT_SPEED : travel)
-      * (this.t < u.spdT ? CRATE_SPD : 1)
-      * (this.t < u.hasteT ? 1 + (u.hasteMul || 0) : 1)
+    /* 坐骑速度恒定：①全职业统一 MOUNT_SPEED（盗贼/DH 不再快过别人）；
+       ②任何加速效果（技能急速/物资箱疾行/旅行形态）都不叠加到骑乘上。
+       减速照常生效。 */
+    const baseEff = riding ? MOUNT_SPEED : base;
+    const boosted = riding ? 1
+      : (this.t < u.spdT ? CRATE_SPD : 1)
+        * (this.t < u.hasteT ? 1 + (u.hasteMul || 0) : 1);
+    return baseEff * ground * (riding ? EPIC_MOUNT_SPEED : travel) * boosted
       * (u.stealth ? this.stealthOf(u)?.speed ?? 1 : 1)
       * (this.t < u.slowT ? u.slowMul || 0.78 : 1);
   },
@@ -4285,6 +4472,64 @@ var Simulation = {
     u.cd = Math.max(ROLES[u.role].cd * (0.9 + Math.random() * 0.2), h.cd || 0);
     this.stat.heals++;
     this.fx.push({ kind: 'skill', x: u.x, y: u.y - 18, ...this.mapPosition(u), t: 0, text: h.name, color: cls.color });
+    return true;
+  },
+
+  /* 就近上岸点：从当前位置向外螺旋搜索第一块陆地（上限 170px）。
+     结果缓存 1.5 秒，避免每帧重搜抖动换向。找不到返回 null。 */
+  shoreGoal(u) {
+    if (u.shoreT && this.t < u.shoreT && u.shorePt) return u.shorePt;
+    for (let r = 24; r <= 170; r += 18) {
+      for (let k = 0; k < 10; k++) {
+        const ang = (u.id * 2.39996) + (k * Math.PI * 2) / 10;
+        const x = u.x + Math.cos(ang) * r, y = u.y + Math.sin(ang) * r;
+        if (!this.inWater(x, y)) {
+          u.shorePt = { x, y };
+          u.shoreT = this.t + 1.5;
+          return u.shorePt;
+        }
+      }
+    }
+    return null;
+  },
+
+  /* 治疗风筝闸：近战（盗贼/熊/战士）贴脸抽治疗时，治疗不该顶着刀站桩读条。
+     有人濒死（<30%）例外 —— 治疗职业的取舍本来就是「死人比掉血更贵」，
+     真要抬人时贴脸也得读完。没有濒死队友就先拉开身位再奶。
+     返回 true = 本帧已处理（风筝移动），调用方不要再 castHeal。 */
+  healerKiteOrHeal(u, dt) {
+    const cls = CLASSES[u.cls] || {};
+    if (!(cls.skills && cls.skills.heal)) return false;   // 不是治疗
+    if (this.t < (u.rootT || 0) || u.castKind || u.state === 'capture') return false;
+    // 三角检定：有濒死队友在治疗范围内 → 优先抬人，不风筝
+    const h = cls.skills.heal;
+    const range = h.range || HEAL_RANGE;
+    for (const o of this.units) {
+      if (o.dead || o.side !== u.side || o.id === u.id) continue;
+      if (o.hp / o.maxHp < 0.30 && this.distanceBetween(u, o) <= range) return false;
+    }
+    // 找贴身威胁：近战 55px 内/近 2s 打过我；孤立治疗（260px 内无队友）
+    // 被远程点名也走 —— 1v1 没人奶，靠自愈循环永远打不死对方，跑才是活路
+    let foe = null, bd = 1e9;
+    const recentlyHit = this.t - (u.dmgT || -9) < 2;
+    let isolated = true;
+    for (const o of this.units) {
+      if (o.dead || o.side !== u.side || o.id === u.id) continue;
+      if (this.distanceBetween(o, u) < 260) { isolated = false; break; }
+    }
+    for (const o of this.units) {
+      if (o.dead || o.side === u.side) continue;
+      const d = this.distanceBetween(o, u);
+      if (d > 100) continue;
+      const meleePress = o.role === 'melee' && (d < 55 || (recentlyHit && (o.id === u.lastHitId || o.tgt === u)));
+      const rangedPress = isolated && o.role === 'ranged' && recentlyHit && (o.id === u.lastHitId || o.tgt === u);
+      if (meleePress || rangedPress) {
+        if (d < bd) { bd = d; foe = o; }
+      }
+    }
+    if (!foe) return false;
+    const kite = u.kite == null ? 0.5 : u.kite;
+    this.moveAway(u, foe.x - u.x, foe.y - u.y, dt, Math.max(kite, 0.55));
     return true;
   },
 
@@ -6206,7 +6451,7 @@ var Simulation = {
     /* 受令状态优先显示：指令有没有真的落到人头上，侧栏一眼可查 */
     if (this.orderActive(u)) {
       const o = u.order;
-      return '令·' + this.verbText(o.verb) + this.nodes[o.node].name
+      return '令·' + this.verbText(o.verb) + ((this.commandTargetOf(o.node) || {}).name || '')
         + (o.source === 'player' ? '(你)' : '')
         + ' ' + Math.max(0, Math.ceil(o.until - this.t)) + 's';
     }

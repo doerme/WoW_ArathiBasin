@@ -229,6 +229,29 @@ var ArathiRules = {
       (u.state === 'capture' || committed ? locked : list).push(u);
     }
 
+    /* 守军钉岗硬闸：正在守的点归我方且出现敌情（敌人进圈 / 正在开旗 /
+       警报 / 敌军接近 240px），血线安全就原地钉住 —— 敌人就是冲这个点
+       来的，此时把守军调去开空点等于弃岗（伐木场两个守军先后脱岗、
+       点白丢的教训）。被钉住的人会占住该点一个名额，等效自动增援。
+       上限 = 守点表 max + 2，防止敌情时把整支机动部队都锁在原地。 */
+    const pinned = this.nodes.map(() => 0);
+    for (let k = list.length - 1; k >= 0; k--) {
+      const u = list[k];
+      const s = st[u.task];
+      const n = this.nodes[u.task];
+      if (!n || !s || s.own !== side || u.hp / u.maxHp <= 0.35) continue;
+      let foeNear = false;
+      for (const o of this.units) {
+        if (!o.dead && o.side !== side && Math.hypot(o.x - n.x, o.y - n.y) < 240) { foeNear = true; break; }
+      }
+      if (!(s.foeIn > 0 || s.foeCapping || s.alarm || foeNear)) continue;
+      const dcap = (NODE_DEF[n.id] || {}).max || 0;
+      if (pinned[u.task] >= dcap + 2) continue;
+      pinned[u.task] += 1;
+      locked.push(u);
+      list.splice(k, 1);
+    }
+
     const quota = this.nodes.map(() => 0);
     for (const u of locked) quota[u.task] += 1;
 
@@ -552,9 +575,11 @@ var ArathiRules = {
     if (s.own === u.side) {
       /* 守自家点 = 岗哨，不是决战：坦克能扛、治疗能续航、雷达职业报警早。
          纯近战输出守点没价值 —— 对方一转点就是空守；
-         潜行和机动型的价值全在「出去摸」，钉在旗下看旗是纯浪费。 */
+         潜行和机动型的价值全在「出去摸」，钉在旗下看旗是纯浪费。
+         治疗只给小分：奶是全队最稀缺的资源，本职是跟团，
+         守点按下面各点的分工表选人，别让 +22 的大分把奶钉死在旗圈里。 */
       if (t.tank) sc += 26;
-      if (t.heal) sc += 22;
+      if (t.heal) sc += 10;
       if (t.aoe) sc += 12;
       if (t.caster) sc += 6;
       if (t.scout) sc += 10;
@@ -567,7 +592,7 @@ var ArathiRules = {
          金矿靠机动风筝拖时间 —— 纯输出脆皮单独守点等于白送一个点。 */
       const nid = s.n.id;
       if (nid === 'bs') {
-        if (t.heal) sc += 14;                       // 治疗第一优先
+        if (t.heal) sc += 20;                       // 治疗第一优先（10+20=30 > 坦克 26）
         else if (t.aoe || t.caster) sc += 10;       // 控场远程
         else if (t.duel) sc += 6;                   // 功能近战
         else sc -= 10;                              // 纯输出 / 脆皮
@@ -626,10 +651,21 @@ var ArathiRules = {
       }
     } else {
       /* 农场 / 马厩近点：家门口，攻守都快。空着的近点潜行顺手就能开；
-         有人守时坦克治疗稍微优先，潜行别窝在家门口打消耗战。 */
+         有人守时坦克治疗稍微优先，潜行别窝在家门口打消耗战。
+         马厩例外：它是进攻跳板，开完旗就该走人 ——
+         奶蹲马厩等于把全队最稀缺的续航钉在没人打架的地方，倒扣。 */
       if (t.tank) sc += 10;
-      if (t.heal) sc += 10;
-      if (t.caster) sc += 6;
+      if (s.n.id === 'st') {
+        if (t.heal) sc -= 10;
+        if (t.caster) sc += 6;
+        /* 武器战这类纯输出近战守马厩 = 拿输出岗哨，白给。
+           近战牵制的活归农场（duel +14），马厩要的是能报警/能拖的法系与坦克。 */
+        if (t.duel) sc -= 14;
+        if (t.scout) sc += 8;
+      } else {
+        if (t.heal) sc += 10;
+        if (t.caster) sc += 6;
+      }
       if (s.foeIn === 0 && !s.foeCapping) {
         if (t.stealth) sc += 12;
       } else {
@@ -661,10 +697,26 @@ var ArathiRules = {
       const pref = DEF_TRAITS[u.trait] || [];
       if (pref.indexOf(s.n.id) >= 0) sc += 24;
       if (u.trait === 'brave') sc -= 70;
-      /* 守军钉岗：没敌情时不要两秒一换人 —— 守点表认的是「常驻」。
-         只钉表里点名的性格，勇猛照样被赶去冲点。 */
-      if (u.task === s.i && !s.foeIn && !s.foeCapping
-          && pref.indexOf(s.n.id) >= 0) sc += 40;
+      /* 守军钉岗：现任守军就是「常驻」。
+         没敌情 + 性格绑定 → +40 防两秒一换人；
+         有敌情（敌人进圈 / 正在开旗 / 警报）→ 更要钉住：
+         敌人就是冲着这个点来的，守军此时脱岗去开空点等于弃岗
+         （伐木场守军被抽去金矿，半路被吃掉、点白丢，就是这条的教训）。
+         残血（<35%）例外 —— 守军有权撤退，别钉着让他原地送死。 */
+      const onPost = u.task === s.i;
+      /* 威胁 = 进圈 / 正在开旗 / 警报 / 敌人接近中（240px 内）。
+         只看 foeIn 会在「敌人大军压到 200px、还没踏进旗圈」的空窗里
+         把钉岗分撤掉 —— 守军恰好在开打前一秒被抽走（实战复现过）。 */
+      let foesAround = 0;
+      for (const o of this.units) {
+        if (o.dead || o.side === u.side) continue;
+        if (Math.hypot(o.x - s.n.x, o.y - s.n.y) < 240) { foesAround = 1; break; }
+      }
+      const threat = s.foeIn > 0 || s.foeCapping || s.alarm || foesAround > 0;
+      if (onPost) {
+        if (threat) sc += u.hp / u.maxHp > 0.35 ? 90 : -40;
+        else if (pref.indexOf(s.n.id) >= 0) sc += 40;
+      }
       // 单走型潜行别留在自家旗下看旗，那是浪费（刺杀贼不在此列）
       if (this.classTags(u).lone) sc -= 16 * (tr.sneak || 0);
     } else {
@@ -694,10 +746,14 @@ var ArathiRules = {
        「刚到新岗位就被抽走」是最典型的横跳来源；
        反向：从某岗位被调走 20 秒内又想回去，按剩余时间扣分，
        A→B→A 的三连跳就断在这一条上。 */
+    /* 惯性（徘徊治理）：每单位每局 ~9 次换岗 = 全队每局 ~270 次，
+       每次都是一趟新行军 —— 换岗必须「真有价值」而不是打分抖动。
+       在任 +34 基础 + 到岗 14 秒内衰减 +64（刚到就被抽走是最典型横跳）；
+       反向 A→B→A：26 秒内回旧岗最多 -55。 */
     if (s.i === u.task) {
-      sc += 20 + 46 * Math.max(0, (12 - (this.t - (u.taskT || 0))) / 12);
-    } else if (s.i === u.lastTask && this.t < (u.lastTaskT || -999) + 20) {
-      sc -= 34 * (1 - (this.t - (u.lastTaskT || 0)) / 20);
+      sc += 34 + 64 * Math.max(0, (14 - (this.t - (u.taskT || 0))) / 14);
+    } else if (s.i === u.lastTask && this.t < (u.lastTaskT || -999) + 26) {
+      sc -= 55 * (1 - (this.t - (u.lastTaskT || 0)) / 26);
     }
 
     // 死守型绝不出自家半场 —— 但开局一个点都没有时，得先跟着去打一个
@@ -844,7 +900,7 @@ var ArathiRules = {
     /* 保命先于读条：治疗职业低血时以前会一直刷自己的圣光闪现，
        生存技能一次都放不出来。这里先给一次机会，不开才去读治疗。 */
     if (u.cd <= 0 && tgt && this.trySurvival(u, tgt, Math.hypot(tgt.x - u.x, tgt.y - u.y))) return;
-    if (u.cd <= 0 && !flagFirst && capFrac < 0.3 && this.castHeal(u)) return;
+    if (u.cd <= 0 && !flagFirst && capFrac < 0.3 && !this.healerKiteOrHeal(u, dt) && this.castHeal(u)) return;
 
     if (!danger && this.t >= (u.fightHoldT || 0)
         && dc <= n.r * 0.85 && needCap && this.canCapture(u, n) && this.isCapper(u, n)) {
@@ -902,7 +958,13 @@ var ArathiRules = {
        勇猛性格的门槛再砍半 —— 机动进攻型极少坐下，优先保持走位待命。
        受指挥命令约束的单位（orderBusy）不坐：任务没交回不吃饭。 */
     const foodGate = (TRAITS[u.trait].foodAt || 0.4) * (u.trait === 'brave' ? 0.5 : 1);
-    if (!this.orderBusy(u) && u.hp < u.maxHp * foodGate
+    /* 守点人血不满就补满：站在自家旗下等敌人，带 60% 血守旗等于白送
+       第一波伤害。无敌情时守军门槛提到 92% —— 差一口也坐下来吃满再站；
+       机动部队维持性格阈值不变（勇猛 15% 极限压血是故意的）。 */
+    const homeNode = this.nodes[u.task];
+    const guarding = homeNode && homeNode.owner === u.side && !this.hotZone(u);
+    const gate = guarding ? Math.max(foodGate, 0.92) : foodGate;
+    if (!this.orderBusy(u) && u.hp < u.maxHp * gate
         && this.t >= u.foodCd && u.engaged <= 0
         && this.t - u.lastFightT >= FOOD_DELAY
         && !inRiver(u.x, u.y)
@@ -965,8 +1027,10 @@ var ArathiRules = {
   chase(u, tgt, d, dt) {
     const n = this.nodes[u.task];
     /* 指挥命令缰绳：受令单位（且已过 2 秒生存反射）不许被风筝拉出任务区，
-       追击目标一旦跑离命令目标点太远，直接归队继续执行任务。 */
-    if (this.orderBusy(u) && n) {
+       追击目标一旦跑离命令目标点太远，直接归队继续执行任务。
+       生存反射窗口（orderReflexT 内 orderBusy=false）也算受令：
+       就地还手可以，追着远程攻击者走进敌团旗圈不行。 */
+    if (this.orderActive(u) && n) {
       const st = this.playerStyle(u);
       const lim = n.r * (st ? st.leash : 1.9);
       if (dist(tgt.x, tgt.y, n.x, n.y) > lim
@@ -1120,15 +1184,77 @@ var ArathiRules = {
 
   /* 大团绕行：大团大致挡在「我 → 目标点」的连线上时，把临时路点
      横向挪到人少的另一侧；没挡路就照常直达。给赶路分支用。 */
+  /* 绕行规划（ march 用）：
+     1) 大团规避（被动）：视野里已经有敌方大团 → 从团心切线外 140px 绕。
+     2) 据点规避（主动）：直线会穿过「敌方/争夺中/正遭袭」的据点旗圈 →
+        提前从圈外 55px 的切点绕过去，不等进了视野挨打才反应。
+        矿洞→伐木场直线正好压着铁匠铺，敌我大团在那儿绞肉，就是这条命案现场。 */
   detourTo(u, tx, ty) {
+    const foe = u.side === 'p' ? 'e' : 'p';
+    /* 主动：敌占/争夺/遭袭据点挡路就绕。目标据点本身不绕（那是要去的地方）；
+       已经贴在旗圈里的也不绕（绕行点会把人带离岗位）。
+       滞回：一旦开始绕某个据点，绕到「据点已甩在身后」或远离 2 倍保护圈
+       才松手 —— 逐帧重判会在绕行边界上反复进出，螺旋着往圈里磨。 */
+    for (const n of this.nodes) {
+      if (n.i === u.task) continue;
+      const hostile = (n.owner && n.owner !== u.side)
+        || (n.assaultBy && n.assaultBy !== u.side)
+        || (n.capSide && n.capSide !== u.side)
+        || (n.alarmN[foe] >= 3 && this.t < n.alarmAt[foe] + 6);
+      if (!hostile) continue;
+      const keep = n.r + 55;
+      if (Math.hypot(u.x - n.x, u.y - n.y) < n.r + 20) continue;
+      const dx = tx - u.x, dy = ty - u.y;
+      const L = Math.hypot(dx, dy) || 1;
+      const ux = dx / L, uy = dy / L;
+      const t = clamp((n.x - u.x) * ux + (n.y - u.y) * uy, 0, L);
+      const px = u.x + ux * t, py = u.y + uy * t;
+      const gap = Math.hypot(n.x - px, n.y - py);
+      const sticky = u.detN === n.i && this.t < (u.detUntil || 0);
+      /* 据点在身后（垂足参数 < -r）说明已经绕过去了 */
+      /* 释放条件收紧：不只是「已甩在身后 / 远离 2 倍圈」，
+         还要「直线路径不再穿过保护圈」—— 否则绕完直行、再次进圈、
+         再次绕行，贴着保护圈螺旋磨；也不允许冷却放行直接穿圈
+         （受令行军穿敌旗圈的命案就是这么来的）。 */
+      if (sticky && (((n.x - u.x) * ux + (n.y - u.y) * uy < -n.r)
+          || (gap > keep * 2.2 && segDist(n.x, n.y, u.x, u.y, tx, ty) > keep))) {
+        u.detN = null; u.detOx = null;
+        continue;
+      }
+      if (gap > keep && !sticky) continue;
+      /* 绕点：垂足沿「圆心→垂足」方向推到保护圈外；垂足贴圆心时用路径法线。
+         方向带粘性：垂足滑过圆心的瞬间径向翻转，绕行点跳到另一侧 =
+         180° 掉头，掉头完又过线再翻 —— 贴着圈螺旋磨就是这条造成的。
+         开始绕行时定一次方向，绕完（detN 释放）才允许重算。 */
+      let ox, oy;
+      if (u.detN === n.i && u.detOx != null) {
+        ox = u.detOx; oy = u.detOy;
+      } else {
+        ox = (px - n.x) / (gap || 1); oy = (py - n.y) / (gap || 1);
+        if (gap < 1) {
+          ox = -uy; oy = ux;
+          if ((n.x - u.x) * ox + (n.y - u.y) * oy < 0) { ox = -ox; oy = -oy; }
+        }
+        u.detOx = ox; u.detOy = oy;
+      }
+      u.detN = n.i;
+      u.detUntil = this.t + 2;
+      return { x: px + ox * keep, y: py + oy * keep };
+    }
     if (u.blob && this.t < u.blob.t) {
       const b = u.blob;
       if (segDist(b.x, b.y, u.x, u.y, tx, ty) < 110) {
         const dx = tx - u.x, dy = ty - u.y;
         const L = Math.hypot(dx, dy) || 1;
         const nx = -dy / L, ny = dx / L;   // 连线的单位垂线
-        // 大团偏垂线哪一侧，就往另一侧绕
-        const side = ((b.x - u.x) * nx + (b.y - u.y) * ny) >= 0 ? -1 : 1;
+        // 大团偏垂线哪一侧，就往另一侧绕。侧向带 3 秒粘性：
+        // 人过线的瞬间符号翻转，绕行点瞬移到另一边 = 180° 掉头，
+        // 掉头完又过线再翻 —— 绕行 oscillation 就在这。
+        if (u.blobSideT == null || this.t > u.blobSideT + 3) {
+          u.blobSide = ((b.x - u.x) * nx + (b.y - u.y) * ny) >= 0 ? -1 : 1;
+          u.blobSideT = this.t;
+        }
+        const side = u.blobSide;
         return { x: b.x + nx * side * 140, y: b.y + ny * side * 140 };
       }
     }
@@ -1289,7 +1415,15 @@ var ArathiRules = {
             if (d < nd) { nd = d; near = o; }
           }
           if (near && nd <= engageR && !(this.t < (u.dropT || 0) && u.dropId === near.id)) {
-            return near;   // 落单敌人在接敌距离内：交战，禁止无视
+            /* 受令赶路不接战：正在执行玩家/指挥官命令、人还没到目标圈时，
+               视野里的零散敌人不当回事 —— 命令优先级高于顺手收割
+               （矿洞奉命去伐木场，半路在铁匠铺跟人缠上，就是典型死法）。
+               被打了有生存反射兜底；挡在目标圈附近的敌人不算路过（那是任务本身）。 */
+            const od = u.order;
+            const on = od && od.status === 'active' && this.t < (od.until || 0)
+              ? this.nodes[od.node] : null;
+            const marching = on && dist(u.x, u.y, on.x, on.y) > on.r + 40;
+            if (!marching) return near;   // 落单敌人在接敌距离内：交战，禁止无视
           }
         }
       }
@@ -1351,6 +1485,10 @@ var ArathiRules = {
 
       const hpR = o.hp / o.maxHp;
       let score = d - (hpR < 0.4 ? 30 : 0);   // 普通职业保持原样，不折腾
+      /* 目标粘性：正咬着的人 -45 —— 新目标必须「明显更值钱」才值得换。
+         两个敌人距离接近时逐帧重选，就会 A 打两步换 B、再换回 A，
+         每次换向都是一次大调头（徘徊检测实测：战斗中 30~50 次/局）。 */
+      if (o === u.tgt) score -= 45;
       if (capN) score -= 150;   // 开旗手压过治疗和残血
       /* 盗贼的活儿是切后排：治疗最优先，其次远程，正面肉盾往后放。
          只按「谁近打谁」的话，贼一出门就跟战士对砍，完全不像刺客。
@@ -1495,6 +1633,21 @@ var ArathiRules = {
        反复想上岸。沙滩缺口只留给已经在水里的人（上面 inRiver 分支朝 BAYS 游
        那段），不作为默认进军路线。 */
     const tgtIsland = inIsland(tx, ty) || blobIdAt(tx, ty) === 'bs';
+    /* 桥路必经铁匠铺岛：岛是敌方/争夺中/正遭袭时，改走「绕岛泳道」，
+       绝不穿过敌旗圈 —— mine→mill 的直线正好压着岛心，走桥就是从
+       敌方大团中间穿过去（指挥命令半路暴毙的头号现场）。绕岛多花
+       的水路时间，远比送进旗圈里便宜。目标就是岛、或刚出水必须走桥的除外。 */
+    const foeSide = u.side === 'p' ? 'e' : 'p';
+    const bsNode = this.nodes && this.nodes[NODE_BS];
+    const hostileIsland = bsNode && !tgtIsland && !mustBridge
+      && ((bsNode.owner && bsNode.owner !== u.side)
+        || (bsNode.assaultBy && bsNode.assaultBy !== u.side)
+        || (bsNode.capSide && bsNode.capSide !== u.side)
+        || (bsNode.alarmN[foeSide] >= 3 && this.t < bsNode.alarmAt[foeSide] + 6));
+    if (hostileIsland) {
+      const side = u.y < WATER.cy ? -1 : 1;
+      return { x: WATER.cx, y: WATER.cy + side * (WATER.ib + 34), water: true };
+    }
     if (!mustBridge && !tgtIsland && r && r.cost > swimPenalty
         && !segCrossIsland(u.x, u.y, tx, ty)) {
       return { x: tx, y: ty, water: true };

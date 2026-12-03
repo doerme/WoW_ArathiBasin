@@ -143,9 +143,10 @@ function startBattle() {
     wave: run.wave,
     headP: 0,
     respawnEvery: RESPAWN_WAVE,   // 灵魂医者 10 秒一波（6 秒太短，丢了铁匠铺根本抢不回来）
-    commanderMode: 1,          // AI 指挥官（老兵）：先单边，只给我方上
+    commanderMode: 2,          // AI 指挥官（老兵）：双边开战 —— 我方与敌方各一名
   });
   Sim.capMul = { p: 1, e: 1 };
+  refreshCommandPad();
 
   /* 对手阵容按模式现抽：评级模式配比恒定、人选有浮动；随机模式纯看运气。
      每一战重抽一次，所以「继续」进下一战时会看到不同的对手。 */
@@ -650,8 +651,8 @@ function refreshPlayerCmd() {
 function bindPlayerCommand() {
   const inp = $('pc-input'), btn = $('pc-send'), quick = $('pc-quick');
   if (!inp || !btn) return;
-  const send = () => {
-    const text = inp.value.trim();
+  const send = (textOverride) => {
+    const text = String(textOverride != null ? textOverride : inp.value).trim();
     if (!text) return;
     const res = Sim.playerCommand ? Sim.playerCommand(text)
       : { ok: false, message: '本版没有玩家指挥' };
@@ -668,15 +669,81 @@ function bindPlayerCommand() {
     }
     inp.focus();
   };
-  btn.addEventListener('click', send);
+  btn.addEventListener('click', () => send());
   inp.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') { e.preventDefault(); send(); }
   });
   if (quick) quick.addEventListener('click', (e) => {
     const b = e.target.closest('button[data-cmd]');
     if (!b) return;
-    inp.value = b.dataset.cmd;
-    send();
+    send(b.dataset.cmd);
+  });
+  bindPlayerCmdPad(send);
+  bindDelegateToggle();
+}
+
+/* 指挥托管开关：开 = 我方 AI 指挥官全权调度 + 指挥面板禁用；
+   关 = 我方回旧调度器自由发挥 + 指挥恢复。敌方指挥官不受影响。 */
+function bindDelegateToggle() {
+  const btn = $('pc-delegate');
+  if (!btn || !Sim.setDelegate) return;
+  const pad = $('pc-pad'), row = $('pc-delegate-row');
+  const render = () => {
+    const on = !!Sim.delegate;
+    btn.textContent = '指挥托管：' + (on ? '开' : '关');
+    btn.style.borderColor = on ? 'var(--gold)' : 'var(--line2)';
+    btn.style.color = on ? 'var(--gold)' : '';
+    if (pad) pad.style.opacity = on ? '0.35' : '1';
+    if (pad) pad.style.pointerEvents = on ? 'none' : '';
+    if (row) row.nextElementSibling && (row.nextElementSibling.style.opacity = on ? '0.35' : '1');
+    const sendBtn = $('pc-send'), inp = $('pc-input');
+    if (sendBtn) sendBtn.disabled = on;
+    if (inp) inp.disabled = on;
+  };
+  btn.addEventListener('click', () => { Sim.setDelegate(!Sim.delegate); render(); });
+  render();
+}
+
+/* 据点按键随战场动态重建：阿拉希=静态五点默认；峡谷/霜狼=commandTargets() 词表 */
+function refreshCommandPad() {
+  const host = $('pc-pad-nodes');
+  if (!host || typeof Sim.commandTargets !== 'function') return;
+  host.innerHTML = (Sim.commandTargets() || []).map(t =>
+    '<button type="button" data-k="node" data-v="' + t.id + '">' + t.name + '</button>'
+  ).join('');
+}
+
+/* 三段式按键拼指令：数量/小队/人选 → 动作 → 据点。
+   每组单选（再点一次取消），点满「动作+据点」自动下达并复位。
+   后续语音控制只需把识别文本喂给同一个 send 入口。 */
+function bindPlayerCmdPad(send) {
+  const pad = $('pc-pad');
+  if (!pad) return;
+  const state = { who: '', verb: '', node: '' };
+  const inp = $('pc-input');
+  const render = () => {
+    if (inp) inp.value = [state.who, state.verb, state.node].filter(Boolean).join(' ');
+    for (const b of pad.querySelectorAll('button[data-k]')) {
+      b.classList.toggle('sel', state[b.dataset.k] === b.dataset.v);
+    }
+  };
+  pad.addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-k]');
+    if (!b) return;
+    if (b.dataset.k === 'clear') {
+      state.who = state.verb = state.node = '';
+      render();
+      return;
+    }
+    const k = b.dataset.k, v = b.dataset.v;
+    state[k] = state[k] === v ? '' : v;
+    render();
+    /* 动作+据点齐了就自动下达：谁没选就交给解析器默认（3人/偷点2人/集结4人） */
+    if (state.verb && state.node) {
+      send([state.who, state.verb, state.node].filter(Boolean).join(' '));
+      state.who = state.verb = state.node = '';
+      render();
+    }
   });
 }
 
