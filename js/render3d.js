@@ -17,6 +17,7 @@ import { CastHud } from './cast-hud.js';
 import { createPixelSprite } from './pixel-animation.js';
 import { pixelEffectFor, projectileColors, sceneEffectFor, spellSchool } from './combat-fx.js';
 import { FREEZE_ZONE, SceneSpellEffects, TYPHOON_DURATION } from './scene-spell-fx.js';
+import { SkillTrails, skillLegVisible, skillPointVisible, skillTrailLeg } from './skill-trails.js';
 
 function disposeObjects(root, retainedGeometry) {
   const resources = new Set();
@@ -80,6 +81,8 @@ var V3 = {
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     container.appendChild(this.renderer.domElement);
     this.castHud = new CastHud(container);
+    this.entryMarker = container.querySelector('#entry-marker');
+    this.entryProjection = new THREE.Vector3();
 
     /* 场景：深色雾把远处压暗，和 2D 时代的暗角一个味道 */
     this.scene = new THREE.Scene();
@@ -130,6 +133,8 @@ var V3 = {
     this.spellLinks = [];
     this.projectiles = new Map();
     this.projectileGeometry = new THREE.OctahedronGeometry(1);
+    this.chaseClip = new THREE.Matrix4();
+    this.chaseFrustum = new THREE.Frustum();
     this.resetDynamic();
     this.resizeObserver = new ResizeObserver(() => this.resize());
     this.resizeObserver.observe(container);
@@ -140,6 +145,7 @@ var V3 = {
     if (this.dynamicRoot) {
       while (this.fxSprites.length) this.removePixelFx(this.fxSprites.length - 1);
       this.sceneSpells.clear();
+      this.skillTrails.clear();
       disposeObjects(this.dynamicRoot, this.projectileGeometry);
       this.dynamicRoot.removeFromParent();
       this.figures.sync([], 0, () => 0);
@@ -147,6 +153,9 @@ var V3 = {
     }
     this.dynamicRoot = new THREE.Group();
     this.scene.add(this.dynamicRoot);
+    this.skillTrails = new SkillTrails(this.dynamicRoot, this.projectileGeometry);
+    this.chaseViewer = null;
+    this.seenChaseShots = new WeakSet();
     this.sceneSpells = new SceneSpellEffects(this.dynamicRoot,
       (x, y, point) => this.sim.elevationAt(x, y, point), point => this.canSee(point));
     this.sceneCasts = [];
@@ -191,6 +200,28 @@ var V3 = {
     }
     this.map.reset?.(sim);
     if (changed || wasChaseView) this.resetCamera();
+  },
+
+  assignUnitEquipment(unit) {
+    this.outfits.set(unit, assignEquipment([unit]).get(unit));
+  },
+
+  setEntryMarker(point) {
+    this.entryPoint = point;
+    if (!point) this.entryMarker.hidden = true;
+  },
+
+  updateEntryMarker(camera) {
+    const point = this.entryPoint;
+    if (!point) return;
+    const ground = this.sim.elevationAt(point.x, point.y, point);
+    const projected = this.entryProjection.set(point.x, ground + 24, point.y).project(camera);
+    const visible = Math.abs(projected.x) < 1 && Math.abs(projected.y) < 1 && Math.abs(projected.z) < 1;
+    this.entryMarker.hidden = !visible;
+    if (visible) {
+      this.entryMarker.style.left = ((projected.x + 1) * 50) + '%';
+      this.entryMarker.style.top = ((1 - projected.y) * 50) + '%';
+    }
   },
 
   setField({ w, h }) {
@@ -380,17 +411,23 @@ var V3 = {
     }
   },
 
-  spawnSpellLink(event) {
+  spawnSpellLink(event, visibleLeg) {
     if (!event.pts || event.pts.length < 2) return;
     const lightning = event.kind === 'chain';
     const school = lightning ? 'lightning' : event.school || 'holy';
-    const endpoints = event.pts.map(point => {
+    const travel = event.travelPoints;
+    const track = Boolean(visibleLeg && travel);
+    const endpoints = (track ? travel : event.pts).map(point => {
+      if (track) return new THREE.Vector3(point.x, point.height + 2, point.y);
       const z = point.worldY ?? point.y;
       return new THREE.Vector3(point.x, this.sim.elevationAt(point.x, z, point) + 14, z);
     });
-    const points = [endpoints[0]];
+    const points = [];
+    const legs = [];
+    const shown = [];
     for (let i = 1; i < endpoints.length; i++) {
       const from = endpoints[i - 1], to = endpoints[i];
+      const path = [from];
       if (lightning && from.distanceToSquared(to) >= 16) {
         const tangent = new THREE.Vector3().subVectors(to, from);
         const sideways = new THREE.Vector3(tangent.z, 0, -tangent.x).normalize();
@@ -398,29 +435,47 @@ var V3 = {
           const bend = new THREE.Vector3().lerpVectors(from, to, j / 5);
           bend.addScaledVector(sideways, j % 2 ? 3.4 : -3.4);
           bend.y += j % 2 ? 4 : -2;
-          points.push(bend);
+          path.push(bend);
         }
-        if (i <= 4) this.spawnPixelFx({ ...event.pts[i], kind: 'hit', fxClass: event.fxClass, fxSkill: event.fxSkill, school, x: to.x, y: to.z });
       }
-      points.push(to);
+      path.push(to);
+      if (travel) {
+        const leg = { from: travel[i - 1], to: travel[i], points: path };
+        legs.push(leg);
+        if (track) {
+          if (!visibleLeg(leg)) continue;
+          shown.push(leg);
+        }
+      }
+      for (let j = 1; j < path.length; j++) points.push(path[j - 1], path[j]);
+      if (lightning && i <= 4 && path.length > 2) {
+        this.spawnPixelFx({ ...event.pts[i], kind: 'hit', fxClass: event.fxClass, fxSkill: event.fxSkill, school, x: to.x, y: to.z });
+      }
     }
+    const flightSeen = event.shot && this.seenChaseShots.has(event.shot);
+    const duration = track ? this.skillTrails.add(event, spellSchool({ school: event.travelSchool || school }),
+      flightSeen ? legs.slice(1) : legs, visibleLeg) : 0;
+    if (!points.length) return;
     const geometry = new THREE.BufferGeometry().setFromPoints(points);
     const material = new THREE.LineBasicMaterial({
       color: projectileColors[school] ?? projectileColors.holy,
       transparent: true, opacity: 1, depthWrite: false, blending: THREE.AdditiveBlending,
     });
-    const line = new THREE.Line(geometry, material);
+    const line = new THREE.LineSegments(geometry, material);
     line.renderOrder = 19;
     this.dynamicRoot.add(line);
-    this.spellLinks.push({ line, points: event.pts, remaining: lightning ? 0.25 : 0.34 });
+    this.spellLinks.push({ line, points: event.pts, tracked: track, legs: track ? shown : legs,
+      remaining: Math.max(lightning ? 0.25 : 0.34, (duration || 0) + 0.10) });
   },
 
-  updateSpellLinks(dt) {
+  updateSpellLinks(dt, visibleLeg) {
     for (let i = this.spellLinks.length - 1; i >= 0; i--) {
       const link = this.spellLinks[i];
       link.remaining -= dt;
-      if (link.remaining > 0) {
-        link.line.visible = link.points.every(point => this.canSee(point));
+      if (link.remaining > 0 && (!link.tracked || visibleLeg)) {
+        link.line.visible = visibleLeg && link.legs.length
+          ? link.legs.every(visibleLeg)
+          : link.points.every(point => this.canSee(point));
         link.line.material.opacity = Math.min(1, link.remaining * 5);
         continue;
       }
@@ -431,16 +486,20 @@ var V3 = {
     }
   },
 
-  syncProjectiles() {
+  syncProjectiles(chaseUnit) {
     const shots = new Set();
+    const canSee = point => this.canSee(point);
     for (const shot of this.sim.shots) {
       if (shot.done || !shot.tgt || shot.tgt.dead || !this.canSee(shot.tgt)) continue;
+      if (chaseUnit && (!skillPointVisible({ ...shot.origin, x: shot.originX, y: shot.originY }, chaseUnit, this.sim, canSee, shot.from)
+          || !skillPointVisible(shot.tgt, chaseUnit, this.sim, canSee, shot.tgt))) continue;
       shots.add(shot);
       let marker = this.projectiles.get(shot);
       if (!marker) {
         const school = spellSchool(shot);
         const material = new THREE.MeshBasicMaterial({ color: projectileColors[school] ?? projectileColors.physical });
         marker = new THREE.Mesh(this.projectileGeometry, material);
+        marker.name = 'combat-projectile';
         marker.scale.set(1.7, school === 'physical' ? 6 : 5, 1.7);
         this.dynamicRoot.add(marker);
         this.projectiles.set(shot, marker);
@@ -454,6 +513,7 @@ var V3 = {
       marker.position.set(shot.x, THREE.MathUtils.lerp(shot.originHeight, targetY, progress), z);
       const direction = new THREE.Vector3(shot.tgt.x - shot.x, targetY - marker.position.y, shot.tgt.y - z);
       if (direction.lengthSq() > 0) marker.quaternion.setFromUnitVectors(PROJECTILE_UP, direction.normalize());
+      if (chaseUnit && this.chaseFrustum.containsPoint(marker.position)) this.seenChaseShots.add(shot);
     }
     for (const [shot, marker] of this.projectiles) {
       if (shots.has(shot)) continue;
@@ -469,15 +529,29 @@ var V3 = {
     if (!this.renderer || !this.figures) return;
     this.showBattle(mode, sim);
     const chaseUnit = this.battleCamera.chaseUnit(sim, () => this.overview());
+    if (this.chaseViewer !== chaseUnit) {
+      this.skillTrails.clear();
+      for (const link of this.spellLinks) if (link.tracked) link.remaining = 0;
+      this.seenChaseShots = new WeakSet();
+      this.chaseViewer = chaseUnit;
+    }
     const control = sim.control?.unit === chaseUnit ? sim.control : null;
     this.map.update?.(sim, now);
     const units = sim.units.filter(unit => this.canSee(unit)
       && (!chaseUnit || unit.side === chaseUnit.side || !unit.stealth || !sim.isHidden(unit, chaseUnit)));
     const totems = sim.totems.filter(totem => this.canSee(totem));
-    const chasePose = this.figures.sync(units, sim.t, sim.elevationAt, totems, chaseUnit);
+    const chaseLift = control ? sim.controlJumpHeight(chaseUnit) : 0;
+    const chasePose = this.figures.sync(units, sim.t, sim.elevationAt, totems, chaseUnit, chaseLift);
     if (chasePose) {
       this.cameraOcclusion ??= new CameraOcclusion(this.mapRoot);
       this.battleCamera.updateChasePose(chasePose, control?.pitch, dt, this.cameraOcclusion);
+    }
+    const canSee = point => this.canSee(point);
+    const visibleLeg = chaseUnit ? leg => skillLegVisible(leg, chaseUnit, sim, canSee) : null;
+    if (chaseUnit) {
+      const camera = this.battleCamera.activeCamera;
+      camera.updateMatrixWorld();
+      this.chaseFrustum.setFromProjectionMatrix(this.chaseClip.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
     }
 
     this.syncOrderLines(Boolean(chaseUnit));
@@ -498,13 +572,14 @@ var V3 = {
     this.updateBreaths();
     this.updateWingsFx();
 
-    this.dispatchFx();
+    this.dispatchFx(visibleLeg);
+    if (visibleLeg) this.skillTrails.update(dt, visibleLeg);
     this.syncSceneSpells();
-    this.syncProjectiles();
+    this.syncProjectiles(chaseUnit);
 
     /* --- 推进 pixelfx --- */
     this.updatePixelFx(dt);
-    this.updateSpellLinks(dt);
+    this.updateSpellLinks(dt, visibleLeg);
 
     const overviewScale = this.map.overviewScale ?? 1;
     const followed = this.battleCamera.update(dt, sim, this.W, this.H, overviewScale);
@@ -525,6 +600,7 @@ var V3 = {
     this.scene.fog.far = Math.max(2600, distance + 1500 * overviewScale);
     const camera = this.battleCamera.activeCamera;
     this.renderer.render(this.scene, camera);
+    this.updateEntryMarker(camera);
     const showCastLabels = !chaseUnit && distance <= (mode.castLabelDistance ?? Infinity);
     if (showCastLabels) this.castHud.render(sim, camera, now, sim.elevationAt, entity => this.canSee(entity));
     else if (this.castLabelsVisible) this.castHud.reset();
@@ -532,10 +608,21 @@ var V3 = {
   },
 
   // 一条模拟事件只派发一次，范围、弹射和治疗各走自己的表现。
-  dispatchFx() {
+  dispatchFx(visibleLeg) {
     for (const event of this.sim.fx) {
       if (event._v3) continue;
       event._v3 = true;
+      if (event.kind === 'skillTravel') {
+        if (visibleLeg && (!event.shot || !this.seenChaseShots.has(event.shot))) {
+          const leg = skillTrailLeg(event.from, event.to, event.travelStyle === 'slash');
+          this.skillTrails.add(event, spellSchool(event), [leg], visibleLeg);
+        }
+        continue;
+      }
+      if (visibleLeg && event.travelPoints) {
+        this.spawnSpellLink(event, visibleLeg);
+        continue;
+      }
       if (!(event.pts ? event.pts.every(point => this.canSee(point)) : this.canSee(event))) continue;
       if (event.kind === 'chain' || event.kind === 'healchain' || event.kind === 'beam') {
         this.spawnSpellLink(event);
@@ -600,7 +687,7 @@ var V3 = {
     this.sceneCasts = this.sceneCasts.filter(cast => sim.t < cast.until);
     const sources = [...this.sceneCasts];
     for (const zone of sim.zones) {
-      if (sim.t >= zone.until) continue;
+      if (sim.t >= zone.until || this.skillTrails.has(zone.travel)) continue;
       const effect = zone.kind === 'freeze' ? FREEZE_ZONE : sceneEffectFor(zone);
       if (effect) sources.push({
         key: zone, point: zone, effect, r: zone.r, until: zone.until, dx: zone.dx, dy: zone.dy,

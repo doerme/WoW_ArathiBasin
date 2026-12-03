@@ -417,11 +417,10 @@ function buildHeadquarters(root, camp) {
     return floor;
   });
   const wallMeshes = camp.walls.map(wall => {
-    const { a, b, level, height, kind, baseA, baseB } = wall;
+    const { a, b, level, height, kind, baseA, baseB, thickness } = wall;
     const length = Math.hypot(b.x - a.x, b.y - a.y);
     const slope = (baseB - baseA) / length;
     const segment = segmentGroup(groups[level - 1], a, b, (baseA + baseB) / 2);
-    const thickness = kind === 'rail' ? 6 : 9;
     const base = gradedBox(segment, timber ? beam : stone, 0, (height - 6) / 2, thickness, height + 6, length, slope);
     const cap = gradedBox(segment, trim, 0, height, thickness + 3, 2.4, length, slope);
     const cut = gradedBox(segment, stone, 0, 3.4, thickness, 7, length, slope);

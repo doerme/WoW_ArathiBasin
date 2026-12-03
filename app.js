@@ -16,9 +16,11 @@ var loadBattlefields = {
 var DEFAULT_TEAM_NAMES = { p: '联盟', e: '部落' };
 var restartTimer = 0;
 var DEFAULT_COMP = { melee: 7, ranged: 5, scout: 3 };
+var ENTRY_TIME_MS = 10000;
 
 var run = null;
-var phase = 'fight';     // fight | over
+var phase = 'prep';    // prep | fight | over
+var battleEntry = null;
 var Engine = { raf: 0, last: 0, speed: 1, uiT: 0 };
 var battleWrap = document.querySelector('.wrap');
 var squadSide = 'p';
@@ -133,7 +135,9 @@ function newRun(fromSave) {
 
 /* ---------------- 开战 ---------------- */
 function startBattle() {
+  clearBattleEntry();
   characterControls?.release();
+  $('result').classList.add('hidden');
   window.FXDEMO = window.FXDEMO_FOE = null;
   /* 公平模式：两边都是 1.00，谁也别吃数值 —— 只比阵容和打法。
      关掉时敌方按波次变精锐，我方固定不加成（战术卡暂未启用）。 */
@@ -155,11 +159,14 @@ function startBattle() {
   const { size } = mode;
   run.foeLineup = generateLineup(run.mode);
 
-  for (const u of makeSquad(null, null, run.lineup, size)) Sim.add('p', u.role, u.trait, pBuff, u.cls);
+  const allies = makeSquad(null, null, run.lineup, size);
+  const seatIndex = allies.findLastIndex(unit => unit.cls === run.lineup[size - 1]);
+  const [seat] = allies.splice(seatIndex, 1);
+  for (const u of allies) Sim.add('p', u.role, u.trait, pBuff, u.cls);
   for (const u of makeSquad(null, null, run.foeLineup, size)) Sim.add('e', u.role, u.trait, eBuff, u.cls);
   Sim.interleave();
 
-  phase = 'fight';
+  phase = 'prep';
   Engine.speed = 1;
   resetRestartButton();
   saveRun();
@@ -168,6 +175,125 @@ function startBattle() {
   buildSquadList();
   renderAll();
   Engine.start();
+  openBattleEntry(seat, pBuff);
+}
+
+function openBattleEntry(seat, buffs) {
+  battleEntry = { seat, buffs, wantsJoin: false, deadline: null };
+  $('entry-title').textContent = '是否以身入局？';
+  $('entry-description').textContent = '10 秒内可决定是否操控一名我方角色。';
+  $('entry-seconds').textContent = ENTRY_TIME_MS / 1000;
+  $('entry-countdown').hidden = false;
+  $('entry-spec-field').hidden = true;
+  $('entry-spec').value = '';
+  $('entry-yes').hidden = false;
+  $('entry-watch').textContent = '否，观战';
+  $('entry-join').hidden = $('entry-join').disabled = true;
+  $('battle-entry').showModal();
+}
+
+function startEntryCountdown() {
+  const entry = battleEntry;
+  entry.deadline = performance.now() + ENTRY_TIME_MS;
+  entry.timer = setTimeout(() => {
+    if (battleEntry === entry) refreshBattleEntry();
+  }, ENTRY_TIME_MS);
+}
+
+function clearBattleEntry() {
+  if (!battleEntry) return;
+  clearTimeout(battleEntry.timer);
+  battleEntry = null;
+  $('battle-entry').close();
+  window.V3?.setEntryMarker(null);
+}
+
+function beginBattle() {
+  phase = 'fight';
+  Engine.last = performance.now();
+}
+
+function refreshBattleEntry() {
+  if (phase !== 'prep' || battleEntry?.deadline == null) return;
+  const seconds = Math.ceil((battleEntry.deadline - performance.now()) / 1000);
+  if (seconds > 0) {
+    const label = $('entry-seconds');
+    if (label.textContent !== String(seconds)) label.textContent = seconds;
+    return;
+  }
+  if (!battleEntry.wantsJoin) {
+    finishBattleEntry();
+    return;
+  }
+
+  beginBattle();
+  const dialog = $('battle-entry');
+  const focused = dialog.contains(document.activeElement) ? document.activeElement : null;
+  dialog.close();
+  dialog.show();
+  focused?.focus({ preventScroll: true });
+  $('entry-countdown').hidden = true;
+  $('entry-description').textContent = '战斗已开始，出生点已为你预留位置。';
+  window.V3?.setEntryMarker(Sim.spawnPoint({ side: 'p', dead: false }));
+  renderAll();
+}
+
+function finishBattleEntry(spec) {
+  if (!battleEntry || Sim.over) return;
+  const { seat, buffs } = battleEntry;
+  clearBattleEntry();
+  if (phase === 'prep') beginBattle();
+
+  const cls = spec || seat.cls;
+  const unit = Sim.add('p', CLASSES[cls].role, seat.trait, buffs, cls);
+  Sim.interleave();
+  window.V3?.assignUnitEquipment(unit);
+  buildSquadList();
+  renderAll();
+
+  if (spec && characterControls) {
+    const enemy = Sim.spawnPoint({ side: 'e', dead: false });
+    const yaw = Math.atan2(enemy.x - unit.x, enemy.y - unit.y);
+    characterControls.enterBattle(unit, yaw);
+  }
+}
+
+function bindBattleEntry() {
+  const dialog = $('battle-entry');
+  const spec = $('entry-spec');
+  const join = $('entry-join');
+  spec.insertAdjacentHTML('beforeend', groupedSpecOptions());
+  $('entry-yes').addEventListener('click', () => {
+    refreshBattleEntry();
+    if (phase !== 'prep' || !battleEntry) return;
+    battleEntry.wantsJoin = true;
+    $('entry-title').textContent = '选择入局专精';
+    $('entry-description').textContent = '确认后即可操控角色。倒计时结束时，战斗会先开始。';
+    $('entry-spec-field').hidden = false;
+    $('entry-yes').hidden = true;
+    $('entry-watch').textContent = '继续观战';
+    join.hidden = false;
+    spec.focus({ preventScroll: true });
+  });
+  spec.addEventListener('change', () => { join.disabled = !playableClass(spec.value); });
+  $('entry-watch').addEventListener('click', () => finishBattleEntry());
+  $('entry-form').addEventListener('submit', event => {
+    event.preventDefault();
+    refreshBattleEntry();
+    if (battleEntry?.wantsJoin && playableClass(spec.value)) finishBattleEntry(spec.value);
+  });
+  dialog.addEventListener('cancel', event => {
+    event.preventDefault();
+    finishBattleEntry();
+  });
+  dialog.addEventListener('keydown', event => {
+    // 面板内的按键由表单处理，防止移动、选目标或暂停抢走焦点。
+    event.stopPropagation();
+    if (event.key === 'Escape' && phase === 'fight') {
+      event.preventDefault();
+      finishBattleEntry();
+    }
+  });
 }
 
 /* ---------------- 特效演示模式 ----------------
@@ -231,11 +357,12 @@ Engine.start = function () {
   this.last = performance.now();
   const tick = (ts) => {
     this.raf = requestAnimationFrame(tick);
-    const raw = Math.min(0.06, (ts - this.last) / 1000);
+    const raw = Math.max(0, Math.min(0.06, (ts - this.last) / 1000));
     this.last = ts;
 
     if (window.FXDEMO) fxDemoTick();
-    if (phase === 'fight' && this.speed > 0) {
+    if (phase === 'prep') refreshBattleEntry();
+    else if (phase === 'fight' && this.speed > 0) {
       let remain = raw * this.speed;
       let guard = 0;
       while (remain > 0.0001 && guard++ < 12) {
@@ -250,6 +377,8 @@ Engine.start = function () {
     characterControls?.refresh();
     this.uiT += raw * 1000;
     if (this.uiT > 110) { this.uiT = 0; refreshTop(); refreshSide(); }
+    // 首帧的地图和人物准备完后再计时。
+    if (battleEntry?.deadline === null) startEntryCountdown();
   };
   this.raf = requestAnimationFrame(tick);
 };
@@ -257,6 +386,7 @@ Engine.start = function () {
 /* ---------------- 结算 ---------------- */
 function onEnd() {
   phase = 'over';
+  clearBattleEntry();
   characterControls?.release();
   const win = Sim.winner === 'p';
   const draw = Sim.winner === 'draw';
@@ -483,10 +613,10 @@ function renderBottom() {
       b.className = (+b.dataset.s === cur) ? 'on' : '';
     }
   } else {
-    if (el.dataset.mode !== 'over') {
-      el.dataset.mode = 'over';
+    if (el.dataset.mode !== phase) {
+      el.dataset.mode = phase;
       el.className = 'fightbar';
-      el.innerHTML = '<div class="fstat"><span>战 斗 结 束</span></div>';
+      el.innerHTML = '<div class="fstat"><span>' + (phase === 'prep' ? '开 局 准 备' : '战 斗 结 束') + '</span></div>';
     }
   }
 }
@@ -500,8 +630,10 @@ function renderAll() {
   refreshObjectives();
   refreshSquad();
   $('foe-line').textContent = run.fair ? foeBase + ' · 数值对等' : foeBase + ' · 精锐 +' + Math.round((enemyBuff(run.wave).hp - 1) * 100) + '%';
-  $('mine-comp').textContent = fmtComp(roleCounts(run.lineup));
-  $('mine-classes').textContent = classCountsText(run.lineup);
+  const allies = phase === 'prep' ? run.lineup : rosterUnits().filter(unit => unit.side === 'p').map(unit => unit.cls);
+  const waiting = battleEntry && phase === 'fight' ? ' · 1 席待入局' : '';
+  $('mine-comp').textContent = fmtComp(roleCounts(allies)) + waiting;
+  $('mine-classes').textContent = classCountsText(allies);
   $('mine-buff').textContent = buffText();
   const fb = $('btn-fair');
   if (fb) {
@@ -552,28 +684,26 @@ function buffText() {
 }
 
 /* ---------------- 职业配置 ---------------- */
+function groupedSpecOptions(selected, showRange = false) {
+  const groups = new Map();
+  for (const key of CLASS_ORDER) {
+    const family = CLASS_FAMILY[key] || '其他';
+    if (!groups.has(family)) groups.set(family, []);
+    const yards = CLASSES[key].role === 'ranged' ? rangeYdOf(key) : 0;
+    const range = showRange ? (yards ? ' · ' + yards + '码' : ' · 近战') : '';
+    groups.get(family).push('<option value="' + key + '"' + (key === selected ? ' selected' : '') + '>'
+      + CLASSES[key].name + range + '</option>');
+  }
+  return Array.from(groups, ([family, options]) =>
+    '<optgroup label="' + family + '">' + options.join('') + '</optgroup>').join('');
+}
+
 function buildLineupUI() {
   const grid = $('lineup-grid');
   const { size, defaultLineup } = mode;
   grid.innerHTML = Array.from({ length: size }, (_, i) => {
     const key = run.lineup[i] || defaultLineup[i];
-    // 按职业系分组：30 个专精平铺下拉已经翻不过来，optgroup 后按家族找
-    if (!buildLineupUI._groups) {
-      buildLineupUI._groups = [];
-      for (const k of CLASS_ORDER) {
-        const fam = CLASS_FAMILY[k] || '其他';
-        let g = buildLineupUI._groups.find(x => x.fam === fam);
-        if (!g) buildLineupUI._groups.push(g = { fam, keys: [] });
-        g.keys.push(k);
-      }
-    }
-    const opts = buildLineupUI._groups.map(g => '<optgroup label="' + g.fam + '">'
-      + g.keys.map(k => {
-        // 只有远程定位才真的按码数开火；萨满/德鲁伊等近战定位仍贴身输出
-        const yd = CLASSES[k].role === 'ranged' ? rangeYdOf(k) : 0;
-        return '<option value="' + k + '"' + (k === key ? ' selected' : '') + '>'
-          + CLASSES[k].name + (yd ? ' · ' + yd + '码' : ' · 近战') + '</option>';
-      }).join('') + '</optgroup>').join('');
+    const opts = groupedSpecOptions(key, true);
     const kc = CLASSES[key].color;
     return '<label class="lu-row"><b>' + (i + 1) + '</b>' +
       '<i class="lu-ic" data-cls="' + key + '" style="background-color:' + kc +
@@ -777,6 +907,7 @@ function bindLineMode() {
 }
 
 function bind() {
+  bindBattleEntry();
   bindLineMode();
   bindPlayerCommand();
   $('battlefield').addEventListener('change', e => selectBattlefield(e.target.value));
@@ -851,11 +982,12 @@ function bind() {
   });
 
   window.addEventListener('keydown', (e) => {
-    if (e.key === ' ' && phase === 'fight' && !e.target.closest?.('button, select, input')) {
-      e.preventDefault();
-      Engine.setSpeed(Engine.speed === 0 ? 1 : 0);
-      renderBottom();
-    }
+    if (e.code !== 'Space' && e.key !== ' ') return;
+    if (characterControls?.handleSpace(e)) return;
+    if (phase !== 'fight' || e.target.closest?.('button, select, input')) return;
+    e.preventDefault();
+    Engine.setSpeed(Engine.speed === 0 ? 1 : 0);
+    renderBottom();
   });
 }
 
@@ -878,6 +1010,13 @@ window.addEventListener('DOMContentLoaded', async () => {
     }
     const module = await import('./js/arathi-mode.js');
     arathiMode = module.arathiMode;
+    const { V3 } = await import('./js/render3d.js');
+    const { CharacterControls } = await import('./js/character-controls.js');
+    V3.init($('stage3d'), $('camera-pan'));
+    window.V3 = V3;
+    characterControls = new CharacterControls(V3, () => ({ sim: Sim, playing: phase === 'fight' && !window.FXDEMO,
+      paused: Engine.speed === 0 }));
+    bind();
     if (/[?&]fxdemo/.test(location.search)) {
       mode = arathiMode;
       fxDemoStart();
@@ -886,14 +1025,6 @@ window.addEventListener('DOMContentLoaded', async () => {
       try { savedBattlefield = localStorage.getItem(BATTLEFIELD_KEY); } catch (error) {}
       await selectBattlefield(savedBattlefield);
     }
-    bind();
-    const { V3 } = await import('./js/render3d.js');
-    const { CharacterControls } = await import('./js/character-controls.js');
-    const directionPad = $('camera-pan');
-    V3.init($('stage3d'), directionPad);
-    window.V3 = V3;
-    characterControls = new CharacterControls(V3, () => ({ sim: Sim, playing: phase === 'fight' && !window.FXDEMO,
-      paused: Engine.speed === 0 }));
     refreshFollowState();
     $('battlefield').disabled = false;
   } catch (error) {

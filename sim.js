@@ -11,6 +11,8 @@ var EPIC_MOUNT_SPEED = 2;
    折算，而是统一用 MOUNT_SPEED 绝对速度 —— 现实里也没人骑马比马本身快。 */
 var MOUNT_SPEED = 84;
 var MOUNT_COMBAT_DELAY = 3;
+const CONTROL_JUMP_DURATION = 0.5;
+const CONTROL_JUMP_HEIGHT = 10;
 const CONTROL_SKILL_SLOTS = ['attacks', 'heal', 'burst', 'survival', 'tactical', 'interrupt', 'support',
   'mobility', 'mitigate', 'taunt', 'breath', 'fur', 'springTotem'];
 const CONTROL_COOLDOWNS = { burst: 'burstCd', survival: 'survCd', tactical: 'tacCd', interrupt: 'intCd',
@@ -138,7 +140,7 @@ var Simulation = {
     }
 
     const step = { x: unit.x + dx * reach * 1.12, y: unit.y + dy * reach * 1.12, floor: unit.floor };
-    if (canWalk(unit, step)) this.advance(unit, step, dt, 1);
+    this.advance(unit, step, dt, 1);
   },
   respawnAtFor() { return this.nextRespawn; },
   inWater() { return false; },
@@ -838,6 +840,7 @@ var Simulation = {
   /* 灵魂燃烧：把目标身上所有还在跳的 DoT 提前结清，和点燃「等到期」相反。 */
   soulburn(t, from, skill) {
     if (!t || t.dead) return;
+    this.recordSkillTravel(from, t, skill, 'shadow');
     let pay = 0;
     if (this.t < t.dotT && t.dotDps > 0 && t.dotFrom && t.dotFrom.side === from.side) {
       pay += t.dotDps * (t.dotT - this.t);
@@ -981,7 +984,8 @@ var Simulation = {
     const unit = this.unitById(id);
     if (this.over || !unit || unit.dead || unit.npc || unit.side !== 'p') return false;
     this.releaseControl();
-    this.control = { unit, deaths: unit.deaths, yaw, pitch: 0, forward: 0, right: 0, request: null, message: '' };
+    this.control = { unit, deaths: unit.deaths, yaw, pitch: 0, forward: 0, right: 0, request: null, message: '',
+      jumpRequested: false, jumpStartedAt: null };
     unit.manualYaw = yaw;
     unit.nav = unit.route = unit.frostRoute = null;
     unit.tgt = null;
@@ -1041,6 +1045,28 @@ var Simulation = {
     return '';
   },
 
+  queueControlJump() {
+    const unit = this.controlledUnit();
+    if (unit && this.canStartControlJump(unit)) this.control.jumpRequested = true;
+  },
+
+  controlJumpActive(control) {
+    return control?.jumpStartedAt != null && this.t - control.jumpStartedAt < CONTROL_JUMP_DURATION;
+  },
+
+  canStartControlJump(unit) {
+    const blockedUntil = Math.max(unit.rootT || 0, unit.ccT || 0, unit.blindT || 0,
+      unit.cycloneT || 0, unit.dissolveT || 0, unit.riseUntil || 0);
+    return !this.controlJumpActive(this.control) && this.t >= blockedUntil && !this.inWater(unit.x, unit.y);
+  },
+
+  controlJumpHeight(unit) {
+    const control = this.control;
+    if (control?.unit !== unit || !this.controlJumpActive(control)) return 0;
+    const progress = (this.t - control.jumpStartedAt) / CONTROL_JUMP_DURATION;
+    return CONTROL_JUMP_HEIGHT * 4 * progress * (1 - progress);
+  },
+
   targetableForControl(unit, target) {
     return target && !target.dead && this.t >= (target.cycloneT || 0)
       && (target.side === unit.side || (this.t >= (target.feignT || 0) && !this.isHidden(target, unit)));
@@ -1090,7 +1116,9 @@ var Simulation = {
     if (skill.vanish && this.carriesObjective(unit)) return '携带战场目标时无法消失';
     const instant = this.t < unit.instantT || (slot === 'heal' && this.t < unit.teaT)
       || (skill.hotStreak && this.t < unit.hotStreakT && unit.hotStreakTgt === target?.id);
-    if (moving && skill.cast && !instant) return '松开方向键后施放';
+    if (moving && skill.cast && !instant) {
+      return this.controlJumpActive(this.control) ? '落地后施放' : '松开方向键后施放';
+    }
     if (entry.target === 'self' || entry.target === 'direction') return '';
     if (!this.targetableForControl(unit, target)) return '请选择有效目标';
     const ally = target.side === unit.side;
@@ -1215,16 +1243,17 @@ var Simulation = {
   updateControlled(u, dt) {
     const c = this.control;
     const moving = Boolean(c.forward || c.right);
-    if (moving || c.request) u.foodT = 0;
+    const jumping = this.controlJumpActive(c);
+    if (moving || jumping || c.request) u.foodT = 0;
     const request = c.request;
     c.request = null;
     let used = false;
     if (request?.mount) {
-      c.message = this.toggleControlMount(u, moving);
+      c.message = this.toggleControlMount(u, moving || jumping);
     } else if (request) {
       const entry = this.controlSkills(u).find(entry => entry.id === request.id);
       const target = request.target?.deaths === request.deaths ? request.target : null;
-      c.message = this.controlSkillError(u, entry, target, moving);
+      c.message = this.controlSkillError(u, entry, target, moving || jumping);
       if (!c.message) {
         used = this.castControlled(u, entry, target, c.yaw);
         c.message = used ? entry.skill.name : '当前条件无法施放';
@@ -1238,9 +1267,9 @@ var Simulation = {
     }
     if (u.dead || this.t < u.riseUntil || this.t < u.dissolveT || this.t < u.cycloneT
         || this.t < u.ccT || this.t < u.blindT) return;
-    if (moving && u.mountCastUntil) {
+    if ((moving || jumping) && u.mountCastUntil) {
       this.dismount(u);
-      c.message = '移动取消召唤坐骑';
+      c.message = jumping ? '跳跃取消召唤坐骑' : '移动取消召唤坐骑';
     }
     this.finishMountCast(u);
     u.mountTravel = Boolean(u.mounted || u.mountCastUntil);
@@ -1249,11 +1278,11 @@ var Simulation = {
       u.moving = false;
       return;
     }
-    if (moving) {
+    if (moving || jumping) {
       this.interruptObjective(u, false);
       u.state = 'move';
       u.tryMove = true;
-      if (this.t < u.rootT) return;
+      if (!moving || this.t < u.rootT) return;
       const length = Math.max(1, Math.hypot(c.forward, c.right));
       const sin = Math.sin(c.yaw), cos = Math.cos(c.yaw);
       this.moveControlled(u, (sin * c.forward - cos * c.right) / length,
@@ -2848,9 +2877,14 @@ var Simulation = {
 
     if (u.dead) return;
     if ((u.mounted || u.mountCastUntil) && this.mountBlocked(u)) this.dismount(u);
-    if (control && (control.forward || control.right || control.request)) {
-      u.foodT = 0;
-      if ((control.forward || control.right) && u.castKind && this.breakCast(u, u, 'movement')) {
+    if (control) {
+      if (control.jumpRequested) {
+        control.jumpRequested = false;
+        if (this.canStartControlJump(u)) control.jumpStartedAt = this.t;
+      }
+      const moving = control.forward || control.right || this.controlJumpActive(control);
+      if (moving || control.request) u.foodT = 0;
+      if (moving && u.castKind && this.breakCast(u, u, 'movement')) {
         control.message = '移动取消施法';
       }
     }
@@ -3753,8 +3787,8 @@ var Simulation = {
     if (s.selfHeal) this.heal(u, u.maxHp * s.selfHeal, u);
   },
 
-  applySkillHit(u, t, s, dmg, origin = u) {
-    if (!this.canAffect(origin, t)) return;
+  applySkillHit(u, t, s, dmg, origin = u, shot) {
+    if (!this.canAffect(origin, t)) return false;
     if (u.role !== 'ranged' && !s?.cast && !u.dead && this.distanceBetween(u, t) <= u.range + 6) {
       u.weaponStrike = { time: this.t, yaw: Math.atan2(t.x - u.x, t.y - u.y), hand: -(u.weaponStrike?.hand || -1) };
     }
@@ -3771,7 +3805,7 @@ var Simulation = {
       }
       if (best) {
         this.livingFlameHeal(u, best, s);
-        return;
+        return false;
       }
     }
     if (!s) { this.hitTotems(t, dmg, u); this.hurt(t, dmg, u, school); return; }
@@ -3932,10 +3966,14 @@ var Simulation = {
       /* 闪电链：主目标 + 溅射目标串成一条弹射路径，绘制层画成锯齿电弧。
          和治疗链的 green 链环区分开——这个是伤害弹射，蓝白色。 */
       const chainPts = s.chain ? [{ x: u.x, y: u.y - 10, ...this.mapPosition(u), worldY: u.y }, { x: t.x, y: t.y - 12, ...this.mapPosition(t), worldY: t.y }] : null;
+      const travelPoints = chainPts ? [shot ? this.shotTravelOrigin(shot) : this.skillTravelPoint(u), this.skillTravelPoint(t)] : null;
       for (const o of this.units) {
         if (o.dead || o.side === u.side || o === t) continue;
         if (this.distanceBetween(o, t) <= s.aoe) {
-          if (chainPts) chainPts.push({ x: o.x, y: o.y - 12, ...this.mapPosition(o), worldY: o.y });
+          if (chainPts) {
+            chainPts.push({ x: o.x, y: o.y - 12, ...this.mapPosition(o), worldY: o.y });
+            travelPoints.push(this.skillTravelPoint(o));
+          }
           /* 范围控制要跟着溅射走：以前 aoe 只结算伤害，
              震荡波/冰霜新星这类就变成「只晕主目标」，名不副实。 */
           if (s.cc) this.stun(o, s.cc, u);
@@ -3951,7 +3989,8 @@ var Simulation = {
       /* 即使旁边没有第二个人，也要画「施法者 → 主目标」这一节电弧。
          以前必须 chainPts.length > 2 才出特效，单目标时闪电链看起来
          和普通闪电箭一模一样，玩家会以为这招没放出来。 */
-      if (chainPts) this.fx.push({ kind: 'chain', ...skillVisualEvent(u, s), pts: chainPts, t: 0, side: u.side, color: cls.color });
+      if (chainPts) this.fx.push({ kind: 'chain', ...skillVisualEvent(u, s), pts: chainPts, travelPoints,
+        shot, t: 0, side: u.side, color: cls.color });
     }
     /* 图腾受击只跟「直接单体命中」：带 aoe 的技能（主目标 + 溅射一圈）都不算，
        DoT 也不走这里 —— 符合「图腾不吃 AOE/DoT，只吃单体技能和平砍」。 */
@@ -3974,6 +4013,7 @@ var Simulation = {
     }
     if (s.immolateBonus && this.t < (u.backdraftT || 0)) u.backdraftT = 0;
     if (s.name) this.stat.skills++;
+    return true;
   },
 
   /* 起手读条：技能带 cast 秒数时先站桩，读满才真正结算伤害/治疗。
@@ -3986,6 +4026,7 @@ var Simulation = {
   livingFlameHeal(u, target, skill) {
     const moving = u.manualYaw === undefined ? u.nav : this.control?.unit === u && (this.control.forward || this.control.right);
     const amount = target.maxHp * skill.allyHeal * (u.hasLifeFlux && moving ? 1.15 : 1);
+    this.recordSkillTravel(u, target, skill, 'nature');
     this.heal(target, amount, u);
     this.fx.push({ kind: 'heal', ...skillVisualEvent(u, skill), school: 'nature', x: target.x, y: target.y - 14,
       ...this.mapPosition(target), worldY: target.y, t: 0, side: u.side });
@@ -4141,6 +4182,7 @@ var Simulation = {
     const tip = picked[0]?.o || t || { ...this.mapPosition(u), x: u.x + ux * s.cone, y: u.y + uy * s.cone };
     this.fx.push({
       kind: 'beam', school: s.fxSchool || s.style, pts: [{ x: u.x, y: u.y - 12, ...this.mapPosition(u), worldY: u.y }, { x: tip.x, y: tip.y - 12, ...this.mapPosition(tip), worldY: tip.y }],
+      travelPoints: s.cone ? null : [this.skillTravelPoint(u), this.skillTravelPoint(tip)],
       t: 0, color: (CLASSES[u.cls] || {}).color || '#A330C9',
     });
     for (const h of picked) this.hurt(h.o, u.castDmg, u);
@@ -4228,6 +4270,7 @@ var Simulation = {
         const o = friends[i];
         const tierMul = s.chargeHeal ? [0.6, 1, 1.5][Math.min(3, Math.max(1, u.chargeTier || 1)) - 1] : 1;
         const pct = s.pct * Math.pow(s.falloff || 1, i) * tierMul;
+        if (!s.coneHeal && !(s.targets > 1)) this.recordSkillTravel(u, o, s, s.fxSchool || 'holy');
         this.heal(o, o.maxHp * pct, u);
         if (s.echoMark) { u.echoTgt = o.id; u.echoTgtUntil = this.t + 15;
           this.fx.push({ kind: 'skill', soft: true, x: o.x, y: o.y - 28, t: 0, text: '回响', color: '#7CE0B8' }); }
@@ -4245,7 +4288,8 @@ var Simulation = {
           chain: (s.targets || 1) > 1 ? i : null, pct,
         });
       }
-      if ((s.targets || 1) > 1 && chainHit.length > 1) this.pushChainFx(u, chainHit, s.fxSchool);
+      if (!s.coneHeal && s.targets > 1) this.recordHealingChain(u, chainHit, s);
+      else if (s.coneHeal && chainHit.length > 1) this.pushChainFx(u, chainHit, s.fxSchool);
       this.stat.heals++;
     } else {
       if (!directional && (!t || t.dead || !this.canHit(u, t))) return;
@@ -4318,6 +4362,7 @@ var Simulation = {
         this.fx.push({ kind: 'cast', x: u.x, y: u.y - 10, ...this.mapPosition(u), t: 0, color: cls.color });
       } else {
         u.swing = 1;
+        this.recordAttackTravel(u, t, s);
         this.applySkillHit(u, t, s, dmg);
         this.fx.push({ kind: 'slash', x: (u.x + t.x) / 2, y: (u.y + t.y) / 2 - 8, ...this.mapPosition(u), t: 0, ang: Math.atan2(t.y - u.y, t.x - u.x) });
       }
@@ -4327,10 +4372,17 @@ var Simulation = {
 
   /* 治疗链的视觉：把「施法者 → 第一个 → 第二个 → 第三个」串成一条路径，
      绘制层按段依次点亮，配上头顶序号，一眼看出这一链奶到了谁。 */
-  pushChainFx(u, list, school) {
+  recordHealingChain(u, list, skill) {
+    if (list.length === 1) this.recordSkillTravel(u, list[0], skill, skill.fxSchool || 'holy');
+    else if (list.length > 1) this.pushChainFx(u, list, skill.fxSchool, true);
+  },
+
+  pushChainFx(u, list, school, showTravel = false) {
     const pts = [{ x: u.x, y: u.y - 10, ...this.mapPosition(u), worldY: u.y }];
     for (const o of list) pts.push({ x: o.x, y: o.y - 12, ...this.mapPosition(o), worldY: o.y });
-    this.fx.push({ kind: 'healchain', school, pts, t: 0, side: u.side, color: (CLASSES[u.cls] || CLASSES.warrior).color });
+    this.fx.push({ kind: 'healchain', school, pts,
+      travelPoints: showTravel ? [u, ...list].map(unit => this.skillTravelPoint(unit)) : null,
+      t: 0, side: u.side, color: (CLASSES[u.cls] || CLASSES.warrior).color });
   },
 
   /* 治疗链选人：ordered 已按「该奶谁」排好序，从这个顺序里按跳距贪心取人。
@@ -4411,6 +4463,7 @@ var Simulation = {
       if (!manual && friends[0].hp / friends[0].maxHp > (h.at || 0.92)) return false;
       this.dismount(u);
       const t = manual?.target || friends[0];
+      this.recordSkillTravel(u, t, h, h.fxSchool || 'nature');
       if (h.pct) this.heal(t, t.maxHp * h.pct, u);
       for (const cfg of h.hots) this.addHot(t, cfg, u, h);
       u.cd = Math.max(ROLES[u.role].cd * (0.9 + Math.random() * 0.2), h.cd || 0);
@@ -4471,6 +4524,7 @@ var Simulation = {
       const o = picks[i];
       // 链子逐跳递减（falloff），自己那一跳不打折：自愈不设冷却也不降价
       const pct = hh.pct * Math.pow(hh.falloff || 1, i);
+      if (!chain) this.recordSkillTravel(u, o, hh, hh.fxSchool || 'holy');
       this.heal(o, o.maxHp * pct, u);
       if (hh.echoMark) { u.echoTgt = o.id; u.echoTgtUntil = this.t + 15;
         this.fx.push({ kind: 'skill', soft: true, x: o.x, y: o.y - 28, t: 0, text: '回响', color: '#7CE0B8' }); }
@@ -4501,7 +4555,7 @@ var Simulation = {
         chain: (h.targets || 1) > 1 ? i : null, pct,
       });
     }
-    if ((h.targets || 1) > 1 && chainHit.length > 1) this.pushChainFx(u, chainHit, h.fxSchool);
+    if (chain) this.recordHealingChain(u, chainHit, hh);
     // 瞬发治疗的出手间隔：技能自带 cd 就按它，否则跟普攻间隔一致
     u.cd = Math.max(ROLES[u.role].cd * (0.9 + Math.random() * 0.2), h.cd || 0);
     this.stat.heals++;
@@ -4656,6 +4710,7 @@ var Simulation = {
       const p = u.pet;
       if (!p || p.state === 'dead' || (!manual && p.hp / p.maxHp > (sv.at || 0.55))) return false;
       if (!manual && this.foesNear(u, 90) > 0) return false;
+      this.recordSkillTravel(u, p, sv, 'nature', { to: this.skillTravelPoint(p, 6) });
       p.hp = Math.min(p.maxHp, p.hp + p.maxHp * (sv.heal || 0.30));
       u.survCd = this.t + sv.cd;
       this.fx.push({ kind: 'heal', x: p.x, y: p.y - 12, ...this.mapPosition(p), t: 0, side: u.side, ...skillVisualEvent(u, sv), pct: sv.heal || 0.30 });
@@ -4781,6 +4836,7 @@ var Simulation = {
         if (r < worst) { worst = r; best = o; }
       }
       if (!best) return false;
+      this.recordSkillTravel(u, best, sv, u.cls === 'rdruid' ? 'nature' : 'holy');
       best.drT = this.t + (sv.drT || 6);
       best.dr = 1 - (sv.dr || 0.50);
       u.survCd = this.t + sv.cd;
@@ -4848,8 +4904,9 @@ var Simulation = {
         }
       }
       if (!pick) return false;
+      const travel = this.recordSkillTravel(u, pick, sp, 'frost', { to: this.skillTravelPoint(pick, 2) });
       this.zones.push({ x: pick.x, y: pick.y, ...this.mapPosition(pick), r: sp.r || 36, until: this.t + (sp.life || 15),
-        side: u.side, kind: 'freeze', dur: sp.dur || 4, nextFx: this.t, fired: false, by: u.id });
+        side: u.side, kind: 'freeze', dur: sp.dur || 4, nextFx: this.t, fired: false, by: u.id, travel });
       u.suppCd = this.t + sp.cd;
       this.fx.push({ kind: 'skill', x: u.x, y: u.y - 18, ...this.mapPosition(u), t: 0, text: sp.name, color: (CLASSES[u.cls] || {}).color });
       if (u.side === 'p') this.pushEvent((CLASSES[u.cls] || {}).name + '·冰冻陷阱');
@@ -4886,6 +4943,7 @@ var Simulation = {
         if (r < worst) { worst = r; pick = o; }
       }
       if (pick) {
+        this.recordSkillTravel(u, pick, sp, sp.fxSchool || 'nature');
         this.heal(pick, pick.maxHp * (sp.pct || 0.10), u);
         this.addHot(pick, sp.hot, u);
         u.suppCd = this.t + (sp.allyCd || 12);
@@ -4907,6 +4965,7 @@ var Simulation = {
         if (score < worst) { worst = score; pick = o; }
       }
       if (pick) {
+        this.recordSkillTravel(u, pick, sp, sp.fxSchool || 'water');
         this.heal(pick, pick.maxHp * (sp.pct || 0.10), u);
         if (sp.hot) this.addHot(pick, sp.hot, u);
         u.suppCd = this.t + sp.cd;
@@ -4934,7 +4993,7 @@ var Simulation = {
         /* 雷霆风暴推人下台：起点在台地、沿 o-u 方向推到低处才摔 */
         const impact = this.prepareKnockback(u, o, kn);
         this.displace(o, clamp(o.x + dx / d * kn, 20, this.field.w - 20),
-          clamp(o.y + dy / d * kn, 20, this.field.h - 20));
+          clamp(o.y + dy / d * kn, 20, this.field.h - 20), impact);
         o.h = this.layerAt(o.x, o.y, o); o.nav = null;
         o.slowT = Math.max(o.slowT || 0, this.t + this.ccDur(o, sp.slow || 4));
         o.slowMul = Math.min(o.slowMul || 0.78, sp.slowMul || 0.50);
@@ -5034,6 +5093,7 @@ var Simulation = {
         }
       }
       if (pick) {
+        this.recordSkillTravel(u, pick, sp, sp.fxSchool || 'physical');
         pick.markT = this.t + (sp.dur || 6);
         pick.markDmg = sp.dmgTaken || 0.08;
         u.suppCd = this.t + sp.cd;
@@ -5059,6 +5119,7 @@ var Simulation = {
         if (score < worst) { worst = score; best = o; }
       }
       if (best) {
+        this.recordSkillTravel(u, best, sp, sp.fxSchool || 'holy');
         const capHp = best.maxHp * (sp.shield || 0.15);
         best.shieldHp = Math.max(best.shieldHp, capHp);
         best.shieldT = this.t + (sp.shieldT || 8);
@@ -5094,7 +5155,8 @@ var Simulation = {
         u.lastFightT = this.t;
         this.stat.skills = (this.stat.skills || 0) + 1;
         this.fx.push({ kind: 'skill', x: u.x, y: u.y - 18, ...this.mapPosition(u), t: 0, text: sp.name, color: (CLASSES[u.cls] || {}).color });
-        this.fx.push({ kind: 'beam', pts: [{ x: u.x, y: u.y, ...this.mapPosition(u) }, { x: pick.x, y: pick.y, ...this.mapPosition(pick) }], t: 0, color: '#7CFF6B' });
+        this.fx.push({ kind: 'beam', pts: [{ x: u.x, y: u.y, ...this.mapPosition(u) }, { x: pick.x, y: pick.y, ...this.mapPosition(pick) }],
+          travelPoints: [this.skillTravelPoint(u), this.skillTravelPoint(pick)], travelSchool: 'nature', t: 0, color: '#7CFF6B' });
         if (u.side === 'p') this.pushEvent((CLASSES[u.cls] || {}).name + '·激活 → ' + (CLASSES[pick.cls] || {}).name);
         return true;
       }
@@ -5110,6 +5172,7 @@ var Simulation = {
       if (score < worst) { worst = score; best = o; }
     }
     if (best) {
+      this.recordSkillTravel(u, best, sp, sp.fxSchool || 'holy');
       best.drT = this.t + (sp.drT || 4);
       best.dr = 1 - (sp.dr || 0.30);
       u.suppCd = this.t + sp.cd;
@@ -5143,6 +5206,7 @@ var Simulation = {
   },
 
   castTaunt(u, pick, tt) {
+    this.recordSkillTravel(u, pick, tt, tt.fxSchool || tt.style || 'physical');
     pick.tauntBy = u.id;
     pick.tauntT = this.t + (tt.lock || 2.5);
     pick.tgt = u;
@@ -5413,8 +5477,10 @@ var Simulation = {
   castMobility(u, tgt, d, mb, manual = false, yaw) {
     if (mb && mb.kind === 'pull' && this.t >= u.mobCd
         && (manual || d > (mb.at || 46)) && d <= (mb.range || 120)) {
+      const to = this.skillTravelPoint(tgt);
       const moved = this.pullTo(u, tgt, mb.pull || 120);
       if (moved > 16 || manual && moved > 0) {
+        this.recordSkillTravel(u, tgt, mb, mb.fxSchool || mb.style || (u.cls === 'survhunter' ? 'physical' : 'shadow'), { to });
         if (mb.dmg && !tgt.dead) {
           const dmg = u.atk * mb.dmg * INSTANT_BALANCE * (0.9 + Math.random() * 0.2);
           this.applySkillHit(u, tgt, mb, dmg);
@@ -5449,8 +5515,10 @@ var Simulation = {
     /* 近战射程 30，chargeTo 会停在 range*0.7≈21：25 的门槛位移只有 4，
        永远过不了 moved>16 的判定。抬到 46 才是真正的「开团大跳」。 */
     if (mb && mb.kind === 'leapstrike' && this.t >= u.mobCd && tgt && (manual || d > (mb.at || 46))) {
+      const from = this.skillTravelPoint(u);
       const moved = this.chargeTo(u, tgt, mb.leap || 120);
       if (moved > 16 || manual && moved > 0) {
+        this.recordSkillTravel(u, tgt, mb, mb.fxSchool || mb.style || 'earth', { from, style: 'slash' });
         const dmg = u.atk * (mb.dmg || 0.6) * INSTANT_BALANCE;
         this.applySkillHit(u, tgt, mb, dmg);
         for (const o of this.units) {
@@ -5510,8 +5578,10 @@ var Simulation = {
     }
     if (mb && mb.kind === 'charge' && this.t >= u.mobCd
         && (manual || d > (mb.at || 62)) && d < 240) {
+      const from = this.skillTravelPoint(u);
       const moved = this.chargeTo(u, tgt, mb.dash || 100);
       if (moved > 16 || manual && moved > 0) {
+        this.recordSkillTravel(u, tgt, mb, mb.fxSchool || mb.style || 'physical', { from, style: 'slash' });
         if (mb.slow) tgt.slowT = this.t + this.ccDur(tgt, mb.slow);
         u.mobCd = this.t + mb.cd;
         u.cd = 0.35;
@@ -5557,7 +5627,7 @@ var Simulation = {
         /* 推人下台：在移动坐标前先判落差（用的是起点 o.x/o.y 与推力方向） */
         const impact = this.prepareKnockback(u, o, kn);
         this.displace(o, clamp(o.x + dx / d * kn, 20, this.field.w - 20),
-          clamp(o.y + dy / d * kn, 20, this.field.h - 20));
+          clamp(o.y + dy / d * kn, 20, this.field.h - 20), impact);
         o.h = this.layerAt(o.x, o.y, o); o.nav = null;
         o.slowT = Math.max(o.slowT || 0, this.t + this.ccDur(o, s.slow || 6));
         o.slowMul = Math.min(o.slowMul || 0.78, s.slowMul || 0.50);
@@ -5576,9 +5646,10 @@ var Simulation = {
     }
     /* 日光术：目标位置留一片沉默区，进圈的敌人不能读新条（updateZones 每帧结算）。 */
     if (s.kind === 'silencezone' && tgt) {
+      const travel = this.recordSkillTravel(u, tgt, s, 'holy', { to: this.skillTravelPoint(tgt, 2) });
       this.zones.push({ ...skillVisualEvent(u, s), x: tgt.x, y: tgt.y, ...this.mapPosition(tgt),
         dx: tgt.x - u.x || (tgt.y === u.y ? u.face || 1 : 0), dy: tgt.y - u.y,
-        r: s.r || 24, until: this.t + (s.dur || 5), side: u.side, nextFx: this.t });
+        r: s.r || 24, until: this.t + (s.dur || 5), side: u.side, nextFx: this.t, travel });
       this.fx.push({ kind: 'skill', x: u.x, y: u.y - 18, ...this.mapPosition(u), t: 0, text: s.name, color: cls.color });
       this.fx.push({ kind: 'aura', x: tgt.x, y: tgt.y, ...this.mapPosition(tgt), t: 0.4, r: s.r || 24, color: '#FFE066' });
       this.stat.skills = (this.stat.skills || 0) + 1;
@@ -5701,6 +5772,7 @@ var Simulation = {
     if (s.leech) { u.leech = s.leech; u.leechT = this.t + (s.drT || 6); }
     /* 风剪：打断目标读条并锁系 2 秒。读条当场清空、进度作废；锁系期间起不了新条。 */
     if (s.kind === 'kick' && tgt && !tgt.dead && this.t >= (tgt.immuneT || 0) && this.t >= (tgt.scaleT || 0)) {
+      if (!s.dmg) this.recordSkillTravel(u, tgt, s, s.fxSchool || s.style || 'physical');
       const had = !!tgt.castKind;
       tgt.castKind = ''; tgt.castSkill = null; tgt.castTgt = null; tgt.castFriends = null;
       tgt.cd = Math.max(tgt.cd, 0.3);
@@ -5720,6 +5792,7 @@ var Simulation = {
        · 正在读条的当场清空（打断的等价物）；开旗进度按「被控停住」处理。
        官方同一时间只能吹一个 + 递减，AI 一场放不了几次（30 秒 CD），不模拟。 */
     if (s.kind === 'cyclone' && tgt && !tgt.dead && this.canControl(tgt) && this.t >= (tgt.immuneT || 0) && this.t >= (tgt.scaleT || 0)) {
+      this.recordSkillTravel(u, tgt, s, s.fxSchool || s.style || 'nature');
       const had = !!tgt.castKind;
       tgt.castKind = ''; tgt.castSkill = null; tgt.castTgt = null; tgt.castFriends = null;
       this.mountCombat(tgt);
@@ -5735,6 +5808,7 @@ var Simulation = {
        宠物不进 units，这里只是把它的攻击目标钉到 tgt 上。 */
     if (s.kind === 'intimidate' && tgt && !tgt.dead && u.pet && u.pet.state !== 'dead') {
       const p = u.pet;
+      this.recordSkillTravel(u, tgt, s, 'physical');
       p.tgt = tgt.id; p.state = 'attack';
       this.stun(tgt, s.cc || 2, u);
       this.fx.push({ kind: 'stun', x: tgt.x, y: tgt.y - 18, ...this.mapPosition(tgt), t: 0, color: '#D2A679' });
@@ -5747,8 +5821,10 @@ var Simulation = {
       const wrath = this.t < (u.wrathT || 0) ? (u.wrathMul || 0.3) : 0;
       const dance = this.t < (u.burstT || 0) ? (u.burstMul || 1) : 1;
       const dmg = u.atk * s.dmg * INSTANT_BALANCE * (1 + wrath) * dance * (0.9 + Math.random() * 0.2);
+      this.recordSkillTravel(u, tgt, s, s.fxSchool || s.style || 'physical');
       this.applySkillHit(u, tgt, s, dmg);
     } else if (s.kind === 'silence' && tgt && this.t >= (tgt.immuneT || 0) && this.t >= (tgt.scaleT || 0)) {
+      this.recordSkillTravel(u, tgt, s, s.fxSchool || s.style || 'shadow');
       tgt.silenceT = Math.max(tgt.silenceT || 0, this.t + s.silence);
       this.breakCast(u, tgt, 'silence');
     }
@@ -5787,18 +5863,18 @@ var Simulation = {
     return moved;
   },
 
-  /* 死亡之握：把目标沿直线拽到自己面前，留一个近战身位。
-     不做地形验证 —— 被拉的人本来就在同一张图上，直接平移到可站立点即可。 */
+  /* 死亡之握：沿直线拉目标，遇到地形时停在碰撞前。 */
   pullTo(u, tgt, maxD) {
     const dx = u.x - tgt.x, dy = u.y - tgt.y;
     const d = Math.hypot(dx, dy) || 1;
     if (d <= u.range * 0.8) return 0;
     const step = Math.min(maxD || 120, Math.max(0, d - u.range * 0.8));
     if (step < 16) return 0;
+    const x = tgt.x, y = tgt.y;
     this.displace(tgt, clamp(tgt.x + dx / d * step, 20, this.field.w - 20),
       clamp(tgt.y + dy / d * step, 20, this.field.h - 20));
     tgt.h = this.layerAt(tgt.x, tgt.y, tgt);
-    return step;
+    return dist(x, y, tgt.x, tgt.y);
   },
 
   melee(u, t, requested) {
@@ -5877,6 +5953,7 @@ var Simulation = {
       u.rage = Math.min(u.rageMax, u.rage + g);
     }
     if (pick.s && pick.s.cd) u.atkCd[pick.s.name] = this.t + pick.s.cd;
+    this.recordAttackTravel(u, t, pick.s);
     this.applySkillHit(u, t, pick.s, dmg);
     /* 风怒武器（增强萨）：确定性计数触发 —— 每 3 次出手追加一发 0.6 倍。
        和 rollProc 的随机追加区别开：这是「攒够次数必出」，节奏可预期。 */
@@ -6422,6 +6499,35 @@ var Simulation = {
   /* ---------------- 守点视野 · 求援 ----------------
      站在自己点上的守军，视野（旗圈外再扩一圈）里看到敌人，
      就拉响警报；指挥官在重排时按警报提前调人回来，不必等敌人踩进旗圈。 */
+  skillTravelPoint(unit, lift = 12) {
+    return { x: unit.x, y: unit.y, ...this.mapPosition(unit),
+      height: this.elevationAt(unit.x, unit.y, unit) + lift, unit };
+  },
+
+  recordSkillTravel(u, target, skill, school, { from, to, style = 'light', shot } = {}) {
+    if (!target || target === u || target.dead && !to) return;
+    const event = { kind: 'skillTravel', ...skillVisualEvent(u, skill), school, travelStyle: style, shot,
+      from: from || this.skillTravelPoint(u), to: to || this.skillTravelPoint(target), t: 0 };
+    this.fx.push(event);
+    return event;
+  },
+
+  shotTravelOrigin(shot) {
+    return { ...shot.origin, x: shot.originX, y: shot.originY, height: shot.originHeight, unit: shot.from };
+  },
+
+  recordAttackTravel(u, target, skill, shot, impact) {
+    // AI may use a combat target to decide when to use a self or directional skill.
+    if (!skill || skill.aura || skill.totem || skill.groupHot || skill.selfHeal
+        || skill.burstT && !skill.channel || skill.cone || skill.coneHeal || skill.chain) return;
+    const school = skill.fxSchool || skill.style || 'physical';
+    if (shot) {
+      this.recordSkillTravel(u, target, skill, school, { from: this.shotTravelOrigin(shot), to: impact, style: 'missile', shot });
+    } else {
+      this.recordSkillTravel(u, target, skill, school, { style: isSpellSchool(school) ? 'light' : 'slash' });
+    }
+  },
+
   updateShots(dt) {
     for (const s of this.shots) {
       if (s.done) continue;
@@ -6434,8 +6540,11 @@ var Simulation = {
       const step = s.sp * dt;
       if (d <= step) {
         const beforeHp = t.hp;
-        if (s.skill && s.from) this.applySkillHit(s.from, t, s.skill, s.dmg, { x: s.originX, y: s.originY, ...s.origin });
-        else {
+        if (s.skill && s.from) {
+          const impact = this.skillTravelPoint(t);
+          const landed = this.applySkillHit(s.from, t, s.skill, s.dmg, { x: s.originX, y: s.originY, ...s.origin }, s);
+          if (landed) this.recordAttackTravel(s.from, t, s.skill, s, impact);
+        } else {
           this.hitTotems(t, s.dmg, s.from || null);
           this.hurt(t, s.dmg, s.from || null, s.school);
           this.fx.push({ kind: 'hit', school: s.school || s.style, x: t.x, y: t.y, ...this.mapPosition(t), t: 0 });

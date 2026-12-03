@@ -680,7 +680,7 @@ export class UnitFigures {
     }
   }
 
-  sync(units, time, elevationAt, totems = [], chaseUnit = null) {
+  sync(units, time, elevationAt, totems = [], chaseUnit = null, chaseLift = 0) {
     const wolfPacks = totems.filter(totem => totem.kind === 'wolves' && totem.hp > 0 && time < totem.until);
     const capacity = units.length + wolfPacks.length * 2;
     if (capacity > this.capacity) this.configureBatches(Math.max(capacity, this.capacity * 2));
@@ -732,7 +732,8 @@ export class UnitFigures {
       const appearance = this.modelFor(unit.cls);
       if (!unit.dead || !view.state.form) view.state.form = unitForm(unit, time, appearance);
       const chase = unit === chaseUnit;
-      const pose = this.drawUnit(unit, view.state, time, floor, appearance, this.equipmentFor?.(unit), chase);
+      const pose = this.drawUnit(unit, view.state, time, floor + (chase ? chaseLift : 0),
+        appearance, this.equipmentFor?.(unit), chase);
       if (chase) chasePose = pose;
       if (!this.showIndicators) continue;
       const height = unitModelHeight(unit, time, appearance, view.state.form);

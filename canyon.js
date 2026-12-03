@@ -568,8 +568,14 @@ export function createCanyonRules() {
       const speed = this.movementSpeed(unit, unit.speed || 260) * multiplier
         * clamp(1 - rise / Math.min(8, length) * 0.55, 0.48, 1.12);
       const fraction = Math.min(1, speed * dt / length);
-      unit.x += dx * fraction;
-      unit.y += dy * fraction;
+      const next = { x: unit.x + dx * fraction, y: unit.y + dy * fraction, floor: unit.floor };
+      if (!unit.transit && !canWalk(unit, next)) {
+        const x = unit.x, y = unit.y;
+        this.displace(unit, next.x, next.y);
+        if (unit.x === x && unit.y === y) return;
+      } else {
+        unit.x = next.x; unit.y = next.y;
+      }
       unit.tryMove = unit.moving = true;
       unit.face = dx >= 0 ? 1 : -1;
       unit.walk = (unit.walk || 0) + dt * speed / 24;

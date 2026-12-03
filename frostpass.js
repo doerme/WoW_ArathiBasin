@@ -1129,10 +1129,13 @@ export function createFrostpassRules(profile = 'standard') {
       const next = { x: unit.x + dx * fraction, y: unit.y + dy * fraction, floor: unit.floor };
       if (!onStairs && !canWalk(unit, next, this.fortGates)) {
         if (unit.frostRoute) unit.frostRoute.points.length = 0;
-        return;
+        const x = unit.x, y = unit.y;
+        this.displace(unit, next.x, next.y);
+        if (unit.x === x && unit.y === y) return;
+      } else {
+        unit.x = next.x;
+        unit.y = next.y;
       }
-      unit.x = next.x;
-      unit.y = next.y;
       if (onStairs && fraction === 1) {
         unit.floor = goal.floor || null;
         unit.ramp = unit.transit = null;

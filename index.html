@@ -401,6 +401,44 @@
   }
   #r-btn:hover{border-color:var(--gold); background:linear-gradient(180deg,#4a5c3c,#2c3824)}
 
+  /* ---------- 开局入场 ---------- */
+  #battle-entry{
+    width:min(360px,calc(100% - 24px)); max-width:none; max-height:calc(100% - 24px);
+    padding:16px; color:var(--ink); border:1px solid var(--line2);
+    background:linear-gradient(180deg,#22291d,#141911); box-shadow:0 12px 40px #0009;
+  }
+  #battle-entry::backdrop{background:#05070499}
+  #battle-entry[open]:not(:modal){
+    position:fixed; inset:clamp(60px,14vh,104px) 14px auto auto; margin:0; z-index:12;
+    width:min(320px,calc(100% - 28px));
+  }
+  .entry-heading{display:flex; align-items:baseline; flex-wrap:wrap; gap:4px 12px; justify-content:space-between}
+  #entry-title{margin:0; font-size:17px; color:var(--gold)}
+  #entry-countdown{color:#d6c992; font-size:12px; white-space:nowrap}
+  #entry-seconds{font-size:16px; font-variant-numeric:tabular-nums}
+  #entry-description{margin:8px 0 14px; color:#c2c6b5; font-size:12px; line-height:1.55}
+  #entry-spec-field:not([hidden]){display:grid; gap:5px; font-size:12px}
+  #entry-spec, .entry-actions button{
+    min-height:38px; padding:6px 10px; color:var(--ink); font:inherit; font-size:13px;
+    border:1px solid var(--line2); background:#10160f; cursor:pointer;
+  }
+  .entry-actions{display:flex; flex-wrap:wrap; justify-content:flex-end; gap:7px; margin-top:12px}
+  #entry-yes, #entry-join{background:#3b3924; color:#f3e4ac; border-color:#807042}
+  .entry-actions button:disabled{opacity:.48; cursor:default}
+  #battle-entry :is(button,select):focus-visible{outline:2px solid var(--gold); outline-offset:2px}
+  #entry-marker{
+    position:absolute; z-index:2; pointer-events:none; transform:translate(-50%,-100%);
+    padding:4px 7px; background:#111a18f2; border:1px solid #8ab4cf; color:#d9eeff;
+    font-size:11px; font-weight:700; white-space:nowrap;
+  }
+  #entry-marker::after{
+    content:""; position:absolute; top:100%; left:50%; width:1px; height:7px; background:#8ab4cf;
+  }
+  @media (max-width:560px){
+    #battle-entry[open]:not(:modal){inset:auto 10px 10px auto; width:min(320px,calc(100% - 20px))}
+    #entry-spec, .entry-actions button{min-height:44px}
+  }
+
   /* ---------- 职业配置 ---------- */
   #lineup-modal{
     position:fixed; inset:0; z-index:70; display:flex; align-items:center; justify-content:center;
@@ -653,7 +691,7 @@
       <div class="stagewrap">
         <div id="visual-config-status" role="status" hidden></div>
         <div id="battlefield-status" role="status" hidden></div>
-        <div id="stage3d"></div>
+        <div id="stage3d"><span id="entry-marker" aria-hidden="true" hidden>待入局</span></div>
         <div id="cmdbar" class="cmdbar hidden">
           <span class="cmd-tag">指 挥 意 图</span>
           <b id="cmd-intent">—</b>
@@ -731,7 +769,7 @@
             <small id="character-mount-status"></small>
           </button>
         </div>
-        <div class="character-keys">WASD 移动 · 右拖转向 · 左键选人 · 数字键施放技能 · Tab 附近敌人 · Q 友方 · F 自身 · Esc 交还 AI</div>
+        <div class="character-keys">WASD 移动 · 空格跳跃 · 右拖转向 · 左键选人 · 数字键施放技能 · Tab 附近敌人 · Q 友方 · F 自身 · Esc 交还 AI</div>
       </div>
       <div id="bottom"></div>
     </div>
@@ -829,6 +867,24 @@
     </div>
   </div>
 </div>
+
+<dialog id="battle-entry" aria-labelledby="entry-title" aria-describedby="entry-description">
+  <form id="entry-form">
+    <div class="entry-heading">
+      <h2 id="entry-title">是否以身入局？</h2>
+      <span id="entry-countdown" role="timer"><b id="entry-seconds">10</b> 秒开战</span>
+    </div>
+    <p id="entry-description" aria-live="polite"></p>
+    <label id="entry-spec-field" hidden>职业专精
+      <select id="entry-spec"><option value="">请选择专精</option></select>
+    </label>
+    <div class="entry-actions">
+      <button type="button" id="entry-watch">否，观战</button>
+      <button type="button" id="entry-yes" autofocus>是</button>
+      <button type="submit" id="entry-join" hidden disabled>确认入局</button>
+    </div>
+  </form>
+</dialog>
 
 <div id="result" class="hidden">
   <div class="rbox">

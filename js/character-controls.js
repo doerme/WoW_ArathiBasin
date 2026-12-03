@@ -112,6 +112,16 @@ export class CharacterControls {
     return this.watched && !this.doc.hidden && !this.doc.querySelector('#lineup-modal:not(.hidden), #result:not(.hidden)');
   }
 
+  handleSpace(event) {
+    const { sim, playing, paused } = this.state();
+    if (!playing || !sim?.controlledUnit()) return false;
+    if (this.canSelect() && !event.target.closest?.(EDITABLE) && !event.altKey && !event.ctrlKey && !event.metaKey) {
+      event.preventDefault();
+      if (!event.repeat && !paused) sim.queueControlJump();
+    }
+    return true;
+  }
+
   onKeyDown(event) {
     if (!this.canSelect() || event.target.closest?.(EDITABLE) || event.altKey || event.ctrlKey || event.metaKey) return;
     const direction = DIRECTIONS[event.code];
@@ -140,7 +150,11 @@ export class CharacterControls {
     this.pointers.clear();
     this.drag = null;
     this.sim?.setControlInput(0, 0);
-    if (this.sim?.control) this.sim.control.request = null;
+    const control = this.sim?.control;
+    if (control) {
+      control.request = null;
+      control.jumpRequested = false;
+    }
   }
 
   eligibleUnit({ sim, playing }) {
@@ -159,8 +173,21 @@ export class CharacterControls {
     const yaw = rig.chaseDistance === null
       ? this.view.figures.views.get(unit)?.state.yaw ?? Math.atan2(this.point.x, this.point.z)
       : Math.atan2(this.point.x, this.point.z);
-    state.sim.takeControl(unit.id, yaw);
+    this.takeControl(state, unit, yaw);
+  }
+
+  enterBattle(unit, yaw) {
+    this.view.followUnit(unit.id);
+    const state = this.state();
+    if (this.eligibleUnit(state) !== unit || !this.takeControl(state, unit, yaw)) return;
+    this.canvas.tabIndex = -1;
+    this.canvas.focus({ preventScroll: true });
+  }
+
+  takeControl({ sim }, unit, yaw) {
+    const taken = sim.takeControl(unit.id, yaw);
     this.refresh(true);
+    return taken;
   }
 
   release() {

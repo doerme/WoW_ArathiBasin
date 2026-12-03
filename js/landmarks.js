@@ -50,6 +50,20 @@ function place(scene, node, label, dx, dz, groundY) {
   return group;
 }
 
+function placeBuilding(scene, node, label, groundY, id = node.id) {
+  const { x, z, yaw = 0, parts } = ARATHI_BUILDINGS[id];
+  const group = place(scene, node, label, x, z, groundY);
+  group.rotation.y = yaw;
+  for (const [material, w, h, d, px, py, pz] of parts) {
+    if (material === 'post') {
+      addMesh(group, new THREE.CylinderGeometry(3.6, w / 2, h, 7), materials.darkWood, px, py, pz);
+    } else {
+      box(group, materials[material], w, h, d, px, py, pz);
+    }
+  }
+  return group;
+}
+
 function localGround(group, groundY) {
   return (x, z) => groundY(group.position.x + x, group.position.z + z) - group.position.y;
 }
@@ -79,11 +93,8 @@ function fence(group, x1, z1, x2, z2, ground) {
 
 function buildMill(scene, node, groundY) {
   const { timber, darkWood, cutWood, millRoof, iron } = materials;
-  const mill = place(scene, node, 'lumber-mill', -82, -56, groundY);
+  const mill = placeBuilding(scene, node, 'lumber-mill', groundY);
   box(mill, darkWood, 72, 3, 42, 0, 1.5, 0);
-  box(mill, timber, 66, 26, 4, 0, 15, -17);
-  for (const x of [-32, 0, 32]) box(mill, darkWood, 5, 32, 6, x, 17, 17);
-  for (const x of [-32, 32]) box(mill, timber, 5, 30, 29, x, 16, -5);
   roof(mill, millRoof, 78, 45, 17, 32);
 
   const yard = place(scene, node, 'lumber-yard', -86, 8, groundY);
@@ -101,16 +112,12 @@ function buildMill(scene, node, groundY) {
 
 function buildForge(scene, node, groundY) {
   const { stone, slate, darkWood, iron, ember } = materials;
-  const forge = place(scene, node, 'blacksmith-forge', -67, -55, groundY);
-  box(forge, stone, 62, 25, 34, 0, 12.5, -4);
+  const forge = placeBuilding(scene, node, 'blacksmith-forge', groundY);
   roof(forge, slate, 70, 43, 14, 25);
   box(forge, stone, 14, 45, 14, -22, 22.5, -10);
   box(forge, iron, 17, 3, 17, -22, 44, -10);
   box(forge, iron, 12, 1, 12, -22, 45.6, -10);
   box(forge, slate, 31, 3, 22, -8, 19, 20);
-  box(forge, darkWood, 4, 18, 4, -22, 9, 28);
-  box(forge, darkWood, 4, 18, 4, 6, 9, 28);
-  box(forge, stone, 19, 12, 10, -8, 6, 17);
   box(forge, iron, 14, 8, 1, -8, 7, 22.1);
   box(forge, ember, 9, 4.5, 1, -8, 6.5, 22.8);
   box(forge, darkWood, 9, 8, 9, 18, 4, 27);
@@ -119,8 +126,7 @@ function buildForge(scene, node, groundY) {
 
 function buildFarm(scene, node, groundY) {
   const { clay, darkWood, cutWood, thatch, soil, crop } = materials;
-  const barn = place(scene, node, 'farm-barn', 90, -59, groundY);
-  box(barn, clay, 69, 28, 41, 0, 14, 0);
+  const barn = placeBuilding(scene, node, 'farm-barn', groundY);
   roof(barn, thatch, 77, 49, 22, 28);
   box(barn, darkWood, 25, 24, 1.5, 0, 12, 21);
   box(barn, cutWood, 26, 3, 2, 0, 25, 22);
@@ -146,14 +152,9 @@ function buildFarm(scene, node, groundY) {
 }
 
 function buildStables(scene, node, groundY) {
-  const { timber, darkWood, thatch, slate, chestnut } = materials;
-  const stable = place(scene, node, 'stables-bays', -89, 47, groundY);
-  box(stable, timber, 70, 26, 4, 0, 13, -18);
+  const { darkWood, thatch, slate, chestnut } = materials;
+  const stable = placeBuilding(scene, node, 'stables-bays', groundY);
   roof(stable, slate, 79, 46, 13, 27);
-  for (const x of [-33, -11, 11, 33]) {
-    box(stable, darkWood, 4, 27, 5, x, 13.5, 18);
-    box(stable, timber, 3, 10, 34, x, 5, 0);
-  }
   for (const x of [-22, 0, 22]) box(stable, thatch, 14, 3.5, 13, x, 1.75, 6);
 
   const paddock = place(scene, node, 'stables-paddock', -88, 98, groundY);
@@ -186,16 +187,13 @@ function buildStables(scene, node, groundY) {
 }
 
 export function buildSpawnShelter(scene, base, side, groundY) {
-  const { timber, darkWood, stone, slate, thatch } = materials;
+  const { timber, stone, slate, thatch } = materials;
   const west = side === 'p';
-  const direction = west ? 1 : -1;
-  const camp = place(scene, base, 'spawn-shelter-' + side, -68 * direction, -16 * direction, groundY);
-  camp.rotation.y = west ? 0.9 : Math.PI + 0.9;
+  const camp = placeBuilding(scene, base, 'spawn-shelter-' + side, groundY, side);
   const cloth = new THREE.MeshLambertMaterial({ color: west ? 0x538abb : 0xb3573d });
 
   if (west) {
     for (const x of [-28, 28]) {
-      box(camp, stone, 21, 37, 25, x, 10, 0);
       box(camp, stone, 25, 5, 28, x, 29, 0);
       for (const z of [-9, 9]) box(camp, stone, 23, 5, 6, x, 34, z);
       box(camp, cloth, 11, 16, 1, x, 21, 13.1);
@@ -204,9 +202,6 @@ export function buildSpawnShelter(scene, base, side, groundY) {
     roof(camp, slate, 44, 22, 11, 32);
   } else {
     for (const x of [-29, 29]) {
-      for (const z of [-14, 14]) {
-        addMesh(camp, new THREE.CylinderGeometry(3.6, 5, 44, 7), darkWood, x, 13, z);
-      }
       box(camp, cloth, 12, 17, 1.4, x, 19, 17);
       box(camp, timber, 7, 6, 42, x, 26, 0);
     }

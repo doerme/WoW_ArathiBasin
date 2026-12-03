@@ -1,3 +1,5 @@
+import { groundSamplesClear, groundSlope } from './ground-slope.js';
+
 export const canyonBounds = { w: 1520, h: 1140 };
 const width = canyonBounds.w;
 const middle = 570;
@@ -51,11 +53,12 @@ function buildHeadquarters(side, plan) {
     const level = i + 1, kind = i === 0 ? 'wall' : 'rail';
     return segments.map(([x1, y1, x2, y2]) => ({
       a: point([x1, y1, level]), b: point([x2, y2, level]), level, kind,
-      height: i === 0 ? plan.wallHeight : plan.railHeight,
+      height: i === 0 ? plan.wallHeight : plan.railHeight, thickness: i === 0 ? 9 : 6,
     }));
   });
   const tunnel = { points: plan.tunnel.map(point), width: plan.tunnelWidth };
-  walls.push(...tunnelSides(tunnel.points, tunnel.width, plan.wallHeight));
+  walls.push(...tunnelSides(tunnel.points, tunnel.width, plan.wallHeight)
+    .map(wall => ({ ...wall, thickness: 9 })));
   const links = plan.links.map(([a, b, width, outer = false]) => ({ a: point(a), b: point(b), width, outer }));
   for (const deck of decks) {
     deck.openings = links.filter(link => !link.outer && link.b.floor === deck.floor)
@@ -214,14 +217,18 @@ for (const camp of camps) {
     const deck = camp.decks[wall.level - 1];
     wall.baseA = wall.kind === 'tunnel' ? groundAt(wall.a.x, wall.a.y) : deck.height;
     wall.baseB = wall.kind === 'tunnel' ? groundAt(wall.b.x, wall.b.y) : deck.height;
+    const length = distance(wall.a, wall.b);
+    wall.ux = (wall.b.x - wall.a.x) / length;
+    wall.uy = (wall.b.y - wall.a.y) / length;
+    wall.length = length;
   }
 }
 const groundWalls = camps.map(camp => {
   const walls = camp.walls.filter(wall => wall.level === 1);
   const points = walls.flatMap(wall => [wall.a, wall.b]);
   return {
-    walls, left: Math.min(...points.map(p => p.x)), right: Math.max(...points.map(p => p.x)),
-    top: Math.min(...points.map(p => p.y)), bottom: Math.max(...points.map(p => p.y)),
+    walls, left: Math.min(...points.map(p => p.x)) - 7, right: Math.max(...points.map(p => p.x)) + 7,
+    top: Math.min(...points.map(p => p.y)) - 7, bottom: Math.max(...points.map(p => p.y)) + 7,
   };
 });
 
@@ -242,15 +249,31 @@ function crossesOpening(a, b, hole) {
   return corners.some((point, i) => intersection(a, b, point, corners[(i + 1) % 4]) != null);
 }
 
+function crossesWall(a, b, wall) {
+  const half = wall.thickness / 2 + 1;
+  if (Math.min(a.x, b.x) > Math.max(wall.a.x, wall.b.x) + half
+      || Math.max(a.x, b.x) < Math.min(wall.a.x, wall.b.x) - half
+      || Math.min(a.y, b.y) > Math.max(wall.a.y, wall.b.y) + half
+      || Math.max(a.y, b.y) < Math.min(wall.a.y, wall.b.y) - half) return false;
+  const local = point => {
+    const x = point.x - wall.a.x, y = point.y - wall.a.y;
+    return { x: x * wall.ux + y * wall.uy, y: y * wall.ux - x * wall.uy };
+  };
+  return crossesOpening(local(a), local(b),
+    { left: 0, right: wall.length, top: -half, bottom: half });
+}
+
 export function canWalk(a, b) {
   if (floorOf(a) !== floorOf(b)) return false;
+  if (b.x < 0 || b.x > width || b.y < 0 || b.y > canyonBounds.h) return false;
   const rect = floorRect(floorOf(a));
   if (rect) return within(a, rect) && within(b, rect)
-    && !rect.openings.some(hole => crossesOpening(a, b, hole));
+    && !rect.openings.some(hole => crossesOpening(a, b, hole))
+    && !headquarters[a.floor[0]].walls.some(wall => wall.level === rect.level && crossesWall(a, b, wall));
   if ((Math.min(a.y, b.y) <= cliffTop || Math.max(a.y, b.y) >= cliffBottom)
       && cliffSegments.some(([start, end]) => intersection(a, b, start, end) != null)) return false;
-  return !groundWalls.some(camp => !outside(a, b, camp)
-    && camp.walls.some(wall => intersection(a, b, wall.a, wall.b) !== null));
+  return !groundWalls.some(camp => !outside(a, b, camp) && camp.walls.some(wall => crossesWall(a, b, wall)))
+    && (a.x === b.x && a.y === b.y || groundSamplesClear(a, b, clearGroundSlope));
 }
 
 export function canMountAt(unit) {
@@ -303,6 +326,21 @@ export const routes = [
 ].map(([from, to], lane) => [
   west.flag, ...from, ...fieldMiddle[lane], ...to.slice().reverse(), east.flag,
 ]);
+
+const groundLanes = routes.flatMap(route => route.slice(1).flatMap((b, i) => {
+  const a = route[i];
+  return !a.floor && !b.floor ? [{ a, b, half: 20 }] : [];
+}));
+for (const camp of camps) {
+  const { points, width } = camp.tunnel;
+  for (let i = 1; i < points.length; i++) groundLanes.push({ a: points[i - 1], b: points[i], half: width / 2 });
+}
+const steepGround = groundSlope(width, canyonBounds.h, groundAt, (x, y) => {
+  const location = { x, y };
+  return camps.some(camp => within(location, camp.decks[0]))
+    || groundLanes.some(({ a, b, half }) => segmentDistance(location, a, b) <= half);
+});
+const clearGroundSlope = (x, y) => !steepGround(x, y);
 
 export const midfield = fieldMiddle.map(points => points[1]);
 
