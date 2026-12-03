@@ -1076,7 +1076,8 @@ var Simulation = {
   canStartControlJump(unit) {
     const blockedUntil = Math.max(unit.rootT || 0, unit.ccT || 0, unit.blindT || 0,
       unit.cycloneT || 0, unit.dissolveT || 0, unit.riseUntil || 0);
-    return !this.controlJumpActive(this.control) && this.t >= blockedUntil && !this.inWater(unit.x, unit.y);
+    return !unit.transit?.committed && !this.controlJumpActive(this.control)
+      && this.t >= blockedUntil && !this.inWater(unit.x, unit.y);
   },
 
   controlJumpHeight(unit) {
@@ -1268,7 +1269,7 @@ var Simulation = {
   updateControlled(u, dt) {
     const c = this.control;
     const moving = Boolean(c.forward || c.right);
-    const jumping = this.controlJumpActive(c);
+    const jumping = this.controlJumpActive(c) || u.transit?.committed;
     if (moving || jumping || c.request) u.foodT = 0;
     const request = c.request;
     c.request = null;
@@ -1302,6 +1303,10 @@ var Simulation = {
     if (u.mountCastUntil) {
       u.state = 'idle';
       u.moving = false;
+      return;
+    }
+    if (u.transit?.committed) {
+      this.advance(u, u.transit.to, dt, 1);
       return;
     }
     if (moving || jumping) {

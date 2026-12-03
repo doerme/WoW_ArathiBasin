@@ -1,6 +1,7 @@
 import * as THREE from '../lib/three/three.module.min.js';
 import { unitModelHeight } from './unit-forms.js';
-import { headquarters, routes, dryGroundAt, groundAt, elevationAt, segmentDistance } from './canyon-map.js';
+import { headquarters, routes, dryGroundAt, groundAt, elevationAt, segmentDistance, canyonBounds,
+  canyonBuffs, canyonCover, canyonRim, hutWalls } from './canyon-map.js';
 
 const palette = {
   p: { flag: 0x65bfff, stone: 0x9ba6aa, beam: 0x586972, trim: 0xc9b48d, fabric: 0x386b92, spirit: 0xc7eeff },
@@ -48,32 +49,33 @@ const tracks = routes.flatMap((path, lane) => path.slice(1).flatMap((end, i) =>
 function trackStrength(point) {
   let strength = 0;
   for (const { a, b, width } of tracks) {
-    if (point.x < Math.min(a.x, b.x) - width || point.x > Math.max(a.x, b.x) + width) continue;
+    if (point.x < Math.min(a.x, b.x) - width || point.x > Math.max(a.x, b.x) + width
+        || point.y < Math.min(a.y, b.y) - width || point.y > Math.max(a.y, b.y) + width) continue;
     strength = Math.max(strength, 1 - segmentDistance(point, a, b) / width);
   }
   return strength;
 }
 
 function buildTerrain(root, width, depth) {
-  // 将旗厅边界纳入地形网格，只在楼板覆盖的范围内挖空地面。
-  // 旗厅楼板和原地面同高，叠画会在镜头移动时争抢深度。
-  const columns = 152, rows = 114;
-  const flagHalls = Object.values(headquarters).map(camp => camp.decks[0]);
+  // 底层大厅和小屋地板与土台齐平，避免重复绘制同一平面。
+  const columns = width / 8, rows = depth / 8;
+  const interiors = [...Object.values(headquarters).map(camp => camp.decks[0]),
+    ...canyonBuffs.flatMap(buff => buff.hut ? [buff.hut] : [])];
   const xs = [...new Set([
     ...Array.from({ length: columns + 1 }, (_, i) => width * i / columns),
-    ...flagHalls.flatMap(hall => [hall.left, hall.right]),
+    ...interiors.flatMap(room => [room.left, room.right]),
   ])].sort((a, b) => a - b);
   const zs = [...new Set([
     ...Array.from({ length: rows + 1 }, (_, i) => depth * i / rows),
-    ...flagHalls.flatMap(hall => [hall.top, hall.bottom]),
+    ...interiors.flatMap(room => [room.top, room.bottom]),
   ])].sort((a, b) => a - b);
   const geometry = new THREE.PlaneGeometry(width, depth, xs.length - 1, zs.length - 1);
   const cells = geometry.index.array;
   const indices = [];
   for (let row = 0; row < zs.length - 1; row++) {
     for (let col = 0; col < xs.length - 1; col++) {
-      if (flagHalls.some(hall => xs[col] >= hall.left && xs[col + 1] <= hall.right
-        && zs[row] >= hall.top && zs[row + 1] <= hall.bottom)) continue;
+      if (interiors.some(room => xs[col] >= room.left && xs[col + 1] <= room.right
+        && zs[row] >= room.top && zs[row + 1] <= room.bottom)) continue;
       const index = (row * (xs.length - 1) + col) * 6;
       for (let vertex = 0; vertex < 6; vertex++) indices.push(cells[index + vertex]);
     }
@@ -96,13 +98,17 @@ function buildTerrain(root, width, depth) {
     const variation = 0.5 + 0.21 * Math.sin(x * 0.032 + z * 0.016)
       + 0.17 * Math.cos(z * 0.036 - x * 0.019) + 0.10 * Math.sin(x * 0.137 + z * 0.21);
     const slope = Math.hypot(groundAt(x + 5, z) - height, groundAt(x, z + 5) - height) / 5;
-    const exposed = THREE.MathUtils.smoothstep(Math.max(slope * 53, height - 25), 14, 79);
+    const { west, east } = canyonRim(z);
+    const ridge = Math.max(west - x, x - east, 84 - Math.min(z, depth - z));
+    const exposed = Math.max(THREE.MathUtils.smoothstep(ridge, -45, 40),
+      THREE.MathUtils.smoothstep(height, 28, 95));
     const road = trackStrength(point);
     color.lerpColors(grass, moss, variation).lerp(dryColor.lerpColors(clay, scrub, variation), dry);
     color.lerp(soil, (road ** 1.35) * 0.83);
     const strata = 0.14 * (1 + Math.sin(height * 0.21 + x * 0.029 - z * 0.017));
     stone.lerpColors(shale, sandstone, dry).lerp(scree, strata);
     color.lerp(stone, exposed * (1 - road * 0.44));
+    color.multiplyScalar(1 - 0.22 * THREE.MathUtils.smoothstep(-height, 0, 18));
     color.multiplyScalar(0.88 + 0.20 * variation + exposed * 0.13 * Math.sin(height * 0.16 + x * 0.065));
     position.setXYZ(i, x - width / 2, height, z - depth / 2);
     color.toArray(colors, i * 3);
@@ -135,13 +141,14 @@ function buildScenery(root) {
         radius, size * (0.8 - 0.06 * i), radius, turn + i * 0.31);
     }
   }
+  const { w, h } = canyonBounds;
   const groves = [
-    { x: 169, z: 326, rx: 134, rz: 125, count: 42 },
-    { x: 450, z: 250, rx: 169, rz: 97, count: 56 },
-    { x: 655, z: 387, rx: 61, rz: 44, count: 16 },
-    { x: 187, z: 908, rx: 146, rz: 104, count: 39 },
-    { x: 475, z: 880, rx: 143, rz: 67, count: 30 },
-    { x: 1260, z: 286, rx: 152, rz: 101, count: 17 },
+    { x: 212, z: 270, rx: 102, rz: 124, count: 37 },
+    { x: 218, z: 630, rx: 93, rz: 167, count: 41 },
+    { x: 1056, z: 421, rx: 84, rz: 122, count: 34 },
+    { x: 1085, z: 735, rx: 94, rz: 105, count: 24 },
+    { x: 501, z: 780, rx: 55, rz: 26, count: 12 },
+    { x: 757, z: 591, rx: 34, rz: 36, count: 8 },
   ];
   for (const grove of groves) {
     for (let i = 0; i < grove.count; i++) {
@@ -149,27 +156,42 @@ function buildScenery(root) {
       const x = grove.x + Math.cos(angle) * spread * grove.rx;
       const z = grove.z + Math.sin(angle) * spread * grove.rz;
       if (trackStrength({ x, y: z }) > 0.35) continue;
-      plant(x, z, 20 + random() * 35);
+      const size = 19 + random() * 27;
+      plant(x, z, size);
+      plant(x, h - z, size);
     }
   }
   for (let i = 0; i < 190; i++) {
-    const x = 20 + random() * 1480;
-    const z = i % 2 ? 32 + random() * 205 : 949 + random() * 160;
+    const x = i % 2 ? 24 + random() * 128 : w - 24 - random() * 128;
+    const z = 40 + random() * (h - 80);
     const y = groundAt(x, z);
     const size = 8 + random() ** 2 * 30;
     const colors = dryGroundAt(x, z) > 0.4 ? [0x9a6f50, 0xb18b6d, 0x89614c] : [0x65716d, 0x818780, 0x716f65];
     place(rocks, colors[i % 3], x, y - size * 0.20, z,
       size * 1.9, size * (0.67 + random() * 0.65), size, random() * Math.PI, random() * 0.55);
   }
-  for (let i = 0; i < 590; i++) {
-    const x = 288 + random() * 944;
-    const z = 283 + random() * 610;
+  for (let i = 0; i < 490; i++) {
+    const x = 215 + random() * 845;
+    const z = 482 + random() * 716;
     if (trackStrength({ x, y: z }) > 0.38) continue;
+    if (canyonBuffs.some(buff => buff.hut && Math.abs(x - buff.x) < 42 && Math.abs(z - buff.y) < 32)) continue;
     const y = groundAt(x, z);
-    if (y > 89) continue;
+    if (y > 42 || y < -5) continue;
     const size = 2.8 + random() * 4;
     const color = dryGroundAt(x, z) > 0.58 ? 0x9f8652 : i % 3 === 0 ? 0x7e874a : 0x576747;
     place(brush, color, x, y - size * 0.14, z, size * 1.8, size, size * 0.8, random() * Math.PI);
+  }
+  const cut = material(0xb49560), stump = material(0x584332);
+  for (const item of canyonCover) {
+    for (const z of [item.y, h - item.y]) {
+      const { x, kind } = item, y = groundAt(x, z);
+      if (kind === 'tree') plant(x, z, 30);
+      else if (kind === 'rock') place(rocks, 0x81837a, x, y + 4, z, 15, 11, 13, x / 35, 0.3);
+      else {
+        mesh(root, new THREE.CylinderGeometry(7, 11, 8, 8), stump, x, y + 4, z);
+        mesh(root, new THREE.CylinderGeometry(6.5, 6.5, 0.5, 8), cut, x, y + 8, z);
+      }
+    }
   }
   const white = material(0xffffff);
   const clusters = [
@@ -233,20 +255,21 @@ function createFlagBadge(color) {
 }
 
 function buildStair(root, link, surface, trim) {
-  const { a, b, width, outer } = link;
+  const { a, b, width, outer, slope } = link;
   const low = elevationAt(a.x, a.y, a), high = elevationAt(b.x, b.y, b);
   const length = Math.hypot(b.x - a.x, b.y - a.y);
   const structure = new THREE.Group();
   structure.position.set(a.x, low, a.y);
   structure.rotation.y = Math.atan2(b.x - a.x, b.y - a.y);
   root.add(structure);
-  if (outer) {
-    const span = Math.hypot(length, high - low);
-    const deck = box(structure, surface, 0, (high - low) / 2 - 2.3, length / 2, width, 5, span);
-    deck.rotation.x = -Math.atan2(high - low, length);
+  if (outer || slope) {
+    const frame = new THREE.Group();
+    frame.position.z = length / 2;
+    structure.add(frame);
+    const grade = (high - low) / length;
+    gradedBox(frame, surface, 0, (high - low) / 2 - 2.5, width, 5, length, grade);
     for (const x of [-width / 2 + 2, width / 2 - 2]) {
-      const rail = box(structure, trim, x, (high - low) / 2 + 9, length / 2, 3, 3, span);
-      rail.rotation.x = deck.rotation.x;
+      gradedBox(frame, trim, x, (high - low) / 2 + 7, 3, 3, length, grade);
     }
   } else {
     for (let i = 0; i < 10; i++) {
@@ -300,7 +323,7 @@ function groundBanner(root, x, y, z, fabric, trim, size) {
 }
 
 function buildFlagSeat(root, camp, stone, trim) {
-  const { x, y: z } = camp.flag, y = camp.decks[0].height;
+  const { x, y: z } = camp.flag, y = camp.decks[1].height;
   const sides = camp.side === 'p' ? 8 : 6;
   mesh(root, new THREE.CylinderGeometry(15, 21, 4, sides), stone, x, y + 2, z);
   mesh(root, new THREE.CylinderGeometry(12, 14, 3, sides), trim, x, y + 5, z);
@@ -309,99 +332,75 @@ function buildFlagSeat(root, camp, stone, trim) {
   mesh(root, inlay, trim, x, y + 0.5, z);
 }
 
-function buildStoneKeep(groups, camp, stone, beam, trim, fabric) {
-  const lantern = new THREE.MeshBasicMaterial({ color: 0xffd7a0 });
-  for (const [x, z] of [[102, 511], [253, 510], [259, 631]]) {
-    box(groups[0], beam, x, 17, z, 8, 34, 8);
-    box(groups[0], trim, x, 30, z, 13, 4, 13);
-    mesh(groups[0], new THREE.IcosahedronGeometry(4), lantern, x, 35, z);
+function markJump(root, jump, trim) {
+  const { a, b } = jump, y = elevationAt(a.x, a.y, a);
+  const direction = Math.sign(b.y - a.y);
+  for (const side of [-1, 1]) {
+    const stripe = box(root, trim, a.x + side * 3, y + 0.4, a.y - direction * 4, 2, 0.7, 9);
+    stripe.rotation.y = -side * direction * Math.PI / 4;
   }
-  groundBanner(groups[0], 116, 0, 511, fabric, trim, 38);
-  groundBanner(groups[0], 254, 0, 515, fabric, trim, 38);
+}
 
-  const deck = camp.decks[1].height, top = camp.decks[2].height;
-  box(groups[1], beam, 178, deck + 7, 520, 46, 14, 25);
-  box(groups[1], trim, 178, deck + 15, 520, 54, 3, 32);
-  box(groups[1], material(0xe3c99a), 174, deck + 17, 518, 33, 1, 22);
-  mesh(groups[2], new THREE.CylinderGeometry(2.5, 7, 15, 6), beam, 123, top + 8, 493);
-  const scope = mesh(groups[2], new THREE.CylinderGeometry(3, 4.5, 22, 9), trim, 123, top + 18, 493);
-  scope.rotation.z = -1.17;
-  groundBanner(groups[2], 170, top, 536, fabric, trim, 24);
-
-  for (const [x, z, height] of [[86, 478, 126], [86, 605, 70]]) {
-    const root = groups[height > 100 ? 2 : 1], y = groundAt(x, z);
-    mesh(root, new THREE.CylinderGeometry(13, 17, height, 8), stone, x, y + height / 2, z).castShadow = true;
-    for (const lift of [height * 0.55, height - 2]) {
-      mesh(root, new THREE.CylinderGeometry(16, 16, 5, 8), beam, x, y + lift, z);
-    }
-    mesh(root, new THREE.ConeGeometry(19, 27, 8), fabric, x, y + height + 13, z).castShadow = true;
+function buildStoneKeep(groups, camp, stone, beam, trim, fabric) {
+  const light = new THREE.MeshBasicMaterial({ color: 0xffd7a0 });
+  const [hall, flagDeck, attic] = camp.decks;
+  const [lower, upper, loft] = groups;
+  for (const x of [562, 721]) {
+    const z = (hall.top + hall.bottom) / 2;
+    box(lower, beam, x, hall.height + 16, z, 8, 32, 8);
+    mesh(lower, new THREE.IcosahedronGeometry(3), light, x, hall.height + 30, z);
+    groundBanner(upper, x, flagDeck.height, camp.flag.y + camp.direction * 52, fabric, trim, 29);
+  }
+  const z = (attic.top + attic.bottom) / 2;
+  const beamHeight = attic.height + 12;
+  box(loft, beam, 583, beamHeight - 7, z, 22, 10, 25);
+  mesh(loft, new THREE.CylinderGeometry(4, 6, 12, 7), trim, 583, beamHeight + 3, z).rotation.z = -1.16;
+  for (const x of [548, 736]) {
+    const back = camp.flag.y - camp.direction * 85;
+    const ground = groundAt(x, back), height = attic.height + 9 - ground;
+    mesh(loft, new THREE.CylinderGeometry(12, 15, height, 8), stone, x, ground + height / 2, back).castShadow = true;
+    mesh(loft, new THREE.ConeGeometry(17, 22, 8), fabric, x, ground + height + 10, back).castShadow = true;
   }
 }
 
 function buildTimberCamp(groups, camp, beam, trim, fabric) {
-  const y = camp.decks[0].height, deck = camp.decks[1].height, top = camp.decks[2].height;
+  const [hall, flagDeck, attic] = camp.decks;
+  const [lower, upper, loft] = groups;
   const ember = new THREE.MeshBasicMaterial({ color: 0xffa960 });
-  for (const [x, z] of [[1253, 573], [1421, 661]]) {
-    mesh(groups[0], new THREE.CylinderGeometry(8, 6, 18, 5), beam, x, y + 9, z);
-    mesh(groups[0], new THREE.IcosahedronGeometry(5), ember, x, y + 21, z);
+  for (const x of [560, 720]) {
+    const z = (hall.top + hall.bottom) / 2;
+    mesh(lower, new THREE.CylinderGeometry(6, 5, 16, 5), beam, x, hall.height + 8, z);
+    mesh(lower, new THREE.IcosahedronGeometry(4), ember, x, hall.height + 17, z);
+    groundBanner(upper, x, flagDeck.height, camp.flag.y + camp.direction * 52, fabric, trim, 29);
   }
-  groundBanner(groups[0], 1404, y, 695, fabric, trim, 35);
-  for (const [x, z] of [[1410, 568], [1418, 586], [1393, 567]]) {
-    mesh(groups[1], new THREE.CylinderGeometry(6, 6, 17, 7), beam, x, deck + 6, z).rotation.x = Math.PI / 2;
-    mesh(groups[1], new THREE.CylinderGeometry(4.5, 4.5, 1.2, 7), trim, x, deck + 6, z + 8.5)
-      .rotation.x = Math.PI / 2;
+  const z = (attic.top + attic.bottom) / 2;
+  for (const x of [568, 608]) {
+    for (const offset of [-19, 19]) box(loft, beam, x, attic.height + 12, z + offset, 4, 24, 5);
   }
-
-  // 倾斜的篷布固定在外缘，给上楼和外坡的落脚点留出空间。
-  const x = 1419, z = 646, w = 35;
-  for (const dx of [-w / 2, w / 2]) {
-    for (const dz of [-19, 19]) {
-      box(groups[2], beam, x + dx, top + 14 + dx * 0.18, z + dz, 4, 28 + dx * 0.36, 5);
-    }
-  }
-  const awning = box(groups[2], fabric, x, top + 29, z, w + 12, 2.5, 50);
-  awning.rotation.z = Math.atan(0.36);
+  const awning = box(loft, fabric, 588, attic.height + 25, z, 50, 2.5, 47);
+  awning.rotation.z = 0.22;
   awning.castShadow = true;
-  groundBanner(groups[2], 1341, top, 636, fabric, trim, 25);
 }
 
 function buildTunnel(root, camp, stone, beam, trim) {
-  const { points, width } = camp.tunnel;
+  const [a, b] = camp.tunnel.points, { width } = camp.tunnel;
   const masonry = camp.side === 'p';
   const radius = width / 2;
+  const y = groundAt(a.x, a.y), length = Math.hypot(b.x - a.x, b.y - a.y);
+  const frame = segmentGroup(root, a, b, y);
+  const roof = new THREE.Group();
+  frame.add(roof);
+  box(roof, masonry ? stone : beam, 0, 35, 0, width + 11, 5, length).castShadow = true;
   const light = new THREE.MeshBasicMaterial({ color: palette[camp.side].spirit });
-  for (let i = 1; i < points.length; i++) {
-    const a = points[i - 1], b = points[i];
-    const ya = groundAt(a.x, a.y), yb = groundAt(b.x, b.y);
-    const length = Math.hypot(b.x - a.x, b.y - a.y);
-    const frame = segmentGroup(root, a, b, (ya + yb) / 2);
-    const slope = (yb - ya) / length;
-    gradedBox(frame, masonry ? stone : beam, -radius * 0.60, masonry ? 47 : 46,
-      width * 0.42, 7, length, slope).castShadow = true;
-    const gates = i === 1 ? [-length / 2, length / 2] : [length / 2];
-    for (const z of gates) {
-      const ground = z * slope;
-      const post = masonry ? stone : beam;
-      for (const x of [-radius, radius]) {
-        box(frame, post, x, ground + 17, z, 11, 34, 12);
-        box(frame, trim, x, ground + 32, z, 15, 4, 15);
-        mesh(frame, new THREE.IcosahedronGeometry(3.2), light, x, ground + 38, z);
-      }
-      if (masonry) {
-        for (let j = 0; j < 9; j++) {
-          const angle = (j + 0.5) * Math.PI / 9;
-          const arch = box(frame, stone, Math.cos(angle) * radius, ground + 29 + Math.sin(angle) * radius,
-            z, 13, 7, 15);
-          arch.rotation.z = angle + Math.PI / 2;
-        }
-      } else {
-        box(frame, beam, 0, ground + 43, z, width + 17, 9, 12);
-        for (const x of [-radius * 0.73, radius * 0.73]) {
-          box(frame, trim, x, ground + 34, z, 5, 20, 5).rotation.z = Math.sign(x) * 0.64;
-        }
-      }
+  for (const z of [-length / 2, 0, length / 2]) {
+    for (const x of [-radius, radius]) {
+      box(frame, masonry ? stone : beam, x, 16, z, 10, 32, 10);
+      box(frame, trim, x, 32, z, 12, 4, 12);
+      mesh(frame, new THREE.IcosahedronGeometry(2.6), light, x * 0.79, 26, z);
     }
+    box(roof, trim, 0, 37, z, width + 14, 5, 9).castShadow = true;
   }
+  return roof;
 }
 
 function buildHeadquarters(root, camp) {
@@ -441,8 +440,9 @@ function buildHeadquarters(root, camp) {
     }
     return { wall, base, cap, cut };
   });
-  buildTunnel(groups[0], camp, stone, beam, trim);
-  buildFlagSeat(groups[0], camp, stone, trim);
+  const tunnelRoof = buildTunnel(groups[0], camp, stone, beam, trim);
+  buildFlagSeat(groups[1], camp, stone, trim);
+  markJump(groups[2], camp.jumps[0], trim);
   if (timber) buildTimberCamp(groups, camp, beam, trim, fabric);
   else buildStoneKeep(groups, camp, stone, beam, trim, fabric);
 
@@ -456,7 +456,7 @@ function buildHeadquarters(root, camp) {
   }
   const stairs = camp.links.map(link => {
     const object = buildStair(root, link, timber ? stone : cutawayDeck, trim);
-    if (link.outer) {
+    if (link.outer || link.a.floor === camp.graveDeck.floor) {
       const { a, b } = link;
       const supports = new THREE.Group();
       root.add(supports);
@@ -470,13 +470,21 @@ function buildHeadquarters(root, camp) {
     }
     return { object, link };
   });
-  return { groups, wallMeshes, stairs };
+  return { groups, wallMeshes, stairs, tunnelRoof };
 }
 
 function makeSpirit(root, camp) {
   const colors = palette[camp.side];
-  const ground = groundAt(camp.altar.x, camp.altar.y);
+  const ground = camp.graveDeck.height;
   const stone = material(colors.stone), trim = material(colors.trim);
+  const { left, right, top, bottom } = camp.graveDeck;
+  const z = (top + bottom) / 2;
+  box(root, stone, (left + right) / 2, ground / 2 - 1, z, right - left, ground + 2, bottom - top);
+  box(root, trim, (left + right) / 2, ground - 3, z, right - left + 1, 2.5, bottom - top + 1);
+  const jump = camp.jumps[1];
+  markJump(root, jump, trim);
+  const lip = camp.direction > 0 ? bottom - 3 : top + 3;
+  for (const x of [jump.a.x - 15, jump.a.x + 15]) box(root, trim, x, ground + 0.4, lip, 15, 0.8, 3);
   const altar = new THREE.Group();
   altar.name = camp.side + '-spirit-healer';
   altar.position.set(camp.altar.x, ground, camp.altar.y);
@@ -486,9 +494,9 @@ function makeSpirit(root, camp) {
   mesh(altar, new THREE.CylinderGeometry(22, 28, 7, sides), stone, 0, 3, 0);
   mesh(altar, new THREE.CylinderGeometry(16, 18, 5, sides), trim, 0, 8, 0);
   const beam = material(colors.beam);
-  const markers = masonry ? [[-23, 18], [1, 23], [22, 17]] : [[-17, -28], [9, -30], [30, -17]];
+  const markers = [[-18, -15], [0, -22], [18, -14]];
   for (const [dx, dz] of markers) {
-    const x = camp.altar.x + dx, z = camp.altar.y + dz, y = groundAt(x, z);
+    const x = camp.altar.x + dx, z = camp.altar.y + dz * camp.direction, y = ground;
     if (masonry) {
       box(root, stone, x, y + 6, z, 9, 12, 5);
       mesh(root, new THREE.CylinderGeometry(4.5, 4.5, 5, 8), stone, x, y + 12, z).rotation.x = Math.PI / 2;
@@ -535,9 +543,9 @@ function buildFlag(root, side) {
   const banner = new THREE.Group();
   banner.name = side + '-flag';
   root.add(banner);
-  const pole = mesh(banner, new THREE.CylinderGeometry(1.3, 1.7, 53, 7), material(colors.trim), 0, 26.5, 0);
+  const pole = mesh(banner, new THREE.CylinderGeometry(1.3, 1.7, 38, 7), material(colors.trim), 0, 19, 0);
   pole.castShadow = true;
-  const cloth = mesh(banner, new THREE.PlaneGeometry(33, 20, 8, 3), flagMaterial, 16.5, 42, 0);
+  const cloth = mesh(banner, new THREE.PlaneGeometry(33, 18, 8, 3), flagMaterial, 16.5, 28, 0);
   const badge = createFlagBadge(colors.flag);
   badge.name = side + '-carrier-badge';
   root.add(badge);
@@ -550,29 +558,43 @@ function boundsFor(deck) {
       [deck.height, deck.height + 48].map(y => new THREE.Vector3(x, y, z))));
 }
 
-function buildTimberYard(root) {
-  const bark = material(0x65412b), cut = material(0xbe8e58);
-  for (const [x, z, radius] of [[1209, 715, 9], [1174, 704, 7], [1159, 754, 8], [1224, 788, 10]]) {
-    const y = groundAt(x, z);
-    mesh(root, new THREE.CylinderGeometry(radius * 0.78, radius, 10, 8), bark, x, y + 4, z);
-    mesh(root, new THREE.CylinderGeometry(radius * 0.63, radius * 0.63, 0.6, 8), cut, x, y + 9.2, z);
-  }
-  const pile = new THREE.Group();
-  pile.position.set(1242, groundAt(1242, 761), 761);
-  pile.rotation.y = -0.42;
-  root.add(pile);
-  for (const [x, y, length] of [[-12, 4, 39], [0, 4, 47], [12, 4, 43], [-6, 13, 37], [6, 13, 42]]) {
-    const log = mesh(pile, new THREE.CylinderGeometry(5.5, 6, length, 8), bark, x, y, 0);
-    log.rotation.x = Math.PI / 2;
-    const ends = mesh(pile, new THREE.CylinderGeometry(4.8, 4.8, length + 0.6, 8), cut, x, y, 0);
-    ends.rotation.x = log.rotation.x;
-  }
+function buildSupplies(root) {
+  const roof = material(0x704832), wooden = material(0x8c7050), trim = material(0x493c2c);
+  return new Map(canyonBuffs.map(buff => {
+    const { hut, x, y: z, height, color } = buff;
+    if (hut) {
+      box(root, wooden, x, height - 2, z, hut.right - hut.left, 4, hut.bottom - hut.top);
+      for (const wall of hutWalls(buff)) {
+        const segment = segmentGroup(root, wall.a, wall.b, height);
+        box(segment, wooden, 0, wall.height / 2, 0, wall.thickness, wall.height, wall.length).castShadow = true;
+        box(segment, trim, 0, wall.height - 1, 0, wall.thickness + 1, 3, wall.length);
+      }
+      for (const side of [-1, 1]) {
+        const panel = box(root, roof, x + side * 18, height + 31, z, 42, 4, 60);
+        panel.rotation.z = -side * 0.32;
+        panel.castShadow = true;
+      }
+    }
+    const glow = new THREE.MeshBasicMaterial({ color });
+    const marker = new THREE.Group();
+    marker.position.set(x, height + 0.6, z);
+    root.add(marker);
+    const ring = mesh(marker, new THREE.TorusGeometry(9, 0.7, 6, 24), glow, 0, 0, 0);
+    ring.rotation.x = Math.PI / 2;
+    const icon = mesh(marker, new THREE.OctahedronGeometry(5), glow, 0, 10, 0);
+    if (hut) {
+      const front = buff.side === 'p' ? hut.bottom : hut.top;
+      const sign = mesh(root, new THREE.OctahedronGeometry(5), glow, x, height + 25, front);
+      sign.scale.set(1, 0.8, 0.5);
+    }
+    return [buff.id, { marker, icon }];
+  }));
 }
 
 export function mountCanyonScene(view, root) {
   buildTerrain(root, view.W, view.H);
   buildScenery(root);
-  buildTimberYard(root);
+  const supplies = buildSupplies(root);
   const sides = Object.keys(headquarters);
   const camps = Object.fromEntries(sides.map(side => {
     const camp = headquarters[side];
@@ -602,6 +624,20 @@ export function mountCanyonScene(view, root) {
     level = 0;
     syncControls();
   }
+  function focusBuilding(id) {
+    const [side, place] = id.split('-');
+    if (!camps[side] || !['tunnel', 'flag', 'loft'].includes(place)) return false;
+    selected = side;
+    level = { tunnel: 1, flag: 2, loft: 3 }[place];
+    syncControls();
+    const camp = headquarters[side];
+    if (place === 'tunnel') {
+      const [a, b] = camp.tunnel.points;
+      view.focusBounds(boundsFor({ left: a.x - 32, right: a.x + 32,
+        top: Math.min(a.y, b.y), bottom: Math.max(a.y, b.y), height: camp.decks[0].height }));
+    } else view.focusBounds(boundsFor(camp.decks[level - 1]));
+    return true;
+  }
   function choose(event) {
     const button = event.target.closest('button');
     if (!button) return;
@@ -625,14 +661,16 @@ export function mountCanyonScene(view, root) {
     }
     if (level > 1) return entity.floor === selected + level;
     const deck = camp.decks[0];
+    const z = entity.worldY ?? entity.y, exit = camp.tunnel.points[1].y;
     return !entity.floor && entity.x >= deck.left - 8 && entity.x <= deck.right + 8
-      && (entity.worldY ?? entity.y) >= deck.top - 12 && (entity.worldY ?? entity.y) <= deck.bottom + 8;
+      && z >= Math.min(deck.top, exit) - 8 && z <= Math.max(deck.bottom, exit) + 8;
   }
 
   return {
     bounds: sides.flatMap(side => headquarters[side].decks.flatMap(boundsFor)),
     visible,
     clearCutaway,
+    focusBuilding,
     unmount() {
       controls.removeEventListener('click', choose);
       controls.remove();
@@ -643,17 +681,26 @@ export function mountCanyonScene(view, root) {
       view.resetCamera();
     },
     update(sim, now) {
+      for (const buff of sim.canyonBuffs) {
+        const { marker, icon } = supplies.get(buff.id);
+        marker.visible = sim.t >= buff.readyAt;
+        if (marker.visible) {
+          icon.position.y = 10 + Math.sin(now / 310) * 2;
+          icon.rotation.y = now / 550;
+        }
+      }
       for (const side of sides) {
         const { layout, buildings, flags, spirit } = camps[side];
-        const { groups, wallMeshes, stairs } = buildings;
+        const { groups, wallMeshes, stairs, tunnelRoof } = buildings;
         const cutaway = level > 0 && selected === side;
         for (let i = 0; i < groups.length; i++) groups[i].visible = !cutaway || i < level;
+        tunnelRoof.visible = !cutaway || level > 1;
         for (const { object, link } of stairs) {
           object.visible = !cutaway || (Number(link.a.floor?.[1]) || 1) <= level;
         }
         for (const { wall, base, cap, cut } of wallMeshes) {
           const deck = layout.decks[wall.level - 1];
-          const front = wall.a.y === wall.b.y && wall.a.y === deck.bottom;
+          const front = wall.a.y === wall.b.y && wall.a.y === (layout.direction > 0 ? deck.bottom : deck.top);
           const hidden = wall.kind !== 'tunnel' && (cutaway && wall.level === level || front && !view.isChaseView);
           base.visible = cap.visible = !hidden;
           cut.visible = hidden;

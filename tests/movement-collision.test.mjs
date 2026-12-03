@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { createCanyonRules } from '../canyon.js';
 import { createFrostpassRules } from '../frostpass.js';
-import { canWalk as canyonCanWalk } from '../js/canyon-map.js';
+import { canWalk as canyonCanWalk, canyonRim, headquarters, midfield } from '../js/canyon-map.js';
 import { canWalk as frostCanWalk, forts, frostpassScale } from '../js/frostpass-map.js';
 
 const scripts = ['data.js', 'arathi-terrain.js', 'sim.js', 'arathi.js']
@@ -13,7 +13,9 @@ const { ArathiRules, createSimulation, heightAt, inRiver } = new Function(
 )();
 
 const arathiWall = { x: 1215, left: { x: 1160, y: 745 }, right: { x: 1270, y: 745 } };
-const canyonWall = { x: 90, left: { x: 65, y: 520 }, right: { x: 113, y: 520 } };
+const hall = headquarters.p.decks[0];
+const canyonWall = { x: hall.left, left: { x: hall.left - 25, y: hall.top + 50 },
+  right: { x: hall.left + 23, y: hall.top + 50 } };
 const fort = forts.e;
 const frostWall = { x: fort.bounds.maxX,
   left: { x: fort.bounds.maxX - 35, y: fort.y }, right: { x: fort.bounds.maxX + 35, y: fort.y } };
@@ -89,8 +91,9 @@ test('实际山坡阻挡同层移动，双向的路径检查拒绝直穿陡坡',
   sim.moveControlled(unit, -1, 0, 1);
   assert.ok(unit.x > steep.x);
   const frostPoint = (x, y) => ({ x: x * frostpassScale, y: y * frostpassScale });
+  const { y } = midfield[0], { west } = canyonRim(y);
   for (const [a, b, walk] of [
-    [{ x: 916, y: 284 }, { x: 916, y: 272 }, canyonCanWalk],
+    [{ x: west + 6, y }, { x: west - 6, y }, canyonCanWalk],
     [frostPoint(1008, 2224), frostPoint(1008, 2236), frostCanWalk],
   ]) {
     assert.equal(walk(a, b), false);
@@ -120,7 +123,8 @@ test('阿拉希允许从岛边落水和被击退下崖，按实际落点结算',
 });
 
 test('峡谷墙面有厚度，阿拉希角色和宠物走到对侧需要绕过外墙', () => {
-  assert.equal(canyonCanWalk({ x: 92, y: 502 }, { x: 92, y: 535 }), false);
+  assert.equal(canyonCanWalk({ x: hall.left + 2, y: hall.top + 32 },
+    { x: hall.left + 2, y: hall.top + 60 }), false);
   const { left, right } = arathiWall;
   const { sim, unit } = setup(ArathiRules, left);
   const pet = { ...left, side: 'p' };
