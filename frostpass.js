@@ -135,7 +135,7 @@ function updateCapture(sim, node, dt) {
     const sentry = unit === node.sentry;
     if (sentry ? !sameLevel(unit, node) : !inObjective(sim, unit, node)) continue;
     if (canContest(sim, unit, node)) pressure[unit.side]++;
-    if (!unit.capNode && canTake(node, unit.side) && canChannel(sim, unit)) {
+    if (!unit.capNode && canTake(node, unit.side) && canChannel(sim, unit) && !unit.stealth) {
       candidates[unit.side].push(unit);
     }
   }
@@ -143,7 +143,8 @@ function updateCapture(sim, node, dt) {
   node.contested = pressure.p > 0 && pressure.e > 0;
 
   const channeler = node.channeler;
-  if (channeler && (!canChannel(sim, channeler) || !inObjective(sim, channeler, node)
+  /* 隐身不能占点：现形（出手/挨打等）之后才有资格引导占领 */
+  if (channeler && (channeler.stealth || !canChannel(sim, channeler) || !inObjective(sim, channeler, node)
       || pressure[other(channeler.side)] || !canTake(node, channeler.side))) {
     clearCapture(node, sim.t + 0.4);
   }
@@ -158,7 +159,6 @@ function updateCapture(sim, node, dt) {
   const nearest = candidates[side].sort((a, b) => distance(a, node) - distance(b, node) || a.id - b.id)[0];
   if (!nearest) return;
   sim.dismount(nearest);
-  sim.breakStealth(nearest, 'cap');
   nearest.capNode = node;
   nearest.capT = 0;
   nearest.capNeed = Frostpass.captureTime;

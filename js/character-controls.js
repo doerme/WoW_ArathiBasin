@@ -82,9 +82,11 @@ export class CharacterControls {
     });
     this.canvas.addEventListener('pointerdown', event => {
       if (!this.canSelect() || this.drag) return;
-      if (this.actor && (event.pointerType === 'touch' || event.button === 2)) {
+      /* 入局后左键/右键拖动都转视角；左键轻点（位移 <5px）在抬起时仍算点选目标。 */
+      if (this.actor && (event.pointerType === 'touch' || event.button === 0 || event.button === 2)) {
         this.canvas.setPointerCapture(event.pointerId);
-        this.drag = { id: event.pointerId, x: event.clientX, y: event.clientY, distance: 0, touch: event.pointerType === 'touch' };
+        this.drag = { id: event.pointerId, x: event.clientX, y: event.clientY, distance: 0,
+          touch: event.pointerType === 'touch', button: event.button };
       } else if (event.button === 0) this.selectFromInput('aim', event);
     });
     this.canvas.addEventListener('pointermove', event => {
@@ -100,7 +102,8 @@ export class CharacterControls {
         Math.max(-CHASE_PITCH_LIMIT, Math.min(CHASE_PITCH_LIMIT, pitch - dy * 0.006)));
     });
     this.canvas.addEventListener('pointerup', event => {
-      if (this.drag?.id === event.pointerId && this.drag.touch && this.drag.distance < 5) this.selectFromInput('aim', event);
+      if (this.drag?.id === event.pointerId && this.drag.distance < 5
+          && (this.drag.touch || this.drag.button === 0)) this.selectFromInput('aim', event);
       endPointer(event);
     });
     this.canvas.addEventListener('pointercancel', () => this.clearInput());

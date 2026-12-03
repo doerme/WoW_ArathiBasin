@@ -22,6 +22,7 @@ var phase = 'prep';      // prep | fight | over
 var PREP_SECONDS = 60;
 var prepDeadline = 0;
 var battleEntry = null;
+var battleSeatUnit = null;   // 备战期占位的玩家席位单位（第 15 人），选完专精后原地接管/换人
 var Engine = { raf: 0, last: 0, speed: 1, uiT: 0 };
 var battleWrap = document.querySelector('.wrap');
 var squadSide = 'p';
@@ -190,6 +191,10 @@ function startBattle() {
   const seatIndex = allies.findLastIndex(unit => unit.cls === run.lineup[size - 1]);
   const [seat] = allies.splice(seatIndex, 1);
   for (const u of allies) Sim.add('p', u.role, u.trait, pBuff, u.cls);
+  /* 玩家席位第 15 人开局即占位进 Sim：备战期引擎不 step（无战斗），团队框架全程 15 人可见。
+     备战结束按玩家选择的专精原地接管；选了别的专精才换人。 */
+  battleSeatUnit = Sim.add('p', seat.role, seat.trait, pBuff, seat.cls);
+  battleSeatUnit.pendingEntry = true;
   for (const u of makeSquad(null, null, run.foeLineup, size)) Sim.add('e', u.role, u.trait, eBuff, u.cls);
   Sim.interleave();
 
@@ -258,7 +263,17 @@ function finishBattleEntry(spec) {
   clearBattleEntry();
 
   const cls = spec ?? seat.cls;
-  const unit = Sim.add('p', CLASSES[cls].role, seat.trait, buffs, cls);
+  /* 席位单位开局已占位：专精一致直接原地接管；选了别的专精（或占位已死）才换人 */
+  let unit = battleSeatUnit && Sim.units.includes(battleSeatUnit) && !battleSeatUnit.dead
+    ? battleSeatUnit : null;
+  if (unit && unit.cls !== cls) {
+    const i = Sim.units.indexOf(unit);
+    if (i >= 0) Sim.units.splice(i, 1);
+    unit = null;   // raidFor 的 sig 会因单位列表变化自动重排小队
+  }
+  if (unit) unit.pendingEntry = false;
+  if (!unit) unit = Sim.add('p', CLASSES[cls].role, seat.trait, buffs, cls);
+  battleSeatUnit = null;
   if (spec) unit.cd = 0;
   Sim.interleave();
   window.V3?.assignUnitEquipment(unit);
@@ -632,8 +647,10 @@ function raidSlotHtml(id) {
     + ' draggable="true" data-id="' + id + '"'
     + ' style="' + style + '"'
     + ' title="' + nm + '（' + ((TRAITS[u.trait] || {}).name || u.trait) + '）'
+    + (u.pendingEntry ? ' ｜ 待入场（备战结束接管）' : '')
     + (solo ? ' ｜ 单独指令：' + Sim.verbText(solo.verb) + ((Sim.commandTargetOf(solo.node) || {}).name || '') : '') + '">'
     + '<span class="cl">' + label + '</span>'
+    + (u.pendingEntry ? '<span class="solo">待</span>' : '')
     + (solo ? '<span class="solo">单</span>' : '')
     + '<span class="hp"><i></i></span></div>';
 }
@@ -644,7 +661,8 @@ function buildRaidFrame(force) {
   const orderSig = Sim.raidOrders.p.map(o => o && Sim.t < o.until ? o.verb + '@' + o.node : '').join('|');
   const soloSig = Object.keys(Sim.raidUnitOrders.p).map(id =>
     id + ':' + Sim.raidUnitOrders.p[id].orderId).join(',');
-  const sig = JSON.stringify(st.squads) + '|' + orderSig + '|' + soloSig;
+  const pendingSig = Sim.units.filter(u => u.side === 'p' && u.pendingEntry).map(u => u.id).join(',');
+  const sig = JSON.stringify(st.squads) + '|' + orderSig + '|' + soloSig + '|' + pendingSig;
   if (force || sig !== raidFrameSig) {
     raidFrameSig = sig;
     host.innerHTML = st.squads.map((ids, g) => {

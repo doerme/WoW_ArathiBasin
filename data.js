@@ -30,11 +30,11 @@ var ROLES = {
   },
   ranged: {
     key: 'ranged', name: '远程', tag: '远程',
-    hp: 76, atk: 13, cd: 1.28, range: 118, speed: 74, rr: 9.4, keep: 90,
+    hp: 76, atk: 13, cd: 1.28, range: 118, speed: 84, rr: 9.4, keep: 90,
   },
   scout: {
     key: 'scout', name: '机动', tag: '机动',
-    hp: 88, atk: 11, cd: 0.80, range: 32, speed: 120, rr: 9.4,
+    hp: 88, atk: 11, cd: 0.80, range: 32, speed: 84, rr: 9.4,
   },
 };
 

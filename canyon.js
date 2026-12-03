@@ -277,6 +277,35 @@ const Canyon = {
        己旗 + 防守           → 己旗被扛走=追击、掉落=回收、在营=守旗座（自动切换姿态）
        中场                  → 中场集结拦截
        旗座 / 撤退           → 回营守座 */
+  /* 突击位动态选道：地图只有三条通路（隧道/山脊/侧翼），开局静态分道
+     会让偷旗位撞进敌方重兵路线。按各路线上分布的可见敌人数量挑最空的
+     走；每 4s 重估一次，且新路线必须至少比当前空 1 个人才换（防抖）。 */
+  laneThreat(sim, side, lane) {
+    const path = this.path(side, false, lane);
+    let threat = 0;
+    for (const u of sim.units) {
+      if (u.dead || u.side === side || u.stealth) continue;
+      for (const p of path) {
+        if (dist(u.x, u.y, p.x, p.y) < 140) { threat += 1; break; }
+      }
+    }
+    return threat;
+  },
+
+  pickLane(sim, unit) {
+    const cur = unit.canyonLaneChoice != null ? unit.canyonLaneChoice : unit.canyonLane;
+    if (unit.canyonLaneT != null && sim.t - unit.canyonLaneT < 4) return cur || 0;
+    unit.canyonLaneT = sim.t;
+    const threat = cur != null ? this.laneThreat(sim, unit.side, cur) : Infinity;
+    let best = cur, bestT = threat;
+    for (const lane of [0, 1, 2]) {
+      const t = this.laneThreat(sim, unit.side, lane);
+      if (t <= bestT - 1) { bestT = t; best = lane; }
+    }
+    unit.canyonLaneChoice = best || 0;
+    return unit.canyonLaneChoice;
+  },
+
   commandOverride(sim, unit) {
     if (!sim.orderActive || !sim.orderActive(unit)) return null;
     if (enemyFlagOf(sim, unit)) return null;
@@ -306,7 +335,7 @@ const Canyon = {
       return { kind: 'escort', point, rush: distance(unit, c) > 126 };
     }
     if (ef.status === 'dropped') return { kind: 'attack', point: ef, rush: true };
-    return { kind: 'attack', point: this.routePoint(unit, false, slot), rush: false };
+    return { kind: 'attack', point: this.routePoint(unit, false, this.pickLane(sim, unit)), rush: false };
   },
 
   order(sim, unit) {
@@ -366,7 +395,8 @@ const Canyon = {
           && outnumbered && unit.canyonPriority >= 1) {
         return { kind: 'intercept', point: intercept };
       }
-      const point = enemyFlag.status === 'dropped' ? enemyFlag : this.routePoint(unit, false, slot);
+      const point = enemyFlag.status === 'dropped' ? enemyFlag
+        : this.routePoint(unit, false, this.pickLane(sim, unit));
       return { kind: 'attack', point, rush: runner || advantage };
     }
 
@@ -381,7 +411,13 @@ const Canyon = {
     if (home.status === 'dropped' && dist(unit.x, unit.y, home.x, home.y) < 260) {
       return { kind: 'recover', point: home, rush: true };
     }
-    const point = slot ? headquarters[side].lookouts[0] : headquarters[side].guard;
+    /* 2 号哨位平时站楼上观察哨，但敌方压到旗座附近（或己旗被扛走）时
+       必须下楼参战 —— 否则楼下开战他永远在楼上发呆（守旗 pickEnemy
+       只认岗位点 160 码内的同层敌人）。 */
+    const enemyNearBase = sim.units.some(u => !u.dead && u.side !== side
+      && dist(u.x, u.y, home.x, home.y) < 240) || home.carrier;
+    const point = enemyNearBase ? home
+      : slot ? headquarters[side].lookouts[0] : headquarters[side].guard;
     return { kind: 'guard', point };
   },
 
@@ -392,6 +428,14 @@ const Canyon = {
     }
     if (order.rush) return null;
 
+    /* 受令行军纪律：还没到命令目标点（>90px）时不恋战 ——
+       接敌半径缩到贴脸挡路（约 60px），否则受令单位一路 200 码内
+       见谁打谁，走两步打十秒，半张地图 30 秒都走不完，
+       玩家观感就是「团队框架指挥不动」。到场后恢复正常接战。 */
+    const marching = sim.orderActive(unit)
+      && order.point && dist(unit.x, unit.y, order.point.x, order.point.y) > 90;
+    const marchReach = Math.max(unit.range + 10, 60);
+
     const carrier = sim.flags[unit.side].carrier;
     /* 旗手不主动接战（战歌规则）：只有贴脸威胁（110 码内）才允许还手，
        其余精力全部留给赶路和脱身。 */
@@ -401,7 +445,8 @@ const Canyon = {
       if (target.dead || target.side === unit.side || sim.t < (target.feignT || 0)) continue;
       const distance = dist(unit.x, unit.y, target.x, target.y);
       const priority = target === carrier;
-      const reach = priority ? 200 : carrying ? 110 : unit.range + 48;
+      const reach = priority ? (marching ? marchReach : 200)
+        : carrying ? 110 : marching ? marchReach : unit.range + 48;
       if (distance > reach || (order.kind === 'guard'
           && (!onSameFloor(order.point, target) || dist(order.point.x, order.point.y, target.x, target.y) > 160))) continue;
       if (sim.isHidden(target, unit) || !sim.canHit(unit, target)) continue;
@@ -517,10 +562,15 @@ export function createCanyonRules() {
       unit.tgt = target;
       if (target) this.dismount(unit);
       const carrying = this.carriesObjective(unit);
+      /* 受令行军纪律：还没到命令目标点时不停下来奶别人（保命技能保留），
+         否则治疗职业一路捡伤员，队伍永远到不了集合点 */
+      const marching = this.orderActive(unit)
+        && distance(unit, order.point) > 90;
       if (unit.cd <= 0) {
         const threat = target || (carrying && this.foeNearby(unit, 125));
         if (threat && this.trySurvival(unit, threat, distance(unit, threat))) return;
-        if (!carrying && !this.healerKiteOrHeal(unit, dt) && this.castHeal(unit)) return;
+        if (!carrying && !marching
+            && !this.healerKiteOrHeal(unit, dt) && this.castHeal(unit)) return;
       }
       if (target) return this.fightUnit(unit, target, dt);
       if (onSameFloor(unit, order.point) && distance(unit, order.point) < 0.65) {

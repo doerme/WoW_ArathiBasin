@@ -1733,19 +1733,22 @@ var Simulation = {
     opts = opts || {};
     /* 命令寿命 = 基础寿命 + 行军时间：矿洞→伐木场这种长途（~25s），
        18s 基础寿命会在半路到期，人变成无令状态，路过敌方据点立刻被
-       接战逻辑拖进绞肉机。按最远受令人的路程补偿（按 45px/s 慢速估算）。 */
+       接战逻辑拖进绞肉机。按最远受令人的路程补偿。
+       按 32px/s 估算（实际步速 42px/s 扣坡道/电梯），峡谷全场 1200px
+       用 45px/s 估会提前 ~10s 到期，受令人半路脱岗被调度器改派 ——
+       这正是夺旗图「指挥不动」的主因之一。 */
     let travel = 0;
     const tgtPos = this.commandTargetOf(p.node);
     if (tgtPos) {
       for (const id of p.units) {
         const u = this.unitById(id);
-        if (u && !u.dead) travel = Math.max(travel, Math.hypot(u.x - tgtPos.x, u.y - tgtPos.y) / 45);
+        if (u && !u.dead) travel = Math.max(travel, Math.hypot(u.x - tgtPos.x, u.y - tgtPos.y) / 32);
       }
     }
     const o = this.enqueueOrder({
       source: 'player', side, verb: p.verb, node: p.node, units: p.units,
       delay: opts.delay != null ? opts.delay : 0.8,
-      life: opts.life != null ? opts.life : Math.min(90, PC_LIFE + travel),
+      life: opts.life != null ? opts.life : Math.min(120, PC_LIFE + travel),
       reason: p.reason, text: p.text, stagger: true,
     });
     if (!o) {
@@ -3570,7 +3573,13 @@ var Simulation = {
     /* 坐骑速度恒定：①全职业统一 MOUNT_SPEED（盗贼/DH 不再快过别人）；
        ②任何加速效果（技能急速/物资箱疾行/旅行形态）都不叠加到骑乘上。
        减速照常生效。 */
-    const baseEff = riding ? MOUNT_SPEED : base;
+    let baseEff = riding ? MOUNT_SPEED : base;
+    /* 旗手限速（战歌规则）：携带战场目标时最高只跑近战基准速（84）——
+       机动职业（盗贼/浩劫 120）拿旗不能再靠跑速优势全场超车，
+       破潜瞬间「噌地提速」的观感也一并消除；坐骑本身已禁止扛旗骑乘。 */
+    if (!riding && this.carriesObjective(u) && baseEff > ROLES.melee.speed) {
+      baseEff = ROLES.melee.speed;
+    }
     const boosted = riding ? 1
       : (this.t < u.spdT ? CRATE_SPD : 1)
         * (this.t < u.hasteT ? 1 + (u.hasteMul || 0) : 1);
@@ -3581,6 +3590,9 @@ var Simulation = {
 
   isTraveling(u) {
     if (!(u.travelMul > 0)) return false;                       // 只有守护德有
+    /* 携带战场目标（扛旗/运货）时禁用旅行形态：旗手全程脱战，
+       不禁用就是「拿到旗凭空加速 40%」，坐骑和潜行都排除了，这里是漏网之鱼 */
+    if (this.carriesObjective(u)) return false;
     if (u.engaged > 0 || this.t - u.lastFightT < TRAVEL_DELAY) return false;
     if (u.castKind || u.state === 'capture' || this.t < u.foodT) return false;
     if (this.foeNearby(u, TRAVEL_SAFE_R)) return false;

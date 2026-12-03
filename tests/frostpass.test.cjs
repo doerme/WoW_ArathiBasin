@@ -1270,3 +1270,21 @@ test('经典围攻的 40 对 40 AI 回交两类资源并以指挥官决胜', () 
     Math.random = random;
   }
 });
+
+test('隐身单位不能引导占领，现形后才有资格占点', () => {
+  const sim = start();
+  const hidden = add(sim, 'p');
+  const [camp] = sim.graveyards.filter(node => !node.owner);
+
+  place(hidden, camp);
+  hidden.stealth = true;
+  sim.afterProjectiles(0);
+  assert.notEqual(camp.channeler, hidden);
+  tickObjectives(sim, Frostpass.captureTime + 2);
+  assert.notEqual(camp.owner, 'p');
+  assert.equal(camp.channeler, null);
+
+  hidden.stealth = false;   // 现形（出手/挨打等任意破潜途径）
+  claimPoint(sim, hidden, camp);
+  assert.equal(camp.owner, 'p');
+});
