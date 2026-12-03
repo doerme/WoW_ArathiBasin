@@ -10,8 +10,8 @@
 import * as THREE from '../lib/three/three.module.min.js';
 import { OrbitControls } from '../lib/three/addons/controls/OrbitControls.js';
 import { BattleCamera } from './battle-camera.js';
+import { createBattleSky } from './battle-sky.js';
 import { CameraOcclusion } from './camera-occlusion.js';
-import { createCharacterSky } from './character-sky.js';
 import { UnitFigures } from './unit-figures.js';
 import { assignEquipment } from './visual-config.js';
 import { CastHud } from './cast-hud.js';
@@ -89,12 +89,11 @@ var V3 = {
     this.castProgress = this.feedback.querySelector('#character-cast-progress');
     this.hudProjection = new THREE.Vector3();
 
-    /* 场景：深色雾把远处压暗，和 2D 时代的暗角一个味道 */
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x0a0d09);
-    this.scene.fog = new THREE.Fog(0x0a0d09, 1600, 2600);
-    this.characterSky = createCharacterSky();
-    this.scene.add(this.characterSky);
+    this.sky = createBattleSky();
+    this.scene.background = this.sky.material.uniforms.horizonColor.value;
+    this.scene.fog = new THREE.Fog(this.scene.background, 1600, 2600);
+    this.scene.add(this.sky);
 
     /* 相机：斜俯视战场，OrbitControls 让玩家可以转着看 */
     this.camera = new THREE.PerspectiveCamera(46, 4 / 3, 10);
@@ -202,8 +201,6 @@ var V3 = {
       this.scene.add(this.mapRoot);
       this.map = mode.mountScene(this, this.mapRoot);
       this.updateOverviewZoomLimit();
-      this.scene.background.set(mode.background);
-      this.scene.fog.color.copy(this.scene.background);
     }
     this.map.reset?.(sim);
     if (resetView) this.resetCamera();
@@ -651,10 +648,7 @@ var V3 = {
     const distance = chaseUnit ? 0 : this.camera.position.distanceTo(this.controls.target);
     this.scene.fog.near = Math.max(1600, distance - 250 * overviewScale);
     this.scene.fog.far = Math.max(2600, distance + 1500 * overviewScale);
-    this.characterSky.visible = Boolean(control);
-    const skyUniforms = this.characterSky.material.uniforms;
-    if (control) skyUniforms.time.value = now / 1000;
-    this.scene.fog.color.copy(control ? skyUniforms.horizonColor.value : this.scene.background);
+    this.sky.material.uniforms.time.value = now / 1000;
     const camera = this.battleCamera.activeCamera;
     this.renderer.render(this.scene, camera);
     this.updateEntryMarker(camera);

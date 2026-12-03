@@ -13,7 +13,6 @@ export const canyonMode = {
   objectiveLabel: '旗帜',
   objectiveHint: '己旗归位才可交旗',
   compactFeed: true,
-  background: 0x1c2a28,
   createSimulation: () => createSimulation(createCanyonRules()),
   mountScene: viewMount,
   clock: remaining => Math.floor(remaining / 60) + ':' + String(remaining % 60).padStart(2, '0'),

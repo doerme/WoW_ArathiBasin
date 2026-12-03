@@ -1,6 +1,6 @@
 import { BackSide, BoxGeometry, Color, Mesh, ShaderMaterial } from '../lib/three/three.module.min.js';
 
-export function createCharacterSky() {
+export function createBattleSky() {
   const material = new ShaderMaterial({
     uniforms: {
       horizonColor: { value: new Color(0xb8ccd6) },
@@ -43,8 +43,11 @@ export function createCharacterSky() {
 
       void main() {
         vec3 direction = normalize(skyDirection);
-        float height = max(direction.y, 0.0);
-        vec3 color = mix(horizonColor, zenithColor, pow(height, 0.48));
+        // 俯瞰时在地形边缘外保留较淡的蓝天和云层。
+        float height = abs(direction.y);
+        float upperSky = smoothstep(-0.20, 0.0, direction.y);
+        float blue = pow(height, 0.48) * mix(0.80, 1.0, upperSky);
+        vec3 color = mix(horizonColor, zenithColor, blue);
 
         if (height > 0.015) {
           // 低处的云沿地平线拉长，再逐渐融入雾色。
@@ -55,7 +58,7 @@ export function createCharacterSky() {
                         + 0.13 * noise(point * 4.11 + vec2(2.3, 5.1))
                         + 0.06 * noise(point * 8.39 + vec2(1.7, 3.1));
           float fade = smoothstep(0.015, 0.16, height);
-          float coverage = smoothstep(0.50, 0.66, density) * fade;
+          float coverage = smoothstep(0.50, 0.66, density) * fade * mix(0.60, 1.0, upperSky);
           vec3 cloud = mix(cloudShade, cloudLight, smoothstep(0.52, 0.73, density));
           color = mix(color, cloud, coverage);
         }
@@ -66,9 +69,8 @@ export function createCharacterSky() {
     `,
   });
   const sky = new Mesh(new BoxGeometry(2, 2, 2), material);
-  sky.name = 'character-sky';
+  sky.name = 'battle-sky';
   sky.frustumCulled = false;
   sky.renderOrder = 100;
-  sky.visible = false;
   return sky;
 }

@@ -16,12 +16,11 @@ var loadBattlefields = {
 var DEFAULT_TEAM_NAMES = { p: '联盟', e: '部落' };
 var restartTimer = 0;
 var DEFAULT_COMP = { melee: 7, ranged: 5, scout: 3 };
-var ENTRY_TIME_MS = 10000;
 
 var run = null;
 var phase = 'prep';      // prep | fight | over
-var PREP_SECONDS = 60;   // 开场备战时长（真实秒）：调队用的缓冲，随时可提前开战
-var prepRemain = 0;
+var PREP_SECONDS = 60;
+var prepDeadline = 0;
 var battleEntry = null;
 var Engine = { raf: 0, last: 0, speed: 1, uiT: 0 };
 var battleWrap = document.querySelector('.wrap');
@@ -195,7 +194,6 @@ function startBattle() {
   Sim.interleave();
 
   phase = 'prep';
-  prepRemain = PREP_SECONDS;
   Engine.speed = 1;
   resetRestartButton();
   saveRun();
@@ -206,172 +204,112 @@ function startBattle() {
   raidSelected.clear();
   buildRaidFrame(true);
   renderAll();
-  showPrep();
-  Engine.start();
   openBattleEntry(seat, pBuff);
+  Engine.start();
 }
 
 function openBattleEntry(seat, buffs) {
-  battleEntry = { seat, buffs, wantsJoin: false, deadline: null };
-  $('entry-title').textContent = '是否以身入局？';
-  $('entry-description').textContent = '10 秒内可决定是否操控一名我方角色。';
-  $('entry-seconds').textContent = ENTRY_TIME_MS / 1000;
-  $('entry-countdown').hidden = false;
-  $('entry-spec-field').hidden = true;
+  battleEntry = { seat, buffs };
+  $('entry-title').textContent = '备战';
+  $('entry-watch').textContent = '开始观战';
   $('entry-spec').value = '';
-  $('entry-yes').hidden = false;
-  $('entry-watch').textContent = '否，观战';
-  $('entry-join').hidden = $('entry-join').disabled = true;
-  /* 非模态：入场询问期间玩家还要在团队框架里调队，模态框会挡住侧栏 */
-  $('battle-entry').show();
-}
-
-function startEntryCountdown() {
-  const entry = battleEntry;
-  entry.deadline = performance.now() + ENTRY_TIME_MS;
-  entry.timer = setTimeout(() => {
-    if (battleEntry === entry) refreshBattleEntry();
-  }, ENTRY_TIME_MS);
+  refreshEntryChoice();
+  const clock = $('prep-clock');
+  clock.textContent = PREP_SECONDS;
+  clock.classList.remove('urgent');
+  $('prep-countdown').hidden = false;
+  $('prep').hidden = false;
+  prepDeadline = performance.now() + PREP_SECONDS * 1000;
 }
 
 function clearBattleEntry() {
   if (!battleEntry) return;
-  clearTimeout(battleEntry.timer);
   battleEntry = null;
-  $('battle-entry').close();
+  $('prep').hidden = true;
   window.V3?.setEntryMarker(null);
 }
 
-function beginBattle() {
+function beginFight() {
   phase = 'fight';
-  Engine.last = performance.now();
+  Engine.setSpeed(1);
 }
 
-function refreshBattleEntry() {
-  if (phase !== 'prep' || battleEntry?.deadline == null) return;
-  const seconds = Math.ceil((battleEntry.deadline - performance.now()) / 1000);
-  if (seconds > 0) {
-    const label = $('entry-seconds');
-    if (label.textContent !== String(seconds)) label.textContent = seconds;
-    return;
-  }
-  /* 60 秒备战是主时钟：入场倒计时到点也不许抢跑开战，只提示。
-     用户仍可决定入局或观战，战斗在备战结束（或点「准备好了」）才真正开始。 */
-  if (prepRemain > 0) {
-    if (!battleEntry.wantsJoin) {
-      $('entry-description').textContent = '备战中：战斗将在备战结束后开始，想提前就点「准备好了」。';
-    }
-    return;
-  }
-  if (!battleEntry.wantsJoin) {
+function finishPrep() {
+  if (phase !== 'prep' || !battleEntry) return;
+  if (!playableClass($('entry-spec').value)) {
     finishBattleEntry();
     return;
   }
-
-  beginBattle();
-  const dialog = $('battle-entry');
-  const focused = dialog.contains(document.activeElement) ? document.activeElement : null;
-  dialog.close();
-  dialog.show();
-  focused?.focus({ preventScroll: true });
-  $('entry-countdown').hidden = true;
-  $('entry-description').textContent = '战斗已开始，出生点已为你预留位置。';
+  beginFight();
+  $('entry-title').textContent = '以身入局';
+  $('prep-countdown').hidden = true;
+  $('entry-description').textContent = '已开战，我方出生点已为你保留席位。';
+  $('entry-watch').textContent = '继续观战';
   window.V3?.setEntryMarker(Sim.spawnPoint({ side: 'p', dead: false }));
   renderAll();
 }
 
 function finishBattleEntry(spec) {
   if (!battleEntry || Sim.over) return;
+  const focused = $('entry-form').contains(document.activeElement);
   const { seat, buffs } = battleEntry;
   clearBattleEntry();
-  /* 观战/取消不抢跑开战：60 秒备战继续走，战斗由 beginFight 统一开启 */
 
-  const cls = spec || seat.cls;
+  const cls = spec ?? seat.cls;
   const unit = Sim.add('p', CLASSES[cls].role, seat.trait, buffs, cls);
   if (spec) unit.cd = 0;
   Sim.interleave();
   window.V3?.assignUnitEquipment(unit);
+  if (phase === 'prep') beginFight();
+  else if (spec && Engine.speed === 0) Engine.setSpeed(1);
   buildSquadList();
   renderAll();
 
   if (spec) characterControls?.enterBattle(unit);
+  else if (focused) $('stage3d').focus({ preventScroll: true });
+}
+
+function refreshEntryChoice() {
+  const selected = playableClass($('entry-spec').value);
+  $('entry-join').disabled = !selected;
+  if (phase === 'prep') {
+    $('entry-description').textContent = selected
+      ? '确认即开战并接管角色，倒计时结束后仍可入局。'
+      : '可调整编队，或选择专精以身入局。';
+  }
 }
 
 function bindBattleEntry() {
-  const dialog = $('battle-entry');
+  const form = $('entry-form');
   const spec = $('entry-spec');
-  const join = $('entry-join');
   spec.insertAdjacentHTML('beforeend', groupedSpecOptions());
-  $('entry-yes').addEventListener('click', () => {
-    refreshBattleEntry();
-    if (phase !== 'prep' || !battleEntry) return;
-    battleEntry.wantsJoin = true;
-    $('entry-title').textContent = '选择入局专精';
-    $('entry-description').textContent = '确认后即可操控角色。倒计时结束时，战斗会先开始。';
-    $('entry-spec-field').hidden = false;
-    $('entry-yes').hidden = true;
-    $('entry-watch').textContent = '继续观战';
-    join.hidden = false;
-    spec.focus({ preventScroll: true });
-  });
-  spec.addEventListener('change', () => { join.disabled = !playableClass(spec.value); });
+  spec.addEventListener('change', refreshEntryChoice);
   $('entry-watch').addEventListener('click', () => finishBattleEntry());
-  $('entry-form').addEventListener('submit', event => {
+  form.addEventListener('submit', event => {
     event.preventDefault();
-    refreshBattleEntry();
-    if (battleEntry?.wantsJoin && playableClass(spec.value)) finishBattleEntry(spec.value);
+    if (playableClass(spec.value)) finishBattleEntry(spec.value);
   });
-  dialog.addEventListener('cancel', event => {
-    event.preventDefault();
-    finishBattleEntry();
-  });
-  dialog.addEventListener('keydown', event => {
+  form.addEventListener('keydown', event => {
     // 面板内的按键由表单处理，防止移动、选目标或暂停抢走焦点。
     event.stopPropagation();
-    if (event.key === 'Escape' && phase === 'fight') {
+    if (event.key === 'Escape' && event.target !== spec && phase === 'fight') {
       event.preventDefault();
       finishBattleEntry();
     }
   });
 }
 
-/* 备战阶段：不推进战斗，只倒计时；点「准备好了」或倒计时归零立刻开战。
-   期间团队框架/拖放/下令照常可用（命令在开战时生效），方便开场调队。 */
-function showPrep() {
-  const box = $('prep'), clock = $('prep-clock');
-  if (!box) return;
-  box.classList.remove('hidden');
-  if (clock) { clock.textContent = Math.ceil(prepRemain); clock.classList.remove('urgent'); }
-}
-function tickPrep(dt) {
-  prepRemain -= dt;
+function tickPrep() {
+  const seconds = Math.ceil((prepDeadline - performance.now()) / 1000);
+  if (seconds <= 0) {
+    finishPrep();
+    return;
+  }
   const clock = $('prep-clock');
-  if (clock) {
-    clock.textContent = Math.max(0, Math.ceil(prepRemain));
-    clock.classList.toggle('urgent', prepRemain <= 10);
+  if (clock.textContent !== String(seconds)) {
+    clock.textContent = seconds;
+    clock.classList.toggle('urgent', seconds <= 10);
   }
-  if (prepRemain <= 0) beginFight();
-}
-function beginFight() {
-  if (phase !== 'prep') return;
-  if (battleEntry) {
-    if (!battleEntry.wantsJoin) {
-      finishBattleEntry();          // 未表态 = 观战，关掉入场框
-    } else {
-      /* 已选入局但还没确认专精：战斗照常开始，对话框转非模态等确认 */
-      beginBattle();
-      $('entry-countdown').hidden = true;
-      $('entry-description').textContent = '战斗已开始，出生点已为你预留位置。';
-      window.V3?.setEntryMarker(Sim.spawnPoint({ side: 'p', dead: false }));
-    }
-  }
-  phase = 'fight';
-  prepRemain = 0;
-  const box = $('prep');
-  if (box) box.classList.add('hidden');
-  Engine.speed = 1;
-  renderAll();
-  refreshSide();
 }
 
 /* ---------------- 特效演示模式 ----------------
@@ -441,7 +379,7 @@ Engine.start = function () {
     this.last = ts;
 
     if (window.FXDEMO) fxDemoTick();
-    if (phase === 'prep') { tickPrep(raw); refreshBattleEntry(); }
+    if (phase === 'prep') tickPrep();
     else if (phase === 'fight' && this.speed > 0) {
       let remain = raw * this.speed;
       let guard = 0;
@@ -458,8 +396,6 @@ Engine.start = function () {
     characterControls?.refresh();
     this.uiT += raw * 1000;
     if (this.uiT > 110) { this.uiT = 0; refreshTop(); refreshSide(); }
-    // 首帧的地图和人物准备完后再计时。
-    if (battleEntry?.deadline === null) startEntryCountdown();
   };
   this.raf = requestAnimationFrame(tick);
 };
@@ -931,8 +867,7 @@ function renderBottom() {
     if (el.dataset.mode !== 'prep') {
       el.dataset.mode = 'prep';
       el.className = 'fightbar';
-      el.innerHTML = '<div class="fstat"><span>备 战 中</span><em id="fstat-n"></em></div>' +
-        '<div class="feed" id="feed"><span>拖动团队框架调整编队，就绪后点「准备好了」开战</span></div>';
+      el.innerHTML = '<div class="fstat"><span>备 战 中</span><em id="fstat-n"></em></div>';
     }
     const roster = rosterUnits();
     const allies = roster.filter(u => u.side === 'p' && !u.dead).length;
@@ -1319,17 +1254,15 @@ function bind() {
     }
   });
 
-  const prepBtn = $('prep-ready');
-  if (prepBtn) prepBtn.addEventListener('click', beginFight);
-
   window.addEventListener('keydown', (e) => {
     if (e.code !== 'Space' && e.key !== ' ') return;
+    if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || !$('lineup-modal').classList.contains('hidden')) return;
     if (characterControls?.handleSpace(e)) return;
-    if (e.target.closest?.('button, select, input')) return;
-    /* 备战时空格 = 直接开战；交战时空格 = 暂停/继续 */
-    if (phase === 'prep') { e.preventDefault(); beginFight(); return; }
-    if (phase === 'fight') {
-      e.preventDefault();
+    if (e.target.closest?.('button, select, input, textarea, [contenteditable]') || phase === 'over') return;
+    e.preventDefault();
+    if (e.repeat) return;
+    if (phase === 'prep') finishPrep();
+    else {
       Engine.setSpeed(Engine.speed === 0 ? 1 : 0);
       renderBottom();
     }

@@ -10,7 +10,6 @@ export const arathiMode = {
   objectiveLabel: '据 点',
   objectiveHint: '点击定位',
   compactFeed: false,
-  background: 0x0a0d09,
   createSimulation: () => createSimulation(ArathiRules),
   mountScene: mountArathiScene,
   clock: remaining => remaining,
