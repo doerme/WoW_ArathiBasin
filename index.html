@@ -227,7 +227,6 @@
   .ov-l{left:9px; color:#a6d0f2; border:1px solid rgba(91,155,216,.34)}
   .ov-r{right:9px; color:#efb09c; border:1px solid rgba(196,85,60,.36)}
   .ov::before{content:''; width:6px; height:6px; border-radius:50%; background:currentColor}
-  .stagewrap:has(#chase-hud:not([hidden])) > :is(.ov,.cmdbar){display:none}
   #chase-hud:not([hidden]){
     position:absolute; z-index:4; inset:9px 9px auto; display:flex; justify-content:space-between; gap:8px;
     pointer-events:none;
@@ -468,6 +467,108 @@
   .visual-editor-link { white-space: nowrap; color: #efe2a4; font-size: 13px; text-decoration: none; padding: 6px 8px; border: 1px solid #766b43; border-radius: 4px; }
   .visual-editor-link:hover { background: #28251a; }
   #visual-config-status { position: absolute; left: 12px; bottom: 12px; z-index: 4; color: #f9dfa7; background: #242015; padding: 5px 8px; border-radius: 4px; font-size: 12px; pointer-events: none; }
+
+  /* 背后视角：场景占满视口，原有面板作为 HUD 叠加。 */
+  #battle-name{display:none}
+  body:has(>.wrap[data-chase]){overflow:hidden}
+  .wrap[data-chase]{
+    position:fixed; inset:0; max-width:none; margin:0; isolation:isolate; background:#080b07;
+    --chase-gap:clamp(7px,1vw,14px);
+    --chase-health-top:calc(var(--chase-gap) + 36px);
+    --chase-side-top:calc(var(--chase-health-top) + 48px);
+    --chase-side-width:clamp(142px,38vw,240px);
+    --chase-panel-bg:rgba(13,19,15,.89);
+  }
+  .wrap[data-chase] .top{
+    position:absolute; z-index:6; top:var(--chase-gap); left:50%; transform:translateX(-50%);
+    width:max-content; max-width:calc(100% - 2 * var(--chase-gap)); margin:0; padding:3px 7px;
+    flex-wrap:nowrap; gap:7px; height:32px; white-space:nowrap;
+    border:1px solid var(--line2); border-radius:4px; background:var(--chase-panel-bg); pointer-events:none;
+  }
+  .wrap[data-chase] .top > :not(#battle-name,.scorebox,.battle-clock){display:none}
+  .wrap[data-chase] #battle-name{display:block; font-size:12px; color:var(--gold)}
+  .wrap[data-chase] .scorebox{
+    flex:none; order:0; margin:0; padding:0; gap:5px; border:0; background:none;
+  }
+  .wrap[data-chase] .scorebox b{font-size:13px; min-width:0}
+  .wrap[data-chase] .scorebox .obar{width:clamp(12px,4vw,62px)}
+  .wrap[data-chase] .battle-clock{
+    flex-direction:row; align-items:baseline; gap:4px; padding:0 0 0 7px; min-width:0;
+    border:0; border-left:1px solid var(--line2); background:none;
+  }
+  .wrap[data-chase] .battle-clock b{font-size:12px}
+  .wrap[data-chase] .main{
+    position:absolute; inset:0; padding:var(--chase-side-top) var(--chase-gap) var(--chase-gap);
+    grid-template-columns:var(--chase-side-width) minmax(0,1fr);
+    grid-template-rows:minmax(0,1fr) auto auto;
+    align-items:stretch; gap:0 var(--chase-gap); pointer-events:none;
+  }
+  .wrap[data-chase] .battle-view{display:contents}
+  .wrap[data-chase] .stagewrap{position:absolute; inset:0; border:0; box-shadow:none}
+  .wrap[data-chase] .stagewrap #stage3d{
+    height:100%; min-height:0; max-height:none; aspect-ratio:auto; pointer-events:auto;
+  }
+  .wrap[data-chase] :is(.ov,.cmdbar,.hq-controls,.frost-build-view,#bottom,
+    #player-command-panel,#objective-panel,#squad-sides,#squad-panel .meta){display:none}
+  .wrap[data-chase] #chase-hud{inset:var(--chase-health-top) var(--chase-gap) auto}
+  .wrap[data-chase] .camera-controls{
+    top:var(--chase-side-top); right:var(--chase-gap); bottom:auto; left:auto; pointer-events:auto;
+  }
+  .wrap[data-chase] .camera-actions{justify-items:end}
+  .wrap[data-chase] #viewhint{right:var(--chase-gap); bottom:var(--chase-gap)}
+  .wrap[data-chase] .side{
+    grid-column:1; grid-row:1/-1; z-index:4; min-height:0;
+    display:grid; grid-template-rows:minmax(0,1fr) auto; gap:7px;
+  }
+  .wrap[data-chase] .side .panel,
+  .wrap[data-chase] #character-panel:not([hidden]){
+    background:var(--chase-panel-bg); border:1px solid var(--line2); border-radius:4px;
+  }
+  .wrap[data-chase] #squad-panel{
+    grid-row:1; align-self:start; display:flex; flex-direction:column; max-height:100%; pointer-events:auto;
+  }
+  .wrap[data-chase] #squad-panel .ph{flex:none}
+  .wrap[data-chase] #squad{min-height:0; max-height:none; overscroll-behavior:contain}
+  .wrap[data-chase] #commander-panel{grid-row:2; overflow:hidden}
+  .wrap[data-chase] #commander-panel .ph{white-space:nowrap; letter-spacing:0; gap:4px}
+  .wrap[data-chase] #cmd-feed{max-height:min(110px,15dvh)}
+  .wrap[data-chase] #character-panel:not([hidden]){
+    grid-column:2; grid-row:3; z-index:5; justify-self:end; width:min(100%,740px);
+    min-width:0; margin-top:7px; pointer-events:auto;
+  }
+  .wrap[data-chase] #character-skills{
+    display:flex; min-width:0; overflow-x:auto; overscroll-behavior-inline:contain;
+  }
+  .wrap[data-chase] :is(#squad,#character-skills){
+    scrollbar-width:thin; scrollbar-color:#59624f #121912;
+  }
+  .wrap[data-chase] #character-skills button{flex:1 0 80px}
+  .wrap[data-chase] .character-keys{white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+  @media (any-pointer:coarse){
+    .wrap[data-chase] .character-touch:not([hidden]){
+      position:static; grid-column:1/-1; grid-row:2; gap:4px; margin-top:7px;
+    }
+    .wrap[data-chase] .character-touch > div{gap:2px}
+    .wrap[data-chase] .character-touch button{padding-inline:4px}
+    .wrap[data-chase] .camera-actions button{min-height:36px}
+  }
+  @media (max-width:650px), (any-pointer:coarse){
+    .wrap[data-chase] .side{grid-row:1}
+    .wrap[data-chase] #character-panel:not([hidden]){grid-column:1/-1; justify-self:stretch}
+  }
+  @media (max-width:520px){
+    .wrap[data-chase] .srow{grid-template-columns:13px minmax(0,1fr) minmax(0,.85fr); gap:4px}
+    .wrap[data-chase] .srow .st{display:none}
+    .wrap[data-chase] .srow .sn{overflow:hidden; text-overflow:ellipsis}
+  }
+  @media (max-height:460px) and (orientation:landscape){
+    .wrap[data-chase] .side{grid-row:1/-1}
+    .wrap[data-chase] :is(#character-panel,#character-touch):not([hidden]){grid-column:2}
+    .wrap[data-chase] .camera-actions{
+      display:flex; flex-wrap:wrap; justify-content:flex-end;
+      max-width:calc(100vw - var(--chase-side-width) - 3 * var(--chase-gap));
+    }
+  }
 </style>
 </head>
 <body>
@@ -475,6 +576,7 @@
 
   <div class="top">
     <div class="brand"><b>战场模拟</b><span id="battle-subtitle">15 对 15 · 开旗战</span></div>
+    <strong id="battle-name">阿拉希盆地</strong>
     <select id="battlefield" aria-label="战场" disabled>
       <option value="arathi">阿拉希盆地</option>
       <option value="canyon">峡谷夺旗</option>
@@ -488,7 +590,7 @@
       <span class="obar"><i id="bar-e"></i></span>
       <b class="se" id="sc-e">0</b>
     </div>
-    <div class="stat"><i id="clock-label">剩余</i><b id="clock">150</b></div>
+    <div class="stat battle-clock"><i id="clock-label">剩余</i><b id="clock">150</b></div>
     <a class="visual-editor-link" id="visual-editor-link" href="visual-editor.html">外观配置</a>
     <button id="btn-lineup">配置职业</button>
     <button id="btn-mode">阵容模式<i>评级</i></button>
@@ -545,26 +647,26 @@
             <button type="button" id="character-control" aria-pressed="false" hidden>控制角色</button>
           </div>
         </div>
-        <div class="character-touch" id="character-touch" hidden>
-          <div role="group" aria-label="移动">
-            <button type="button" data-move="forward" aria-label="向前移动">↑</button>
-            <button type="button" data-move="left" aria-label="向左移动">←</button>
-            <button type="button" data-move="backward" aria-label="后退">↓</button>
-            <button type="button" data-move="right" aria-label="向右移动">→</button>
-          </div>
-          <div role="group" aria-label="选目标">
-            <button type="button" data-target="aim">选准星</button>
-            <button type="button" data-target="enemy">敌方</button>
-            <button type="button" data-target="ally">友方</button>
-            <button type="button" data-target="self">自身</button>
-          </div>
-        </div>
         <div id="viewhint">
           <span id="orbit-viewhint">
             <span class="mouse-viewhint">左拖旋转 · 右拖或 WASD／方向键平移 · 滚轮缩放 · H 去向虚线</span>
             <span class="touch-viewhint">单指旋转 · 双指缩放和平移</span>
           </span>
           <span id="chase-viewhint" hidden>背后视角 · 点击选人 · Tab 切换附近敌人 · Esc 解除跟随</span>
+        </div>
+      </div>
+      <div class="character-touch" id="character-touch" hidden>
+        <div role="group" aria-label="移动">
+          <button type="button" data-move="forward" aria-label="向前移动">↑</button>
+          <button type="button" data-move="left" aria-label="向左移动">←</button>
+          <button type="button" data-move="backward" aria-label="后退">↓</button>
+          <button type="button" data-move="right" aria-label="向右移动">→</button>
+        </div>
+        <div role="group" aria-label="选目标">
+          <button type="button" data-target="aim">选准星</button>
+          <button type="button" data-target="enemy">敌方</button>
+          <button type="button" data-target="ally">友方</button>
+          <button type="button" data-target="self">自身</button>
         </div>
       </div>
       <div id="character-panel" aria-label="角色控制" hidden>
@@ -579,7 +681,7 @@
     </div>
 
     <div class="side">
-      <div class="panel">
+      <div class="panel" id="player-command-panel" hidden>
         <div class="ph">玩 家 指 挥<span class="sub">文字指令 · 优先级 100</span></div>
         <div class="pc-row" id="pc-delegate-row" style="display:flex; align-items:center; gap:8px; margin-bottom:6px;">
           <button id="pc-delegate" type="button" style="flex:none; border-color:var(--gold); color:var(--gold);">指挥托管：开</button>
@@ -625,7 +727,7 @@
             <button type="button" data-k="verb" data-v="集结">集结</button>
             <button type="button" data-k="verb" data-v="撤退">撤退</button>
           </div>
-          <div class="grp"><span class="lbl">据点</span><span id="pc-pad-nodes" style="display:contents">
+          <div class="grp"><span class="lbl">据点</span><span style="display:contents">
             <button type="button" data-k="node" data-v="fm">伐木场</button>
             <button type="button" data-k="node" data-v="kd">矿洞</button>
             <button type="button" data-k="node" data-v="t">铁匠铺</button>
@@ -643,17 +745,18 @@
         </div>
         <div id="pc-feed" class="pc-feed"></div>
         <div class="pc-tip">选人三行拼指令，点满动作+据点自动下达 ｜ 一队 1–5 · 二队 6–10 · 三队 11–15</div>
-      </div>      <div class="panel">
+      </div>
+      <div class="panel" id="commander-panel">
         <div class="ph">指 挥 官 战 报<span class="sub">AI · 老兵</span></div>
         <div id="cmd-feed" class="cmd-feed"></div>
       </div>
-      <div class="panel">
+      <div class="panel" id="objective-panel">
         <div class="ph"><span id="objective-label">据 点</span><span class="sub" id="objective-hint">我方·敌方</span></div>
         <div id="node-list"></div>
       </div>
-      <div class="panel">
+      <div class="panel" id="squad-panel" role="region" aria-labelledby="squad-heading">
         <div class="ph">
-          <span>部队名单</span>
+          <span id="squad-heading">部队名单</span>
           <div class="squad-sides" id="squad-sides" role="group" aria-label="部队阵营">
             <button type="button" data-side="p" aria-pressed="true">我方</button>
             <button type="button" data-side="e" aria-pressed="false">敌方</button>

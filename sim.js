@@ -168,6 +168,7 @@ var Simulation = {
      默认关闭（headless 回归保持旧调度器语义），UI 开局传 commanderMode:1/2 打开。
      2 = 双方都上。意图按 side 存，只指向当前主命令；玩家接管不残留幽灵命令。 */
   commanderMode: 0,
+  supportsPlayerCommand: false,
   orders: [], reports: [], cmdSeq: 1,
   cmdThinkT: { p: 9, e: 9 },
   cmdIntent: { p: null, e: null },
@@ -1511,9 +1512,9 @@ var Simulation = {
       count: units.length, reason: '玩家指令：' + raw };
   },
 
-  /* 玩家唯一入口：UI 输入框、快捷按钮、headless 脚本都调它。
-     失败也写一条 player 战报，绝不让指令「点了没反应」。 */
+  /* 玩家唯一入口：UI 输入框、快捷按钮、headless 脚本都调它。 */
   playerCommand(text, opts) {
+    if (!this.supportsPlayerCommand) return { ok: false, message: '当前战场暂未开放玩家指挥' };
     opts = opts || {};
     const side = opts.side || 'p';
     /* 托管中：玩家指挥停用，给明确回执 */
@@ -1842,6 +1843,7 @@ var Simulation = {
   /* 指挥托管开关：开 = 我方交给 AI 指挥官，玩家指挥停用；关 = 回到
      旧调度器自由发挥，玩家指挥恢复。敌方指挥官始终独立运行。 */
   setDelegate(on) {
+    if (!this.supportsPlayerCommand) return;
     this.delegate = !!on;
     this.cmdSides.p = !!on;
     this.pushReport(on ? 'info' : 'result',

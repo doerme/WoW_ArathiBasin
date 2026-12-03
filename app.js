@@ -20,7 +20,9 @@ var DEFAULT_COMP = { melee: 7, ranged: 5, scout: 3 };
 var run = null;
 var phase = 'fight';     // fight | over
 var Engine = { raf: 0, last: 0, speed: 1, uiT: 0 };
+var battleWrap = document.querySelector('.wrap');
 var squadSide = 'p';
+var renderedSquadSide;
 var squadRows = [];
 var supportRows = [];
 var supportListKey;
@@ -94,7 +96,8 @@ async function selectBattlefield(key) {
     try { localStorage.setItem(BATTLEFIELD_KEY, battlefield); } catch (error) {}
   }
   $('battlefield').value = battlefield;
-  document.querySelector('.wrap').dataset.battlefield = battlefield;
+  battleWrap.dataset.battlefield = battlefield;
+  $('battle-name').textContent = mode.name;
   $('battle-subtitle').textContent = mode.subtitle;
   document.title = mode.name + ' · 战场模拟';
   $('objective-label').textContent = mode.objectiveLabel;
@@ -146,7 +149,6 @@ function startBattle() {
     commanderMode: 2,          // AI 指挥官（老兵）：双边开战 —— 我方与敌方各一名
   });
   Sim.capMul = { p: 1, e: 1 };
-  refreshCommandPad();
 
   /* 对手阵容按模式现抽：评级模式配比恒定、人选有浮动；随机模式纯看运气。
      每一战重抽一次，所以「继续」进下一战时会看到不同的对手。 */
@@ -377,23 +379,37 @@ function mountSquadRows(container, units) {
 }
 
 function buildSquadList() {
-  const units = rosterUnits().filter(u => u.side === squadSide);
+  renderedSquadSide = battleWrap.hasAttribute('data-chase') ? 'p' : squadSide;
+  const squad = $('squad');
+  const focused = squad.contains(document.activeElement) ? document.activeElement.dataset.unitId : null;
+  const units = rosterUnits().filter(u => u.side === renderedSquadSide);
   units.sort((a, b) => CLASS_ORDER.indexOf(a.cls) - CLASS_ORDER.indexOf(b.cls) || a.id - b.id);
   for (const button of $('squad-sides').children) {
-    button.setAttribute('aria-pressed', String(button.dataset.side === squadSide));
+    button.setAttribute('aria-pressed', String(button.dataset.side === renderedSquadSide));
   }
   squadRows = mountSquadRows($('squad-roster'), units);
-  $('squad').scrollTop = 0;
+  squad.scrollTop = 0;
   supportListKey = null;
   refreshSquad();
+  if (focused) {
+    const button = squad.querySelector('[data-unit-id="' + focused + '"]') || $('camera-overview');
+    button.focus({ preventScroll: true });
+  }
+}
+
+function refreshSquadSelection(id) {
+  for (const { unit, button } of [...squadRows, ...supportRows]) {
+    button.setAttribute('aria-pressed', String(unit.id === id));
+  }
 }
 
 function refreshFollowState() {
   const id = window.V3?.followedUnitId ?? null;
   const isChaseView = window.V3?.isChaseView ?? false;
-  for (const row of [...squadRows, ...supportRows]) {
-    row.button.setAttribute('aria-pressed', String(row.unit.id === id));
-  }
+  battleWrap.toggleAttribute('data-chase', isChaseView);
+  $('squad-heading').textContent = isChaseView ? '我方部队' : '部队名单';
+  if (renderedSquadSide !== (isChaseView ? 'p' : squadSide)) buildSquadList();
+  refreshSquadSelection(id);
   const release = $('camera-release');
   const perspective = $('camera-perspective');
   const restoreFocus = id === null && (document.activeElement === release || document.activeElement === perspective);
@@ -403,16 +419,16 @@ function refreshFollowState() {
   $('orbit-viewhint').hidden = isChaseView;
   $('chase-viewhint').hidden = !isChaseView;
   if (id !== null) perspective.disabled = Sim.unitById(id)?.dead !== false;
-  if (restoreFocus) $('camera-overview').focus();
+  if (restoreFocus) $('camera-overview').focus({ preventScroll: true });
 }
 
 function refreshSquad() {
-  const support = Sim.units.filter(u => u.npc && u.side === squadSide);
+  const support = Sim.units.filter(u => u.npc && u.side === renderedSquadSide);
   const key = support.map(unit => unit.id).join(',');
   if (supportListKey !== key) {
     supportListKey = key;
     supportRows = mountSquadRows($('squad-support'), support);
-    refreshFollowState();
+    refreshSquadSelection(window.V3?.followedUnitId ?? null);
   }
   for (const { unit: u, button, status: el } of [...squadRows, ...supportRows]) {
     const txt = u.npc && u.dead ? '阵亡' : Sim.taskText(u);
@@ -499,6 +515,7 @@ function renderAll() {
     const hint = mode.lineupHint(run.mode);
     mb.title = '对手阵容：' + hint + '（点一下重开这一战）';
   }
+  refreshPlayerCommandPanel();
   renderBottom();
 }
 
@@ -633,6 +650,7 @@ function refreshCommander() {
    只接收「谁 + 干什么 + 去哪」的一句话，解析与下令全在 Sim.playerCommand。
    玩家给的是意图，不是微操：不做鼠标框选、不点地图、不直接改单位状态。 */
 function refreshPlayerCmd() {
+  if (!Sim.supportsPlayerCommand) return;
   const feed = $('pc-feed');
   if (!feed) return;
   const list = (Sim.reports || []).filter(r =>
@@ -652,10 +670,10 @@ function bindPlayerCommand() {
   const inp = $('pc-input'), btn = $('pc-send'), quick = $('pc-quick');
   if (!inp || !btn) return;
   const send = (textOverride) => {
+    if (!Sim.supportsPlayerCommand) return;
     const text = String(textOverride != null ? textOverride : inp.value).trim();
     if (!text) return;
-    const res = Sim.playerCommand ? Sim.playerCommand(text)
-      : { ok: false, message: '本版没有玩家指挥' };
+    const res = Sim.playerCommand(text);
     inp.value = '';
     /* 立即回执：help 说明与失败原因也当场给，别让玩家以为没点上 */
     const feed = $('pc-feed');
@@ -679,38 +697,31 @@ function bindPlayerCommand() {
     send(b.dataset.cmd);
   });
   bindPlayerCmdPad(send);
-  bindDelegateToggle();
+  $('pc-delegate').addEventListener('click', () => {
+    if (!Sim.supportsPlayerCommand) return;
+    Sim.setDelegate(!Sim.delegate);
+    refreshDelegateToggle();
+  });
 }
 
-/* 指挥托管开关：开 = 我方 AI 指挥官全权调度 + 指挥面板禁用；
-   关 = 我方回旧调度器自由发挥 + 指挥恢复。敌方指挥官不受影响。 */
-function bindDelegateToggle() {
-  const btn = $('pc-delegate');
-  if (!btn || !Sim.setDelegate) return;
-  const pad = $('pc-pad'), row = $('pc-delegate-row');
-  const render = () => {
-    const on = !!Sim.delegate;
-    btn.textContent = '指挥托管：' + (on ? '开' : '关');
-    btn.style.borderColor = on ? 'var(--gold)' : 'var(--line2)';
-    btn.style.color = on ? 'var(--gold)' : '';
-    if (pad) pad.style.opacity = on ? '0.35' : '1';
-    if (pad) pad.style.pointerEvents = on ? 'none' : '';
-    if (row) row.nextElementSibling && (row.nextElementSibling.style.opacity = on ? '0.35' : '1');
-    const sendBtn = $('pc-send'), inp = $('pc-input');
-    if (sendBtn) sendBtn.disabled = on;
-    if (inp) inp.disabled = on;
-  };
-  btn.addEventListener('click', () => { Sim.setDelegate(!Sim.delegate); render(); });
-  render();
+function refreshPlayerCommandPanel() {
+  $('player-command-panel').hidden = !Sim.supportsPlayerCommand;
+  if (!Sim.supportsPlayerCommand) return;
+  refreshDelegateToggle();
+  refreshPlayerCmd();
 }
 
-/* 据点按键随战场动态重建：阿拉希=静态五点默认；峡谷/霜狼=commandTargets() 词表 */
-function refreshCommandPad() {
-  const host = $('pc-pad-nodes');
-  if (!host || typeof Sim.commandTargets !== 'function') return;
-  host.innerHTML = (Sim.commandTargets() || []).map(t =>
-    '<button type="button" data-k="node" data-v="' + t.id + '">' + t.name + '</button>'
-  ).join('');
+function refreshDelegateToggle() {
+  const on = Sim.delegate;
+  const btn = $('pc-delegate'), pad = $('pc-pad');
+  btn.textContent = '指挥托管：' + (on ? '开' : '关');
+  btn.style.borderColor = on ? 'var(--gold)' : 'var(--line2)';
+  btn.style.color = on ? 'var(--gold)' : '';
+  pad.style.opacity = on ? '0.35' : '1';
+  pad.style.pointerEvents = on ? 'none' : '';
+  $('pc-delegate-row').nextElementSibling.style.opacity = on ? '0.35' : '1';
+  $('pc-send').disabled = on;
+  $('pc-input').disabled = on;
 }
 
 /* 三段式按键拼指令：数量/小队/人选 → 动作 → 据点。
@@ -787,7 +798,7 @@ function bind() {
   });
   $('squad-sides').addEventListener('click', e => {
     const button = e.target.closest('[data-side]');
-    if (!button || squadSide === button.dataset.side) return;
+    if (!button || battleWrap.hasAttribute('data-chase') || squadSide === button.dataset.side) return;
     squadSide = button.dataset.side;
     buildSquadList();
   });

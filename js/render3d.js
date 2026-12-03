@@ -108,6 +108,8 @@ var V3 = {
       new THREE.RingGeometry(12, 14.4, 32).rotateX(-Math.PI / 2),
       new THREE.MeshBasicMaterial({ color: 0xffe09a, depthWrite: false }),
     );
+    // 让地形先写入深度，选中环随后绘制并保留墙体遮挡。
+    this.followRing.renderOrder = 1;
     this.followRing.visible = false;
     this.scene.add(this.followRing);
 

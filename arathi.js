@@ -71,6 +71,7 @@ function fallDamageAtHeight(cls, height) {
 
 var ArathiRules = {
   battlefield: 'arathi',
+  supportsPlayerCommand: true,
   defaultTarget: 2000,
   defaultTime: 200,
   defaultRespawn: RESPAWN_WAVE,
