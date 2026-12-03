@@ -155,3 +155,90 @@ test('双手握持的肘腕保持段长，空槽仍使用专精默认武器', ()
   draw(figures, 'humanoid', equipment.resolve({}), { cls: 'warrior' });
   assert.equal(signature(figures), defaultModel);
 });
+
+test('施法、召唤和骑乘把武器绘制一次并挂在对应的背部或腰部', () => {
+  const figures = new UnitFigures(new Scene(), 1, { showIndicators: false });
+  const sockets = [];
+  const pose = figures.biped;
+  const place = pose.place.bind(pose);
+  pose.place = (name, parent, x, y, z, ...rotation) => {
+    if (name === 'weapon') sockets.push({ parent, x, y, z });
+    return place(name, parent, x, y, z, ...rotation);
+  };
+  const outfits = [
+    ['humanoid', { mainHand: 'wow-22691', back: 'wow-15138' }, ['back']],
+    ['humanoid', { mainHand: 'wow-19106' }, ['back']],
+    ['humanoid', { mainHand: 'wow-19361' }, ['back']],
+    ['humanoid', { mainHand: 'wow-19019', offHand: 'wow-32375' }, ['right', 'back']],
+    ['humanoid', { mainHand: 'miststeel-dagger', offHand: 'wow-18816' }, ['right', 'left']],
+    ['robe', { mainHand: 'amberlight-staff' }, ['back']],
+    ['robe', { mainHand: 'wow-19861', offHand: 'wow-19366' }, ['right', 'left']],
+    ['dracthyr', { mainHand: 'wow-22631' }, ['back']],
+  ];
+  for (const [form, slots, expected] of outfits) {
+    const outfit = equipment.resolve(slots);
+    for (const action of [{ castKind: 'attack' }, { spellPoseUntil: 1.1 }, { mountCastUntil: 2 }, { mounted: true }]) {
+      reset(figures);
+      sockets.length = 0;
+      draw(figures, unitForm({ ...action, role: 'melee' }, 1, { form }), outfit, action);
+      assert.equal(sockets.length, expected.length, slots.mainHand);
+      sockets.forEach(({ parent, x, y, z }, i) => {
+        assert.equal(parent, figures.root.matrix);
+        if (expected[i] === 'back') assert.ok(z < -3.5 && y > 16);
+        else assert.ok(Math.sign(x) === (expected[i] === 'right' ? 1 : -1) && Math.abs(x) >= 5 && y < 13);
+      });
+    }
+    reset(figures);
+    sockets.length = 0;
+    draw(figures, form, outfit, { mountCastUntil: 1, spellPoseUntil: 1 });
+    assert.ok(sockets.some(({ parent, y }) => parent !== figures.root.matrix || y < 17.8));
+  }
+});
+
+test('双手随握柄挥过身前，单手与双持每击只挥动一侧手臂', () => {
+  const figures = new UnitFigures(new Scene(), 1, { showIndicators: false });
+  const pose = figures.biped;
+  const gripArm = pose.gripArm.bind(pose);
+  const wrists = [];
+  pose.gripArm = (root, side, x, y, z, upper, lower, ranged) => {
+    gripArm(root, side, x, y, z, upper, lower, ranged);
+    const wrist = new Vector3(0, -lower, 0).applyMatrix4(pose.bones.elbow.matrixWorld);
+    const grip = pose.gripPoint(side, ranged).clone().applyMatrix4(root);
+    assert.ok(wrist.distanceTo(grip) < 1e-6);
+    wrists.push(side);
+  };
+  const heavy = equipment.resolve({ mainHand: 'wow-22691' });
+  const handPositions = [];
+  for (const elapsed of [0, 0.19, 0.3, 0.42]) {
+    reset(figures);
+    wrists.length = 0;
+    draw(figures, 'humanoid', heavy, { cls: 'warrior', weaponStrike: { time: 1 - elapsed, hand: 1, yaw: 0 } });
+    assert.deepEqual(wrists, [-1, 1]);
+    handPositions.push(pose.bones.weapon.position.x);
+  }
+  assert.ok(handPositions[0] > handPositions[3] && handPositions[1] < handPositions[3]);
+
+  const shoulders = [];
+  const place = pose.place.bind(pose);
+  pose.place = (name, parent, x, y, z, ...rotation) => {
+    if (name === 'shoulder') shoulders.push(rotation);
+    return place(name, parent, x, y, z, ...rotation);
+  };
+  const shoulderPose = (outfit, weaponStrike) => {
+    reset(figures);
+    shoulders.length = 0;
+    draw(figures, 'humanoid', outfit, { weaponStrike });
+    return shoulders.slice();
+  };
+  const single = equipment.resolve({ mainHand: 'wow-19019', offHand: 'wow-32375' });
+  const ready = shoulderPose(single, null);
+  const strike = hand => ({ time: 0.9, hand, yaw: 0 });
+  const main = shoulderPose(single, strike(-1));
+  assert.deepEqual(main[0], ready[0]);
+  assert.notDeepEqual(main[1], ready[1]);
+
+  const dual = equipment.resolve({ mainHand: 'miststeel-dagger', offHand: 'wow-18816' });
+  const off = shoulderPose(dual, strike(-1));
+  assert.notDeepEqual(off[0], ready[0]);
+  assert.deepEqual(off[1], ready[1]);
+});

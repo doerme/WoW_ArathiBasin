@@ -382,14 +382,15 @@ export class UnitFigures {
     const revive = THREE.MathUtils.smoothstep(time - state.revivedAt, 0, 0.22);
     const stride = unit.dead ? 0 : Math.sin(state.stride) * state.gait;
     const mounted = unit.mounted && !unit.dead;
-    const casting = !unit.dead && unit.castKind;
+    const mounting = !unit.dead && unit.mountCastUntil > time;
+    const casting = !unit.dead && (unit.castKind || unit.spellPoseUntil > time);
     /* 坐姿吃喝：state='food' 时强制原地坐姿 —— 禁止站立进食，
        并绑定轻微休闲动画（呼吸起伏），杜绝僵硬静止。
        任何战斗/位移/开旗都会让 unit.state 变掉，姿态下一帧自动切走。 */
     const eating = !unit.dead && unit.state === 'food';
     const loadout = (isWearableForm(form) && (outfit?.weaponLoadout || appearance?.equipment)) || defaultEquipment(unit, form);
     const color = form === 'wolf' ? undefined : appearance?.color;
-    const strike = unit.dead || casting || mounted ? null : unit.weaponStrike;
+    const strike = unit.dead || casting || mounting || mounted || eating ? null : unit.weaponStrike;
     const motion = strikeMotion(strike, time, loadout.grip);
     this.hitFlash = !unit.dead && unit.hitFlash > 0 ? 0.63 : 0;
     this.shade = unit.dead ? 1 - fall * 0.52 : 1;
@@ -433,7 +434,7 @@ export class UnitFigures {
         break;
       default:
         drawBiped(this, batch, unit, form, mounted ? 0 : stride, casting, loadout, motion, team,
-          color, outfit, mounted, eating ? time : 0);
+          color, outfit, mounted, eating ? time : 0, mounting);
     }
     if (chase) {
       const top = this.root.position.y + formHeight(form, appearance) * rise;

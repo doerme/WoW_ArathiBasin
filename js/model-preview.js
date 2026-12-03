@@ -47,6 +47,7 @@ export function createModelPreview(panel) {
     const now = timestamp / 1000;
     const elapsed = now - poseStart;
     unit.castKind = pose === 'cast' ? 'attack' : '';
+    unit.mountCastUntil = pose === 'summon' ? Infinity : 0;
     unit.mounted = pose === 'ride';
     unit.y = pose === 'walk' || unit.mounted ? Math.sin(elapsed * 2) * 7 : 0;
     unit.weaponStrike = pose === 'strike' ? {
@@ -68,7 +69,7 @@ export function createModelPreview(panel) {
       const form = unitForm(unit, 0, settings || {});
       const height = unitModelHeight(unit, 0, settings || {}, form);
       const grip = outfit?.weaponLoadout?.grip ?? settings?.equipment?.grip ?? defaultEquipment(unit, form).grip;
-      const needsRoom = !unit.mounted && (grip === 'twoHanded' || grip === 'staff');
+      const needsRoom = grip === 'twoHanded' || grip === 'staff';
       if (height !== modelHeight || fitting !== fittingMode || needsRoom !== raisedWeapon) {
         const offset = camera.position.clone().sub(controls.target);
         const padding = needsRoom ? 12 : fitting ? 5 : 8;
