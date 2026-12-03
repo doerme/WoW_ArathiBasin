@@ -218,7 +218,9 @@ function openBattleEntry(seat, buffs) {
   clock.textContent = PREP_SECONDS;
   clock.classList.remove('urgent');
   $('prep-countdown').hidden = false;
-  $('prep').hidden = false;
+  const dialog = $('prep');
+  dialog.hidden = false;
+  dialog.focus({ preventScroll: true });
   prepDeadline = performance.now() + PREP_SECONDS * 1000;
 }
 
@@ -251,7 +253,7 @@ function finishPrep() {
 
 function finishBattleEntry(spec) {
   if (!battleEntry || Sim.over) return;
-  const focused = $('entry-form').contains(document.activeElement);
+  const focused = $('prep').contains(document.activeElement);
   const { seat, buffs } = battleEntry;
   clearBattleEntry();
 

@@ -422,32 +422,32 @@
 
   /* ---------- 备战与入局 ---------- */
   #prep:not([hidden]){
-    display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between;
-    gap:8px 18px; min-width:0; padding:10px 12px;
-    background:linear-gradient(110deg,#22291d,#141911);
-    border:1px solid var(--line2); border-left:2px solid #a88e50;
+    position:fixed; top:50%; left:50%; transform:translate(-50%,-50%); z-index:18;
+    display:grid; gap:16px; width:min(420px,calc(100% - 28px));
+    max-height:calc(100dvh - 28px); overflow:auto; padding:clamp(15px,4vw,22px);
+    background:linear-gradient(145deg,#262e21,#131911);
+    border:1px solid #746746; border-top:2px solid var(--gold); border-radius:5px;
+    box-shadow:0 20px 64px #000c;
   }
-  .prep-info{flex:1 1 240px; min-width:0}
-  .prep-heading{display:flex; align-items:baseline; flex-wrap:wrap; gap:4px 12px}
-  #entry-title{margin:0; font-size:16px; color:var(--gold)}
-  #prep-countdown{color:#d6c992; font-size:11px; white-space:nowrap}
-  #prep-clock{font-size:18px; font-variant-numeric:tabular-nums}
+  .prep-heading{display:flex; align-items:baseline; justify-content:space-between; flex-wrap:wrap; gap:4px 12px}
+  #entry-title{margin:0; font-size:21px; color:var(--gold)}
+  #prep-countdown{color:#d6c992; font-size:12px; white-space:nowrap}
+  #prep-clock{font-size:28px; font-variant-numeric:tabular-nums}
   #prep-clock.urgent{color:#ffb28b}
-  #entry-description{margin:4px 0 0; color:#c2c6b5; font-size:12px; line-height:1.5}
-  #entry-form{display:flex; flex:0 1 330px; flex-wrap:wrap; align-items:center; gap:6px; min-width:0}
+  #entry-description{margin:6px 0 0; color:#c2c6b5; font-size:13px; line-height:1.55}
+  #entry-form{display:grid; gap:8px; min-width:0}
   #entry-spec, .entry-actions button{
-    min-height:38px; padding:6px 8px; color:var(--ink); font:inherit; font-size:13px;
+    min-height:44px; padding:8px 12px; color:var(--ink); font:inherit; font-size:14px;
     border:1px solid var(--line2); border-radius:3px; background:#10160f; cursor:pointer;
   }
-  #entry-spec{flex:1 1 112px; min-width:0}
-  .entry-actions{display:flex; flex-wrap:wrap; gap:6px}
-  .entry-actions button{white-space:nowrap}
+  #entry-spec{min-width:0}
+  .entry-actions{display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px}
   #entry-join:not(:disabled){background:#3b3924; color:#f3e4ac; border-color:#807042; font-weight:700}
   #entry-join:disabled{color:#8e957f; cursor:default}
   #prep :is(button,select):hover:not(:disabled){border-color:var(--gold)}
   #prep :is(button,select):focus-visible{outline:2px solid var(--gold); outline-offset:2px}
-  @media (max-width:560px), (any-pointer:coarse){
-    #entry-spec, .entry-actions button{min-height:44px}
+  @media (min-width:861px){
+    #prep:not([hidden]){width:min(420px,36vw)}
   }
 
   /* ---------- 结算 ---------- */  #result{
@@ -613,10 +613,6 @@
     align-items:stretch; gap:0 var(--chase-gap); pointer-events:none;
   }
   .wrap[data-chase] .battle-view{display:contents}
-  .wrap[data-chase] #prep:not([hidden]){
-    grid-column:2; grid-row:4; z-index:5; justify-self:end;
-    width:min(100%,640px); margin-top:7px; pointer-events:auto;
-  }
   .wrap[data-chase] .stagewrap{position:absolute; inset:0; border:0; box-shadow:none}
   .wrap[data-chase] .stagewrap #stage3d{
     height:100%; min-height:0; max-height:none; aspect-ratio:auto; pointer-events:auto;
@@ -671,9 +667,6 @@
   @media (max-width:650px), (any-pointer:coarse){
     .wrap[data-chase] .side{grid-row:1}
     .wrap[data-chase] #character-panel:not([hidden]){grid-column:1/-1; justify-self:stretch}
-  }
-  @media (max-width:650px){
-    .wrap[data-chase] #prep:not([hidden]){grid-column:1/-1}
   }
   @media (max-width:520px){
     .wrap[data-chase] .srow{grid-template-columns:13px minmax(0,1fr) minmax(0,.85fr); gap:4px}
@@ -737,6 +730,23 @@
 </style>
 </head>
 <body>
+<section id="prep" role="dialog" aria-labelledby="entry-title" aria-describedby="entry-description" tabindex="-1" hidden>
+  <div>
+    <div class="prep-heading">
+      <h2 id="entry-title">备战</h2>
+      <span id="prep-countdown" role="timer"><b id="prep-clock">60</b> 秒后开战</span>
+    </div>
+    <p id="entry-description" role="status"></p>
+  </div>
+  <form id="entry-form">
+    <select id="entry-spec" aria-label="职业专精"><option value="">选择职业专精</option></select>
+    <div class="entry-actions">
+      <button type="button" id="entry-watch">开始观战</button>
+      <button type="submit" id="entry-join" disabled>确认入局</button>
+    </div>
+  </form>
+</section>
+
 <div class="wrap">
 
   <div class="top">
@@ -765,22 +775,6 @@
 
   <div class="main">
     <div class="battle-view">
-      <section id="prep" aria-labelledby="entry-title" hidden>
-        <div class="prep-info">
-          <div class="prep-heading">
-            <h2 id="entry-title">备战</h2>
-            <span id="prep-countdown" role="timer"><b id="prep-clock">60</b> 秒后开战</span>
-          </div>
-          <p id="entry-description" role="status"></p>
-        </div>
-        <form id="entry-form">
-          <select id="entry-spec" aria-label="职业专精"><option value="">选择职业专精</option></select>
-          <div class="entry-actions">
-            <button type="button" id="entry-watch">开始观战</button>
-            <button type="submit" id="entry-join" disabled>确认入局</button>
-          </div>
-        </form>
-      </section>
       <div class="stagewrap">
         <div id="visual-config-status" role="status" hidden></div>
         <div id="battlefield-status" role="status" hidden></div>
