@@ -70,6 +70,10 @@ var SPELL_SCHOOLS = { fire: 1, lightning: 1, bolt: 1, storm: 1, frost: 1,
   water: 1, arcane: 1, holy: 1, shadow: 1, fel: 1, nature: 1, spell: 1 };
 function isSpellSchool(sc) { return !!sc && !!SPELL_SCHOOLS[sc]; }
 
+function spellHandSchool(skill, fallback = 'arcane') {
+  return skill?.handGlowSchool || skill?.fxSchool || skill?.style || fallback;
+}
+
 /* 下落展翅的职业：DH（滑翔）、唤魔师（双翼）、平衡德（枭形态）。
    跳落差时推 wings 特效，渲染层展开翅膀做缓慢飘落表现。 */
 var WING_GLIDE = { havoc: 1, vengeance: 1, devastation: 1, preservation: 1, bdruid: 1 };
@@ -887,6 +891,7 @@ var Simulation = {
     u.weaponStrike = null;
     u.lastWeaponHand = -1;
     u.spellPoseUntil = 0;
+    u.handGlowSchool = '';
     this.onSpawn(u, base);
     u.cd = Math.random() * 0.6;
     u.stealth = false;
@@ -1189,7 +1194,7 @@ var Simulation = {
       case 'fur': return this.tryFur(u, true);
       case 'springTotem':
         this.dismount(u);
-        this.playSpellPose(u);
+        this.playSpellPose(u, skill, 'water');
         this.placeTotem(u, skill.totem, skill);
         u.springCd = this.t + skill.cd;
         u.cd = Math.max(u.cd, 0.55);
@@ -1225,7 +1230,7 @@ var Simulation = {
         this.playSkillPose(u, skill);
         this.applyCasterSkill(u, skill);
       } else {
-        this.playSpellPose(u);
+        this.playSpellPose(u, skill, 'fire');
         this.livingFlameHeal(u, recipient, skill);
       }
       if (skill.cost) u.rage -= skill.cost;
@@ -3096,7 +3101,7 @@ var Simulation = {
       }
       if (need) {
         this.dismount(u);
-        this.playSpellPose(u);
+        this.playSpellPose(u, spring, 'water');
         this.placeTotem(u, spring.totem, spring);
         u.springCd = this.t + spring.cd;
         u.lastFightT = this.t;
@@ -4565,7 +4570,7 @@ var Simulation = {
     if (!s) return;
     if (manual && !this.manualCastTargetValid(u, manual)) return;
     if (kind === 'channel') {
-      if (!u.castDur) this.playSpellPose(u);
+      if (!u.castDur) this.playSpellPose(u, s, u.castStyle);
       /* 眼棱完整引导：伤害已在每一跳结算，这里只负责触发恶魔变形。
          被打断时 cast 状态被 stun/silence 清掉，根本走不到这里。 */
       u.channelSkill = null; u.channelNext = 0;
@@ -4607,7 +4612,7 @@ var Simulation = {
           : alive.filter(o => dist(u.x, u.y, o.x, o.y) <= R);
       }
       if (!friends.length) return;
-      if (!u.castDur) this.playSpellPose(u);
+      if (!u.castDur) this.playSpellPose(u, s, u.castStyle);
       let cnt = Math.min(s.targets || 1, friends.length);
       /* 时光停滞：回响 / 梦境吐息同时作用双倍目标 */
       if (this.t < (u.timeStopT || 0)) cnt = Math.min(cnt * 2, friends.length);
@@ -4639,7 +4644,7 @@ var Simulation = {
       this.stat.heals++;
     } else {
       if (!directional && (!t || t.dead || !this.canHit(u, t))) return;
-      if (!u.castDur) this.playSpellPose(u);
+      if (!u.castDur) this.playSpellPose(u, s, u.castStyle);
       const mul = s.dmg || 1;
       const dmg = u.castDmg || u.atk * mul * (0.9 + Math.random() * 0.2);
       /* 资源结算：读条完成的这一下才算真出手，漩涡/怒气在这里加扣。
@@ -4809,7 +4814,7 @@ var Simulation = {
       });
       if (!manual && friends[0].hp / friends[0].maxHp > (h.at || 0.92)) return false;
       this.dismount(u);
-      this.playSpellPose(u);
+      this.playSpellPose(u, h, 'nature');
       const t = manual?.target || friends[0];
       this.recordSkillTravel(u, t, h, h.fxSchool || 'nature');
       if (h.pct) this.heal(t, t.maxHp * h.pct, u);
@@ -4867,7 +4872,7 @@ var Simulation = {
       this.beginCast(u, 'heal', hh, false, null, picks, 0, manual && { ...manual, deaths: manual.target.deaths });
       return true;
     }
-    this.playSpellPose(u);
+    this.playSpellPose(u, hh, 'holy');
     const chainHit = [];
     for (let i = 0; i < cnt; i++) {
       const o = picks[i];
@@ -5059,7 +5064,7 @@ var Simulation = {
       const p = u.pet;
       if (!p || p.state === 'dead' || (!manual && p.hp / p.maxHp > (sv.at || 0.55))) return false;
       if (!manual && this.foesNear(u, 90) > 0) return false;
-      this.playSpellPose(u);
+      this.playSpellPose(u, sv, 'nature');
       this.recordSkillTravel(u, p, sv, 'nature', { to: this.skillTravelPoint(p, 6) });
       p.hp = Math.min(p.maxHp, p.hp + p.maxHp * (sv.heal || 0.30));
       u.survCd = this.t + sv.cd;
@@ -5075,7 +5080,7 @@ var Simulation = {
        用 moonArmorFired 防止同一窗口重复触发。 */
     if (sv.kind === 'moonarmor') {
       if (!manual && u.hp / u.maxHp > (sv.at || 0.55)) return false;
-      this.playSpellPose(u);
+      this.playSpellPose(u, sv, 'arcane');
       u.moonArmorT = this.t + (sv.dur || 6);
       u.moonDotBoost = sv.moonDotBoost || 0;
       u.moonArmorEndT = this.t + (sv.dur || 6);
@@ -5099,7 +5104,7 @@ var Simulation = {
        必须先过血线检查，否则满血也会开、并且每帧抢占掉其它战术槽。 */
     if (sv.kind === 'karma') {
       if (!manual && u.hp / u.maxHp > (sv.at || 0.45)) return false;
-      this.playSpellPose(u);
+      this.playSpellPose(u, sv, 'nature');
       u.karmaT = this.t + (sv.karmaT || 6);
       u.karmaPool = 0;
       u.karmaBack = sv.karmaBack || 0.8;
@@ -5115,7 +5120,7 @@ var Simulation = {
        不群疗 —— 它是解控技，不是第二个还魂术。 */
     if (sv.kind === 'tremor') {
       if (this.t >= u.ccT && this.t >= (u.blindT || 0)) return false;
-      this.playSpellPose(u);
+      this.playSpellPose(u, sv, 'earth');
       u.ccT = 0; u.ccCount = 0; u.ccLastT = -99;
       u.blindT = 0; u.rootT = 0; u.silenceT = 0;
       u.ccImmuneT = this.t + (sv.ccImmune || 3);
@@ -5137,7 +5142,7 @@ var Simulation = {
         if (r < (o.id === u.id ? 0.5 : (sv.at || 0.62))) any = true;
       }
       if (!any && !manual) return false;
-      this.playSpellPose(u);
+      this.playSpellPose(u, sv, 'nature');
       for (const o of this.units) {
         if (o.dead || o.side !== u.side) continue;
         if (this.distanceBetween(u, o) > (sv.healRange || 100)) continue;
@@ -5159,7 +5164,7 @@ var Simulation = {
     /* 时间膨胀：接下来 5 秒的爆发伤害减半，另一半转成 8 秒 DoT 延后结算。 */
     if (sv.kind === 'dilate') {
       if (!manual && u.hp / u.maxHp > (sv.at || 0.45)) return false;
-      this.playSpellPose(u);
+      this.playSpellPose(u, sv, 'arcane');
       u.dilateT = this.t + (sv.dur || 5);
       u.dilateDot = sv.convert || 0.50;
       u.survCd = this.t + sv.cd;
@@ -5171,7 +5176,7 @@ var Simulation = {
        （伤害本来就不打断蓄力，护盾的真实价值是硬吃爆发保住读条）。 */
     if (sv.kind === 'scaleshield') {
       if (!manual && u.hp / u.maxHp > (sv.at || 0.50)) return false;
-      this.playSpellPose(u);
+      this.playSpellPose(u, sv, 'nature');
       u.shieldHp = Math.max(u.shieldHp, u.maxHp * (sv.shield || 0.30));
       u.shieldT = this.t + (sv.shieldT || 8);
       u.survCd = this.t + sv.cd;
@@ -5192,7 +5197,7 @@ var Simulation = {
         if (r < worst) { worst = r; best = o; }
       }
       if (!best) return false;
-      this.playSpellPose(u);
+      this.playSpellPose(u, sv, u.cls === 'rdruid' ? 'nature' : 'holy');
       this.recordSkillTravel(u, best, sv, u.cls === 'rdruid' ? 'nature' : 'holy');
       best.drT = this.t + (sv.drT || 6);
       best.dr = 1 - (sv.dr || 0.50);
@@ -5273,7 +5278,7 @@ var Simulation = {
     /* 恶魔之门：A 门在脚下、B 门朝己方基地，周围队友各自被分派一个门意图，
        走到 A 门主动交互才传送。每个队友还有 60 秒内置 CD。 */
     if (sp.kind === 'portal') {
-      this.playSpellPose(u);
+      this.playSpellPose(u, sp, 'shadow');
       const pair = this.placeGate(u, sp);
       let assigned = 0;
       for (const a of this.units) {
@@ -5301,7 +5306,7 @@ var Simulation = {
         if (r < worst) { worst = r; pick = o; }
       }
       if (pick) {
-        this.playSpellPose(u);
+        this.playSpellPose(u, sp, 'nature');
         this.recordSkillTravel(u, pick, sp, sp.fxSchool || 'nature');
         this.heal(pick, pick.maxHp * (sp.pct || 0.10), u);
         this.addHot(pick, sp.hot, u);
@@ -5324,7 +5329,7 @@ var Simulation = {
         if (score < worst) { worst = score; pick = o; }
       }
       if (pick) {
-        this.playSpellPose(u);
+        this.playSpellPose(u, sp, 'water');
         this.recordSkillTravel(u, pick, sp, sp.fxSchool || 'water');
         this.heal(pick, pick.maxHp * (sp.pct || 0.10), u);
         if (sp.hot) this.addHot(pick, sp.hot, u);
@@ -5361,7 +5366,7 @@ var Simulation = {
         any = true;
       }
       if (any || manual) {
-        this.playSpellPose(u);
+        this.playSpellPose(u, sp, 'lightning');
         u.suppCd = this.t + sp.cd;
         u.lastFightT = this.t;
         this.fx.push({ kind: 'aoe', ...skillVisualEvent(u, sp), school: sp.fxSchool || sp.style, x: u.x, y: u.y, ...this.mapPosition(u), t: 0, r: R, color: (CLASSES[u.cls] || {}).color });
@@ -5379,7 +5384,7 @@ var Simulation = {
         if (this.distanceBetween(u, o) <= 130) { engaged = true; break; }
       }
       if (engaged || manual) {
-        this.playSpellPose(u);
+        this.playSpellPose(u, sp, 'nature');
         this.placeTotem(u, sp.totem, sp);
         u.suppCd = this.t + sp.cd;
         u.lastFightT = this.t;
@@ -5409,7 +5414,7 @@ var Simulation = {
     /* 心灵之火（innerfire）：给自己挂限时增伤窗口，不需要目标。
        和猎人印记一样占功能槽 CD，交战里顺手开，别空放。 */
     if (sp.kind === 'innerfire') {
-      this.playSpellPose(u);
+      this.playSpellPose(u, sp, 'holy');
       u.burstT = this.t + (sp.burstT || 8);
       u.burstMul = sp.burstMul || 1.10;
       u.burstName = sp.name || '爆发';
@@ -5482,7 +5487,7 @@ var Simulation = {
         if (score < worst) { worst = score; best = o; }
       }
       if (best) {
-        this.playSpellPose(u);
+        this.playSpellPose(u, sp, 'holy');
         this.recordSkillTravel(u, best, sp, sp.fxSchool || 'holy');
         const capHp = best.maxHp * (sp.shield || 0.15);
         best.shieldHp = Math.max(best.shieldHp, capHp);
@@ -5513,7 +5518,7 @@ var Simulation = {
         if (sc > best) { best = sc; pick = o; }
       }
       if (pick) {
-        this.playSpellPose(u);
+        this.playSpellPose(u, sp, 'nature');
         pick.instantT = this.t + (sp.dur || 6);
         u.suppCd = this.t + sp.cd;
         u.cd = Math.max(u.cd, 0.55);
@@ -5537,7 +5542,7 @@ var Simulation = {
       if (score < worst) { worst = score; best = o; }
     }
     if (best) {
-      this.playSpellPose(u);
+      this.playSpellPose(u, sp, 'holy');
       this.recordSkillTravel(u, best, sp, sp.fxSchool || 'holy');
       best.drT = this.t + (sp.drT || 4);
       best.dr = 1 - (sp.dr || 0.30);
@@ -5915,7 +5920,7 @@ var Simulation = {
         picks.push(o);
       }
       if (picks.length >= 2 || manual) {
-        this.playSpellPose(u);
+        this.playSpellPose(u, mb, 'nature');
         for (const o of picks) {
           this.mountCombat(o);
           o.rootT = Math.max(o.rootT || 0, this.t + (mb.root || 3));
@@ -6247,10 +6252,11 @@ var Simulation = {
     return dist(x, y, tgt.x, tgt.y);
   },
 
-  playSpellPose(u) {
+  playSpellPose(u, skill, fallback) {
     if (u.dead) return;
     u.weaponStrike = null;
     u.spellPoseUntil = this.t + INSTANT_SPELL_POSE_TIME;
+    u.handGlowSchool = spellHandSchool(skill, fallback);
   },
 
   playSkillPose(u, skill, target, fallback) {
@@ -6258,7 +6264,7 @@ var Simulation = {
     const school = skill?.fxSchool || skill?.style;
     const pose = skill?.actionPose ?? (skill?.totem || isSpellSchool(school) ? 'spell' : fallback);
     if (pose === 'spell') {
-      this.playSpellPose(u);
+      this.playSpellPose(u, skill);
     } else if (pose === 'ranged') {
       u.weaponStrike = null;
       u.spellPoseUntil = 0;

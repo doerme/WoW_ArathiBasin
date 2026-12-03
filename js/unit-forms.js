@@ -60,7 +60,7 @@ const ANIMALS = {
   },
 };
 
-export function drawQuadruped(rig, batch, form, stride, team, attack = 0, color, outfit) {
+export function drawQuadruped(rig, batch, form, stride, team, attack = 0, color, outfit, handGlow) {
   const shape = ANIMALS[form];
   const { mane, muzzle, torso, chest, chestY, noseZ, head, muzzleSize, legs, hipY, pawX, gait } = shape;
   const coat = color ?? shape.coat;
@@ -83,6 +83,7 @@ export function drawQuadruped(rig, batch, form, stride, team, attack = 0, color,
       const leg = rig.setPivot(side * pawX, hipY, end * 6.3, stride * gait * side * end);
       rig.drawPart(batch, leg, 'block', coat, 0, -(hipY - 2) / 2, 0, legs[0], hipY - 1, legs[1]);
       rig.drawPart(batch, leg, 'block', mane, 0, 1.4 - hipY, 0.85, legs[0] + 0.6, 2.8, legs[2]);
+      if (handGlow && end === 1) rig.drawHandGlow(leg, handGlow, 0, 2.1 - hipY, 1.5);
     }
   }
   rig.drawPart(batch, body, 'block', team, 0, chestY + 5.3, 8, 6.3, 1.5, 2.4, -0.26);
@@ -100,7 +101,7 @@ export function drawQuadruped(rig, batch, form, stride, team, attack = 0, color,
   drawSpecFormGear(rig, batch, form, outfit, headY, headZ);
 }
 
-export function drawMoonkin(rig, batch, stride, casting, team, flare, phase, color, outfit) {
+export function drawMoonkin(rig, batch, stride, casting, team, flare, phase, color, outfit, handGlow) {
   const body = rig.root.matrix;
   const headY = 27.5;
   const headZ = 2;
@@ -120,6 +121,7 @@ export function drawMoonkin(rig, batch, stride, casting, team, flare, phase, col
     rig.drawPart(batch, wing, 'head', 0x554175, 0, -4.7, -1.1, 3.4, 7.8, 4.4);
     rig.drawPart(batch, wing, 'head', team, 0, 0, 0.55, 3.7, 2.3, 3.7);
     rig.drawPart(batch, wing, 'head', 0xb395ce, side * 1.9, -8.75, 0.35, 1.0, 4.7, 2.65, -0.2, side * 0.17);
+    if (handGlow) rig.drawHandGlow(wing, handGlow, side * 1.9, -9.15, 1.3);
   }
   if (flare) {
     for (let i = 0; i < 3; i++) {
@@ -221,7 +223,7 @@ export function drawDracthyr(rig, batch, head, stride, casting, team, skin, ches
   rig.drawPart(batch, body, 'block', gold, fin.x, fin.y + 1.1, fin.z - 0.6, 0.2, 2.2, 1.2, 0, tailSwing * 0.9);
 }
 
-export function drawTree(rig, batch, stride, casting, team, color, outfit) {
+export function drawTree(rig, batch, stride, casting, team, color, outfit, handGlow) {
   const body = rig.root.matrix;
   const headY = 27;
   const headZ = 1.7;
@@ -240,6 +242,7 @@ export function drawTree(rig, batch, stride, casting, team, color, outfit) {
     rig.drawPart(batch, branch, 'taper', bark, 0, -5.5, 0, 2.55, 12, 2.15, 0, side * 0.12);
     rig.drawPart(batch, branch, 'block', bark, side * 2.5, -8.1, 0.7, 1.6, 6.2, 1.45, 0, side * 0.85);
     rig.drawPart(batch, branch, 'head', newLeaf, side * 2.5, -11.2, 0.9, 3.1, 2.8, 2.5);
+    if (handGlow) rig.drawHandGlow(branch, handGlow, side * 2.5, -11.4, 1.8);
     rig.drawPart(batch, branch, 'head', team, side * 1.0, -0.8, 1.8, 2.55, 1.7, 2.05);
   }
   drawSpecFormGear(rig, batch, 'tree', outfit, headY, headZ);

@@ -34,6 +34,12 @@ export function createModelPreview(panel) {
     modelFor: () => appearance || {}, equipmentFor: () => outfit, showIndicators: false, forceEquipmentDetail: true,
   });
   const floor = () => 0;
+
+  function previewHandGlowSchool(cls) {
+    const { attacks = [], burst, heal } = CLASSES[cls].skills || {};
+    const spell = [...attacks, burst, heal].find(skill => skill?.cast) || heal || burst;
+    return spell?.handGlowSchool || spell?.fxSchool || spell?.style || (spell === heal && heal ? 'holy' : 'arcane');
+  }
   new ResizeObserver(() => {
     const { clientWidth: width, clientHeight: height } = panel;
     if (!width || !height) return;
@@ -62,7 +68,7 @@ export function createModelPreview(panel) {
   return {
     update(cls, settings, action, { equipment, fitting = false } = {}) {
       if (unit?.cls !== cls) {
-        unit = { id: 1, cls, role: CLASSES[cls].role, side: 'p', x: 0, y: 0 };
+        unit = { id: 1, cls, role: CLASSES[cls].role, side: 'p', x: 0, y: 0, castStyle: previewHandGlowSchool(cls) };
       }
       appearance = settings;
       outfit = equipment;

@@ -166,7 +166,7 @@ function drawStowedWeapon(rig, batch, pose, root, type, item, side, width, backD
 }
 
 function drawArm(rig, batch, pose, root, side, stride, loadout, motion, mounted, stowed,
-  eatLift, eatingTime, width, color, team, skin, outfit, twoHanded, ranged, mainType) {
+  eatLift, eatingTime, width, color, team, skin, outfit, twoHanded, ranged, mainType, handGlow) {
   const dragon = Boolean(skin);
   const upper = dragon ? 4.22 : 4.24;
   const lower = dragon ? 4.28 : 4.0;
@@ -206,6 +206,7 @@ function drawArm(rig, batch, pose, root, side, stride, loadout, motion, mounted,
   else rig.drawPart(batch, arm, 'panel', dragon ? skin.gold : team, side * 0.19, 0.03, 0.12,
     dragon ? 2.37 : 2.82, 1.64, dragon ? 2.67 : 3.25, 0, side * 0.18);
   if (outfit.hands) drawGlove(rig, batch, wrist, outfit.hands, dragon);
+  if (handGlow) rig.drawHandGlow(wrist, handGlow, 0, dragon ? -1.25 : -0.87, 0.65);
   if (stowed || twoHanded || eatingTime) return;
   if (side === -1 && loadout.grip === 'shield') {
     const anchor = pose.place('weapon', forearm, -0.49, -2.28, 1.71);
@@ -230,7 +231,7 @@ function drawArm(rig, batch, pose, root, side, stride, loadout, motion, mounted,
 }
 
 export function drawBiped(rig, batch, unit, form, stride, casting, loadout, motion, team, color,
-  outfit = EMPTY_OUTFIT, mounted = false, eatingTime = 0, mounting = false) {
+  outfit = EMPTY_OUTFIT, mounted = false, eatingTime = 0, mounting = false, handGlow = null) {
   const pose = rig.biped;
   const root = rig.root.matrix;
   const dragon = form === 'dracthyr';
@@ -274,6 +275,6 @@ export function drawBiped(rig, batch, unit, form, stride, casting, loadout, moti
   for (const side of [-1, 1]) {
     drawLeg(rig, batch, pose, root, side, stride, mounted, eatingTime, width, clothing, skin, outfit, robe);
     drawArm(rig, batch, pose, root, side, stride, loadout, motion, mounted, stowed,
-      eatLift, eatingTime, width, undershirt, team, skin, outfit, twoHanded, ranged, mainType);
+      eatLift, eatingTime, width, undershirt, team, skin, outfit, twoHanded, ranged, mainType, handGlow);
   }
 }

@@ -2,7 +2,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { Scene, Vector3 } from '../lib/three/three.module.min.js';
+import { Color, Matrix4, Scene, Vector3 } from '../lib/three/three.module.min.js';
+import { projectileColors } from '../js/combat-fx.js';
 import equipment from '../js/equipment-appearances.js';
 import { defaultEquipment, UnitFigures } from '../js/unit-figures.js';
 import { riderLift, unitForm } from '../js/unit-forms.js';
@@ -18,6 +19,49 @@ const draw = (figures, form, outfit, unit = {}, pose = {}) => figures.drawUnit(
   { form, yaw: 0, stride: 0, gait: 0, revivedAt: -Infinity, ...pose },
   1, 0, {}, outfit, true,
 );
+
+test('手光分别跟随两只手，随施法派系换色，并在施法结束后消失', () => {
+  const figures = new UnitFigures(new Scene(), 1, { showIndicators: false });
+  const glows = figures.handGlows;
+  const position = new Matrix4();
+  const tint = new Color();
+  const sizeOf = () => {
+    glows.getMatrixAt(0, position);
+    return new Vector3().setFromMatrixColumn(position, 0).length();
+  };
+  for (const form of ['humanoid', 'robe', 'dracthyr', 'moonkin', 'tree', 'bear', 'cat', 'wolf']) {
+    reset(figures);
+    draw(figures, form, undefined, {
+      castKind: 'attack', castStyle: 'bolt', castSkill: { fxSchool: 'water' }, handGlowSchool: 'fire', spellPoseUntil: 1.25,
+    });
+    assert.equal(glows.count, 2, form);
+    const centers = [0, 1].map(i => {
+      glows.getColorAt(i, tint);
+      const water = new Color(projectileColors.water);
+      assert.ok(Math.abs(tint.r / tint.b - water.r / water.b) < 1e-5, form);
+      glows.getMatrixAt(i, position);
+      return new Vector3().setFromMatrixPosition(position);
+    });
+    assert.ok(centers[0].distanceTo(centers[1]) > 3, form);
+  }
+
+  reset(figures);
+  draw(figures, 'robe', undefined, { spellPoseUntil: 1.28, handGlowSchool: 'bolt' });
+  const fullSize = sizeOf();
+  glows.getColorAt(0, tint);
+  const lightning = new Color(projectileColors.lightning);
+  assert.ok(Math.abs(tint.r / tint.b - lightning.r / lightning.b) < 1e-5);
+  reset(figures);
+  draw(figures, 'robe', undefined, { spellPoseUntil: 1.04, handGlowSchool: 'bolt' });
+  assert.ok(sizeOf() < fullSize);
+
+  for (const action of [{ spellPoseUntil: 1 }, { mountCastUntil: 2 }, { mounted: true, spellPoseUntil: 2 },
+    { dead: true, deadT: 0.2, castKind: 'attack' }, { weaponStrike: { time: 0.9, hand: 1, yaw: 0 } }]) {
+    reset(figures);
+    draw(figures, 'humanoid', undefined, { ...action, handGlowSchool: 'fire' });
+    assert.equal(glows.count, 0);
+  }
+});
 
 function reset(figures) {
   for (const mesh of figures.meshes) mesh.count = 0;

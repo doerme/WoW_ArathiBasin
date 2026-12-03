@@ -1,4 +1,5 @@
 import * as THREE from '../lib/three/three.module.min.js';
+import { projectileColors, spellSchool } from './combat-fx.js';
 import { drawMoonkin, drawQuadruped, drawTree, formHeight, modelScale, riderLift, unitForm, unitModelHeight } from './unit-forms.js';
 import { meleeLoadout, strikeMotion } from './melee-loadouts.js';
 import { BipedPose, drawBiped, isWearableForm } from './unit-biped.js';
@@ -26,6 +27,48 @@ const STEED_COATS = {
 };
 const HOOK_PROFILE = [[-0.34, -0.5], [0.31, -0.46], [0.49, -0.17], [0.45, 0.16], [0.23, 0.38], [-0.38, 0.5],
   [-0.15, 0.34], [0.09, 0.14], [0.14, -0.07], [0.02, -0.24], [-0.4, -0.37]];
+function handGlowMaterial() {
+  return new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+    vertexShader: `
+      varying vec2 glowUv;
+      varying vec3 glowColor;
+      void main() {
+        glowUv = uv;
+        glowColor = instanceColor;
+        vec4 center = modelViewMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0);
+        center.xy += position.xy * length(instanceMatrix[0].xyz);
+        gl_Position = projectionMatrix * center;
+      }`,
+    fragmentShader: `
+      varying vec2 glowUv;
+      varying vec3 glowColor;
+      void main() {
+        float halo = max(0.0, 1.0 - length(glowUv - 0.5) * 2.0);
+        float core = smoothstep(0.52, 0.96, halo);
+        gl_FragColor = vec4(glowColor * (1.12 + core), halo * halo * 0.94);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }`,
+  });
+}
+
+function castingHandGlow(unit, time) {
+  const skill = unit.castSkill;
+  const school = spellSchool({ school: unit.castKind
+    ? skill?.handGlowSchool || skill?.fxSchool || skill?.style || unit.castStyle || (unit.castKind === 'heal' ? 'holy' : 'arcane')
+    : unit.handGlowSchool || 'arcane' });
+  const charge = unit.castKind && unit.castDur > 0
+    ? 1 - THREE.MathUtils.clamp((unit.castT - time) / unit.castDur, 0, 1) : 0;
+  const fade = unit.castKind ? 1 : THREE.MathUtils.smoothstep(unit.spellPoseUntil - time, 0, 0.20);
+  const pulse = Math.sin(time * 17 + (unit.id || 0)) * 0.09;
+  return {
+    color: projectileColors[school] ?? projectileColors.arcane,
+    size: (7.4 + charge * 2.0 + pulse * 5) * (0.65 + 0.35 * fade),
+    strength: (0.95 + charge * 0.26 + pulse) * fade * (unit.stealth ? 0.5 : 1),
+  };
+}
+
 function extrudedPart(points, bevel = 0) {
   const outline = new THREE.Shape();
   outline.moveTo(...points[0]);
@@ -279,6 +322,7 @@ export class UnitFigures {
       gearPennon: extrudedPart([[-0.45, 0.5], [0.45, 0.5], [0.5, -0.22], [0.39, -0.43], [0.17, -0.39],
         [0, -0.5], [-0.24, -0.48], [-0.46, -0.33], [-0.5, 0.14]]),
       ring: new THREE.RingGeometry(8.8, 10.1, 24).rotateX(-Math.PI / 2),
+      handGlow: new THREE.PlaneGeometry(1, 1),
     };
     this.opaqueMaterial = new THREE.MeshLambertMaterial();
     this.stealthMaterial = new THREE.MeshLambertMaterial({ transparent: true, opacity: 0.42, depthWrite: false });
@@ -286,6 +330,7 @@ export class UnitFigures {
       transparent: true, opacity: 0.64, depthWrite: false, emissive: 0x1f7899, emissiveIntensity: 0.45,
     });
     this.ringMaterial = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.88, depthWrite: false });
+    this.handGlowMaterial = handGlowMaterial();
     this.root = new THREE.Object3D();
     this.pivot = new THREE.Object3D();
     this.part = new THREE.Object3D();
@@ -303,8 +348,8 @@ export class UnitFigures {
     }
     this.meshes = [];
     this.capacity = capacity;
-    const add = (shape, material, label) => {
-      const mesh = new THREE.InstancedMesh(this.geometries[shape], material, capacity * MAX_PARTS[shape]);
+    const add = (shape, material, label, partsPerUnit = MAX_PARTS[shape]) => {
+      const mesh = new THREE.InstancedMesh(this.geometries[shape], material, capacity * partsPerUnit);
       mesh.name = `unit-figure-${label}-${shape}`;
       mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       mesh.count = 0;
@@ -325,6 +370,8 @@ export class UnitFigures {
     this.stealth = stealth;
     this.spirit = spirit;
     this.rings = add('ring', this.ringMaterial, 'team');
+    this.handGlows = add('handGlow', this.handGlowMaterial, 'spell', 2);
+    this.handGlows.receiveShadow = false;
   }
 
   append(mesh, matrix, color) {
@@ -341,6 +388,16 @@ export class UnitFigures {
     this.matrix.multiplyMatrices(parent, this.part.matrix);
     this.color.set(tint).lerp(this.white, this.hitFlash).multiplyScalar(this.shade);
     this.append(batch[shape], this.matrix, this.color);
+  }
+
+  drawHandGlow(parent, glow, x, y, z) {
+    this.part.position.set(x, y, z);
+    this.part.rotation.set(0, 0, 0);
+    this.part.scale.setScalar(glow.size);
+    this.part.updateMatrix();
+    this.matrix.multiplyMatrices(parent, this.part.matrix);
+    this.color.set(glow.color).multiplyScalar(glow.strength);
+    this.append(this.handGlows, this.matrix, this.color);
   }
 
   setPivot(x, y, z, swing, spread = 0, turn = 0) {
@@ -395,6 +452,7 @@ export class UnitFigures {
     const mounted = unit.mounted && !unit.dead;
     const mounting = !unit.dead && unit.mountCastUntil > time;
     const casting = !unit.dead && (unit.castKind || unit.spellPoseUntil > time);
+    const handGlow = casting && !mounted && !mounting ? castingHandGlow(unit, time) : null;
     /* 坐姿吃喝：state='food' 时强制原地坐姿 —— 禁止站立进食，
        并绑定轻微休闲动画（呼吸起伏），杜绝僵硬静止。
        任何战斗/位移/开旗都会让 unit.state 变掉，姿态下一帧自动切走。 */
@@ -432,20 +490,20 @@ export class UnitFigures {
       case 'bear':
       case 'cat':
       case 'wolf':
-        drawQuadruped(this, batch, form, stride, team, motion.force, color, outfit);
+        drawQuadruped(this, batch, form, stride, team, motion.force, color, outfit, handGlow);
         break;
       case 'moonkin': {
         const duration = CLASSES.bdruid.skills.burst.burstT;
         const flare = !unit.dead && unit.burstT - time > duration - 0.85;
-        drawMoonkin(this, batch, stride, casting, team, flare, time, color, outfit);
+        drawMoonkin(this, batch, stride, casting, team, flare, time, color, outfit, handGlow);
         break;
       }
       case 'tree':
-        drawTree(this, batch, stride, casting, team, color, outfit);
+        drawTree(this, batch, stride, casting, team, color, outfit, handGlow);
         break;
       default:
         drawBiped(this, batch, unit, form, mounted ? 0 : stride, casting, loadout, motion, team,
-          color, outfit, mounted, eating ? time : 0, mounting);
+          color, outfit, mounted, eating ? time : 0, mounting, handGlow);
     }
     if (chase) {
       const top = this.root.position.y + formHeight(form, appearance) * rise;

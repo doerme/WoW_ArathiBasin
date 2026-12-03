@@ -67,6 +67,7 @@ test('瞬发施法、引导和召唤坐骑会结束旧挥击，并保留双持�
   Sim.melee(attacker, target, { s: lightningBolt });
   assert.equal(attacker.weaponStrike, null);
   assert.equal(attacker.spellPoseUntil, Sim.t + 0.3);
+  assert.equal(attacker.handGlowSchool, 'bolt');
   Sim.melee(attacker, target, { s: lavaLash });
   assert.equal(attacker.weaponStrike.hand, -1);
   assert.equal(attacker.spellPoseUntil, 0);
@@ -74,6 +75,7 @@ test('瞬发施法、引导和召唤坐骑会结束旧挥击，并保留双持�
   const scorch = Sim.controlSkills(mage).find(entry => entry.skill.name === '灼烧');
   assert.equal(Sim.castControlled(mage, scorch, target, 0), true);
   assert.equal(mage.spellPoseUntil, Sim.t + 0.3);
+  assert.equal(mage.handGlowSchool, 'fire');
   assert.equal(mage.castKind, '');
   Sim.playSpellPose(hunter);
   Sim.shoot(hunter, target, { s: CLASSES.markhunter.skills.attacks[0] });
@@ -82,6 +84,7 @@ test('瞬发施法、引导和召唤坐骑会结束旧挥击，并保留双持�
   Sim.melee(dh, target, { s: CLASSES.havoc.skills.attacks[0] });
   Sim.beginCast(dh, 'attack', CLASSES.havoc.skills.burst, true, target, null, 1);
   assert.equal(dh.castKind, 'channel');
+  assert.equal(dh.castStyle, 'fel');
   assert.equal(dh.weaponStrike, null);
   assert.ok(Sim.breakCast(dh, dh, 'movement'));
   assert.equal(dh.spellPoseUntil, 0);
@@ -95,4 +98,24 @@ test('瞬发施法、引导和召唤坐骑会结束旧挥击，并保留双持�
   assert.equal(attacker.weaponStrike, null);
   Sim.melee(attacker, target, { s: stormstrike });
   assert.equal(attacker.weaponStrike.hand, 1);
+});
+
+test('读条转为瞬发、瞬发治疗和没有弹道的法术都记录手光派系', () => {
+  Sim.reset();
+  Sim.t = 10;
+  const shaman = Sim.add('p', 'ranged', 'steady', null, 'rstsham');
+  const friend = Sim.add('p', 'melee', 'steady', null, 'warrior');
+  const dk = Sim.add('e', 'melee', 'steady', null, 'fdk');
+  Object.assign(shaman, { x: 300, y: 300 });
+  Object.assign(friend, { x: 316, y: 300, hp: friend.maxHp * 0.65 });
+  Object.assign(dk, { x: 320, y: 300 });
+  shaman.instantT = Sim.t + 1;
+  Sim.beginCast(shaman, 'attack', CLASSES.shaman.skills.burst, true, dk, null, 1);
+  assert.equal(shaman.castStyle, 'bolt');
+  Sim.finishCast(shaman);
+  assert.equal(shaman.handGlowSchool, 'earth');
+  assert.equal(Sim.castSupport(shaman, friend, CLASSES.rstsham.skills.support, true), true);
+  assert.equal(shaman.handGlowSchool, 'water');
+  Sim.castTactical(dk, shaman, CLASSES.fdk.skills.tactical);
+  assert.equal(dk.handGlowSchool, 'shadow');
 });
