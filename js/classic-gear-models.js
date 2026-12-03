@@ -1,19 +1,8 @@
 
-import { Color } from '../lib/three/three.module.min.js';
+import { arc, bar, drawGearParts, gearPalette, gem as disc, panel as visor, part, pin, plate, point, ring } from './gear-parts.js';
 
 // The catalog supplies item identity and colors. Each model below is an original
 // assembly in the local coordinates of the head, shoulder, or weapon socket.
-const part = (shape, tone, x, y, z, w, h, d, rx = 0, rz = 0) =>
-  ({ shape, tone, x, y, z, w, h, d, rx, rz });
-const plate = (...args) => part('gearPlate', ...args);
-const arc = (...args) => part('gearArc', ...args);
-const visor = (...args) => part('panel', ...args);
-const point = (...args) => part('blade', ...args);
-const disc = (...args) => part('head', ...args);
-const bar = (...args) => part('block', ...args);
-const ring = (...args) => part('gearRing', ...args);
-const pin = (x, y, z, size = 0.14) => disc('bright', x, y, z, size, size, size * 0.6);
-
 function mirror(parts, side = -1) {
   return parts.map(piece => ({ ...piece, x: side * piece.x, rz: side * piece.rz }));
 }
@@ -287,19 +276,6 @@ const weapons = {
     bar('bright', 0, 0.31, 1.01, 1.32, 0.17, 0.19)]),
 };
 
-const palettes = new WeakMap();
-function palette(item) {
-  if (!palettes.has(item)) {
-    palettes.set(item, {
-      base: item.color,
-      trim: item.trim,
-      shade: new Color(item.color).multiplyScalar(0.49),
-      bright: new Color(item.trim).lerp(new Color(0xffffff), 0.28),
-    });
-  }
-  return palettes.get(item);
-}
-
 export function classicGearModel(item) {
   if (!item?.source) return undefined;
   if (item.grip) return weapons[item.source.itemId];
@@ -317,13 +293,8 @@ export function drawClassicGear(rig, batch, anchor, item, dragon = false, side =
   const model = classicGearModel(item);
   if (!model) return false;
   const mesh = dragon ? model.dragon : model;
-  const materials = palette(item);
-  const draw = parts => {
-    for (const p of parts) {
-      rig.drawPart(batch, anchor, p.shape, materials[p.tone], p.x * side, p.y, p.z, p.w, p.h, p.d, p.rx, p.rz * side);
-    }
-  };
-  draw(mesh.silhouette);
-  if (rig.equipmentDetail) draw(mesh.detail);
+  const materials = gearPalette(item);
+  drawGearParts(rig, batch, anchor, materials, mesh.silhouette, side);
+  if (rig.equipmentDetail) drawGearParts(rig, batch, anchor, materials, mesh.detail, side);
   return true;
 }

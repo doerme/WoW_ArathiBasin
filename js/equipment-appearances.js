@@ -2,6 +2,8 @@
 const EQUIPMENT_APPEARANCES = (() => {
   const classic = typeof module === 'object' && module.exports
     ? require('./classic-equipment.js') : CLASSIC_EQUIPMENT;
+  const signatures = typeof module === 'object' && module.exports
+    ? require('./spec-equipment.js') : SPEC_EQUIPMENT;
   const slots = {
     head: '头盔', shoulder: '肩膀', chest: '衣服', legs: '裤子', back: '披风',
     hands: '手套', mainHand: '主手', offHand: '副手',
@@ -13,6 +15,8 @@ const EQUIPMENT_APPEARANCES = (() => {
     战士: 'plate', 圣骑士: 'plate', 死亡骑士: 'plate',
   };
   const armorNames = { cloth: '布甲', leather: '皮甲', mail: '锁甲', plate: '板甲' };
+  const specCuts = { cloth: [0.96, 1.12, 'lapel'], leather: [1, 0.96, 'split'],
+    mail: [1.06, 1, 'scale'], plate: [1.13, 1.06, 'inlay'] };
   const armorStyles = {
     cloth: [
       { id: 'starweave', name: '星纹', color: '#525ba0', trim: '#acbbfd' },
@@ -104,6 +108,7 @@ const EQUIPMENT_APPEARANCES = (() => {
   const items = new Map();
   const bySlot = Object.fromEntries(Object.keys(slots).map(slot => [slot, []]));
   const templates = new Map();
+  const specTemplates = new Map();
 
   function addPiece(slot, item) {
     items.set(item.id, item);
@@ -112,12 +117,35 @@ const EQUIPMENT_APPEARANCES = (() => {
 
   function addWeapon(type, appearance, hand) {
     const cut = appearance.source ? classicWeaponCuts[appearance.source.itemId]
-      : appearance.id.startsWith('miststeel-') ? 0 : 1;
+      : appearance.spec || appearance.id.startsWith('miststeel-') ? 0 : 1;
     const item = { ...type, ...appearance, detail: type.name, geometry: { model: type.model, cut } };
     items.set(item.id, item);
     for (const slot of ['mainHand', 'offHand']) {
-      if (type[slot] && (!hand || hand === slot)) bySlot[slot].push(item);
+      if (hand && hand !== slot) delete item[slot];
+      if (item[slot]) bySlot[slot].push(item);
     }
+  }
+
+  const weaponsByType = new Map([...weaponTypes, ...addedWeaponTypes].map(type => [type.id, type]));
+  for (const [spec, kit] of Object.entries(signatures)) {
+    const { name, armor: armorType, color, trim, accent } = kit;
+    const style = { spec, kit, color, trim, accent };
+    const outfit = {};
+    for (const [slot, suffix] of Object.entries({ ...armorPieces, back: '披风' })) {
+      const id = `spec-${spec}-${slot}`;
+      addPiece(slot, { ...style, id, name: name + ' · ' + suffix, armorType,
+        detail: slot === 'back' ? slots.back : armorNames[armorType], geometry: armorGeometry(slot, specCuts[armorType]) });
+      outfit[slot] = id;
+    }
+    for (const slot of ['mainHand', 'offHand']) {
+      if (!kit[slot]) continue;
+      const [type, modelKey, name] = kit[slot];
+      const id = `spec-${spec}-${slot}`;
+      const mirrored = slot === 'offHand' && modelKey === kit.mainHand[1];
+      addWeapon(weaponsByType.get(type), { ...style, id, name, modelKey, [slot]: [spec], mirrored }, slot);
+      outfit[slot] = id;
+    }
+    specTemplates.set(spec, { name, slots: outfit });
   }
 
   for (const [armorType, styles] of Object.entries(armorStyles)) {
@@ -150,11 +178,11 @@ const EQUIPMENT_APPEARANCES = (() => {
       addWeapon(type, { ...style, id: style.id + '-' + type.id, name: style.name + type.name });
     }
   }
-  const weaponsByType = new Map([...weaponTypes, ...addedWeaponTypes].map(type => [type.id, type]));
   for (const { type, slot, ...appearance } of classic.weapons) addWeapon(weaponsByType.get(type), appearance, slot);
 
   function choices(cls, family, slot) {
     return bySlot[slot].filter(item => {
+      if (item.spec) return item.spec === cls;
       if (item.grip) return item[slot].includes(cls);
       if (item.family) return item.family === family;
       return !item.armorType || item.armorType === armorByFamily[family];
@@ -163,6 +191,7 @@ const EQUIPMENT_APPEARANCES = (() => {
 
   const item = id => items.get(id);
   const templateFor = family => templates.get(family);
+  const specTemplateFor = cls => specTemplates.get(cls);
   const allowsOffHand = outfit => item(outfit?.mainHand)?.grip === 'single';
 
   function changeSlot(outfit, slot, id) {
@@ -184,6 +213,6 @@ const EQUIPMENT_APPEARANCES = (() => {
     return parts;
   }
 
-  return { slots, choices, item, appearances: () => [...items.values()], templateFor, allowsOffHand, changeSlot, resolve };
+  return { slots, choices, item, appearances: () => [...items.values()], templateFor, specTemplateFor, allowsOffHand, changeSlot, resolve };
 })();
 if (typeof module === 'object' && module.exports) module.exports = EQUIPMENT_APPEARANCES;

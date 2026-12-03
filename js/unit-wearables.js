@@ -1,10 +1,17 @@
 
-import { drawClassicGear } from './classic-gear-models.js';
+import { drawClassicGear, hasClassicGear } from './classic-gear-models.js';
+import { drawSpecChest, drawSpecCloak, drawSpecGlove, drawSpecHelmet, drawSpecLegs, drawSpecShoulder } from './spec-armor-models.js';
+import { drawSpecWeapon } from './spec-weapon-models.js';
 
 const PLATE = 0xbecbd0;
 const GRIP = 0x594737;
 
+export function hasDetailedEquipment(outfit) {
+  return hasClassicGear(outfit) || Object.values(outfit).some(item => item?.kit);
+}
+
 export function drawHelmet(rig, batch, anchor, item, dragon) {
+  if (item.kit) return drawSpecHelmet(rig, batch, anchor, item, dragon);
   if (drawClassicGear(rig, batch, anchor, item, dragon)) return;
   const { width, length, trim } = item.geometry;
   if (!dragon) {
@@ -31,6 +38,7 @@ export function drawHelmet(rig, batch, anchor, item, dragon) {
 }
 
 export function drawChestArmor(rig, batch, anchor, item, width, dragon) {
+  if (item.kit) return drawSpecChest(rig, batch, anchor, item, width, dragon);
   const { width: cut, length, trim } = item.geometry;
   const depth = dragon ? 3.08 : 3.55;
   const middle = dragon ? 19 : 18.6;
@@ -54,6 +62,7 @@ export function drawChestArmor(rig, batch, anchor, item, width, dragon) {
 }
 
 export function drawPauldron(rig, batch, arm, item, side, dragon) {
+  if (item.kit) return drawSpecShoulder(rig, batch, arm, item, side, dragon);
   if (drawClassicGear(rig, batch, arm, item, dragon, side)) return;
   const { width, length, trim } = item.geometry;
   const rigid = item.armorType === 'plate' || item.armorType === 'mail';
@@ -71,6 +80,7 @@ export function drawPauldron(rig, batch, arm, item, side, dragon) {
 }
 
 export function drawLegArmor(rig, batch, hip, knee, item, dragon, robe) {
+  if (item.kit) return drawSpecLegs(rig, batch, hip, knee, item, dragon, robe);
   const { width, length, trim } = item.geometry;
   const depth = dragon ? 1.35 : 1.92;
   const span = (dragon ? 2.24 : 3.12) * width;
@@ -90,6 +100,7 @@ export function drawLegArmor(rig, batch, hip, knee, item, dragon, robe) {
 }
 
 export function drawGlove(rig, batch, wrist, item, dragon) {
+  if (item.kit) return drawSpecGlove(rig, batch, wrist, item, dragon);
   const { width, length, trim } = item.geometry;
   const span = (dragon ? 1.78 : 2.34) * width;
   rig.drawPart(batch, wrist, 'panel', item.color, 0, 0.46, 0, span,
@@ -103,6 +114,7 @@ export function drawGlove(rig, batch, wrist, item, dragon) {
 }
 
 export function drawCloak(rig, batch, anchor, item, width, stride, mounted) {
+  if (item.kit) return drawSpecCloak(rig, batch, anchor, item, width, stride, mounted);
   const { width: cut, length: drop, trim } = item.geometry;
   const span = width * 0.85 * cut;
   const length = (mounted ? 7.3 : 15.8) * drop;
@@ -124,7 +136,7 @@ export function drawCloak(rig, batch, anchor, item, width, stride, mounted) {
 }
 
 export function drawHeldWeapon(rig, batch, anchor, type, item, heavy = false, team = PLATE) {
-  if (drawClassicGear(rig, batch, anchor, item)) return;
+  if (drawSpecWeapon(rig, batch, anchor, item) || drawClassicGear(rig, batch, anchor, item)) return;
   const cut = item?.geometry.cut ?? 0;
   const body = item?.color ?? GRIP;
   const metal = item?.trim ?? PLATE;

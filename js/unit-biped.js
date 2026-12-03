@@ -1,5 +1,6 @@
 
 import { Color, Object3D, Vector3 } from '../lib/three/three.module.min.js';
+import { gearPalette } from './gear-parts.js';
 import { drawDracthyr, dracthyrSkin } from './unit-forms.js';
 import {
   drawChestArmor, drawCloak, drawGlove, drawHeldWeapon, drawHelmet, drawLegArmor, drawPauldron,
@@ -96,16 +97,23 @@ function drawHumanCore(rig, batch, body, head, width, color, wearingHelmet, team
   if (!wearingHelmet) rig.drawPart(batch, head, 'head', LEATHER, 0, 0.77, -0.3, 2.37, 2.53, 2.06);
 }
 
-function drawRobe(rig, batch, root, side, width, color, trim, stride, mounted, sitting) {
+function drawRobe(rig, batch, root, side, width, item, clothing, stride, mounted, sitting) {
   const span = width * (mounted ? 0.38 : 0.45);
   const folded = mounted || sitting;
   const length = folded ? 5.35 : 9.3;
   const pitch = folded ? -0.74 : -0.13 + side * stride * 0.17;
   const x = side * width * (mounted ? 0.25 : 0.19);
-  rig.drawPart(batch, root, 'panel', color, x, 11.48 - length / 2, folded ? 2.5 : 2.0,
+  rig.drawPart(batch, root, 'panel', item?.color ?? clothing, x, 11.48 - length / 2, folded ? 2.5 : 2.0,
     span, length, folded ? 3.55 : 5.55, pitch, -side * 0.11);
-  rig.drawPart(batch, root, 'panel', trim, x, 11.73 - length * 0.83, folded ? 4.05 : 4.64,
+  rig.drawPart(batch, root, 'panel', item?.trim ?? BELT, x, 11.73 - length * 0.83, folded ? 4.05 : 4.64,
     span * 0.72, 0.73, 0.46, pitch, -side * 0.11);
+  if (item?.kit) {
+    const front = folded ? 4.06 : 4.9;
+    rig.drawPart(batch, root, 'gearPennon', gearPalette(item).shade, x + side * span * 0.13,
+      11.48 - length * 0.44, front, span * 0.58, length * 0.75, 0.35, pitch, -side * 0.08);
+    if (rig.equipmentDetail) rig.drawPart(batch, root, 'gearEdge', item.trim, x + side * span * 0.11,
+      11.48 - length * 0.57, front + 0.24, 0.3, length * 0.47, 0.22, pitch, -side * 0.12);
+  }
 }
 
 function drawLeg(rig, batch, pose, root, side, stride, mounted, eatingTime, width, clothing, skin, outfit, robe) {
@@ -135,7 +143,7 @@ function drawLeg(rig, batch, pose, root, side, stride, mounted, eatingTime, widt
     }
   }
   if (outfit.legs) drawLegArmor(rig, batch, hip, knee, outfit.legs, dragon, robe && !mounted);
-  if (robe) drawRobe(rig, batch, root, side, width, outfit.chest?.color ?? clothing, outfit.chest?.trim ?? BELT, stride, mounted, sitting);
+  if (robe) drawRobe(rig, batch, root, side, width, outfit.chest, clothing, stride, mounted, sitting);
 }
 
 function drawArm(rig, batch, pose, root, side, stride, casting, loadout, motion, mounted, eatLift,
@@ -188,12 +196,13 @@ function drawArm(rig, batch, pose, root, side, stride, casting, loadout, motion,
     const item = side === 1 ? loadout.main : loadout.off;
     const type = item?.model ?? loadout.weapon ?? (side === 1 ? loadout.grip : undefined);
     if (type === 'bow' || type === 'staff') {
-      const pitch = type === 'bow' ? -0.05 : casting && item?.source ? 1.35 : -0.21;
+      const pitch = type === 'bow' ? -0.05 : casting && (item?.source || item?.kit) ? 1.35 : -0.21;
       const anchor = pose.place('weapon', wrist, 0.64, -0.24, 0.67, pitch);
       drawHeldWeapon(rig, batch, anchor, type, item);
     } else if (type && type !== 'fists') {
+      const roll = type === 'sword' && item?.spec && loadout.grip === 'dual' ? -side * 0.14 : side * 0.2;
       const anchor = pose.place('weapon', wrist, side * 0.27, -0.22, 0.41,
-        type === 'fist' ? Math.PI : -2.55, side * 0.2);
+        type === 'fist' ? Math.PI : -2.55, roll);
       drawHeldWeapon(rig, batch, anchor, type, item);
     }
   }

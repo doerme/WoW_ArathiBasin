@@ -1,4 +1,5 @@
 import { modelOverride } from './visual-config.js';
+import { drawSpecFormGear } from './spec-form-armor.js';
 
 const CLASS_FORMS = {
   gdruid: 'bear', fdruid: 'cat', bdruid: 'moonkin', rdruid: 'tree', druid: 'tree',
@@ -59,7 +60,7 @@ const ANIMALS = {
   },
 };
 
-export function drawQuadruped(rig, batch, form, stride, team, attack = 0, color) {
+export function drawQuadruped(rig, batch, form, stride, team, attack = 0, color, outfit) {
   const shape = ANIMALS[form];
   const { mane, muzzle, torso, chest, chestY, noseZ, head, muzzleSize, legs, hipY, pawX, gait } = shape;
   const coat = color ?? shape.coat;
@@ -96,13 +97,16 @@ export function drawQuadruped(rig, batch, form, stride, team, attack = 0, color)
     rig.drawPart(batch, body, 'head', mane, 0, 8.5, -14.5, 2.4, 2.7, 6.5, -0.45);
     rig.drawPart(batch, body, 'head', muzzle, stride, 6.3, -17.4, 1.42, 1.5, 3.1, -0.45);
   }
+  drawSpecFormGear(rig, batch, form, outfit, headY, headZ);
 }
 
-export function drawMoonkin(rig, batch, stride, casting, team, flare, phase, color) {
+export function drawMoonkin(rig, batch, stride, casting, team, flare, phase, color, outfit) {
   const body = rig.root.matrix;
+  const headY = 27.5;
+  const headZ = 2;
   rig.drawPart(batch, body, 'head', color ?? 0x775b98, 0, 17, 0, 10.6, 12.6, 7.8);
   rig.drawPart(batch, body, 'head', 0xd0b9db, 0, 17.5, 4.4, 7.1, 9.4, 4.4);
-  rig.drawPart(batch, body, 'head', 0x9f80ba, 0, 27.5, 2, 6.3, 6.2, 5.7);
+  rig.drawPart(batch, body, 'head', 0x9f80ba, 0, headY, headZ, 6.3, 6.2, 5.7);
   rig.drawPart(batch, body, 'taper', 0xe2ab59, 0, 25.7, 7.9, 2.25, 3.1, 2.25, Math.PI / 2);
   for (const side of [-1, 1]) {
     rig.drawPart(batch, body, 'head', 0xf5dca3, side * 2.3, 28.3, 6.45, 1.5, 1.5, 1.1);
@@ -124,6 +128,7 @@ export function drawMoonkin(rig, batch, stride, casting, team, flare, phase, col
         Math.cos(angle) * 8, 1.6, 3, 1.6, 0, angle);
     }
   }
+  drawSpecFormGear(rig, batch, 'moonkin', outfit, headY, headZ);
 }
 
 /* 龙人（唤魔师真身）—— 对齐 dracthyr_demo.html 低模形象：
@@ -216,12 +221,14 @@ export function drawDracthyr(rig, batch, head, stride, casting, team, skin, ches
   rig.drawPart(batch, body, 'block', gold, fin.x, fin.y + 1.1, fin.z - 0.6, 0.2, 2.2, 1.2, 0, tailSwing * 0.9);
 }
 
-export function drawTree(rig, batch, stride, casting, team, color) {
+export function drawTree(rig, batch, stride, casting, team, color, outfit) {
   const body = rig.root.matrix;
+  const headY = 27;
+  const headZ = 1.7;
   const bark = color ?? 0x90643e, dark = 0x665035, leaf = 0x5c9c48, newLeaf = 0x9dcb62;
   rig.drawPart(batch, body, 'taper', bark, 0, 17.3, 0, 7.0, 18.7, 6.4);
   rig.drawPart(batch, body, 'block', dark, 0, 18, 5.15, 2.3, 12, 1.9, -0.05, -0.18);
-  rig.drawPart(batch, body, 'head', bark, 0, 27, 1.7, 4.9, 5.7, 4.8);
+  rig.drawPart(batch, body, 'head', bark, 0, headY, headZ, 4.9, 5.7, 4.8);
   rig.drawPart(batch, body, 'head', leaf, 0, 34, 0, 7.8, 5.5, 6.3);
   for (const side of [-1, 1]) {
     rig.drawPart(batch, body, 'head', side < 0 ? newLeaf : leaf, side * 5.9, 31.7, -1.6, 4.7, 3.8, 4.1);
@@ -235,4 +242,5 @@ export function drawTree(rig, batch, stride, casting, team, color) {
     rig.drawPart(batch, branch, 'head', newLeaf, side * 2.5, -11.2, 0.9, 3.1, 2.8, 2.5);
     rig.drawPart(batch, branch, 'head', team, side * 1.0, -0.8, 1.8, 2.55, 1.7, 2.05);
   }
+  drawSpecFormGear(rig, batch, 'tree', outfit, headY, headZ);
 }
