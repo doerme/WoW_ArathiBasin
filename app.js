@@ -602,7 +602,7 @@ function refreshSquad() {
 
 /* ---------------- 团队框架：8 小队 · 拖放编队 · 右键下令 ----------------
    框架只管「谁跟谁一队」和「给谁下命令」，不打乱单位 AI 的战斗打法。
-   未编队 = 预备队，由 AI 调度器自由发挥；编队 = 玩家指挥的基本单位。 */
+   15 人全在 1–8 队里；没被玩家下令的队由 AI 调度器自由发挥，编队 = 玩家指挥的基本单位。 */
 function raidTargets() {
   if (Sim.commandTargets) return Sim.commandTargets() || [];
   return (Sim.nodes || []).map((n, i) => ({ id: i, name: n.name, num: true }));
@@ -644,7 +644,7 @@ function buildRaidFrame(force) {
   const orderSig = Sim.raidOrders.p.map(o => o && Sim.t < o.until ? o.verb + '@' + o.node : '').join('|');
   const soloSig = Object.keys(Sim.raidUnitOrders.p).map(id =>
     id + ':' + Sim.raidUnitOrders.p[id].orderId).join(',');
-  const sig = JSON.stringify([st.squads, st.reserve]) + '|' + orderSig + '|' + soloSig;
+  const sig = JSON.stringify(st.squads) + '|' + orderSig + '|' + soloSig;
   if (force || sig !== raidFrameSig) {
     raidFrameSig = sig;
     host.innerHTML = st.squads.map((ids, g) => {
@@ -656,9 +656,6 @@ function buildRaidFrame(force) {
         + '<span class="ord" title="' + badge + '">' + badge + '</span></div>'
         + '<div class="raid-slots">' + slots + '</div></div>';
     }).join('');
-    const pool = $('raid-reserve');
-    pool.innerHTML = '<span class="lbl">预备队</span>'
-      + st.reserve.map(id => raidSlotHtml(id)).join('');
   }
   /* 每帧只改血条与选中态，不重建 DOM —— 拖拽中节点不会被换掉 */
   for (const el of host.querySelectorAll('.raid-slot[data-id]')) {
@@ -675,9 +672,7 @@ function buildRaidFrame(force) {
     el.title = ((CLASSES[u.cls] || {}).name || u.cls) + ' · ' + pct + '% · ' + Sim.taskText(u)
       + '（右键单人指挥）';
   }
-  const panel = $('raid-panel');
-  /* 备战期允许拖放编队（托管与否都能先排好队），开战后恢复托管禁用 */
-  if (panel) panel.classList.toggle('disabled', !!Sim.delegate && phase !== 'prep');
+  /* 团队框架任何时候可用（包括托管中）：玩家命令优先生效，AI 兜底 */
 }
 function showRaidResult(res) {
   if (!res || !res.message) return;
@@ -729,11 +724,11 @@ function bindRaidCommands() {
     toggle.textContent = hidden ? '展开' : '收起';
   });
   /* 常用话术按钮：一点即下达整句口语（拆分条逐条走命令总线）。
-     托管开启时 panel.disabled 已 pointer-events:none，这里再兜一层判断。 */
+     托管开启时按钮置灰（refreshDelegateToggle），这里只兜非按钮点击。 */
   const callouts = $('raid-callouts');
   if (callouts) callouts.addEventListener('click', e => {
     const b = e.target.closest('button[data-callout]');
-    if (!b || Sim.delegate || !Sim.playerCallout) return;
+    if (!b || b.disabled || !Sim.playerCallout) return;
     const text = b.dataset.callout;
     const res = Sim.playerCallout(text);
     /* 逐条回执：一条话术里哪几条成了、哪几条没成，一眼看清 */
@@ -748,7 +743,6 @@ function bindRaidCommands() {
     const slot = e.target.closest('.raid-slot[data-id]');
     if (!gh && !slot) return;
     e.preventDefault();
-    if (Sim.delegate) return;
     const grp = gh || (slot && slot.closest('.raid-grp'));
     if (slot && (!grp || !e.altKey)) {
       const id = Number(slot.dataset.id);
@@ -767,20 +761,18 @@ function bindRaidCommands() {
     } else raidSelected = new Set([id]);
     buildRaidFrame();
   });
-  /* HTML5 拖放：头像 → 小队框 / 预备队 */
+  /* HTML5 拖放：头像 → 小队框（随时可拖，含托管中） */
   panel.addEventListener('dragstart', e => {
     const slot = e.target.closest('.raid-slot[data-id]');
-    if (!slot || (Sim.delegate && phase !== 'prep')) { e.preventDefault(); return; }
+    if (!slot) { e.preventDefault(); return; }
     e.dataTransfer.setData('text/plain', slot.dataset.id);
     e.dataTransfer.effectAllowed = 'move';
     e.target.classList.add('drag');
   });
   panel.addEventListener('dragend', e => e.target.classList.remove('drag'));
-  const zones = [$('raid-grid'), $('raid-reserve')];
-  for (const zone of zones) {
-    if (!zone) continue;
+  const zone = $('raid-grid');
+  if (zone) {
     zone.addEventListener('dragover', e => {
-      if (Sim.delegate && phase !== 'prep') return;
       e.preventDefault();
       const grp = e.target.closest('.raid-grp');
       for (const el of zone.querySelectorAll('.raid-grp.over')) el.classList.remove('over');
@@ -789,8 +781,8 @@ function bindRaidCommands() {
     zone.addEventListener('drop', e => {
       e.preventDefault();
       const grp = e.target.closest('.raid-grp');
-      const g = grp ? Number(grp.dataset.g) : -1;
-      const res = Sim.assignSquad('p', e.dataTransfer.getData('text/plain'), g);
+      if (!grp) return; /* 没拖到具体小队就忽略 */
+      const res = Sim.assignSquad('p', e.dataTransfer.getData('text/plain'), Number(grp.dataset.g));
       showRaidResult(res);
       buildRaidFrame(true);
     });
@@ -1064,13 +1056,6 @@ function refreshPlayerCmd() {
 function bindPlayerCommand() {
   const inp = $('pc-input'), btn = $('pc-send'), quick = $('pc-quick');
   if (!inp || !btn) return;
-  /* 文字指令退居「高级指令」：团队框架是主操作面，这里只放解析入口。 */
-  const adv = $('pc-advanced-toggle'), body = $('pc-advanced-body');
-  if (adv && body) adv.addEventListener('click', () => {
-    body.hidden = !body.hidden;
-    adv.textContent = body.hidden ? '高级指令 ▾' : '高级指令 ▴';
-    if (!body.hidden) inp.focus();
-  });
   const send = (textOverride) => {
     if (!Sim.supportsPlayerCommand) return;
     const text = String(textOverride != null ? textOverride : inp.value).trim();
@@ -1115,16 +1100,18 @@ function refreshPlayerCommandPanel() {
 
 function refreshDelegateToggle() {
   const on = Sim.delegate;
-  const btn = $('pc-delegate'), pad = $('pc-pad'), adv = $('pc-advanced-body');
+  const btn = $('pc-delegate'), pad = $('pc-pad');
   if (!btn) return;
   btn.textContent = '指挥托管：' + (on ? '开' : '关');
   btn.style.borderColor = on ? 'var(--gold)' : 'var(--line2)';
   btn.style.color = on ? 'var(--gold)' : '';
   if (pad) { pad.style.opacity = on ? '0.35' : '1'; pad.style.pointerEvents = on ? 'none' : ''; }
-  if (adv) adv.style.opacity = on ? '0.35' : '1';
-  const sendBtn = $('pc-send'), inp = $('pc-input');
-  if (sendBtn) sendBtn.disabled = on;
-  if (inp) inp.disabled = on;
+  /* 托管开启：只置灰常用话术按钮；输入框和团队框架保持可用 */
+  const co = $('raid-callouts');
+  if (co) {
+    co.style.opacity = on ? '0.4' : '1';
+    for (const b of co.querySelectorAll('button[data-callout]')) b.disabled = on;
+  }
   buildRaidFrame();
 }
 

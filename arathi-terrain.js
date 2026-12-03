@@ -714,6 +714,17 @@ function arathiGroundBlock(x, y, tx, ty, layer, nextLayer) {
   if (layer !== 'r' && nextLayer !== 'r' && layer !== nextLayer) {
     return nextLayer < layer ? 'drop' : 'cliff';
   }
+  /* 岛的沙滩只在东西两个缺口附近能进（beachAt 的注释就是设计意图）。
+     其余岸段是死口袋 —— 三面崖、一面向水，上来就出不去：
+     恶魔猎手滑翔落水走上岛缘死角、全方向崖壁、整局卡死（真实战报）。
+     不管从水里还是从外侧干地进来，缺口外一律算崖壁。 */
+  if (layer !== 'r' && nextLayer !== 'r'
+      && !beachAt(x, y) && beachAt(tx, ty)) {
+    let nearBay = false;
+    for (const b of BAYS)
+      if (Math.hypot(tx - b.x, ty - b.y) < 70) { nearBay = true; break; }
+    if (!nearBay) return 'cliff';
+  }
   if (layer !== 'r' && nextLayer !== 'r' && nextLayer === 1 && inIsland(tx, ty)
       && terrainK(x, y, TERRAIN_BS) > 1 && terrainK(tx, ty, TERRAIN_BS) <= 1) return 'cliff';
   return arathiSteepGround(tx, ty) ? 'slope' : null;
@@ -766,6 +777,16 @@ function arathiDropLanding(x, y, tx, ty) {
     if (!arathiCanStand(nx, ny)) continue;
     if (arathiWallOnSegment(x, y, nx, ny)) return null;
     const landing = traceArathiGround(nx, ny, tx, ty);
+    /* 不许跳进岛的沙滩死口袋：最终落点在岛上干沙滩、又不在缺口附近时，
+       这条跳水路线直接作废（上了岸就再也出不来）。
+       注意只看最终落点 —— 跳崖落水本来就要先掠过岸边沙滩像素。 */
+    if (inIsland(landing.x, landing.y) && !inRiver(landing.x, landing.y)
+        && beachAt(landing.x, landing.y)) {
+      let nearBay = false;
+      for (const b of BAYS)
+        if (Math.hypot(landing.x - b.x, landing.y - b.y) < 70) { nearBay = true; break; }
+      if (!nearBay) return null;
+    }
     return { x: landing.x, y: landing.y };
   }
   return null;

@@ -309,6 +309,9 @@ const Canyon = {
     const enemyFlag = sim.flags[this.other(side)];
     const direction = side === 'p' ? 1 : -1;
     const slot = unit.canyonLane || 0;
+    /* lane 越界兜底：守备组 lane 按 10 人编制设计，人数一旦超编 lane 可能超出
+       midfield 范围，裸取 midfield[slot] 会直接崩（同 commandOverride 的写法）。 */
+    const mid = () => midfield[slot] || midfield[0];
     /* 优势判断：可用人数差 ≥2 才算明确的优/劣。
        劣势收缩防守（突击组压回中场，不强行进攻）；优势全军压上冲旗。 */
     const alive = s => sim.units.filter(u => !u.dead && u.side === s).length;
@@ -351,7 +354,7 @@ const Canyon = {
          优势压上：全军 rush 直奔敌旗。 */
       if (enemyFlag.status !== 'dropped' && enemyFlag.status !== 'carried'
           && outnumbered && unit.canyonPriority >= 1) {
-        return { kind: 'intercept', point: { x: midfield[slot].x - 102 * direction, y: midfield[slot].y } };
+        return { kind: 'intercept', point: { x: mid().x - 102 * direction, y: mid().y } };
       }
       const point = enemyFlag.status === 'dropped' ? enemyFlag : this.routePoint(unit, false, slot);
       return { kind: 'attack', point, rush: runner || advantage };
@@ -363,7 +366,7 @@ const Canyon = {
         rush: dist(unit.x, unit.y, home.carrier.x, home.carrier.y) > 190,
       };
       if (home.status === 'dropped') return { kind: 'recover', point: home, rush: true };
-      return { kind: 'intercept', point: { x: midfield[slot].x - 102 * direction, y: midfield[slot].y } };
+      return { kind: 'intercept', point: { x: mid().x - 102 * direction, y: mid().y } };
     }
     if (home.status === 'dropped' && dist(unit.x, unit.y, home.x, home.y) < 260) {
       return { kind: 'recover', point: home, rush: true };

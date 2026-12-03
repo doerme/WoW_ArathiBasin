@@ -216,10 +216,6 @@
     color:#ffd166; text-shadow:0 1px 2px #000}
   #raid-menu button.cancel{color:#e39a80; border-top:1px dashed var(--line2); margin-top:2px}
   #raid-menu button.cancel:hover{background:#3a221d; border-color:#a04b3c; color:#ffb59a}
-  .raid-reserve{margin-top:5px; display:flex; align-items:center; gap:4px; flex-wrap:wrap}
-  .raid-reserve .lbl{font-size:9px; color:#7c8469; flex:none}
-  .raid-reserve .raid-slots{display:contents}
-  .raid-reserve .raid-slot{flex:0 0 26px; height:22px}
   .raid-callouts{display:flex; flex-wrap:wrap; gap:3px; margin-bottom:6px;
     padding-bottom:6px; border-bottom:1px dashed var(--line2)}
   .raid-callouts .cl-title{width:100%; font-size:9px; color:#8f987e; margin-bottom:1px}
@@ -868,34 +864,31 @@
 
     <div class="side">
       <div class="panel" id="player-command-panel" hidden>
-        <div class="ph">玩 家 指 挥<span class="sub"><button type="button" id="pc-advanced-toggle" class="raid-toggle">高级指令 ▾</button></span></div>
+        <div class="ph">玩 家 指 挥</div>
         <div class="pc-row" id="pc-delegate-row" style="display:flex; align-items:center; gap:8px; margin-bottom:6px;">
           <button id="pc-delegate" type="button" style="flex:none; border-color:var(--gold); color:var(--gold);">指挥托管：开</button>
-          <span style="font-size:10px; color:#8a927a; line-height:1.4;">开启后我方部队由 AI 指挥官全权调度，玩家指挥停用；关闭则自由发挥并恢复指挥</span>
+          <span style="font-size:10px; color:#8a927a; line-height:1.4;">开启后部队默认由 AI 指挥官调度；团队框架与输入框仍可随时下达命令，玩家命令优先生效</span>
         </div>
-        <div id="pc-advanced-body" hidden>
-          <div class="pc-row">
-            <input id="pc-input" type="text" autocomplete="off" spellcheck="false"
-              placeholder="例：治疗 防守 铁匠铺 / 潜行 偷点 农场 / 5人 突击矿洞">
-            <button id="pc-send" type="button">下达</button>
-          </div>
-          <div class="pc-tip">按职业 · 性格 · 人数选人（团队框架做不到的场景）｜ 一队~八队读真实编队 ｜ 打「help」看全部别名</div>
+        <div id="raid-callouts" class="raid-callouts">
+          <span class="cl-title">常用话术 · 一点即下达整句</span>
+          <button type="button" data-callout="1铁2木3矿，4队猎人守家">1铁2木3矿·4队守家</button>
+          <button type="button" data-callout="盗贼去偷农场">盗贼偷农场</button>
+          <button type="button" data-callout="盗贼去偷矿洞">盗贼偷矿洞</button>
+          <button type="button" data-callout="铁被开了，全员回防铁匠铺">全员回防铁</button>
+          <button type="button" data-callout="全队来矿">全队来矿</button>
         </div>
+        <div class="pc-row">
+          <input id="pc-input" type="text" autocomplete="off" spellcheck="false"
+            placeholder="例：治疗 防守 铁匠铺 / 潜行 偷点 农场 / 5人 突击矿洞">
+          <button id="pc-send" type="button">下达</button>
+        </div>
+        <div class="pc-tip">按职业 · 性格 · 人数选人（团队框架做不到的场景）｜ 一队~八队读真实编队 ｜ 打「help」看全部别名</div>
         <div id="pc-feed" class="pc-feed"></div>
       </div>
       <div class="panel" id="raid-panel">
         <div class="ph">团 队 框 架<span class="sub"><button type="button" id="raid-toggle" class="raid-toggle">收起</button></span></div>
         <div id="raid-body">
-          <div id="raid-callouts" class="raid-callouts">
-            <span class="cl-title">常用话术 · 一点即下达整句</span>
-            <button type="button" data-callout="1铁2木3矿，4队猎人守家">1铁2木3矿·4队守家</button>
-            <button type="button" data-callout="盗贼去偷农场">盗贼偷农场</button>
-            <button type="button" data-callout="盗贼去偷矿洞">盗贼偷矿洞</button>
-            <button type="button" data-callout="铁被开了，全员回防铁匠铺">全员回防铁</button>
-            <button type="button" data-callout="全队来矿">全队来矿</button>
-          </div>
           <div id="raid-grid" class="raid-grid"></div>
-          <div id="raid-reserve" class="raid-reserve"><span class="lbl">预备队</span></div>
           <div class="raid-tip">拖动头像编队 · 右键标题/空位=整队下令，右键头像=单人（覆盖队伍令），Alt+右键=整队<br>右键菜单底部「取消指令」：单人取消后跟随队伍令，队伍取消则全员自由 · 头像「单」= 有单独指令</div>
         </div>
       </div>

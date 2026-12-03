@@ -181,7 +181,7 @@ var Simulation = {
   cmdThinkT: { p: 9, e: 9 },
   cmdIntent: { p: null, e: null },
   cmdStat: null,
-  /* 团队框架：8 小队 × 5 人 + 预备队；每队可挂一条持续命令，
+  /* 团队框架：8 小队 × 5 人（15 人全编入，无预备队）；每队可挂一条持续命令，
      新拖进队的人自动继承（编队 = 指挥单位，不编队 = AI 自由发挥）。 */
   raidSquads: null, raidOrders: null, raidUnitOrders: null,
   lineMode: 1,           // 去向虚线：0 关 / 1 仅赶路（默认）/ 2 全部
@@ -1588,11 +1588,6 @@ var Simulation = {
   playerCallout(text, opts) {
     opts = opts || {};
     const side = opts.side || 'p';
-    if (side === 'p' && this.delegate) {
-      const msg = '指挥托管中：关闭托管后再下达命令';
-      this.pushReport('player', msg, { source: 'player', ok: false, text: String(text || '') });
-      return { ok: false, message: msg, calls: [] };
-    }
     const parts = this.splitCallout(text);
     if (!parts.length) return { ok: false, message: '空指令', calls: [] };
     const calls = parts.map(sub => {
@@ -1718,12 +1713,6 @@ var Simulation = {
     if (!this.supportsPlayerCommand) return { ok: false, message: '当前战场暂未开放玩家指挥' };
     opts = opts || {};
     const side = opts.side || 'p';
-    /* 托管中：玩家指挥停用，给明确回执 */
-    if (side === 'p' && this.delegate) {
-      const msg = '指挥托管中：部队由 AI 指挥官全权调度，关闭托管后再下达命令';
-      this.pushReport('player', msg, { source: 'player', ok: false, text: String(text || '') });
-      return { ok: false, message: msg };
-    }
     const p = this.parsePlayerCommand(text, side);
     if (!p.ok) {
       this.pushReport('player', (p.help ? '' : '指令未执行：') + p.message,
@@ -1737,11 +1726,6 @@ var Simulation = {
      命令总线、行军寿命补偿、回执战报只维护这一份。 */
   issuePlayerOrder(p, side, opts) {
     opts = opts || {};
-    if (side === 'p' && this.delegate) {
-      const msg = '指挥托管中：部队由 AI 指挥官全权调度，关闭托管后再下达命令';
-      this.pushReport('player', msg, { source: 'player', ok: false, text: p.text || '' });
-      return { ok: false, message: msg };
-    }
     /* 命令寿命 = 基础寿命 + 行军时间：矿洞→伐木场这种长途（~25s），
        18s 基础寿命会在半路到期，人变成无令状态，路过敌方据点立刻被
        接战逻辑拖进绞肉机。按最远受令人的路程补偿（按 45px/s 慢速估算）。 */
@@ -1796,10 +1780,13 @@ var Simulation = {
     const fresh = !old;
     const where = old ? old.where : {};
     const squads = Array.from({ length: 8 }, () => []);
-    const reserve = [];
+    /* 没有预备队：15 人全进小队；未知归属的新人塞进第一个有空位的队 */
     const put = (u, g) => {
       if (g != null && g >= 0 && g < 8 && squads[g].length < 5) squads[g].push(u.id);
-      else reserve.push(u.id);
+      else {
+        const free = squads.findIndex(arr => arr.length < 5);
+        if (free >= 0) squads[free].push(u.id);
+      }
     };
     if (fresh) units.forEach((u, i) => put(u, Math.floor(i / 5)));
     else units.forEach(u => put(u, where[u.id]));
@@ -1809,12 +1796,7 @@ var Simulation = {
       const u = this.unitById(id);
       if (u) u.squad = g;
     }));
-    reserve.forEach(id => {
-      table[id] = -1;
-      const u = this.unitById(id);
-      if (u) u.squad = -1;
-    });
-    const st = { sig, squads, reserve, where: table };
+    const st = { sig, squads, where: table };
     this.raidSquads[side] = st;
     return st;
   },
@@ -1831,14 +1813,14 @@ var Simulation = {
     g = Number(g);
     const u = this.unitById(id);
     if (!u || u.side !== side) return { ok: false, message: '只能编组己方单位' };
-    if (g < -1 || g >= 8) return { ok: false, message: '小队编号无效' };
-    if (g >= 0 && !st.squads[g].includes(id) && st.squads[g].length >= 5)
+    if (g < 0 || g >= 8) return { ok: false, message: '小队编号无效' };
+    if (!st.squads[g].includes(id) && st.squads[g].length >= 5)
       return { ok: false, message: (g + 1) + '队已满（5 人上限）' };
-    for (const arr of [...st.squads, st.reserve]) {
+    for (const arr of st.squads) {
       const i = arr.indexOf(id);
       if (i >= 0) arr.splice(i, 1);
     }
-    if (g >= 0) st.squads[g].push(id); else st.reserve.push(id);
+    st.squads[g].push(id);
     st.where[id] = g;
     u.squad = g;
     /* 拖进已有命令的小队 → 继承该队命令；死人不继承，复活再编也不吃旧命令。 */
@@ -1851,7 +1833,7 @@ var Simulation = {
         reason: '编队继承', squad: g }, side);
     }
     this.pushReport('player', '编队：' + ((CLASSES[u.cls] || {}).name || u.cls)
-      + ' → ' + (g < 0 ? '预备队' : (g + 1) + '队'), { source: 'player', ok: true, squad: g });
+      + ' → ' + (g + 1) + '队', { source: 'player', ok: true, squad: g });
     return { ok: true, squad: g, inherited };
   },
 

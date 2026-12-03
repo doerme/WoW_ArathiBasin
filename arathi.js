@@ -1678,7 +1678,18 @@ var ArathiRules = {
          不能拿「泡了几秒」当判据：游到湖心岛的沙滩本来就要七八秒，
          按时间赶人上岸，人就会在岸边和湖心之间来回游。 */
       if (u.wetT > 2.6 && (u.wetNet || 0) < 20) {
-        return { ...this.shorePoint(u), water: true };
+        const sh = this.shorePoint(u);
+        /* 岛缘沙滩的死口袋不是上岸点：径向最近岸点落在口袋里时，
+           改成最近的缺口（东西两处），不然赶上岸就再也出不来。 */
+        if (beachAt(sh.x, sh.y)) {
+          let near = null, nd = 1e9;
+          for (const b of BAYS) {
+            const d = Math.hypot(sh.x - b.x, sh.y - b.y);
+            if (d < nd) { nd = d; near = b; }
+          }
+          if (near && nd >= 70) return { x: near.x, y: near.y, water: true };
+        }
+        return { ...sh, water: true };
       }
       /* 航线正好横着穿过岛：贴着岛的南北两头绕过去。
          硬要直着游会一路顶着崖壁滑，水里只有四分之一速，滑到天荒地老。 */

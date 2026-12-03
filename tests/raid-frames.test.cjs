@@ -16,25 +16,26 @@ function start() {
   return sim;
 }
 
-test('团队框架：默认按 5 人一队，拖放编队与预备队生效', () => {
+test('团队框架：默认 15 人全编入 1–3 队，拖放换队生效，无预备队', () => {
   const sim = start();
   const st = sim.raidFor('p');
   assert.deepEqual(st.squads.slice(0, 3).map(a => a.length), [5, 5, 5]);
-  assert.equal(st.squads[3].length, 0);
-  assert.equal(st.reserve.length, 0);
+  assert.equal(st.squads.slice(3).every(a => a.length === 0), true);
+  assert.equal(st.reserve, undefined);
+  const total = st.squads.reduce((n, a) => n + a.length, 0);
+  assert.equal(total, 15);
 
   const id = st.squads[0][0];
   assert.equal(sim.assignSquad('p', id, 3).ok, true);
   assert.equal(sim.raidFor('p').squads[3][0], id);
   assert.equal(sim.raidFor('p').squads[0].includes(id), false);
   assert.equal(sim.unitById(id).squad, 3);
-  assert.equal(sim.assignSquad('p', id, -1).ok, true);
-  assert.deepEqual(sim.raidFor('p').reserve, [id]);
+  assert.equal(sim.assignSquad('p', id, -1).ok, false, '预备队已取消');
 
   /* 满队拒收 */
   const st2 = sim.raidFor('p');
   const others = st2.squads[1].concat(st2.squads[2]);
-  others.forEach((uid, i) => assert.equal(sim.assignSquad('p', uid, 3).ok, i < 5));
+  others.forEach((uid, i) => assert.equal(sim.assignSquad('p', uid, 3).ok, i < 4));
   const extra = sim.add('p', 'melee', 'steady', null, 'warrior');
   assert.match(sim.assignSquad('p', extra.id, 3).message, /已满/);
 });
@@ -53,9 +54,9 @@ test('编队命令：整队收到玩家优先级命令，新拖入的人继承�
   assert.equal(res.order.priority, 100);
   assert.equal(sim.raidOrderOf('p', 3).verb, 'assault');
 
-  /* 预备队的人拖进已有命令的队 → 自动继承同一条玩家命令 */
+  /* 新增的人自动落入有空位的队；拖进已有命令的队 → 继承同一条玩家命令 */
   const outsider = sim.add('p', 'ranged', 'steady', null, 'mage');
-  sim.assignSquad('p', outsider.id, -1);
+  assert.equal(sim.raidFor('p').where[outsider.id] >= 0, true);
   const inherited = sim.assignSquad('p', outsider.id, 3);
   assert.equal(inherited.inherited.ok, true);
   const order = inherited.inherited.order;
@@ -72,12 +73,11 @@ test('编队命令：整队收到玩家优先级命令，新拖入的人继承�
   assert.equal(parsed.units.every(uid => sim.raidFor('p').where[uid] === 1), true);
 });
 
-test('托管开启时编队命令与单人命令都被拒绝', () => {
+test('托管开启时团队框架与单人命令仍可用（玩家命令优先）', () => {
   const sim = start();
   sim.setDelegate(true);
   const st = sim.raidFor('p');
-  assert.equal(sim.raidSquadOrder('p', 0, 'assault', 0).ok, false);
-  assert.equal(sim.raidUnitOrder('p', st.squads[0][0], 'assault', 0).ok, false);
-  sim.setDelegate(false);
   assert.equal(sim.raidSquadOrder('p', 0, 'assault', 0).ok, true);
+  assert.equal(sim.raidUnitOrder('p', st.squads[1][0], 'assault', 1).ok, true);
+  sim.setDelegate(false);
 });

@@ -82,10 +82,10 @@ test('五个常用话术按钮：整句都能下达，状态播报前缀不误�
   assert.equal(r.calls[0].order.units.length, 15);
 });
 
-test('托管中话术按钮同样被拒绝', () => {
+test('托管中话术仍可下达（玩家命令优先于托管）', () => {
   const s = start();
   s.setDelegate(true);
   const r = s.playerCallout('1铁2木3矿');
-  assert.equal(r.ok, false);
-  assert.equal(r.calls.length, 0);
+  assert.equal(r.ok, true);
+  assert.equal(r.calls.length, 3);
 });

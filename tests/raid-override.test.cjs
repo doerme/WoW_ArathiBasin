@@ -91,12 +91,12 @@ test('取消队伍令：整队和个人覆盖一并撤销', () => {
   assert.equal(s.raidCancelSquadOrder('p', 0).ok, false, '重复取消被拒绝');
 });
 
-test('换队会放弃原个人令；重新编队继承队伍令不产生个人覆盖', () => {
+test('换队会放弃原个人令；新队暂无队伍令则不产生覆盖', () => {
   const s = start();
   const id = s.raidFor('p').squads[0][0];
   s.raidUnitOrder('p', id, 'defend', 4);
   assert.ok(s.raidUnitOrderOf('p', id));
-  s.assignSquad('p', id, -1);   // 拖进预备队（1队已满）
+  s.assignSquad('p', id, 7);   // 拖到没有命令的 8 队
   assert.equal(s.raidUnitOrderOf('p', id), null);
-  assert.equal(s.raidFor('p').where[id], -1);
+  assert.equal(s.raidFor('p').where[id], 7);
 });
