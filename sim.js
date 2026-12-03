@@ -37,7 +37,7 @@ var PC_LIFE = 18;          // 玩家任务单寿命：短命令，绝不把人�
    玩家写「谁 + 干什么 + 去哪」，解析成一条 source='player' 的普通任务单，
    走与 AI 指挥官完全相同的命令总线。 */
 var PC_NODE_ALIAS = [
-  ['伐木场', '伐木', '木场', 'fm', 'mill'],
+  ['伐木场', '伐木', '木场', 'fm', 'mill', '木'],
   ['矿洞', '金矿', '矿坑', 'kd', '矿', 'mine'],
   ['铁匠铺', '铁匠', 't', '铁', 'bs', '中路', '中央'],
   ['农场', '农', 'nc', 'farm'],
@@ -47,7 +47,7 @@ var PC_NODE_ALIAS = [
 var PC_VERB_ALIAS = [
   ['偷点', '潜行偷', '绕后', '偷', 'steal'],
   ['撤退', '撤回', '退守', '撤', 'retreat'],
-  ['回防', '防守', '守住', '守', '护', 'defend'],
+  ['回防', '回去', '防守', '守住', '别丢', '别放', '别让', '守', '护', 'defend'],
   ['支援', '增援', '策应', '帮', 'support'],
   ['集结', '集合', '汇合', 'regroup'],
   ['突击', '冲击', '进攻', '拿下', '抢', '攻', '打', '推', 'assault'],
@@ -128,6 +128,9 @@ var Simulation = {
   cmdThinkT: { p: 9, e: 9 },
   cmdIntent: { p: null, e: null },
   cmdStat: null,
+  /* 团队框架：8 小队 × 5 人 + 预备队；每队可挂一条持续命令，
+     新拖进队的人自动继承（编队 = 指挥单位，不编队 = AI 自由发挥）。 */
+  raidSquads: null, raidOrders: null, raidUnitOrders: null,
   lineMode: 1,           // 去向虚线：0 关 / 1 仅赶路（默认）/ 2 全部
 
   reset(opts) {
@@ -159,6 +162,11 @@ var Simulation = {
     this.cmdSides = commanderModeSides(opts.commanderMode);
     this.delegate = this.cmdSides.p;
     this.orders = []; this.reports = []; this.cmdSeq = 1;
+    this.raidSquads = { p: null, e: null };
+    this.raidOrders = { p: new Array(8).fill(null), e: new Array(8).fill(null) };
+    /* 个人覆盖：unitId → { orderId, squad, verb, node, until }。
+       与队伍命令分开记账，取消个人指令才能把人挂回原队伍命令。 */
+    this.raidUnitOrders = { p: {}, e: {} };
     this.cmdThinkT = { p: 9, e: 9 };
     this.cmdIntent = { p: null, e: null };
     this.lineMode = opts.lineMode != null ? opts.lineMode : 1;
@@ -1041,7 +1049,7 @@ var Simulation = {
 
   /* 目标词表匹配：战场提供 commandNodeAliases 则用之（动态实体目标），
      否则用阿拉希五据点别名。一律最长别名优先。返回目标 id 或 -1。 */
-  matchCommandTarget(raw, low) {
+  matchCommandTarget(raw, low, side) {
     const vocab = this.commandNodeAliases
       ? this.commandNodeAliases()
       : PC_NODE_ALIAS.map((aliases, id) => ({ id, aliases }));
@@ -1052,6 +1060,19 @@ var Simulation = {
     flat.sort((x, y) => y.a.length - x.a.length);
     for (const f of flat) {
       if (low.indexOf(f.a) >= 0) return f.id;
+    }
+    /* 「守家 / 家 / 老家」= 离己方基地最近的据点（本图 p=马厩 · e=农场），
+       野战口语里「家」不是地图标签，必须是动态目标；真实据点名优先。 */
+    if (/家/.test(low) && this.home && this.nodes && this.nodes.length) {
+      const base = this.home(side || 'p');
+      if (base) {
+        let best = -1, bd = Infinity;
+        this.nodes.forEach((n, i) => {
+          const d = Math.hypot(n.x - base.x, n.y - base.y);
+          if (d < bd) { bd = d; best = i; }
+        });
+        if (best >= 0) return best;
+      }
     }
     return -1;
   },
@@ -1071,7 +1092,8 @@ var Simulation = {
       + '「奶骑 支援 铁匠铺」「二队 偷点 农场」「全员 集结 铁匠铺」'
       + ' ｜ 据点：伐木场/矿洞/铁匠铺/农场/马厩'
       + ' ｜ 动词：突击/防守/偷点/支援/集结/撤退'
-      + ' ｜ 选人：N人/全员/性格名/职业名/近战·远程·治疗/一队·二队·三队/#序号';
+      + ' ｜ 选人：N人/全员/性格名/职业名/近战·远程·治疗/一队~八队/#序号'
+      + ' ｜ 团队框架里拖头像编队，一队~八队读真实编队';
   },
 
   playerRoster(side) {
@@ -1109,6 +1131,99 @@ var Simulation = {
     return o.style[u.id];
   },
 
+  /* 选人关键词过滤：性格 / 职业 / 专精 / 角色。
+     用于「4队猎人守家」这类「先圈定编队、再在队里筛人」的口语。 */
+  whoFilter(text, pool) {
+    if (!text || !pool || !pool.length) return null;
+    for (const pair of PC_TRAIT_ALIAS) {
+      if (text.indexOf(pair[0]) >= 0) {
+        const p = pool.filter(u => u.trait === pair[1]);
+        if (p.length) return { pool: p, matched: pair[0] };
+      }
+    }
+    for (const k in CLASSES) {
+      const nm = CLASSES[k].name || '';
+      if (nm.length >= 2 && text.indexOf(nm) >= 0) {
+        const p = pool.filter(u => (CLASSES[u.cls] || {}).name === nm);
+        if (p.length) return { pool: p, matched: nm };
+      }
+    }
+    const kwList = [['治疗', 'heal'], ['奶', 'heal'], ['坦克', 'tank'],
+      ['法系', 'ranged'], ['远程', 'ranged'], ['近战', 'melee'],
+      ['机动', 'scout'], ['潜行', 'scout']];
+    for (const pair of kwList) {
+      if (text.indexOf(pair[0]) >= 0) {
+        const p = pool.filter(u => {
+          const c = CLASSES[u.cls] || {};
+          if (pair[1] === 'heal') return !!(c.skills && c.skills.heal);
+          if (pair[1] === 'tank') return u.role === 'melee' && c.stat && c.stat.hp >= 1.15;
+          return c.role === pair[1] || u.role === pair[1];
+        });
+        if (p.length) return { pool: p, matched: pair[0] };
+      }
+    }
+    return null;
+  },
+
+  /* 把一句野战口语拆成多条子命令：「1铁2木3矿，4队猎人守家」
+     → ['1队 铁', '2队 木', '3队 矿', '4队猎人守家']。
+     只认「数字+据点单字」连写串（>=2 对）才拆；其余按标点切。 */
+  splitCallout(text) {
+    const raw = String(text || '').trim();
+    if (!raw) return [];
+    const out = [];
+    for (const clause of raw.split(/[，,；;、\n]+/).map(s => s.trim()).filter(Boolean)) {
+      const pairs = [...clause.matchAll(/(\d)\s*队?\s*([铁木矿农马])/g)];
+      if (pairs.length >= 2) {
+        for (const m of pairs) out.push(m[1] + '队 ' + m[2]);
+      } else out.push(clause);
+    }
+    /* 纯语气词（「快」「走」「冲」）不是命令，丢弃；
+       无目标的承接句（「2队回防」「其他来铁」）继承上一句的据点。 */
+    let lastNode = '';
+    const filtered = [];
+    for (const part of out) {
+      if (/^(快|走|冲|上|动|快点|赶紧|快去|快上)$/.test(part)) continue;
+      /* 纯状态播报（「铁被开了」「矿丢了」）是喊话不是命令，丢弃；
+         带「别丢/别放/守」的是防守指令，不能被误伤。 */
+      if (part.length <= 7 && /被开|被偷|被占|丢了|掉了|没了/.test(part)
+          && !/别|守|防|来|去|偷|打|拿|抢|集|回/.test(part)) continue;
+      if (this.matchCommandTarget(part, part.toLowerCase(), 'p') < 0) {
+        const nm = lastNode || '';
+        if (!nm) continue;
+        filtered.push(part + ' ' + nm);
+      } else {
+        const id = this.matchCommandTarget(part, part.toLowerCase(), 'p');
+        const n = this.nodes && this.nodes[id];
+        if (n) lastNode = n.name;
+        filtered.push(part);
+      }
+    }
+    return filtered;
+  },
+
+  /* 话术按钮入口：一条口语可下达多条命令，逐条走同一条命令总线。
+     返回 calls[]（每条的子结果）方便回执逐条显示。 */
+  playerCallout(text, opts) {
+    opts = opts || {};
+    const side = opts.side || 'p';
+    if (side === 'p' && this.delegate) {
+      const msg = '指挥托管中：关闭托管后再下达命令';
+      this.pushReport('player', msg, { source: 'player', ok: false, text: String(text || '') });
+      return { ok: false, message: msg, calls: [] };
+    }
+    const parts = this.splitCallout(text);
+    if (!parts.length) return { ok: false, message: '空指令', calls: [] };
+    const calls = parts.map(sub => {
+      const r = this.playerCommand(sub, opts);
+      return { text: sub, ok: r.ok, message: r.message, order: r.order || null };
+    });
+    const okCount = calls.filter(c => c.ok).length;
+    const summary = '话术「' + String(text) + '」：' + okCount + '/' + calls.length + ' 条下达';
+    this.pushReport('player', summary, { source: 'player', ok: okCount > 0, text: String(text) });
+    return { ok: okCount > 0, message: summary, calls };
+  },
+
   /* 解析：据点别名 / 动词别名 / 选人（人数 · 性格 · 职业 · 专精 · 小队 · 序号）。
      纯函数式，不写任何状态，headless 测试可直接断言。 */
   parsePlayerCommand(text, side) {
@@ -1118,7 +1233,7 @@ var Simulation = {
       return { ok: false, help: true, message: this.playerHelp() };
     const low = raw.toLowerCase();
     const mine = this.playerRoster(side || 'p');
-    const node = this.matchCommandTarget(raw, low);
+    const node = this.matchCommandTarget(raw, low, side || 'p');
     if (node == null || node === -1) {
       const names = this.commandTargets
         ? this.commandTargets().map(t => t.name).join(' / ')
@@ -1143,12 +1258,19 @@ var Simulation = {
       pool = mine[k] ? [mine[k]] : [];
       matched = '#' + idxM[1];
     } else {
-      const squadM = raw.match(/(一队|二队|三队|1队|2队|3队|前队|中队|后队)/);
+      const squadM = raw.match(/(一队|二队|三队|四队|五队|六队|七队|八队|[1-8]队|前队|中队|后队)/);
       if (squadM) {
         const q = { '一队': 0, '1队': 0, '前队': 0, '二队': 1, '2队': 1, '中队': 1,
-          '三队': 2, '3队': 2, '后队': 2 }[squadM[1]];
-        pool = mine.slice(q * 5, q * 5 + 5);
+          '三队': 2, '3队': 2, '后队': 2, '四队': 3, '4队': 3, '五队': 4, '5队': 4,
+          '六队': 5, '6队': 5, '七队': 6, '7队': 6, '八队': 7, '8队': 7 }[squadM[1]];
+        /* 读真实编队（框架里拖过人后，「一队」就是现在的一队）。
+           没编过队时 raidFor 会自动把前 15 人按 5 人一队排好，旧行为不变。 */
+        const raid = this.raidFor(side || 'p');
+        pool = (raid.squads[q] || []).map(id => this.unitById(id)).filter(u => u && !u.dead);
         matched = squadM[1]; squadSel = true;
+        /* 「4队猎人守家」= 4 队里的猎人：队号之后再按职业/性格收窄 */
+        const sub = this.whoFilter(raw.replace(squadM[1], ''), pool);
+        if (sub) { pool = sub.pool; matched += '·' + sub.matched; }
       } else {
         let tr = '';
         for (const pair of PC_TRAIT_ALIAS) {
@@ -1190,7 +1312,7 @@ var Simulation = {
       const cnM = raw.match(/([一二三四五六七八九十]+)\s*人/);
       if (cnM) count = cnM[1] === '十' ? 10 : (PC_CN_NUM[cnM[1]] || 0);
     }
-    if (/全员|所有人|全部人|全体|所有/.test(raw)) {
+    if (/全员|所有人|全部人|全体|所有|全队|所有人来/.test(raw)) {
       all = true; count = pool.length; matched = '全员';
     }
     if (!count) count = squadSel ? Math.min(pool.length, 5)
@@ -1227,9 +1349,21 @@ var Simulation = {
         { source: 'player', ok: false, text: String(text || '') });
       return p;
     }
+    return this.issuePlayerOrder(p, side, opts);
+  },
+
+  /* 玩家命令落地的唯一出口：文字输入、团队框架编队/单人命令都走这里，
+     命令总线、行军寿命补偿、回执战报只维护这一份。 */
+  issuePlayerOrder(p, side, opts) {
+    opts = opts || {};
+    if (side === 'p' && this.delegate) {
+      const msg = '指挥托管中：部队由 AI 指挥官全权调度，关闭托管后再下达命令';
+      this.pushReport('player', msg, { source: 'player', ok: false, text: p.text || '' });
+      return { ok: false, message: msg };
+    }
     /* 命令寿命 = 基础寿命 + 行军时间：矿洞→伐木场这种长途（~25s），
        18s 基础寿命会在半路到期，人变成无令状态，路过敌方据点立刻被
-       接战逻辑拖进绞肉机。按最远受令人的路程补偿（按 70px/s 慢速估算）。 */
+       接战逻辑拖进绞肉机。按最远受令人的路程补偿（按 45px/s 慢速估算）。 */
     let travel = 0;
     const tgtPos = this.commandTargetOf(p.node);
     if (tgtPos) {
@@ -1264,8 +1398,201 @@ var Simulation = {
       + ((this.commandTargetOf(p.node) || {}).name || '') + '（' + o.units.length + ' 人 · 优先级 100 · 覆盖 AI 命令）';
     this.pushReport('player', msg + (ack ? ' ｜ 回执 ' + ack : ''),
       { source: 'player', ok: true, node: p.node, verb: p.verb, units: o.units.length,
-        orderId: o.id, ack, text: p.text });
+        orderId: o.id, ack, text: p.text, squad: p.squad });
     return Object.assign({}, p, { order: o, message: msg, ack });
+  },
+
+  /* ---------------- 团队框架：8 小队 · 拖放编队 · 编队命令 ---------------- */
+  raidFor(side) {
+    side = side || 'p';
+    if (!this.raidSquads) this.raidSquads = { p: null, e: null };
+    if (!this.raidOrders) this.raidOrders = { p: new Array(8).fill(null), e: new Array(8).fill(null) };
+    if (!this.raidUnitOrders) this.raidUnitOrders = { p: {}, e: {} };
+    const units = this.units.filter(u => u.side === side && !u.npc).sort((a, b) => a.id - b.id);
+    const sig = units.map(u => u.id).join(',');
+    const old = this.raidSquads[side];
+    if (old && old.sig === sig) return old;
+    const fresh = !old;
+    const where = old ? old.where : {};
+    const squads = Array.from({ length: 8 }, () => []);
+    const reserve = [];
+    const put = (u, g) => {
+      if (g != null && g >= 0 && g < 8 && squads[g].length < 5) squads[g].push(u.id);
+      else reserve.push(u.id);
+    };
+    if (fresh) units.forEach((u, i) => put(u, Math.floor(i / 5)));
+    else units.forEach(u => put(u, where[u.id]));
+    const table = {};
+    squads.forEach((ids, g) => ids.forEach(id => {
+      table[id] = g;
+      const u = this.unitById(id);
+      if (u) u.squad = g;
+    }));
+    reserve.forEach(id => {
+      table[id] = -1;
+      const u = this.unitById(id);
+      if (u) u.squad = -1;
+    });
+    const st = { sig, squads, reserve, where: table };
+    this.raidSquads[side] = st;
+    return st;
+  },
+
+  raidOrderOf(side, g) {
+    const o = this.raidOrders && this.raidOrders[side] && this.raidOrders[side][g];
+    return o && this.t < o.until ? o : null;
+  },
+
+  assignSquad(side, unitId, g) {
+    side = side || 'p';
+    const st = this.raidFor(side);
+    const id = Number(unitId);
+    g = Number(g);
+    const u = this.unitById(id);
+    if (!u || u.side !== side) return { ok: false, message: '只能编组己方单位' };
+    if (g < -1 || g >= 8) return { ok: false, message: '小队编号无效' };
+    if (g >= 0 && !st.squads[g].includes(id) && st.squads[g].length >= 5)
+      return { ok: false, message: (g + 1) + '队已满（5 人上限）' };
+    for (const arr of [...st.squads, st.reserve]) {
+      const i = arr.indexOf(id);
+      if (i >= 0) arr.splice(i, 1);
+    }
+    if (g >= 0) st.squads[g].push(id); else st.reserve.push(id);
+    st.where[id] = g;
+    u.squad = g;
+    /* 拖进已有命令的小队 → 继承该队命令；死人不继承，复活再编也不吃旧命令。 */
+    let inherited = null;
+    const order = g >= 0 ? this.raidOrderOf(side, g) : null;
+    delete this.raidUnitOrders[side][id];   // 换队即放弃原个人令
+    if (order && !u.dead) {
+      inherited = this.issuePlayerOrder({ ok: true, units: [id], verb: order.verb,
+        node: order.node, matched: (g + 1) + '队继承', text: '编队继承 ' + (g + 1) + '队',
+        reason: '编队继承', squad: g }, side);
+    }
+    this.pushReport('player', '编队：' + ((CLASSES[u.cls] || {}).name || u.cls)
+      + ' → ' + (g < 0 ? '预备队' : (g + 1) + '队'), { source: 'player', ok: true, squad: g });
+    return { ok: true, squad: g, inherited };
+  },
+
+  raidSquadOrder(side, g, verb, node) {
+    side = side || 'p';
+    g = Number(g);
+    const st = this.raidFor(side);
+    if (g < 0 || g >= 8) return { ok: false, message: '小队编号无效' };
+    const ids = st.squads[g].filter(id => {
+      const u = this.unitById(id);
+      return u && !u.dead;
+    });
+    if (!ids.length) return { ok: false, message: (g + 1) + '队没有可下令的人' };
+    const name = ((this.commandTargetOf(node) || {}).name || '目标');
+    const res = this.issuePlayerOrder({ ok: true, units: ids, verb, node,
+      matched: (g + 1) + '队', text: (g + 1) + '队 ' + this.verbText(verb) + ' ' + name,
+      reason: '团队框架：' + (g + 1) + '队 ' + this.verbText(verb) + ' ' + name, squad: g }, side);
+    if (res.ok) {
+      this.raidOrders[side][g] = { verb, node, until: res.order.until, orderId: res.order.id,
+        units: ids.slice() };
+      /* 队伍令覆盖全队：该队原有的个人覆盖全部作废，
+         否则取消队伍令时人会被挂回一条早已失效的个人令。 */
+      for (const id of ids) delete this.raidUnitOrders[side][id];
+    }
+    return res;
+  },
+
+  /* 单人令：优先级与队伍令相同（都是 player 100），靠「后下覆盖」抢人。
+     单独记一笔个人覆盖，取消时才能把人精确挂回原队伍令。 */
+  raidUnitOrder(side, unitId, verb, node) {
+    side = side || 'p';
+    const u = this.unitById(Number(unitId));
+    if (!u || u.side !== side) return { ok: false, message: '只能指挥己方单位' };
+    if (u.dead) return { ok: false, message: '该单位已阵亡' };
+    const name = ((this.commandTargetOf(node) || {}).name || '目标');
+    const matched = ((CLASSES[u.cls] || {}).name || u.cls);
+    const res = this.issuePlayerOrder({ ok: true, units: [u.id], verb, node,
+      matched,
+      text: matched + ' ' + this.verbText(verb) + ' ' + name,
+      reason: '团队框架：单人 ' + this.verbText(verb) + ' ' + name,
+      squad: u.squad }, side);
+    if (res.ok) {
+      this.raidUnitOrders[side][u.id] = { orderId: res.order.id, squad: u.squad,
+        verb, node, until: res.order.until };
+    }
+    return res;
+  },
+
+  /* 个人令是否盖着队伍令：UI 在头像上打「单」标记。 */
+  raidUnitOrderOf(side, unitId) {
+    const rec = this.raidUnitOrders && this.raidUnitOrders[side || 'p'][unitId];
+    return rec && this.t < rec.until ? rec : null;
+  },
+
+  /* 取消队伍令：整队回到调度器自由发挥。
+     队伍令撤销后，该队所有个人令也一并撤销（皮之不存毛将焉附），
+     否则「取消队伍令」却留下几个单干的人，语义混乱。 */
+  raidCancelSquadOrder(side, g) {
+    side = side || 'p';
+    g = Number(g);
+    const rec = this.raidOrders && this.raidOrders[side][g];
+    if (!rec || this.t >= rec.until) return { ok: false, message: (g + 1) + '队当前没有队伍指令' };
+    let count = 0;
+    for (const id of rec.units || []) {
+      const u = this.unitById(id);
+      const o = u && u.order;
+      /* 只撤属于这条队伍令的人：已被单人令覆盖的人不动（下面单独撤） */
+      if (o && o.id === rec.orderId) { u.order = null; u.orderReflexT = 0; u.taskT = this.t; }
+      count++;
+    }
+    const squadOrder = this.orders.find(o => o.id === rec.orderId);
+    if (squadOrder) squadOrder.status = 'done';
+    /* 该队及由该队派出的个人令一起撤销 */
+    for (const id of Object.keys(this.raidUnitOrders[side])) {
+      const r = this.raidUnitOrders[side][id];
+      if (r.squad !== g) continue;
+      const u = this.unitById(Number(id));
+      if (u && u.order && u.order.id === r.orderId) { u.order = null; u.orderReflexT = 0; u.taskT = this.t; }
+      const oo = this.orders.find(o => o.id === r.orderId);
+      if (oo) oo.status = 'done';
+      delete this.raidUnitOrders[side][id];
+      count++;
+    }
+    this.raidOrders[side][g] = null;
+    const msg = (g + 1) + '队指令已取消（' + count + ' 人恢复自由调度）';
+    this.pushReport('player', msg, { source: 'player', ok: true, squad: g, cancel: 'squad' });
+    return { ok: true, message: msg };
+  },
+
+  /* 取消单人令：把人精确挂回原队伍令（若仍有效），否则恢复自由调度。
+     挂回的是同一条 order 对象，不新建命令 → 无通信延迟、无 12s 惯性重置。 */
+  raidCancelUnitOrder(side, unitId) {
+    side = side || 'p';
+    const id = Number(unitId);
+    const rec = this.raidUnitOrders && this.raidUnitOrders[side][id];
+    if (!rec) return { ok: false, message: '该单位没有单独指令' };
+    const u = this.unitById(id);
+    const o = this.orders.find(x => x.id === rec.orderId);
+    if (u && u.order && o && u.order.id === o.id) { u.order = null; u.orderReflexT = 0; }
+    if (o) o.status = 'done';
+    delete this.raidUnitOrders[side][id];
+    const cls = (u && (CLASSES[u.cls] || {}).name) || '单位';
+
+    /* 队伍令还活着 → 归队 */
+    const sq = this.raidOrderOf(side, rec.squad);
+    const squadOrder = sq && this.orders.find(x => x.id === sq.orderId
+      && (x.status === 'active' || x.status === 'pending'));
+    if (squadOrder && u && !u.dead) {
+      if (!squadOrder.units.includes(id)) squadOrder.units.push(id);
+      u.order = squadOrder;
+      u.orderAt = this.t;
+      delete squadOrder.refused[id]; delete squadOrder.queued[id];
+      this.applyOrderTask(u, squadOrder.node);
+      const msg = cls + ' 单独指令已取消，跟随 ' + (rec.squad + 1) + '队 '
+        + this.verbText(squadOrder.verb) + ((this.commandTargetOf(squadOrder.node) || {}).name || '');
+      this.pushReport('player', msg, { source: 'player', ok: true, unit: id, cancel: 'unit', follow: true });
+      return { ok: true, message: msg, follow: true };
+    }
+    if (u) { u.taskT = this.t; }
+    const msg = cls + ' 单独指令已取消（队伍无有效指令，恢复自由调度）';
+    this.pushReport('player', msg, { source: 'player', ok: true, unit: id, cancel: 'unit', follow: false });
+    return { ok: true, message: msg, follow: false };
   },
 
   /* 写命令：同单位身上优先级更低/相等的命令被覆盖；高优先级（玩家）不动。
