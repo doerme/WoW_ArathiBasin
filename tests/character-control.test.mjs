@@ -3,7 +3,10 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { createCanyonRules } from '../canyon.js';
 import { createFrostpassRules } from '../frostpass.js';
+import { PerspectiveCamera, Vector3 } from '../lib/three/three.module.min.js';
+import { BattleCamera } from '../js/battle-camera.js';
 import { headquarters } from '../js/canyon-map.js';
+import { CharacterControls } from '../js/character-controls.js';
 import { forts, mineInteriors, towerBuildings } from '../js/frostpass-map.js';
 
 const scripts = ['data.js', 'arathi-terrain.js', 'sim.js', 'arathi.js']
@@ -250,6 +253,72 @@ test('接管时停用 AI，交还时恢复，并拒绝敌方、NPC 和阵亡单�
   assert.equal(actor.manualYaw, undefined);
   actor.dead = true;
   assert.equal(sim.takeControl(actor.id), false);
+});
+
+test('入局角色跟随改派的墓地，连续阵亡和同帧复活均可恢复操作', () => {
+  const { sim, actor, ally } = setup();
+  sim.releaseControl();
+  const element = Object.assign(new EventTarget(), {
+    classList: { toggle() {} },
+    querySelectorAll: () => [],
+    setAttribute() {},
+    contains: () => false,
+    focus() {},
+  });
+  element.parentElement = element;
+  const doc = Object.assign(new EventTarget(), { defaultView: new EventTarget(), querySelector: () => element });
+  const container = Object.assign(new EventTarget(), { ownerDocument: doc, classList: element.classList });
+  const camera = new PerspectiveCamera();
+  camera.position.set(0, 300, 400);
+  const orbit = Object.assign(new EventTarget(), { target: new Vector3(), minDistance: 300, update() {} });
+  const battleCamera = new BattleCamera(camera, orbit, container);
+  const view = {
+    sim, container, battleCamera, renderer: { domElement: element },
+    get isChaseView() { return battleCamera.isChaseView; },
+    get followedUnitId() { return battleCamera.followedUnitId; },
+    followUnit(id) { battleCamera.follow(sim.unitById(id), sim, 'chase'); },
+    focusPoint(x, y, elevation, _range, mode) {
+      this.focus = [x, y, elevation];
+      battleCamera.stopFollowing(mode);
+    },
+  };
+  class TestCharacterControls extends CharacterControls {
+    mountSkills() {}
+    refreshPanel() {}
+    updateHealth() {}
+  }
+  const controls = new TestCharacterControls(view, () => ({ sim, playing: true }));
+  const smith = sim.nodes.find(node => node.id === 'bs');
+  for (const node of sim.nodes) node.owner = node === smith ? 'p' : null;
+  Object.assign(actor, { x: smith.x, y: smith.y });
+  controls.enterBattle(actor);
+  assert.equal(sim.controlledUnit(), actor);
+  controls.keys.add('KeyW');
+  controls.target = ally;
+
+  sim.kill(actor, null);
+  controls.updateEntryRespawn();
+  assert.equal(battleCamera.isRespawnView, true);
+  const originalFocus = view.focus;
+  assert.equal(controls.keys.size, 0);
+  assert.equal(view.controlTarget, null);
+  smith.assaultBy = 'e';
+  sim.relocateGraveyardQueue(smith);
+  controls.updateEntryRespawn();
+  const point = sim.spawnPoint(actor);
+  assert.notDeepEqual(view.focus, originalFocus);
+  assert.deepEqual(view.focus, [point.x, point.y, sim.elevationAt(point.x, point.y, point)]);
+
+  for (let death = 1; death <= 2; death++) {
+    if (death === 2) sim.kill(actor, null);
+    sim.spawn(actor);
+    actor.mountCastUntil = sim.t + sim.mountCastTime;
+    controls.updateEntryRespawn();
+    assert.equal(sim.controlledUnit(), actor);
+    assert.equal(sim.control.deaths, death);
+    assert.equal(actor.mountCastUntil, 0);
+    assert.equal(battleCamera.chaseUnit(sim, () => assert.fail('复活后应跟随入局角色')), actor);
+  }
 });
 
 test('接管单位可在阿拉希站定开旗，移动后取消', () => {

@@ -278,3 +278,37 @@ test('背后视角目标阵亡、同帧复活或离场时只返回一次全图',
     assert.equal(controls.enabled, true);
   }
 });
+
+test('复活点视角允许旋转和缩放，主动平移或按 Esc 结束等待', () => {
+  const { win, camera, controls, rig, rotate, tick, press } = setup();
+  rig.stopFollowing('respawn');
+  assert.equal(rig.followedUnitId, null);
+  assert.equal(rig.activeCamera, camera);
+  assert.equal(controls.enabled, true);
+
+  rotate(-300, 0);
+  controls.dispatchEvent(new Event('change'));
+  tick();
+  assert.equal(rig.isRespawnView, true);
+  assert.deepEqual(controls.target.toArray(), [1000, 0, 1000]);
+
+  dispatch(win, 'keydown', { code: 'KeyW', repeat: true });
+  assert.equal(rig.isRespawnView, true);
+  dispatch(win, 'keydown', { code: 'KeyW' });
+  assert.equal(rig.isRespawnView, false);
+  dispatch(win, 'keyup', { code: 'KeyW' });
+
+  rig.stopFollowing('respawn');
+  controls.target.x += 20;
+  controls.dispatchEvent(new Event('change'));
+  assert.equal(rig.isRespawnView, false);
+
+  rig.stopFollowing('respawn');
+  press('forward');
+  assert.equal(rig.isRespawnView, false);
+  rig.clearInput();
+
+  rig.stopFollowing('respawn');
+  dispatch(win, 'keydown', { code: 'Escape' });
+  assert.equal(rig.isRespawnView, false);
+});

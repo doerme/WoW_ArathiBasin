@@ -13,6 +13,7 @@ var MOUNT_SPEED = 84;
 var MOUNT_COMBAT_DELAY = 3;
 const CONTROL_JUMP_DURATION = 0.5;
 const CONTROL_JUMP_HEIGHT = 10;
+const CONTROL_RANGE_MESSAGE = '目标超出射程';
 const CONTROL_SKILL_SLOTS = ['attacks', 'heal', 'burst', 'survival', 'tactical', 'interrupt', 'support',
   'mobility', 'mitigate', 'taunt', 'breath', 'fur', 'springTotem'];
 const CONTROL_COOLDOWNS = { burst: 'burstCd', survival: 'survCd', tactical: 'tacCd', interrupt: 'intCd',
@@ -984,7 +985,7 @@ var Simulation = {
     const unit = this.unitById(id);
     if (this.over || !unit || unit.dead || unit.npc || unit.side !== 'p') return false;
     this.releaseControl();
-    this.control = { unit, deaths: unit.deaths, yaw, pitch: 0, forward: 0, right: 0, request: null, message: '',
+    this.control = { unit, deaths: unit.deaths, yaw, pitch: 0, forward: 0, right: 0, request: null, message: '', rangeWarningUntil: 0,
       jumpRequested: false, jumpStartedAt: null };
     unit.manualYaw = yaw;
     unit.nav = unit.route = unit.frostRoute = null;
@@ -1138,7 +1139,7 @@ var Simulation = {
     const ally = target.side === unit.side;
     const range = (ally && skill.allyRange) || skill.range
       || (ally ? HEAL_RANGE : slot === 'mobility' ? 240 : skill.finish ? unit.range + 40 : unit.range);
-    if (Math.hypot(unit.x - target.x, unit.y - target.y) > range) return '目标超出射程';
+    if (Math.hypot(unit.x - target.x, unit.y - target.y) > range) return CONTROL_RANGE_MESSAGE;
     const attack = !ally && (slot === 'attacks' || slot === 'burst');
     return target !== unit && (!this.controlSight(unit, target) || attack && !this.canHit(unit, target)) ? '目标被遮挡' : '';
   },
@@ -1254,6 +1255,7 @@ var Simulation = {
       const entry = this.controlSkills(u).find(entry => entry.id === request.id);
       const target = request.target?.deaths === request.deaths ? request.target : null;
       c.message = this.controlSkillError(u, entry, target, moving || jumping);
+      if (c.message === CONTROL_RANGE_MESSAGE) c.rangeWarningUntil = this.t + 1.5;
       if (!c.message) {
         used = this.castControlled(u, entry, target, c.yaw);
         c.message = used ? entry.skill.name : '当前条件无法施放';

@@ -108,7 +108,21 @@
   #viewhint.character-hidden-hint{display:none}
   #character-panel:not([hidden]){display:grid; gap:7px; padding:8px; background:var(--panel); border:1px solid var(--line2)}
   .character-info{display:flex; flex-wrap:wrap; align-items:baseline; gap:5px 12px; font-size:11px}
-  #character-message{color:#d4ddc7; min-height:1.25em}
+  #character-message{color:#f3e4ac; min-height:1.25em; font-size:13px; font-weight:700}
+  #character-feedback{
+    position:absolute; z-index:5; pointer-events:none; transform:translate(-50%,calc(-100% - 6px));
+    min-width:116px; padding:5px 9px; border:1px solid #8b7845; border-radius:3px;
+    background:#141a14f2; color:#f3e4ac; text-align:center; white-space:nowrap; font-size:12px; font-weight:700;
+  }
+  #character-feedback[data-kind="range"]{min-width:0; border-color:#a55e4b; background:#2a1815f2; color:#ffb9a6}
+  #character-cast-time{margin-left:7px; font-size:11px; color:#dbc58c; font-variant-numeric:tabular-nums}
+  #character-cast-progress:not([hidden]){
+    display:block; appearance:none; width:100%; height:4px; margin-top:4px;
+    border:0; border-radius:2px; overflow:hidden; background:#383227;
+  }
+  #character-cast-progress::-webkit-progress-bar{background:#383227}
+  #character-cast-progress::-webkit-progress-value{background:var(--gold)}
+  #character-cast-progress::-moz-progress-bar{background:var(--gold)}
   #character-panel button, .character-touch button{
     border:1px solid #59624f; border-radius:3px; background:#161f1b; color:#e5e8d8; cursor:pointer;
   }
@@ -645,7 +659,6 @@
       pointer-events:auto; touch-action:manipulation; box-shadow:0 2px 5px #0009;
     }
     .wrap[data-chase] #character-mount{grid-column:3}
-    .wrap[data-chase] #character-mount small:empty{display:none}
     .wrap[data-chase] #character-skills :is(kbd,small){display:none}
     .wrap[data-chase] .character-skill-name{max-width:3.8em; overflow-wrap:anywhere}
     .wrap[data-chase] #character-skills button.on-cooldown::after{
@@ -691,7 +704,13 @@
       <div class="stagewrap">
         <div id="visual-config-status" role="status" hidden></div>
         <div id="battlefield-status" role="status" hidden></div>
-        <div id="stage3d"><span id="entry-marker" aria-hidden="true" hidden>待入局</span></div>
+        <div id="stage3d">
+          <span id="entry-marker" aria-hidden="true" hidden>待入局</span>
+          <div id="character-feedback" hidden>
+            <span id="character-feedback-text" role="status"></span><span id="character-cast-time" aria-hidden="true" hidden></span>
+            <progress id="character-cast-progress" max="1" value="0" aria-label="施法进度" hidden></progress>
+          </div>
+        </div>
         <div id="cmdbar" class="cmdbar hidden">
           <span class="cmd-tag">指 挥 意 图</span>
           <b id="cmd-intent">—</b>
@@ -766,7 +785,6 @@
           <div id="character-skills" role="group" aria-label="主动技能"></div>
           <button type="button" id="character-mount">
             <span id="character-mount-name">召唤坐骑</span>
-            <small id="character-mount-status"></small>
           </button>
         </div>
         <div class="character-keys">WASD 移动 · 空格跳跃 · 右拖转向 · 左键选人 · 数字键施放技能 · Tab 附近敌人 · Q 友方 · F 自身 · Esc 交还 AI</div>

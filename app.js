@@ -246,16 +246,13 @@ function finishBattleEntry(spec) {
 
   const cls = spec || seat.cls;
   const unit = Sim.add('p', CLASSES[cls].role, seat.trait, buffs, cls);
+  if (spec) unit.cd = 0;
   Sim.interleave();
   window.V3?.assignUnitEquipment(unit);
   buildSquadList();
   renderAll();
 
-  if (spec && characterControls) {
-    const enemy = Sim.spawnPoint({ side: 'e', dead: false });
-    const yaw = Math.atan2(enemy.x - unit.x, enemy.y - unit.y);
-    characterControls.enterBattle(unit, yaw);
-  }
+  if (spec) characterControls?.enterBattle(unit);
 }
 
 function bindBattleEntry() {
@@ -373,6 +370,7 @@ Engine.start = function () {
       if (Sim.over) onEnd();
     }
 
+    characterControls?.updateEntryRespawn();
     if (window.V3) V3.render(ts, raw, Sim, mode);
     characterControls?.refresh();
     this.uiT += raw * 1000;

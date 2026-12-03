@@ -54,17 +54,20 @@ export class BattleCamera {
     const win = doc.defaultView;
     win.addEventListener('keydown', event => {
       if (!this.keyboardAvailable(event.target) || event.altKey || event.ctrlKey || event.metaKey) return;
-      if (event.code === 'Escape' && this.followedUnitId !== null) {
+      if (event.code === 'Escape' && this.viewMode !== 'free') {
         if (this.onEscape?.()) {
           event.preventDefault();
           return;
         }
+        if (this.isRespawnView) event.preventDefault();
         this.stopFollowing();
         return;
       }
       if (this.isChaseView || !MOVEMENT_KEYS.has(event.code)) return;
       event.preventDefault();
-      if (!event.repeat) this.keys.add(event.code);
+      if (event.repeat) return;
+      this.cancelRespawnView();
+      this.keys.add(event.code);
     });
     win.addEventListener('keyup', event => this.keys.delete(event.code));
     win.addEventListener('blur', () => this.clearInput());
@@ -95,6 +98,7 @@ export class BattleCamera {
       const direction = VIEW_DIRECTIONS[button.dataset.cameraPan];
       button.addEventListener('pointerdown', event => {
         if (event.button !== 0 || !event.isPrimary || this.panPress || this.isChaseView || !this.inputAvailable()) return;
+        this.cancelRespawnView();
         button.setPointerCapture(event.pointerId);
         this.panPress = { button, direction, id: event.pointerId, startedAt: performance.now(), holding: false };
       });
@@ -109,7 +113,9 @@ export class BattleCamera {
       });
       button.addEventListener('click', event => {
         // Pointer activation is handled above. Keep native keyboard and assistive clicks.
-        if (event.detail === 0 && !this.isChaseView && this.inputAvailable()) this.panSteps.add(direction);
+        if (event.detail !== 0 || this.isChaseView || !this.inputAvailable()) return;
+        this.cancelRespawnView();
+        this.panSteps.add(direction);
       });
     }
   }
@@ -178,22 +184,28 @@ export class BattleCamera {
 
   get isChaseView() { return this.viewMode === 'chase'; }
 
+  get isRespawnView() { return this.viewMode === 'respawn'; }
+
   get activeCamera() { return this.isChaseView ? this.chaseCamera : this.camera; }
 
   selectUnit(id, mode) {
+    this.chaseDistance = null;
     if (this.followedUnitId === id && this.viewMode === mode) return;
     this.followedUnitId = id;
     this.viewMode = mode;
-    this.chaseDistance = null;
     this.controls.enabled = !this.isChaseView;
     this.container.dispatchEvent(new CustomEvent('battle-camera-change', {
       detail: { followedUnitId: id, viewMode: mode },
     }));
   }
 
-  stopFollowing() {
+  stopFollowing(viewMode = 'free') {
     this.observedDeaths = null;
-    this.selectUnit(null, 'free');
+    this.selectUnit(null, viewMode);
+  }
+
+  cancelRespawnView() {
+    if (this.isRespawnView) this.stopFollowing();
   }
 
   follow(unit, sim, mode = 'third-person') {
@@ -282,7 +294,7 @@ export class BattleCamera {
       this.desired.lerpVectors(target, this.desired, blend);
       this.wasDead = unit.dead;
     } else {
-      this.stopFollowing();
+      if (this.followedUnitId !== null) this.stopFollowing();
       const x = MathUtils.clamp(target.x, 0, width);
       const z = MathUtils.clamp(target.z, 0, depth);
       const dy = x === this.lastTarget.x && z === this.lastTarget.z ? 0

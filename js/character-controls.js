@@ -27,6 +27,9 @@ export class CharacterControls {
     this.keys = new Set();
     this.pointers = new Map();
     this.target = null;
+    this.entryUnit = null;
+    this.entryControl = null;
+    this.respawnFocus = null;
     this.entries = [];
     this.lastRefresh = -Infinity;
     this.ray = new Ray();
@@ -176,12 +179,64 @@ export class CharacterControls {
     this.takeControl(state, unit, yaw);
   }
 
-  enterBattle(unit, yaw) {
+  enterBattle(unit) {
     this.view.followUnit(unit.id);
     const state = this.state();
-    if (this.eligibleUnit(state) !== unit || !this.takeControl(state, unit, yaw)) return;
+    if (this.eligibleUnit(state) !== unit) return;
+    this.entryUnit = unit;
+    if (!this.takeControlAtSpawn(state, unit)) {
+      this.entryUnit = null;
+      return;
+    }
     this.canvas.tabIndex = -1;
     this.canvas.focus({ preventScroll: true });
+  }
+
+  updateEntryRespawn() {
+    const { battleCamera } = this.view;
+    const waiting = battleCamera.isRespawnView;
+    if (!waiting) {
+      this.respawnFocus = null;
+      // The simulation releases control on death, even if a later step already revived the unit.
+      const control = this.entryControl;
+      if (!control || control.unit.deaths === control.deaths
+          || !battleCamera.isChaseView || battleCamera.followedUnitId !== control.unit.id) return;
+    }
+
+    const state = this.state();
+    const { sim, playing } = state;
+    const unit = this.entryUnit;
+    if (!playing || !unit || sim !== this.sim || sim !== this.view.sim || sim.over || sim.unitById(unit.id) !== unit) {
+      battleCamera.cancelRespawnView();
+      this.respawnFocus = null;
+      return;
+    }
+
+    if (!waiting) {
+      this.clearInput();
+      this.target = null;
+    }
+    if (!unit.dead) {
+      this.respawnFocus = null;
+      // A unit can start an AI action in the simulation step that revives it.
+      sim.dismount(unit);
+      sim.breakCast(null, unit, 'control');
+      battleCamera.follow(unit, sim, 'chase');
+      this.takeControlAtSpawn(state, unit);
+      return;
+    }
+
+    const point = sim.spawnPoint(unit);
+    const elevation = sim.elevationAt(point.x, point.y, point);
+    const previous = this.respawnFocus;
+    if (previous?.x === point.x && previous.y === point.y && previous.elevation === elevation) return;
+    this.view.focusPoint(point.x, point.y, elevation, 1, 'respawn');
+    this.respawnFocus = { x: point.x, y: point.y, elevation };
+  }
+
+  takeControlAtSpawn(state, unit) {
+    const enemy = state.sim.spawnPoint({ side: 'e', dead: false });
+    return this.takeControl(state, unit, Math.atan2(enemy.x - unit.x, enemy.y - unit.y));
   }
 
   takeControl({ sim }, unit, yaw) {
@@ -275,6 +330,7 @@ export class CharacterControls {
       this.clearInput();
       this.sim?.releaseControl();
       this.sim = state.sim;
+      this.entryUnit = this.entryControl = this.respawnFocus = null;
     }
     const followed = this.view.isChaseView && this.view.sim === this.sim ? this.sim?.unitById(this.view.followedUnitId) : null;
     const watched = followed && !followed.dead ? followed : null;
@@ -290,6 +346,7 @@ export class CharacterControls {
       this.sim.releaseControl();
       actor = null;
     }
+    this.entryControl = actor && actor === this.entryUnit ? this.sim.control : null;
     if (actor !== this.actor) {
       const restoreFocus = !actor && (this.panel.contains(this.doc.activeElement) || this.touch.contains(this.doc.activeElement)
         || !eligible && this.doc.activeElement === this.button);
@@ -329,7 +386,8 @@ export class CharacterControls {
       button.dataset.skill = index;
       button.setAttribute('aria-label', skill.name);
       button.setAttribute('aria-keyshortcuts', String(index + 1));
-      button.title = [TARGET_LABELS[target], skill.desc].filter(Boolean).join(' · ');
+      const timing = skill.cast ? `${skill.cast} 秒${skill.channel ? '引导' : '施法'}` : '瞬发';
+      button.title = [TARGET_LABELS[target], timing, skill.desc].filter(Boolean).join(' · ');
       const key = this.doc.createElement('kbd');
       key.textContent = index + 1;
       const name = this.doc.createElement('span');
@@ -347,11 +405,11 @@ export class CharacterControls {
     const { sim, actor } = this;
     const resource = CLASSES[actor.cls].skills.resource?.name;
     this.setText('#character-status', resource ? resource + ' ' + Math.floor(actor.rage) + '/' + actor.rageMax : '');
-    const cast = actor.castKind ? actor.castName + ' ' + Math.max(0, actor.castT - sim.t).toFixed(1) + ' 秒' : '';
-    this.setText('#character-message', paused ? '战斗已暂停' : cast || sim.control.message);
+    const { message } = sim.control;
+    const overhead = (actor.castKind && actor.castDur > 0) || message === CONTROL_RANGE_MESSAGE;
+    this.setText('#character-message', paused ? '战斗已暂停' : overhead ? '' : message);
     const mounting = actor.mountCastUntil > sim.t;
     this.setText('#character-mount-name', mounting ? '取消召唤' : actor.mounted ? '下马' : '召唤坐骑');
-    this.setText('#character-mount-status', mounting ? (actor.mountCastUntil - sim.t).toFixed(1) + ' 秒' : '');
     this.mountButton.classList.toggle('mount-active', mounting || actor.mounted);
     for (const [index, button] of Array.from(this.skills.children).entries()) {
       const entry = this.entries[index];

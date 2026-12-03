@@ -11,6 +11,7 @@ import * as THREE from '../lib/three/three.module.min.js';
 import { OrbitControls } from '../lib/three/addons/controls/OrbitControls.js';
 import { BattleCamera } from './battle-camera.js';
 import { CameraOcclusion } from './camera-occlusion.js';
+import { createCharacterSky } from './character-sky.js';
 import { UnitFigures } from './unit-figures.js';
 import { assignEquipment } from './visual-config.js';
 import { CastHud } from './cast-hud.js';
@@ -82,12 +83,18 @@ var V3 = {
     container.appendChild(this.renderer.domElement);
     this.castHud = new CastHud(container);
     this.entryMarker = container.querySelector('#entry-marker');
-    this.entryProjection = new THREE.Vector3();
+    this.feedback = container.querySelector('#character-feedback');
+    this.feedbackText = this.feedback.querySelector('#character-feedback-text');
+    this.castTime = this.feedback.querySelector('#character-cast-time');
+    this.castProgress = this.feedback.querySelector('#character-cast-progress');
+    this.hudProjection = new THREE.Vector3();
 
     /* 场景：深色雾把远处压暗，和 2D 时代的暗角一个味道 */
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x0a0d09);
     this.scene.fog = new THREE.Fog(0x0a0d09, 1600, 2600);
+    this.characterSky = createCharacterSky();
+    this.scene.add(this.characterSky);
 
     /* 相机：斜俯视战场，OrbitControls 让玩家可以转着看 */
     this.camera = new THREE.PerspectiveCamera(46, 4 / 3, 10);
@@ -175,7 +182,7 @@ var V3 = {
   showBattle(mode, sim) {
     if (this.sim === sim) return;
     const changed = this.mode !== mode;
-    const wasChaseView = this.isChaseView;
+    const resetView = changed || this.isChaseView || this.battleCamera.isRespawnView;
     this.battleCamera.clearInput();
     this.battleCamera.stopFollowing();
     this.sim = sim;
@@ -199,7 +206,7 @@ var V3 = {
       this.scene.fog.color.copy(this.scene.background);
     }
     this.map.reset?.(sim);
-    if (changed || wasChaseView) this.resetCamera();
+    if (resetView) this.resetCamera();
   },
 
   assignUnitEquipment(unit) {
@@ -215,12 +222,50 @@ var V3 = {
     const point = this.entryPoint;
     if (!point) return;
     const ground = this.sim.elevationAt(point.x, point.y, point);
-    const projected = this.entryProjection.set(point.x, ground + 24, point.y).project(camera);
+    this.positionStageLabel(this.entryMarker, point.x, ground + 24, point.y, camera);
+  },
+
+  positionStageLabel(label, x, height, z, camera) {
+    const projected = this.hudProjection.set(x, height, z).project(camera);
     const visible = Math.abs(projected.x) < 1 && Math.abs(projected.y) < 1 && Math.abs(projected.z) < 1;
-    this.entryMarker.hidden = !visible;
+    label.hidden = !visible;
     if (visible) {
-      this.entryMarker.style.left = ((projected.x + 1) * 50) + '%';
-      this.entryMarker.style.top = ((1 - projected.y) * 50) + '%';
+      label.style.left = ((projected.x + 1) * 50) + '%';
+      label.style.top = ((1 - projected.y) * 50) + '%';
+    }
+  },
+
+  updateCharacterFeedback(control, pose, camera) {
+    const unit = control?.unit;
+    const { t, mountCastTime } = this.sim;
+    const casting = Boolean(unit?.castKind && unit.castDur > 0);
+    const mounting = unit?.mountCastUntil > t;
+    const hasProgress = casting || mounting;
+    const outOfRange = control?.message === CONTROL_RANGE_MESSAGE && t < control.rangeWarningUntil;
+    if (!pose || (!hasProgress && !outOfRange)) {
+      if (!this.feedback.hidden) {
+        this.feedback.hidden = true;
+        this.feedbackText.textContent = '';
+      }
+      return;
+    }
+    this.positionStageLabel(this.feedback, pose.x, pose.top + 6, pose.z, camera);
+    if (this.feedback.hidden) return;
+
+    const kind = hasProgress ? 'cast' : 'range';
+    if (this.feedback.dataset.kind !== kind) {
+      this.feedback.dataset.kind = kind;
+      this.castTime.hidden = this.castProgress.hidden = !hasProgress;
+    }
+    const text = casting ? unit.castName : mounting ? '召唤坐骑' : CONTROL_RANGE_MESSAGE;
+    if (this.feedbackText.textContent !== text) this.feedbackText.textContent = text;
+    if (hasProgress) {
+      const until = casting ? unit.castT : unit.mountCastUntil;
+      const duration = casting ? unit.castDur : mountCastTime;
+      const remaining = Math.max(0, until - t);
+      const time = remaining.toFixed(1) + ' 秒';
+      if (this.castTime.textContent !== time) this.castTime.textContent = time;
+      this.castProgress.value = 1 - remaining / duration;
     }
   },
 
@@ -285,9 +330,9 @@ var V3 = {
     });
   },
 
-  focusBounds(bounds, offset = this.mode?.focusOffset || [0, 360, 350]) {
+  focusBounds(bounds, offset = this.mode?.focusOffset || [0, 360, 350], viewMode = 'free') {
     this.battleCamera.clearInput();
-    this.battleCamera.stopFollowing();
+    this.battleCamera.stopFollowing(viewMode);
     this.battleCamera.fitOnResize = true;
     this.battleCamera.setView(() => {
       this.cameraBounds = bounds;
@@ -299,7 +344,7 @@ var V3 = {
     });
   },
 
-  focusPoint(x, z, elevation, range = 1) {
+  focusPoint(x, z, elevation, range = 1, viewMode = 'free') {
     if (!this.sim || !Number.isFinite(x) || !Number.isFinite(z)) return;
     this.map?.clearCutaway?.();
     const y = Number.isFinite(elevation) ? elevation : this.sim.groundAt(x, z);
@@ -307,7 +352,7 @@ var V3 = {
     const bounds = [-82, 82].flatMap(dx => [-74, 74].map(dz =>
       new THREE.Vector3(x + dx * scale, y, z + dz * scale)));
     bounds.push(new THREE.Vector3(x, y + 68 * scale, z));
-    this.focusBounds(bounds);
+    this.focusBounds(bounds, undefined, viewMode);
   },
 
   focusBuilding(id) { return this.map?.focusBuilding?.(id) ?? false; },
@@ -489,18 +534,21 @@ var V3 = {
   syncProjectiles(chaseUnit) {
     const shots = new Set();
     const canSee = point => this.canSee(point);
+    const controlled = this.sim.control?.unit === chaseUnit ? chaseUnit : null;
     for (const shot of this.sim.shots) {
       if (shot.done || !shot.tgt || shot.tgt.dead || !this.canSee(shot.tgt)) continue;
       if (chaseUnit && (!skillPointVisible({ ...shot.origin, x: shot.originX, y: shot.originY }, chaseUnit, this.sim, canSee, shot.from)
           || !skillPointVisible(shot.tgt, chaseUnit, this.sim, canSee, shot.tgt))) continue;
+      const ownShot = shot.from === controlled && Boolean(shot.skill);
+      // 飞行过短时，沿用命中轨迹补播，让贴身施放也能看见弹道。
+      if (ownShot && Math.hypot(shot.tgt.x - shot.originX, shot.tgt.y - shot.originY) < shot.sp * 0.08) continue;
       shots.add(shot);
+      const school = spellSchool(shot);
       let marker = this.projectiles.get(shot);
       if (!marker) {
-        const school = spellSchool(shot);
         const material = new THREE.MeshBasicMaterial({ color: projectileColors[school] ?? projectileColors.physical });
         marker = new THREE.Mesh(this.projectileGeometry, material);
         marker.name = 'combat-projectile';
-        marker.scale.set(1.7, school === 'physical' ? 6 : 5, 1.7);
         this.dynamicRoot.add(marker);
         this.projectiles.set(shot, marker);
       }
@@ -512,8 +560,13 @@ var V3 = {
       const targetY = this.sim.elevationAt(shot.tgt.x, shot.tgt.y, shot.tgt) + 12;
       marker.position.set(shot.x, THREE.MathUtils.lerp(shot.originHeight, targetY, progress), z);
       const direction = new THREE.Vector3(shot.tgt.x - shot.x, targetY - marker.position.y, shot.tgt.y - z);
-      if (direction.lengthSq() > 0) marker.quaternion.setFromUnitVectors(PROJECTILE_UP, direction.normalize());
       if (chaseUnit && this.chaseFrustum.containsPoint(marker.position)) this.seenChaseShots.add(shot);
+      direction.normalize();
+      if (direction.lengthSq() > 0) marker.quaternion.setFromUnitVectors(PROJECTILE_UP, direction);
+      const tail = ownShot ? Math.min(20, traveled) / 2 : 0;
+      const width = ownShot ? 2.6 : 1.7;
+      marker.position.addScaledVector(direction, -tail);
+      marker.scale.set(width, (school === 'physical' ? 6 : 5) + tail, width);
     }
     for (const [shot, marker] of this.projectiles) {
       if (shots.has(shot)) continue;
@@ -598,9 +651,14 @@ var V3 = {
     const distance = chaseUnit ? 0 : this.camera.position.distanceTo(this.controls.target);
     this.scene.fog.near = Math.max(1600, distance - 250 * overviewScale);
     this.scene.fog.far = Math.max(2600, distance + 1500 * overviewScale);
+    this.characterSky.visible = Boolean(control);
+    const skyUniforms = this.characterSky.material.uniforms;
+    if (control) skyUniforms.time.value = now / 1000;
+    this.scene.fog.color.copy(control ? skyUniforms.horizonColor.value : this.scene.background);
     const camera = this.battleCamera.activeCamera;
     this.renderer.render(this.scene, camera);
     this.updateEntryMarker(camera);
+    this.updateCharacterFeedback(control, chasePose, camera);
     const showCastLabels = !chaseUnit && distance <= (mode.castLabelDistance ?? Infinity);
     if (showCastLabels) this.castHud.render(sim, camera, now, sim.elevationAt, entity => this.canSee(entity));
     else if (this.castLabelsVisible) this.castHud.reset();
@@ -614,7 +672,8 @@ var V3 = {
       event._v3 = true;
       if (event.kind === 'skillTravel') {
         if (visibleLeg && (!event.shot || !this.seenChaseShots.has(event.shot))) {
-          const leg = skillTrailLeg(event.from, event.to, event.travelStyle === 'slash');
+          const ownShot = event.shot && event.shot.from === this.sim.control?.unit;
+          const leg = skillTrailLeg(event.from, event.to, event.travelStyle === 'slash' || ownShot);
           this.skillTrails.add(event, spellSchool(event), [leg], visibleLeg);
         }
         continue;

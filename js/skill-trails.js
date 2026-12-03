@@ -5,7 +5,7 @@ const UP = new Vector3(0, 1, 0);
 const STYLES = {
   light: { speed: 420, min: 0.18, max: 0.38, width: 2.0, tail: 19 },
   slash: { speed: 525, min: 0.16, max: 0.28, width: 2.4, tail: 15 },
-  missile: { speed: 540, min: 0.18, max: 0.32, width: 1.7, tail: 17 },
+  missile: { speed: 540, min: 0.22, max: 0.32, width: 2.6, tail: 17 },
   link: { speed: 540, min: 0.12, max: 0.24, width: 1.9, tail: 13 },
 };
 
