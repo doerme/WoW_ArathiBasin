@@ -97,6 +97,40 @@
   }
   #battlefield-status{padding:7px 10px;color:#ffd589;background:#2a2118}
   #stage3d > canvas{position:absolute; inset:0; display:block; width:100%; height:100%}
+  #stage3d.character-targeting{cursor:crosshair}
+  #stage3d.character-active::after{
+    content:""; position:absolute; top:50%; left:50%; width:18px; height:18px;
+    transform:translate(-50%,-50%); z-index:2; pointer-events:none;
+    background:linear-gradient(#fff2cd,#fff2cd) center/2px 18px no-repeat,
+      linear-gradient(#fff2cd,#fff2cd) center/18px 2px no-repeat;
+    filter:drop-shadow(0 1px 1px #15150e);
+  }
+  #viewhint.character-hidden-hint{display:none}
+  #character-panel:not([hidden]){display:grid; gap:7px; padding:8px; background:var(--panel); border:1px solid var(--line2)}
+  .character-info{display:flex; flex-wrap:wrap; align-items:baseline; gap:5px 12px; font-size:11px}
+  #character-message{color:#d4ddc7; min-height:1.25em}
+  #character-panel button, .character-touch button{
+    border:1px solid #59624f; border-radius:3px; background:#161f1b; color:#e5e8d8; cursor:pointer;
+  }
+  #character-panel button:focus-visible, #character-panel button:hover,
+  .character-touch button:focus-visible{border-color:var(--gold)}
+  #character-skills{display:grid; grid-template-columns:repeat(auto-fit,minmax(min(104px,100%),1fr)); gap:4px}
+  #character-skills button{min-height:47px; text-align:left; padding:4px 6px; font-size:11px}
+  #character-skills button.on-cooldown{background:#121912; color:#a6af9c}
+  #character-skills kbd{color:var(--gold); margin-right:4px}
+  #character-skills small{display:block; color:#bfc9b4; font-size:9px; margin-top:3px}
+  .character-touch{display:none}
+  .character-keys{color:#a9b69e; font-size:10px}
+  @media (any-pointer:coarse){
+    .character-keys{display:none}
+    .character-touch:not([hidden]){
+      position:absolute; z-index:4; left:90px; right:7px; bottom:7px;
+      display:flex; flex-wrap:wrap; justify-content:space-between; gap:4px 8px; pointer-events:none;
+    }
+    .character-touch button{min-width:44px; min-height:44px; padding:0 5px; touch-action:none; user-select:none; pointer-events:auto}
+    .character-touch button:active{border-color:var(--gold); background:#373324!important}
+    .character-touch > div{display:flex; flex-wrap:wrap; gap:3px}
+  }
 
   /* ---------- AI 指挥官：意图横幅 + 结构化战报 ---------- */
   .cmdbar{position:absolute; left:50%; top:8px; transform:translateX(-50%);
@@ -188,6 +222,23 @@
   .ov-l{left:9px; color:#a6d0f2; border:1px solid rgba(91,155,216,.34)}
   .ov-r{right:9px; color:#efb09c; border:1px solid rgba(196,85,60,.36)}
   .ov::before{content:''; width:6px; height:6px; border-radius:50%; background:currentColor}
+  .stagewrap:has(#chase-hud:not([hidden])) > :is(.ov,.cmdbar){display:none}
+  #chase-hud:not([hidden]){
+    position:absolute; z-index:4; inset:9px 9px auto; display:flex; justify-content:space-between; gap:8px;
+    pointer-events:none;
+  }
+  .chase-health{
+    width:min(174px,calc(50% - 4px)); padding:6px 8px; border:1px solid #526d7c; background:#111a1bee;
+    border-radius:3px; color:#e6eff1; --health-color:#69b7e6;
+  }
+  .chase-health[data-hostile="true"]{border-color:#965044; background:#231714ee; --health-color:#e56752}
+  .chase-health-label{display:flex; justify-content:space-between; gap:5px; align-items:baseline; font-size:11px}
+  .chase-health-label strong{min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+  .chase-health-label span{font:700 10px/1 ui-monospace,monospace; white-space:nowrap}
+  .chase-health meter{display:block; width:100%; height:8px; margin-top:4px; appearance:none}
+  .chase-health meter::-webkit-meter-bar{background:#080c0c; border:0; border-radius:1px; height:8px}
+  .chase-health meter::-webkit-meter-optimum-value{background:var(--health-color); border-radius:1px}
+  .chase-health meter::-moz-meter-bar{background:var(--health-color)}
 
   .side{display:flex; flex-direction:column; gap:10px}
   .panel{background:linear-gradient(180deg,var(--panel2),var(--panel)); border:1px solid var(--line); padding:8px 9px 9px}
@@ -465,6 +516,16 @@
         </div>
         <div class="ov ov-l" id="hud-p">15</div>
         <div class="ov ov-r" id="hud-e">15</div>
+        <div id="chase-hud" hidden>
+          <div class="chase-health" id="chase-self">
+            <div class="chase-health-label"><strong></strong><span></span></div>
+            <meter min="0" max="1" value="0" aria-label="自身生命"></meter>
+          </div>
+          <div class="chase-health" id="chase-target" hidden>
+            <div class="chase-health-label"><strong></strong><span></span></div>
+            <meter min="0" max="1" value="0" aria-label="目标生命"></meter>
+          </div>
+        </div>
         <div class="camera-controls" role="group" aria-label="镜头">
           <div class="camera-pan" id="camera-pan" role="group" aria-label="按当前视角平移" hidden>
             <button type="button" data-camera-pan="forward" aria-label="向前平移">↑ 前</button>
@@ -474,8 +535,23 @@
           </div>
           <div class="camera-actions">
             <button type="button" id="camera-overview">全图</button>
-            <button type="button" id="camera-perspective" aria-pressed="false" hidden>第一人称</button>
+            <button type="button" id="camera-perspective" aria-pressed="false" hidden>背后视角</button>
             <button type="button" id="camera-release" hidden>解除跟随</button>
+            <button type="button" id="character-control" aria-pressed="false" hidden>控制角色</button>
+          </div>
+        </div>
+        <div class="character-touch" id="character-touch" hidden>
+          <div role="group" aria-label="移动">
+            <button type="button" data-move="forward" aria-label="向前移动">↑</button>
+            <button type="button" data-move="left" aria-label="向左移动">←</button>
+            <button type="button" data-move="backward" aria-label="后退">↓</button>
+            <button type="button" data-move="right" aria-label="向右移动">→</button>
+          </div>
+          <div role="group" aria-label="选目标">
+            <button type="button" data-target="aim">选准星</button>
+            <button type="button" data-target="enemy">敌方</button>
+            <button type="button" data-target="ally">友方</button>
+            <button type="button" data-target="self">自身</button>
           </div>
         </div>
         <div id="viewhint">
@@ -483,8 +559,16 @@
             <span class="mouse-viewhint">左拖旋转 · 右拖或 WASD／方向键平移 · 滚轮缩放 · H 去向虚线</span>
             <span class="touch-viewhint">单指旋转 · 双指缩放和平移</span>
           </span>
-          <span id="first-person-viewhint" hidden>第一人称 · 随单位转向 · Esc 解除跟随</span>
+          <span id="chase-viewhint" hidden>背后视角 · 点击选人 · Tab 切换附近敌人 · Esc 解除跟随</span>
         </div>
+      </div>
+      <div id="character-panel" aria-label="角色控制" hidden>
+        <div class="character-info">
+          <span id="character-status"></span>
+          <span id="character-message" role="status"></span>
+        </div>
+        <div id="character-skills" role="group" aria-label="主动技能"></div>
+        <div class="character-keys">WASD 移动 · 右拖转向 · 左键选人 · Tab 附近敌人 · Q 友方 · F 自身 · Esc 交还 AI</div>
       </div>
       <div id="bottom"></div>
     </div>

@@ -85,6 +85,18 @@ var ArathiRules = {
   sight: hasTerrainSight,
   shouldDisengage(unit, distance) { return distance > this.chaseLimit(unit); },
   interruptObjective(unit, hit) { if (unit.capNode) this.cancelUnitCap(unit, hit); },
+  controlObjective(unit) {
+    if (unit.capNode) {
+      unit.state = 'capture';
+      return true;
+    }
+    const node = this.nodes.find(n => Math.hypot(unit.x - n.x, (unit.y - n.y) / 0.86) <= n.r * 0.95
+      && this.canCapture(unit, n));
+    if (!node) return false;
+    unit.state = 'capture';
+    this.beginCap(node, unit);
+    return true;
+  },
   prepareKnockback(source, target, distance) {
     return this.knockOff(source, target, distance) ? { x: target.x, y: target.y } : null;
   },
@@ -1748,7 +1760,7 @@ var ArathiRules = {
     if (pct > 0) this.hurt(u, u.maxHp * pct, from || null);
   },
 
-  moveTo(u, tx, ty, dt, mul, noNav) {
+  moveTo(u, tx, ty, dt, mul, noNav, _goal, manual = false) {
     let gx = tx, gy = ty, dropOK = false;
     if (!noNav) {
       const c = u.nav;
@@ -1803,6 +1815,7 @@ var ArathiRules = {
     }
     if (climb || wallIn || fall) {
       if (climb || wallIn || (fall && !willDrop)) {
+        if (manual) return;
         /* 崖壁挡着，往上爬不上去，就贴着崖壁横着挪，绕不过去也该先挪到坡道口。
            两个坑都在这儿：
            1) 侧移方向以前是现算的 `u.face >= 0 ? 1 : -1`，而 u.face 又被
@@ -2280,7 +2293,7 @@ var ArathiRules = {
             || this.t < (u.blindT || 0);
           /* 中断：离开旗圈 / 硬控 / 不再执行开旗 —— 只断自己这一条，
              旁边的人继续读（敌人站在圈里本身不会打断谁）。 */
-          if (!inRing || hardCC || u.state !== 'capture' || u.task !== n.i) {
+          if (!inRing || hardCC || u.state !== 'capture' || (u.manualYaw === undefined && u.task !== n.i)) {
             this.cancelUnitCap(u, false);
             continue;
           }
@@ -2301,7 +2314,7 @@ var ArathiRules = {
           /* 新的人随时可以加入竞速（不排他）：条件满足就起自己的一条 */
           if (n.lockT <= 0) {
             for (const u of this.units) {
-              if (u.dead || u.capNode || u.state !== 'capture' || u.task !== n.i) continue;
+              if (u.dead || u.capNode || u.manualYaw !== undefined || u.state !== 'capture' || u.task !== n.i) continue;
               if (u.capLockT > this.t) continue;
               if (Math.hypot(u.x - n.x, (u.y - n.y) / 0.86) > n.r * 0.95) continue;
               if (this.t < (u.ccT || 0) || this.t < (u.cycloneT || 0) || this.t < (u.blindT || 0)) continue;

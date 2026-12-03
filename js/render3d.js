@@ -10,6 +10,7 @@
 import * as THREE from '../lib/three/three.module.min.js';
 import { OrbitControls } from '../lib/three/addons/controls/OrbitControls.js';
 import { BattleCamera } from './battle-camera.js';
+import { CameraOcclusion } from './camera-occlusion.js';
 import { UnitFigures } from './unit-figures.js';
 import { assignEquipment } from './visual-config.js';
 import { CastHud } from './cast-hud.js';
@@ -162,7 +163,7 @@ var V3 = {
   showBattle(mode, sim) {
     if (this.sim === sim) return;
     const changed = this.mode !== mode;
-    const wasFirstPerson = this.isFirstPerson;
+    const wasChaseView = this.isChaseView;
     this.battleCamera.clearInput();
     this.battleCamera.stopFollowing();
     this.sim = sim;
@@ -170,6 +171,7 @@ var V3 = {
     this.resetDynamic();
     if (changed) {
       this.map?.unmount?.();
+      this.cameraOcclusion = null;
       if (this.mapRoot) {
         disposeObjects(this.mapRoot);
         this.mapRoot.removeFromParent();
@@ -185,7 +187,7 @@ var V3 = {
       this.scene.fog.color.copy(this.scene.background);
     }
     this.map.reset?.(sim);
-    if (changed || wasFirstPerson) this.resetCamera();
+    if (changed || wasChaseView) this.resetCamera();
   },
 
   setField({ w, h }) {
@@ -196,9 +198,9 @@ var V3 = {
     this.controls.maxDistance = this.fieldZoomLimit;
     this.camera.far = 7500 * scale;
     this.camera.updateProjectionMatrix();
-    const firstPersonCamera = this.battleCamera.firstPersonCamera;
-    firstPersonCamera.far = this.camera.far;
-    firstPersonCamera.updateProjectionMatrix();
+    const chaseCamera = this.battleCamera.chaseCamera;
+    chaseCamera.far = this.camera.far;
+    chaseCamera.updateProjectionMatrix();
 
     this.sun.position.set(-500 * scale, 900 * scale, -300 * scale);
     const shadow = this.sun.shadow.camera;
@@ -283,7 +285,7 @@ var V3 = {
 
   get followedUnitId() { return this.battleCamera?.followedUnitId ?? null; },
 
-  get isFirstPerson() { return this.battleCamera?.isFirstPerson ?? false; },
+  get isChaseView() { return this.battleCamera?.isChaseView ?? false; },
 
   followUnit(unitId) {
     if (!this.battleCamera || window.FXDEMO) return;
@@ -294,12 +296,12 @@ var V3 = {
     const unit = this.sim?.unitById(unitId);
     if (!unit) return;
     this.map?.clearCutaway?.();
-    this.battleCamera.follow(unit, this.sim, unit.dead ? 'third-person' : 'first-person');
+    this.battleCamera.follow(unit, this.sim, unit.dead ? 'third-person' : 'chase');
   },
 
-  toggleFirstPerson() {
+  toggleChaseView() {
     if (!this.sim || window.FXDEMO) return;
-    this.battleCamera.toggleFirstPerson(this.sim);
+    this.battleCamera.toggleChaseView(this.sim);
   },
 
   canSee(entity) { return this.map?.visible?.(entity) ?? true; },
@@ -311,9 +313,9 @@ var V3 = {
     this.castHud.resize(w, h, this.renderer.getPixelRatio());
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
-    const firstPersonCamera = this.battleCamera.firstPersonCamera;
-    firstPersonCamera.aspect = this.camera.aspect;
-    firstPersonCamera.updateProjectionMatrix();
+    const chaseCamera = this.battleCamera.chaseCamera;
+    chaseCamera.aspect = this.camera.aspect;
+    chaseCamera.updateProjectionMatrix();
     this.updateOverviewZoomLimit();
     if (this.battleCamera.fitOnResize) this.battleCamera.setView(() => this.fitCamera());
   },
@@ -463,14 +465,19 @@ var V3 = {
   render(now, dt, sim, mode) {
     if (!this.renderer || !this.figures) return;
     this.showBattle(mode, sim);
-    const firstPersonUnit = this.battleCamera.firstPersonUnit(sim, () => this.overview());
+    const chaseUnit = this.battleCamera.chaseUnit(sim, () => this.overview());
+    const control = sim.control?.unit === chaseUnit ? sim.control : null;
     this.map.update?.(sim, now);
-    const units = sim.units.filter(unit => this.canSee(unit));
+    const units = sim.units.filter(unit => this.canSee(unit)
+      && (!chaseUnit || unit.side === chaseUnit.side || !unit.stealth || !sim.isHidden(unit, chaseUnit)));
     const totems = sim.totems.filter(totem => this.canSee(totem));
-    const firstPersonPose = this.figures.sync(units, sim.t, sim.elevationAt, totems, firstPersonUnit);
-    if (firstPersonPose) this.battleCamera.updateFirstPersonPose(firstPersonPose);
+    const chasePose = this.figures.sync(units, sim.t, sim.elevationAt, totems, chaseUnit);
+    if (chasePose) {
+      this.cameraOcclusion ??= new CameraOcclusion(this.mapRoot);
+      this.battleCamera.updateChasePose(chasePose, control?.pitch, dt, this.cameraOcclusion);
+    }
 
-    this.syncOrderLines();
+    this.syncOrderLines(Boolean(chaseUnit));
 
     /* --- 物资箱 --- */
     this.syncCrates(now);
@@ -479,7 +486,7 @@ var V3 = {
     this.syncTotems();
 
     /* --- 兽王猎宠物 --- */
-    this.syncPets(now);
+    this.syncPets(now, chaseUnit);
 
     this.updateCharges();
     this.updateBreaths();
@@ -495,16 +502,24 @@ var V3 = {
 
     const overviewScale = this.map.overviewScale ?? 1;
     const followed = this.battleCamera.update(dt, sim, this.W, this.H, overviewScale);
-    this.followRing.visible = Boolean(!firstPersonUnit && followed && !followed.dead && this.canSee(followed));
+    const ringUnit = chaseUnit ? this.controlTarget : followed;
+    this.followRing.visible = Boolean(ringUnit && !ringUnit.dead && this.canSee(ringUnit)
+      && (!chaseUnit || sim.targetableForControl(chaseUnit, ringUnit) && sim.canAffect(chaseUnit, ringUnit)));
     if (this.followRing.visible) {
-      this.followRing.position.set(followed.x, sim.elevationAt(followed.x, followed.y, followed) + 1.5, followed.y);
+      const { x, y } = ringUnit;
+      const floor = sim.elevationAt(x, y, ringUnit);
+      this.followRing.position.set(x, floor + 1.5, y);
+      this.followRing.material.color.setHex(chaseUnit ? 0xff3d30 : 0xffe09a);
+      const slopeX = chaseUnit ? (sim.elevationAt(x + 4, y, ringUnit) - sim.elevationAt(x - 4, y, ringUnit)) / 8 : 0;
+      const slopeZ = chaseUnit ? (sim.elevationAt(x, y + 4, ringUnit) - sim.elevationAt(x, y - 4, ringUnit)) / 8 : 0;
+      this.followRing.rotation.set(Math.atan(-slopeZ), 0, Math.atan(slopeX));
     }
-    const distance = firstPersonUnit ? 0 : this.camera.position.distanceTo(this.controls.target);
+    const distance = chaseUnit ? 0 : this.camera.position.distanceTo(this.controls.target);
     this.scene.fog.near = Math.max(1600, distance - 250 * overviewScale);
     this.scene.fog.far = Math.max(2600, distance + 1500 * overviewScale);
     const camera = this.battleCamera.activeCamera;
     this.renderer.render(this.scene, camera);
-    const showCastLabels = !firstPersonUnit && distance <= (mode.castLabelDistance ?? Infinity);
+    const showCastLabels = !chaseUnit && distance <= (mode.castLabelDistance ?? Infinity);
     if (showCastLabels) this.castHud.render(sim, camera, now, sim.elevationAt, entity => this.canSee(entity));
     else if (this.castLabelsVisible) this.castHud.reset();
     this.castLabelsVisible = showCastLabels;
@@ -695,8 +710,12 @@ var V3 = {
      只更新 position，绝不每帧新建；按地形高度采样贴地，桥面/高台不会穿模。
      有命令 = 命令色高亮 + 下发 0.6 秒瞬闪；没命令 = 淡灰（AI 日常分岗）。
      三档：0 关 / 1 仅赶路（默认，防糊屏）/ 2 全部。 */
-  syncOrderLines() {
+  syncOrderLines(hide = false) {
     if (!this.orderLines) this.orderLines = new Map();
+    if (hide) {
+      for (const { line } of this.orderLines.values()) line.visible = false;
+      return;
+    }
     let mode = this.orderLineMode == null ? 1 : this.orderLineMode;
     if (this.sim.lineMode === 0) mode = 0;       // sim 层总开关（headless 也能关）
     const SEG = 14, PTS = (SEG + 2) * 2;
@@ -723,6 +742,7 @@ var V3 = {
           this.orderLines.set(u.id, rec);
         }
         alive.add(u.id);
+        rec.line.visible = true;
         const pos = rec.geo.attributes.position.array;
         rec.mat.color.setHex(t.ordered
           ? (ORDER_COLORS[t.verb] || 0xe0d2a0) : 0x93a88f);
@@ -857,7 +877,7 @@ var V3 = {
     return { grp, legs, ring, bar, tex, ctx: canvas.getContext('2d'), mats, yaw: 0, lastFill: -1 };
   },
 
-  syncPets(now) {
+  syncPets(now, chaseUnit) {
     const seen = new Set();
     for (const p of (this.sim.pets || [])) {
       seen.add(p);
@@ -901,19 +921,23 @@ var V3 = {
         mat.transparent = alpha < 1;
         mat.opacity = alpha;
       }
+      m.ring.visible = !chaseUnit;
       m.ring.material.color.set(p.side === 'p' ? 0x5b9bd8 : 0xc4553c);
       m.ring.material.opacity = p.state === 'recall' ? 0.22 : 0.5;
 
-      m.bar.visible = p.hp < p.maxHp - 0.5;
+      m.bar.visible = chaseUnit ? chaseUnit.side !== p.side : p.hp < p.maxHp - 0.5;
+      m.bar.material.depthTest = Boolean(chaseUnit);
       if (m.bar.visible) {
+        const color = chaseUnit ? '#e56752' : p.side === 'p' ? '#66b0e6' : '#d06a4c';
         const fill = Math.round(60 * Math.max(0, p.hp / p.maxHp));
-        if (fill !== m.lastFill) {
+        if (fill !== m.lastFill || color !== m.lastColor) {
           m.lastFill = fill;
+          m.lastColor = color;
           const ctx = m.ctx;
           ctx.clearRect(0, 0, 64, 10);
           ctx.fillStyle = 'rgba(0,0,0,.72)';
           ctx.fillRect(0, 0, 64, 10);
-          ctx.fillStyle = p.side === 'p' ? '#66b0e6' : '#d06a4c';
+          ctx.fillStyle = color;
           ctx.fillRect(1, 1, fill, 8);
           m.tex.needsUpdate = true;
         }

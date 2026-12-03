@@ -1390,9 +1390,9 @@ function buildMine(root, batch, site, cover) {
     exteriorHeight: 49,
     followHeight: Math.max(...[mine.portal.a, ...mine.path].map(({ x, y }) => sceneryElevation(x, y))) + 39,
     views: [outside, mine.bounds, mine.room],
-    show(level, firstPerson = false) {
-      cover.visible = roofLayer.visible = level === 0 || firstPerson;
-      sectionLayer.visible = caption.visible = level !== 0 && !firstPerson;
+    show(level, chase = false) {
+      cover.visible = roofLayer.visible = level === 0 || chase;
+      sectionLayer.visible = caption.visible = level !== 0 && !chase;
     },
   };
 }
@@ -1771,17 +1771,17 @@ function observeBuildings(view, buildings) {
   view.container.appendChild(controls);
   const buttons = [...controls.querySelectorAll('button')];
   const caption = controls.querySelector('span');
-  let selected = null, level = 0, automatic = false, firstPerson = false, caveFollowOffset = null;
+  let selected = null, level = 0, automatic = false, chase = false, caveFollowOffset = null;
 
   function show(building, next, enclosed = false) {
-    if (selected === building && level === next && firstPerson === enclosed) return;
+    if (selected === building && level === next && chase === enclosed) return;
     if (selected && selected !== building) selected.model.show(0);
     selected = building;
     level = next;
-    firstPerson = enclosed;
-    controls.hidden = !selected || firstPerson;
+    chase = enclosed;
+    controls.hidden = !selected || chase;
     if (!selected) return;
-    selected.model.show(level, firstPerson);
+    selected.model.show(level, chase);
     caption.textContent = selected.layout.name;
     const cave = Boolean(selected.layout.portal);
     buttons[1].textContent = cave ? '坑道' : selected.layout.stair ? '一楼' : '大厅';
@@ -1820,7 +1820,7 @@ function observeBuildings(view, buildings) {
   }
 
   function followCave(unit, cave) {
-    if (view.isFirstPerson || caveFollowOffset) return;
+    if (view.isChaseView || caveFollowOffset) return;
     caveFollowOffset = view.camera.position.clone().sub(view.controls.target);
     view.battleCamera.setView(() => {
       const y = worldElevationAt(unit.x, unit.y, unit);
@@ -1858,13 +1858,13 @@ function observeBuildings(view, buildings) {
       const location = { x: unit.x / frostpassScale, y: unit.y / frostpassScale };
       const cave = caveLevels.get(unit.ramp || unit.floor);
       if (cave) {
-        if (view.isFirstPerson) leaveCave();
+        if (view.isChaseView) leaveCave();
         else followCave(unit, cave);
-        show(cave, contains(cave.layout.room, location) ? 2 : 1, Boolean(view.isFirstPerson));
+        show(cave, contains(cave.layout.room, location) ? 2 : 1, Boolean(view.isChaseView));
         return;
       }
       leaveCave();
-      if (view.isFirstPerson) {
+      if (view.isChaseView) {
         show(null, 0);
         return;
       }

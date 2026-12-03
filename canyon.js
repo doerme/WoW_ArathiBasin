@@ -5,6 +5,7 @@ import { headquarters, groundAt, elevationAt, sight, canMountAt, canWalk, onSame
 const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
 const dist = (ax, ay, bx, by) => Math.hypot(ax - bx, ay - by);
 const distance = (a, b) => dist(a.x, a.y, b.x, b.y);
+const controlLinks = Object.values(headquarters).flatMap(camp => camp.links);
 /* 自己是不是扛着敌旗（旗手身份判定，供「不主动接战」用） */
 const enemyFlagOf = (sim, unit) => sim.flags[Canyon.other(unit.side)].carrier === unit;
 
@@ -456,6 +457,10 @@ export function createCanyonRules() {
     chase(unit, target, distanceToTarget, dt) { this.goTo(unit, target, dt, 1); },
     moveTo(unit, x, y, dt, multiplier, noNav, goal) {
       this.goTo(unit, goal || { x, y, floor: unit.floor }, dt, multiplier);
+    },
+
+    moveControlled(unit, dx, dy, dt) {
+      this.walkControlledLayer(unit, dx, dy, dt, controlLinks, canWalk, to => ({ to }));
     },
 
     moveAway(unit, dx, dy, dt, kite) {

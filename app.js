@@ -25,6 +25,7 @@ var squadRows = [];
 var supportRows = [];
 var supportListKey;
 var squadIcons = new Map();
+var characterControls;
 
 function $(id) { return document.getElementById(id); }
 function teamNames() { return mode.teamNames || DEFAULT_TEAM_NAMES; }
@@ -129,6 +130,7 @@ function newRun(fromSave) {
 
 /* ---------------- 开战 ---------------- */
 function startBattle() {
+  characterControls?.release();
   window.FXDEMO = window.FXDEMO_FOE = null;
   /* 公平模式：两边都是 1.00，谁也别吃数值 —— 只比阵容和打法。
      关掉时敌方按波次变精锐，我方固定不加成（战术卡暂未启用）。 */
@@ -242,6 +244,7 @@ Engine.start = function () {
     }
 
     if (window.V3) V3.render(ts, raw, Sim, mode);
+    characterControls?.refresh();
     this.uiT += raw * 1000;
     if (this.uiT > 110) { this.uiT = 0; refreshTop(); refreshSide(); }
   };
@@ -251,6 +254,7 @@ Engine.start = function () {
 /* ---------------- 结算 ---------------- */
 function onEnd() {
   phase = 'over';
+  characterControls?.release();
   const win = Sim.winner === 'p';
   const draw = Sim.winner === 'draw';
 
@@ -385,7 +389,7 @@ function buildSquadList() {
 
 function refreshFollowState() {
   const id = window.V3?.followedUnitId ?? null;
-  const isFirstPerson = window.V3?.isFirstPerson ?? false;
+  const isChaseView = window.V3?.isChaseView ?? false;
   for (const row of [...squadRows, ...supportRows]) {
     row.button.setAttribute('aria-pressed', String(row.unit.id === id));
   }
@@ -393,10 +397,10 @@ function refreshFollowState() {
   const perspective = $('camera-perspective');
   const restoreFocus = id === null && (document.activeElement === release || document.activeElement === perspective);
   release.hidden = perspective.hidden = id === null;
-  perspective.setAttribute('aria-pressed', String(isFirstPerson));
-  $('camera-pan').hidden = !window.V3 || Boolean(window.FXDEMO) || isFirstPerson;
-  $('orbit-viewhint').hidden = isFirstPerson;
-  $('first-person-viewhint').hidden = !isFirstPerson;
+  perspective.setAttribute('aria-pressed', String(isChaseView));
+  $('camera-pan').hidden = !window.V3 || Boolean(window.FXDEMO) || isChaseView;
+  $('orbit-viewhint').hidden = isChaseView;
+  $('chase-viewhint').hidden = !isChaseView;
   if (id !== null) perspective.disabled = Sim.unitById(id)?.dead !== false;
   if (restoreFocus) $('camera-overview').focus();
 }
@@ -412,7 +416,7 @@ function refreshSquad() {
   for (const { unit: u, button, status: el } of [...squadRows, ...supportRows]) {
     const txt = u.npc && u.dead ? '阵亡' : Sim.taskText(u);
     const title = button.getAttribute('aria-pressed') === 'true' ? '解除跟随'
-      : u.dead ? '第三人称跟随' : '第一人称观战';
+      : u.dead ? '第三人称跟随' : '背后视角观战';
     if (button.title !== title) button.title = title;
     if (el.textContent === txt) continue;
     el.textContent = txt;
@@ -561,6 +565,7 @@ function buildLineupUI() {
 }
 
 function openLineup() {
+  characterControls?.clearInput();
   buildLineupUI();
   window.V3?.battleCamera.clearInput();
   $('lineup-modal').classList.remove('hidden');
@@ -698,7 +703,7 @@ function bind() {
   bindPlayerCommand();
   $('battlefield').addEventListener('change', e => selectBattlefield(e.target.value));
   $('camera-overview').addEventListener('click', () => window.V3?.overview());
-  $('camera-perspective').addEventListener('click', () => window.V3?.toggleFirstPerson());
+  $('camera-perspective').addEventListener('click', () => window.V3?.toggleChaseView());
   $('camera-release').addEventListener('click', () => window.V3?.followUnit(null));
   $('stage3d').addEventListener('battle-camera-change', refreshFollowState);
   $('node-list').addEventListener('click', e => {
@@ -777,6 +782,7 @@ function bind() {
 }
 
 Engine.setSpeed = function (s) {
+  if (s === 0) characterControls?.clearInput();
   this.speed = s;
   if (s > 0) this.last = performance.now();
 };
@@ -804,9 +810,12 @@ window.addEventListener('DOMContentLoaded', async () => {
     }
     bind();
     const { V3 } = await import('./js/render3d.js');
+    const { CharacterControls } = await import('./js/character-controls.js');
     const directionPad = $('camera-pan');
     V3.init($('stage3d'), directionPad);
     window.V3 = V3;
+    characterControls = new CharacterControls(V3, () => ({ sim: Sim, playing: phase === 'fight' && !window.FXDEMO,
+      paused: Engine.speed === 0 }));
     refreshFollowState();
     $('battlefield').disabled = false;
   } catch (error) {

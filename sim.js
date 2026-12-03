@@ -8,11 +8,14 @@ var TRAVEL_SAFE_R = 130; // 旅行形态：这个半径内有可见敌人就退�
 var FOOT_SPEED = 0.5;
 var EPIC_MOUNT_SPEED = 2;
 var MOUNT_COMBAT_DELAY = 3;
+const CONTROL_SKILL_SLOTS = ['attacks', 'heal', 'burst', 'survival', 'tactical', 'interrupt', 'support',
+  'mobility', 'mitigate', 'taunt', 'breath', 'fur', 'springTotem'];
+const CONTROL_COOLDOWNS = { burst: 'burstCd', survival: 'survCd', tactical: 'tacCd', interrupt: 'intCd',
+  support: 'suppCd', mobility: 'mobCd', taunt: 'tauntCd', fur: 'furAt', springTotem: 'springCd' };
 
 /* ---------- 指挥命令层（命令总线，AI 指挥官与未来玩家指挥共用）----------
    指挥官只是「命令源」之一：所有命令带 source / priority 走同一条总线，
-   下游的仲裁、执行器、单位 AI 对来源完全无感 —— 以后玩家接管只需要
-   多注册一个高优先级命令源，不用改任何一行执行逻辑。
+   下游的仲裁、执行器、单位 AI 对来源完全无感。
    四级优先级：物理硬状态 > 命令 > 生存反射(2s) > 单位意愿。 */
 var CMD_PRIORITY = { player: 100, script: 90, ai_commander: 80 };
 var CMD_REFLEX = 2.0;      // 生存反射：挨打后 2 秒内允许还手/追击，之后必须归队
@@ -87,6 +90,47 @@ var Simulation = {
   afterProjectiles() {},
   carriesObjective() { return false; },
   canControl() { return true; },
+  moveControlled(unit, dx, dy, dt) {
+    this.moveTo(unit, unit.x + dx * 100, unit.y + dy * 100, dt, 1, true, undefined, true);
+  },
+  controlObjective() { return false; },
+  walkControlledLayer(unit, dx, dy, dt, edges, canWalk, transitFor) {
+    const floor = unit.floor || null;
+    const active = edges.find(edge => unit.ramp === (edge.id ?? edge));
+    if (active) {
+      const { a, b } = active;
+      const projection = ((b.x - a.x) * dx + (b.y - a.y) * dy) / Math.hypot(b.x - a.x, b.y - a.y);
+      if (Math.abs(projection) < 0.01) return;
+      const end = projection > 0 ? b : a;
+      if (Math.hypot(end.x - unit.x, end.y - unit.y) < 0.01) {
+        unit.floor = end.floor || null;
+        unit.ramp = unit.transit = null;
+        return;
+      }
+      unit.transit = transitFor(end);
+      this.advance(unit, end, dt * Math.abs(projection), 1);
+      return;
+    }
+
+    const reach = this.movementSpeed(unit) * dt;
+    for (const edge of edges) {
+      const { a, b } = edge;
+      const from = (a.floor || null) === floor ? a : b;
+      const end = from === a ? b : a;
+      if ((from.floor || null) !== floor || Math.hypot(from.x - unit.x, from.y - unit.y) > reach + 3) continue;
+      const projection = ((end.x - from.x) * dx + (end.y - from.y) * dy) / Math.hypot(end.x - from.x, end.y - from.y);
+      if (projection < 0.45 || !canWalk(unit, from)) continue;
+      this.dismount(unit);
+      unit.x = from.x; unit.y = from.y;
+      unit.ramp = edge.id ?? edge;
+      unit.transit = transitFor(end);
+      this.advance(unit, end, dt * projection, 1);
+      return;
+    }
+
+    const step = { x: unit.x + dx * reach * 1.12, y: unit.y + dy * reach * 1.12, floor: unit.floor };
+    if (canWalk(unit, step)) this.advance(unit, step, dt, 1);
+  },
   respawnAtFor() { return this.nextRespawn; },
   inWater() { return false; },
   canMountAt(u) { return !this.inWater(u.x, u.y); },
@@ -122,6 +166,7 @@ var Simulation = {
   lineMode: 1,           // 去向虚线：0 关 / 1 仅赶路（默认）/ 2 全部
 
   reset(opts) {
+    this.releaseControl();
     opts = opts || {};
     this.units = []; this.shots = []; this.fx = []; this.events = [];
     this.zones = [];    // 日光术：定点沉默区域，逐帧给区内敌人续沉默
@@ -879,6 +924,7 @@ var Simulation = {
     u.gate = null; u.gateT = 0; u.gateCd = {};
     u.auraVisual = null; u.auraT = 0; u.auraNext = 0; u.auraR = 0; u.auraDps = 0; u.auraGain = 0; u.auraTickGain = 0;
     u.channelT = 0; u.channelNext = 0; u.channelSkill = null;
+    u.manualCast = null;
     u.lowHasteT = 0; u.lowHasteMul = 0;
     u.burstMaxHp = 0;
     u.commitTask = -1; u.commitT = 0;   // 派往湖心岛的路途承诺
@@ -915,6 +961,260 @@ var Simulation = {
     return null;
   },
 
+  takeControl(id, yaw = 0) {
+    const unit = this.unitById(id);
+    if (this.over || !unit || unit.dead || unit.npc || unit.side !== 'p') return false;
+    this.releaseControl();
+    this.control = { unit, deaths: unit.deaths, yaw, pitch: 0, forward: 0, right: 0, request: null, message: '' };
+    unit.manualYaw = yaw;
+    unit.nav = unit.route = unit.frostRoute = null;
+    unit.tgt = null;
+    return true;
+  },
+
+  releaseControl() {
+    if (!this.control) return;
+    const { unit } = this.control;
+    delete unit.manualYaw;
+    unit.nav = unit.route = unit.frostRoute = null;
+    unit.tgt = null;
+    this.control = null;
+  },
+
+  controlledUnit() {
+    const c = this.control;
+    if (!c) return null;
+    if (this.over || c.unit.dead || c.unit.deaths !== c.deaths || this.unitById(c.unit.id) !== c.unit) {
+      this.releaseControl();
+      return null;
+    }
+    return c.unit;
+  },
+
+  setControlInput(forward, right) {
+    if (this.control) Object.assign(this.control, { forward, right });
+  },
+
+  aimControl(yaw, pitch) {
+    if (!this.control) return;
+    Object.assign(this.control, { yaw, pitch });
+    this.control.unit.manualYaw = yaw;
+  },
+
+  queueControlSkill(id, targetId) {
+    if (!this.controlledUnit()) return;
+    const target = this.unitById(targetId);
+    this.control.request = { id, target, deaths: target?.deaths };
+  },
+
+  targetableForControl(unit, target) {
+    return target && !target.dead && this.t >= (target.cycloneT || 0)
+      && (target.side === unit.side || (this.t >= (target.feignT || 0) && !this.isHidden(target, unit)));
+  },
+
+  controlSkills(unit) {
+    const skills = CLASSES[unit.cls]?.skills || {};
+    return CONTROL_SKILL_SLOTS.flatMap(slot =>
+      [].concat(skills[slot] || []).map(skill => {
+        let target = 'self';
+        if (slot === 'heal' || (slot === 'survival' && skill.kind === 'guard')) target = 'ally';
+        if (slot === 'support' && ['mark', 'freezetrap'].includes(skill.kind)) target = 'enemy';
+        if (slot === 'support' && (['riptide', 'shield', 'activate'].includes(skill.kind) || !skill.kind && !skill.totem)) target = 'ally';
+        if (slot === 'interrupt' || slot === 'taunt' || (slot === 'tactical' && skill.kind !== 'typhoon')) target = 'enemy';
+        if (slot === 'mobility' && ['charge', 'pull', 'leapstrike'].includes(skill.kind)) target = 'enemy';
+        if (slot === 'attacks' || slot === 'burst') {
+          target = skill.allyHeal ? 'either' : 'enemy';
+          if (skill.aura || skill.totem || skill.groupHot || skill.burstT && !skill.channel || skill.selfHeal) target = 'self';
+        }
+        if (skill.kind === 'typhoon' || skill.kind === 'leap' || skill.cone || skill.coneHeal) target = 'direction';
+        return { id: skill.visualId || (slot === 'attacks' ? slot + ':' + skill.name : slot), slot, skill, target };
+      }));
+  },
+
+  controlCooldown(unit, entry) {
+    const slotReady = unit[CONTROL_COOLDOWNS[entry.slot]] || 0;
+    return Math.max(0, unit.cd, slotReady - this.t, (unit.atkCd[entry.skill.name] || 0) - this.t);
+  },
+
+  controlSkillError(unit, entry, target, moving = false) {
+    if (!entry) return '技能不可用';
+    const { skill, slot } = entry;
+    const cleanse = skill.kind === 'tremor' || skill.cleanse;
+    if (this.t < unit.riseUntil || this.t < unit.dissolveT || this.t < unit.cycloneT
+        || !cleanse && (this.t < unit.ccT || this.t < unit.blindT)) return '当前无法行动';
+    const spell = skill.cast || slot === 'heal' || slot === 'breath' || skill.totem
+      || isSpellSchool(skill.fxSchool || skill.style);
+    if (!cleanse && this.t < unit.silenceT && spell) return '沉默中';
+    if (unit.castKind) return '正在施法';
+    if (this.controlCooldown(unit, entry) > 0) return '技能冷却中';
+    if ((skill.needsPet || skill.kind === 'healpet' || skill.kind === 'intimidate')
+        && (!unit.pet || unit.pet.state === 'dead')) return '没有可用的宠物';
+    const freeBite = skill.petBite && this.t < unit.frenzyT;
+    if (skill.cost && !freeBite && unit.rage < skill.cost) return '资源不足';
+    if ((entry.target === 'enemy' || entry.target === 'either') && (slot === 'attacks' || slot === 'burst')
+        && this.t < unit.disarmT) return '缴械中';
+    if (skill.vanish && this.carriesObjective(unit)) return '携带战场目标时无法消失';
+    const instant = this.t < unit.instantT || (slot === 'heal' && this.t < unit.teaT)
+      || (skill.hotStreak && this.t < unit.hotStreakT && unit.hotStreakTgt === target?.id);
+    if (moving && skill.cast && !instant) return '松开方向键后施放';
+    if (entry.target === 'self' || entry.target === 'direction') return '';
+    if (!this.targetableForControl(unit, target)) return '请选择有效目标';
+    const ally = target.side === unit.side;
+    if (entry.target === 'enemy' && ally) return '该技能需要敌方目标';
+    if (entry.target === 'ally' && !ally) return '该技能需要友方目标';
+    if (skill.kind === 'activate' && target === unit) return '请选择另一名队友';
+    const obstruction = this.controlTargetError(unit, entry, target);
+    if (obstruction) return obstruction;
+    if (skill.kind === 'kick' && !target.castKind) return '目标正在读条时才能打断';
+    if (['kick', 'cyclone'].includes(skill.kind) && (!this.canControl(target)
+      || this.t < target.immuneT || this.t < target.scaleT)) return '目标免疫此技能';
+    return '';
+  },
+
+  controlTargetError(unit, { slot, skill }, target) {
+    if (!this.targetableForControl(unit, target) || this.unitById(target.id) !== target) return '目标已失效';
+    const ally = target.side === unit.side;
+    const range = (ally && skill.allyRange) || skill.range
+      || (ally ? HEAL_RANGE : slot === 'mobility' ? 240 : skill.finish ? unit.range + 40 : unit.range);
+    if (Math.hypot(unit.x - target.x, unit.y - target.y) > range) return '目标超出射程';
+    const attack = !ally && (slot === 'attacks' || slot === 'burst');
+    return target !== unit && (!this.controlSight(unit, target) || attack && !this.canHit(unit, target)) ? '目标被遮挡' : '';
+  },
+
+  controlSight(unit, target) {
+    return this.canAffect(unit, target) && this.projectileSight({
+      origin: this.mapPosition(unit), originX: unit.x, originY: unit.y,
+      originHeight: this.elevationAt(unit.x, unit.y, unit) + 12,
+    }, target);
+  },
+
+  manualCastTargetValid(unit, { entry, target, deaths }) {
+    return !target || target.deaths === deaths && !this.controlTargetError(unit, entry, target);
+  },
+
+  castControlled(u, entry, selected, yaw) {
+    const { slot, target } = entry;
+    let { skill } = entry;
+    const recipient = target === 'self' || target === 'direction' ? null : selected;
+    switch (slot) {
+      case 'heal': return this.castHeal(u, { skill, target: recipient, entry });
+      case 'breath':
+        this.beginCast(u, 'heal', skill, false, null, null, 0, { entry, yaw });
+        if (skill.cost) u.rage -= skill.cost;
+        if (skill.cd) u.atkCd[skill.name] = this.t + skill.cd;
+        return true;
+      case 'survival': return this.trySurvival(u, recipient, 0, true, yaw);
+      case 'support': return this.castSupport(u, recipient, skill, true);
+      case 'mobility':
+        return this.castMobility(u, recipient, recipient ? Math.hypot(recipient.x - u.x, recipient.y - u.y) : 0, skill, true, yaw);
+      case 'mitigate': return this.castMitigate(u, skill, true);
+      case 'taunt':
+        if (!this.canControl(recipient)) return false;
+        this.castTaunt(u, recipient, skill);
+        return true;
+      case 'fur': return this.tryFur(u, true);
+      case 'springTotem':
+        this.dismount(u);
+        this.placeTotem(u, skill.totem, skill);
+        u.springCd = this.t + skill.cd;
+        u.cd = Math.max(u.cd, 0.55);
+        return true;
+      case 'tactical':
+      case 'interrupt':
+        this.castTactical(u, recipient, skill, yaw);
+        u[slot === 'interrupt' ? 'intCd' : 'tacCd'] = this.t + skill.cd;
+        return true;
+    }
+
+    if (slot === 'burst') u.burstCd = this.t + skill.cd;
+    if (skill.hotStreak && this.t < u.hotStreakT && u.hotStreakTgt === recipient?.id) {
+      skill = { ...skill, cast: 0 };
+      u.hotStreakT = u.hotStreakHits = 0;
+    }
+    const manual = { entry, target: recipient, deaths: recipient?.deaths, yaw };
+    if (target === 'direction') {
+      const cls = CLASSES[u.cls];
+      const tax = cls.hybrid || cls.skills.heal ? HYBRID_DMG_TAX : 1;
+      const wrath = this.t < u.wrathT ? 1 + (u.wrathMul || 0.3) : 1;
+      const burst = this.t < u.burstT ? u.burstMul || 1 : 1;
+      const totem = this.t < u.totemDmgT ? 1 + (u.totemDmg || 0) : 1;
+      const base = u.atk * (this.t < u.dmgT ? CRATE_DMG : 1) * (skill.dmg || 1) * tax * wrath * burst * totem;
+      const passive = u.role === 'ranged' ? 1 : this.passiveMul(u, null);
+      const dmg = base * passive * this.rollProc(u) * (0.9 + Math.random() * 0.2);
+      this.beginCast(u, 'attack', skill, slot === 'burst', null, null, dmg, manual);
+      return true;
+    }
+    if (target === 'self' || skill.allyHeal && recipient.side === u.side) {
+      this.mountCombat(u);
+      if (target === 'self') this.applyCasterSkill(u, skill);
+      else this.livingFlameHeal(u, recipient, skill);
+      if (skill.cost) u.rage -= skill.cost;
+      if (skill.gain) u.rage = Math.min(u.rageMax, u.rage + skill.gain);
+      if (skill.cd) u.atkCd[skill.name] = this.t + skill.cd;
+      u.cd = ROLES[u.role].cd;
+      this.fx.push({ kind: 'skill', ...skillVisualEvent(u, skill), x: u.x, y: u.y - 18, ...this.mapPosition(u),
+        t: 0, text: skill.name, color: CLASSES[u.cls].color });
+      return true;
+    }
+    u.tgt = recipient;
+    const pick = { s: skill.allyHeal ? { ...skill, allyHeal: 0 } : skill, burst: slot === 'burst', manual };
+    if (CLASSES[u.cls].skills.form && slot === 'attacks') this.controlForm(u, recipient, pick);
+    if (u.role === 'ranged') this.shoot(u, recipient, pick);
+    else this.melee(u, recipient, pick);
+    return true;
+  },
+
+  controlForm(u, target, pick) {
+    const { form, attacks } = CLASSES[u.cls].skills;
+    const index = attacks.indexOf(pick.s);
+    const reset = u.formTgt !== target.id || this.t - u.formT > (form.gap || 2);
+    const expected = reset ? 0 : u.formStep % attacks.length;
+    const matched = index === expected;
+    pick.formBroken = !matched || reset && u.formHits > 0;
+    pick.formLast = index === attacks.length - 1;
+    pick.formChained = matched && pick.formLast;
+    u.formTgt = target.id;
+    u.formT = this.t;
+    u.formStep = matched || index === 0 ? (index + 1) % attacks.length : 0;
+  },
+
+  updateControlled(u, dt) {
+    const c = this.control;
+    const moving = Boolean(c.forward || c.right);
+    if (moving || c.request) u.foodT = 0;
+    const request = c.request;
+    c.request = null;
+    let used = false;
+    if (request) {
+      const entry = this.controlSkills(u).find(entry => entry.id === request.id);
+      const target = request.target?.deaths === request.deaths ? request.target : null;
+      c.message = this.controlSkillError(u, entry, target, moving);
+      if (!c.message) {
+        used = this.castControlled(u, entry, target, c.yaw);
+        c.message = used ? entry.skill.name : '当前条件无法施放';
+        if (used) {
+          this.interruptObjective(u, false);
+          u.capLockT = Math.max(u.capLockT || 0, this.t + 0.4);
+        }
+        if (u.castKind && u.castT <= this.t) this.finishCast(u);
+      }
+    }
+    if (u.dead || this.t < u.riseUntil || this.t < u.dissolveT || this.t < u.cycloneT
+        || this.t < u.ccT || this.t < u.blindT) return;
+    if (moving) {
+      this.interruptObjective(u, false);
+      u.state = 'move';
+      u.tryMove = true;
+      if (this.t < u.rootT) return;
+      const length = Math.max(1, Math.hypot(c.forward, c.right));
+      const sin = Math.sin(c.yaw), cos = Math.cos(c.yaw);
+      this.moveControlled(u, (sin * c.forward - cos * c.right) / length,
+        (cos * c.forward + sin * c.right) / length, dt);
+    } else if (!used && !this.controlObjective(u)) {
+      u.state = 'idle';
+    }
+  },
+
   pushEvent(text) {
     const last = this.events[this.events.length - 1];
     if (last && last.text === text && this.t - last.t < 3) return;
@@ -924,6 +1224,7 @@ var Simulation = {
 
   /* ---------------- 主循环 ---------------- */
   step(dt) {
+    this.controlledUnit();
     if (this.over) return;
     this.t += dt;
 
@@ -2229,6 +2530,7 @@ var Simulation = {
      周围没威胁才轮到「离旗最近的那一个」去读条，其余人打掩护。
      开旗的人挨打会被打断，掉一半进度，解决完敌人再接着开。 */
   updateUnit(u, dt) {
+    const control = this.control?.unit === u ? this.control : null;
     u.cd -= dt;
     if (u.skillCd > 0) u.skillCd -= dt;
     if (u.engaged > 0) u.engaged -= dt;
@@ -2256,7 +2558,7 @@ var Simulation = {
     /* 治疗之泉图腾（恢复萨）：身边有掉血队友时按 20 秒周期插一根。
        周期独立计时，不占公共 CD；图腾本体由 updateTotems 逐帧结算。 */
     const spring = (CLASSES[u.cls] || {}).skills && (CLASSES[u.cls] || {}).skills.springTotem;
-    if (spring && this.t >= (u.springCd || 0)) {
+    if (!control && spring && this.t >= (u.springCd || 0)) {
       let need = false;
       for (const o of this.units) {
         if (o.dead || o.side !== u.side || o.hp >= o.maxHp) continue;
@@ -2383,6 +2685,12 @@ var Simulation = {
 
     if (u.dead) return;
     if ((u.mounted || u.mountCastUntil) && this.mountBlocked(u)) this.dismount(u);
+    if (control && (control.forward || control.right || control.request)) {
+      u.foodT = 0;
+      if ((control.forward || control.right) && u.castKind && this.breakCast(u, u, 'movement')) {
+        control.message = '移动取消施法';
+      }
+    }
 
     /* 硬控：动不了、出不了手、开不了旗。DoT/HoT 在上面已经结算过，
        所以「晕住 = 无敌」不成立；冷却照常往前走（被控不是蓄力）。
@@ -2391,12 +2699,14 @@ var Simulation = {
       u.state = this.t < (u.cycloneT || 0) ? 'cyclone'
         : this.t < u.ccT ? 'stun' : 'blind';
       u.moving = false;
+      if (control?.request) this.updateControlled(u, dt);
       return;
     }
     /* 消散：自锁减伤，这几秒什么都做不了（但 DoT/HoT/物资回血照常结算）。
        和低血吃喝的区别是：吃喝会被敌人打断，消散是硬扛。 */
     if (this.t < u.dissolveT) {
       u.state = 'dissolve'; u.moving = false;
+      if (control?.request) this.updateControlled(u, dt);
       return;
     }
 
@@ -2426,13 +2736,21 @@ var Simulation = {
        期间不移动、不吃喝；攻击目标死了或治疗对象都没了就取消。
        CD 从起手时刻算（读条时长 + 一小段公共冷却），所以不能无 CD 连发。 */
     if (u.castKind) {
+      if (control?.request) {
+        control.request = null;
+        control.message = '正在施法';
+      }
       /* 治疗锁定的队友在这 1.5~2 秒里可能跑出 40 码：全出界就别白站桩了 */
-      const gone = u.castKind === 'heal'
+      const gone = u.manualCast
+        ? !this.manualCastTargetValid(u, u.manualCast)
+        : u.castKind === 'heal'
         ? (!u.castFriends || !u.castFriends.some(o => !o.dead && o.hp < o.maxHp
             && this.distanceBetween(u, o) <= ((u.castSkill && u.castSkill.range) || HEAL_RANGE)))
         : (!u.castTgt || u.castTgt.dead);
       if (gone) {
         u.castKind = ''; u.castSkill = null; u.castTgt = null; u.castFriends = null;
+        u.manualCast = null;
+        u.channelSkill = null; u.channelNext = 0;
       } else {
         /* 引导技能：每 0.4 秒跳一次伤害并画光束，读完触发爆发。 */
         if (u.castKind === 'channel') {
@@ -2457,8 +2775,9 @@ var Simulation = {
     }
 
     // 只有实际选择长途调动的 AI 分支会授权本帧使用坐骑速度。
-    u.mountTravel = false;
-    this.act(u, dt);
+    u.mountTravel = Boolean(control && u.mounted);
+    if (control) this.updateControlled(u, dt);
+    else this.act(u, dt);
     if ((u.mounted || u.mountCastUntil) && (!u.mountTravel || !this.canMountAt(u))) this.dismount(u);
   },
 
@@ -3126,6 +3445,93 @@ var Simulation = {
   },
 
   /* 技能命中效果：DoT、减疗、减速、范围、嘲讽、震退、闪避、自我治疗、冲刺 */
+  applyCasterSkill(u, s) {
+    const cls = CLASSES[u.cls] || CLASSES.warrior;
+    if (s.groupHeal) {
+      const R = s.healRange || 100;
+      for (const o of this.units) {
+        if (o.dead || o.side !== u.side) continue;
+        if (this.distanceBetween(u, o) > R) continue;
+        this.heal(o, o.maxHp * s.groupHeal, u);
+        this.fx.push({
+          kind: 'heal', x: o.x, y: o.y - 14, ...this.mapPosition(o), t: 0, side: u.side,
+          fromX: u.x, fromY: u.y - 10, ally: o.id !== u.id, pct: s.groupHeal, ...skillVisualEvent(u, s),
+        });
+      }
+      this.stat.heals++;
+    }
+    /* 野性成长（恢复德）：范围群 HoT。和即时群疗的差别是治疗摊在 8 秒里，
+       全程可预铺、溢出更少，但瞬间救不回濒死。同 key 续时走 addHot。 */
+    /* 图腾放置：任何技能带 totem 配置就在施法者脚下插一根。 */
+    if (s.totem) this.placeTotem(u, s.totem, s);
+    /* 献祭光环：起手把「跟着人走的持续 AOE」挂到施法者身上，updateUnit
+       每 1 秒逐跳，范围里有人就回碎片。以前只有数据字段没有挂状态，
+       导致复仇放了技能也看不到光环、拿不到资源。 */
+    if (s.aura) {
+      u.auraT = this.t + s.aura;
+      u.auraVisual = skillVisualEvent(u, s);
+      u.auraNext = this.t + 1;
+      u.auraR = s.r || 30;
+      u.auraDps = s.dmg || 0.18;
+      u.auraGain = s.gain || 0;
+      u.auraTickGain = s.tickGain || 0;
+      u.auraMoonfire = s.auraMoonfire || 0;   // 星辰坠落：每跳 10% 自动补月火
+      this.fx.push({ kind: 'aura', x: u.x, y: u.y, ...this.mapPosition(u), t: 0, r: u.auraR, color: '#FF7A29' });
+    }
+    if (s.groupHot) {
+      const R = s.healRange || 100;
+      let hit = 0;
+      for (const o of this.units) {
+        if (o.dead || o.side !== u.side) continue;
+        if (this.distanceBetween(u, o) > R) continue;
+        const cfg = Object.assign({}, s.groupHot, {
+          key: 'wild', allowRefresh: true,
+        });
+        this.addHot(o, cfg, u);
+        this.fx.push({ kind: 'heal', x: o.x, y: o.y - 14, ...this.mapPosition(o), t: 0, side: u.side,
+                       fromX: u.x, fromY: u.y - 10, ally: o.id !== u.id, pct: s.groupHot.total, ...skillVisualEvent(u, s) });
+        hit++;
+      }
+      if (hit) this.stat.heals++;
+    }
+    /* 减伤 / 反击：同一份持续时间，写在出手者身上而不是目标身上 */
+    if (s.dr) { u.drT = this.t + (s.drT || 5); u.dr = 1 - s.dr; }
+    if (s.reflect) { u.reflectT = this.t + (s.drT || 5); u.reflectMul = s.reflect; }
+    if (s.dodgeT) u.dodgeT = this.t + s.dodgeT;
+    if (s.burstT) {
+      u.burstT = this.t + s.burstT; u.burstMul = s.burstMul || 1;
+      u.burstName = s.name || '爆发';
+      /* 永恒之涌：窗口内蓄力直接视为满蓄力、不可打断，裂解自动溅射（channelHit 读 burstT） */
+      if (s.eternal) {
+        u.chargeTier = 3;
+        this.fx.push({ kind: 'aura', x: u.x, y: u.y, t: 0.8, r: 46, color: '#7C5CFF' });
+        this.pushEvent((CLASSES[u.cls] || {}).name + '·永恒之涌 · 满蓄必发 5 秒');
+      }
+      /* 时光停滞：窗口内回响/梦境吐息双倍目标，所有治疗附带时光回溯护盾 */
+      if (s.timeStop) {
+        u.timeStopT = this.t + s.burstT;
+        this.fx.push({ kind: 'aura', x: u.x, y: u.y, t: 1.0, r: 52, color: '#C8A84B' });
+        this.pushEvent((CLASSES[u.cls] || {}).name + '·时光停滞 · 双倍目标 6 秒');
+      }
+    }
+    /* 狂野怒火：frenzy 字段把免硬控窗口也写上（与 burstT 同长），宠物增伤
+       读同一个 burstT/burstMul，杀戮命令免消耗也读 frenzyT。 */
+    if (s.frenzy) {
+      u.frenzyT = this.t + s.burstT;
+      this.fx.push({ kind: 'aura', x: u.x, y: u.y, ...this.mapPosition(u), t: 0.6, r: 40, color: '#D2A679' });
+      this.pushEvent((CLASSES[u.cls] || {}).name + '·狂野怒火 · 宠物狂暴');
+    }
+    /* 恶魔变形：临时 +25% 最大生命，窗口结束由 updateUnit 收回 */
+    if (s.maxHp && !u.burstMaxHp) {
+      u.burstMaxHp = u.maxHp * s.maxHp;
+      u.maxHp += u.burstMaxHp;
+      u.hp += u.burstMaxHp;
+    }
+    if (s.cloneT) { u.cloneT = this.t + s.cloneT; u.cloneMul = s.cloneMul || 0.6; }
+    if (s.heal) this.heal(u, u.maxHp * s.heal, u);
+    if (s.selfHeal) this.heal(u, u.maxHp * s.selfHeal, u);
+  },
+
   applySkillHit(u, t, s, dmg, origin = u) {
     if (!this.canAffect(origin, t)) return;
     if (u.role !== 'ranged' && !s?.cast && !u.dead && this.distanceBetween(u, t) <= u.range + 6) {
@@ -3143,11 +3549,7 @@ var Simulation = {
         if (r < worst) { worst = r; best = o; }
       }
       if (best) {
-        let amt = best.maxHp * (s.allyHeal || 0.10);
-        /* 生机流转：移动施法（导航目标未到）治疗 +15% */
-        if (u.hasLifeFlux && u.nav) amt *= 1.15;
-        this.heal(best, amt, u);
-        this.fx.push({ kind: 'heal', school: 'nature', x: best.x, y: best.y - 14, worldY: best.y, t: 0, side: u.side });
+        this.livingFlameHeal(u, best, s);
         return;
       }
     }
@@ -3238,56 +3640,7 @@ var Simulation = {
     }
     /* 野性成长：以施法者为中心的范围群疗。放在这里而不是 castHeal，
        是因为它是有 CD 的爆发，且要能跟伤害技能共用一次出手。 */
-    if (s.groupHeal) {
-      const R = s.healRange || 100;
-      for (const o of this.units) {
-        if (o.dead || o.side !== u.side) continue;
-        if (this.distanceBetween(u, o) > R) continue;
-        this.heal(o, o.maxHp * s.groupHeal, u);
-        this.fx.push({
-          kind: 'heal', x: o.x, y: o.y - 14, ...this.mapPosition(o), t: 0, side: u.side,
-          fromX: u.x, fromY: u.y - 10, ally: o.id !== u.id, pct: s.groupHeal, ...skillVisualEvent(u, s),
-        });
-      }
-      this.stat.heals++;
-    }
-    /* 野性成长（恢复德）：范围群 HoT。和即时群疗的差别是治疗摊在 8 秒里，
-       全程可预铺、溢出更少，但瞬间救不回濒死。同 key 续时走 addHot。 */
-    /* 图腾放置：任何技能带 totem 配置就在施法者脚下插一根。 */
-    if (s.totem) this.placeTotem(u, s.totem, s);
-    /* 献祭光环：起手把「跟着人走的持续 AOE」挂到施法者身上，updateUnit
-       每 1 秒逐跳，范围里有人就回碎片。以前只有数据字段没有挂状态，
-       导致复仇放了技能也看不到光环、拿不到资源。 */
-    if (s.aura) {
-      u.auraT = this.t + s.aura;
-      u.auraVisual = skillVisualEvent(u, s);
-      u.auraNext = this.t + 1;
-      u.auraR = s.r || 30;
-      u.auraDps = s.dmg || 0.18;
-      u.auraGain = s.gain || 0;
-      u.auraTickGain = s.tickGain || 0;
-      u.auraMoonfire = s.auraMoonfire || 0;   // 星辰坠落：每跳 10% 自动补月火
-      this.fx.push({ kind: 'aura', x: u.x, y: u.y, ...this.mapPosition(u), t: 0, r: u.auraR, color: '#FF7A29' });
-    }
-    if (s.groupHot) {
-      const R = s.healRange || 100;
-      let hit = 0;
-      for (const o of this.units) {
-        if (o.dead || o.side !== u.side) continue;
-        if (this.distanceBetween(u, o) > R) continue;
-        const cfg = Object.assign({}, s.groupHot, {
-          key: 'wild', allowRefresh: true,
-        });
-        this.addHot(o, cfg, u);
-        this.fx.push({ kind: 'heal', x: o.x, y: o.y - 14, ...this.mapPosition(o), t: 0, side: u.side,
-                       fromX: u.x, fromY: u.y - 10, ally: o.id !== u.id, pct: s.groupHot.total, ...skillVisualEvent(u, s) });
-        hit++;
-      }
-      if (hit) this.stat.heals++;
-    }
-    /* 减伤 / 反击：同一份持续时间，写在出手者身上而不是目标身上 */
-    if (s.dr) { u.drT = this.t + (s.drT || 5); u.dr = 1 - s.dr; }
-    if (s.reflect) { u.reflectT = this.t + (s.drT || 5); u.reflectMul = s.reflect; }
+    this.applyCasterSkill(u, s);
     /* 硬控：走统一递减，见 stun()。
        星涌术补充版：50% 概率眩晕 1.5 秒，没掷中（也没被免疫）时给 2 秒减速
        保底 —— 100 能量的终结技不该因为掷骰失败就完全没收益。 */
@@ -3322,37 +3675,6 @@ var Simulation = {
       this.mountCombat(t);
       t.rootT = Math.max(t.rootT || 0, this.t + s.root);
     }
-    if (s.dodgeT) u.dodgeT = this.t + s.dodgeT;
-    if (s.burstT) {
-      u.burstT = this.t + s.burstT; u.burstMul = s.burstMul || 1;
-      u.burstName = s.name || '爆发';
-      /* 永恒之涌：窗口内蓄力直接视为满蓄力、不可打断，裂解自动溅射（channelHit 读 burstT） */
-      if (s.eternal) {
-        u.chargeTier = 3;
-        this.fx.push({ kind: 'aura', x: u.x, y: u.y, t: 0.8, r: 46, color: '#7C5CFF' });
-        this.pushEvent((CLASSES[u.cls] || {}).name + '·永恒之涌 · 满蓄必发 5 秒');
-      }
-      /* 时光停滞：窗口内回响/梦境吐息双倍目标，所有治疗附带时光回溯护盾 */
-      if (s.timeStop) {
-        u.timeStopT = this.t + s.burstT;
-        this.fx.push({ kind: 'aura', x: u.x, y: u.y, t: 1.0, r: 52, color: '#C8A84B' });
-        this.pushEvent((CLASSES[u.cls] || {}).name + '·时光停滞 · 双倍目标 6 秒');
-      }
-    }
-    /* 狂野怒火：frenzy 字段把免硬控窗口也写上（与 burstT 同长），宠物增伤
-       读同一个 burstT/burstMul，杀戮命令免消耗也读 frenzyT。 */
-    if (s.frenzy) {
-      u.frenzyT = this.t + s.burstT;
-      this.fx.push({ kind: 'aura', x: u.x, y: u.y, ...this.mapPosition(u), t: 0.6, r: 40, color: '#D2A679' });
-      this.pushEvent((CLASSES[u.cls] || {}).name + '·狂野怒火 · 宠物狂暴');
-    }
-    /* 恶魔变形：临时 +25% 最大生命，窗口结束由 updateUnit 收回 */
-    if (s.maxHp && !u.burstMaxHp) {
-      u.burstMaxHp = u.maxHp * s.maxHp;
-      u.maxHp += u.burstMaxHp;
-      u.hp += u.burstMaxHp;
-    }
-    if (s.cloneT) { u.cloneT = this.t + s.cloneT; u.cloneMul = s.cloneMul || 0.6; }
     /* 缴械：能动能施法，但不能普攻。melee/shoot 出手前会检查 disarmT。 */
     if (s.disarm && !immune) t.disarmT = this.t + s.disarm;
     /* 禅院古训：虎掌/幻灭踢命中时，给带自己雾标记的最危险队友回血。
@@ -3378,8 +3700,6 @@ var Simulation = {
         this.fx.push({ kind: 'heal', x: o.x, y: o.y - 14, ...this.mapPosition(o), t: 0, side: u.side, pct: 0.05, ...skillVisualEvent(u, s) });
       }
     }
-    if (s.heal) this.heal(u, u.maxHp * s.heal, u);
-    if (s.selfHeal) this.heal(u, u.maxHp * s.selfHeal, u);
     if (s.dash) {
       const dx = t.x - u.x, dy = t.y - u.y;
       const d = Math.hypot(dx, dy) || 1;
@@ -3442,6 +3762,14 @@ var Simulation = {
      不设递减的话，三个近战轮流按就能让一个治疗永远读不出条；
      但递减也不能设太长，否则正常打断每次都被算进去，技能等于废了。
      8 秒是一局（约 62 秒）的八分之一：错开轮按防得住，正常节奏不受影响。 */
+  livingFlameHeal(u, target, skill) {
+    const moving = u.manualYaw === undefined ? u.nav : this.control?.unit === u && (this.control.forward || this.control.right);
+    const amount = target.maxHp * skill.allyHeal * (u.hasLifeFlux && moving ? 1.15 : 1);
+    this.heal(target, amount, u);
+    this.fx.push({ kind: 'heal', ...skillVisualEvent(u, skill), school: 'nature', x: target.x, y: target.y - 14,
+      ...this.mapPosition(target), worldY: target.y, t: 0, side: u.side });
+  },
+
   stun(t, dur, from) {
     if (!t || t.dead || !dur || !this.canControl(t)) return 0;
     if (this.t < (t.immuneT || 0)) return 0;
@@ -3491,17 +3819,18 @@ var Simulation = {
     if (!t || !t.castKind) return false;
     const s = t.castSkill;
     if (s && (s.charge || s.chargeHeal)) {
-      if (this.t < (t.burstT || 0)) return false;   // 永恒之涌/时光停滞窗口：满蓄不可打断
+      if (why !== 'movement' && this.t < (t.burstT || 0)) return false;   // 加成窗口只免疫外部打断
       t.chargeBreakT = this.t + 0.5;
       if (s.cd) t.atkCd[s.name] = this.t + s.cd;
       this.pushEvent((CLASSES[t.cls] || {}).name + '·' + s.name + ' 蓄力被打断');
     }
     t.castKind = ''; t.castSkill = null; t.castTgt = null; t.castFriends = null;
     t.channelSkill = null; t.channelNext = 0;
+    t.manualCast = null;
     return true;
   },
 
-  beginCast(u, kind, skill, burst, tgt, friends, dmg) {
+  beginCast(u, kind, skill, burst, tgt, friends, dmg, manual = null) {
     const cls = CLASSES[u.cls] || CLASSES.warrior;
     /* 窒息：沉默期间起不了新条，也不会偷偷把旧条读下去 */
     if (this.t < (u.silenceT || 0)) { u.cd = Math.max(u.cd, 0.6); return; }
@@ -3543,12 +3872,14 @@ var Simulation = {
     }
     u.castTgt = tgt || null;
     u.castFriends = friends || null;
+    u.manualCast = manual;
     // 站桩读条换来的伤害回报；治疗类读条不吃加成，免得奶量也跟着膨胀
     const bonus = (kind === 'attack' && dur > 0)
       ? (1 + dur * CAST_DMG_PER_SEC) * (1 + (u.castBonus || 0)) : 1;
     // 引导技能的 dmg 是「每一跳」的数值，不能再乘一次站桩加成
     const finalBonus = kind === 'channel' ? 1 : bonus;
-    u.castDmg = (dmg || 0) * finalBonus;
+    const directionalDamage = kind !== 'heal' && manual?.entry.target === 'direction' ? this.skillMul(u, u, skill) : 1;
+    u.castDmg = (dmg || 0) * finalBonus * directionalDamage;
     // 读条本身就是出手间隔，读完只留一点点公共冷却，不再额外等一轮普攻间隔
     u.cd = dur + 0.12 + Math.random() * 0.08;
     u.lastFightT = this.t;
@@ -3563,15 +3894,18 @@ var Simulation = {
   channelHit(u) {
     const s = u.channelSkill;
     const t = u.castTgt;
-    if (!s || !t || t.dead || !this.canAffect(u, t)) return;
+    const direction = u.manualCast?.entry.target === 'direction' ? u.manualCast.yaw : undefined;
+    if (!s || direction === undefined && (!t || t.dead || !this.canAffect(u, t))) return;
     const burstOn = this.t < (u.burstT || 0);
-    const dx = t.x - u.x, dy = t.y - u.y;
+    const dx = direction === undefined ? t.x - u.x : Math.sin(direction);
+    const dy = direction === undefined ? t.y - u.y : Math.cos(direction);
     const d = Math.hypot(dx, dy) || 1;
     const ux = dx / d, uy = dy / d;
     const hits = [];
     if (s.cone) {
       for (const o of this.units) {
         if (o.dead || o.side === u.side || !this.canAffect(u, o)) continue;
+        if (direction !== undefined && (!this.targetableForControl(u, o) || !this.controlSight(u, o))) continue;
         const ox = o.x - u.x, oy = o.y - u.y;
         const od = Math.hypot(ox, oy);
         if (od > (s.cone || 20 * YARD) || od < 1) continue;
@@ -3583,7 +3917,7 @@ var Simulation = {
     }
     hits.sort((a, b) => a.od - b.od);
     const picked = hits.slice(0, s.targets || 5);
-    const tip = picked.length ? picked[0].o : t;
+    const tip = picked[0]?.o || t || { ...this.mapPosition(u), x: u.x + ux * s.cone, y: u.y + uy * s.cone };
     this.fx.push({
       kind: 'beam', school: s.fxSchool || s.style, pts: [{ x: u.x, y: u.y - 12, ...this.mapPosition(u), worldY: u.y }, { x: tip.x, y: tip.y - 12, ...this.mapPosition(tip), worldY: tip.y }],
       t: 0, color: (CLASSES[u.cls] || {}).color || '#A330C9',
@@ -3617,8 +3951,12 @@ var Simulation = {
        结果读条伤害与读条治疗全部不结算 —— 法系等于零输出。 */
     const t = u.castTgt;
     const lockedFriends = u.castFriends;
+    const manual = u.manualCast;
+    const directional = manual?.entry.target === 'direction';
     u.castKind = ''; u.castSkill = null; u.castTgt = null; u.castFriends = null;
+    u.manualCast = null;
     if (!s) return;
+    if (manual && !this.manualCastTargetValid(u, manual)) return;
     if (kind === 'channel') {
       /* 眼棱完整引导：伤害已在每一跳结算，这里只负责触发恶魔变形。
          被打断时 cast 状态被 stun/silence 清掉，根本走不到这里。 */
@@ -3637,12 +3975,16 @@ var Simulation = {
          否则射程限制会被「先锁定再慢慢读」绕过，光束照样横跨半张图。
          治疗链按跳跃距离逐节重算，第一跳仍受 40 码施法距离约束。 */
       const R = s.range || HEAL_RANGE;
-      const alive = (lockedFriends || []).filter(o => !o.dead && o.hp < o.maxHp);
+      const alive = (directional ? this.units : lockedFriends || []).filter(o => !o.dead
+        && (o.hp < o.maxHp || o === manual?.target)
+        && (!directional || o.side === u.side && this.targetableForControl(u, o) && this.controlSight(u, o)));
       let friends;
       if (s.coneHeal) {
         /* 恩护·梦境吐息：朝血量最低的队友方向喷 60° 锥形（18 码），锥内队友全吃 */
-        const anchor = alive.slice().sort((a, b) => a.hp / a.maxHp - b.hp / b.maxHp)[0];
-        const dx = anchor.x - u.x, dy = anchor.y - u.y;
+        const anchor = directional ? null : alive.slice().sort((a, b) => a.hp / a.maxHp - b.hp / b.maxHp)[0];
+        if (!anchor && !directional) return;
+        const dx = anchor ? anchor.x - u.x : Math.sin(manual.yaw);
+        const dy = anchor ? anchor.y - u.y : Math.cos(manual.yaw);
         const dd = Math.hypot(dx, dy) || 1;
         const ux = dx / dd, uy = dy / dd;
         friends = alive.filter(o => {
@@ -3685,7 +4027,7 @@ var Simulation = {
       if ((s.targets || 1) > 1 && chainHit.length > 1) this.pushChainFx(u, chainHit, s.fxSchool);
       this.stat.heals++;
     } else {
-      if (!t || t.dead || !this.canHit(u, t)) return;
+      if (!directional && (!t || t.dead || !this.canHit(u, t))) return;
       const mul = s.dmg || 1;
       const dmg = u.castDmg || u.atk * mul * (0.9 + Math.random() * 0.2);
       /* 资源结算：读条完成的这一下才算真出手，漩涡/怒气在这里加扣。
@@ -3710,7 +4052,8 @@ var Simulation = {
       }
       if (s.charge) {
         /* 蓄力吐息释放：60° 锥形（18 码），档位倍率已在 skillMul 乘入 castDmg */
-        const dx = t.x - u.x, dy = t.y - u.y;
+        const dx = directional ? Math.sin(manual.yaw) : t.x - u.x;
+        const dy = directional ? Math.cos(manual.yaw) : t.y - u.y;
         const dd = Math.hypot(dx, dy) || 1;
         const ux2 = dx / dd, uy2 = dy / dd;
         const coneLen = s.cone || 18 * YARD;
@@ -3721,9 +4064,10 @@ var Simulation = {
           const od = Math.hypot(ox, oy);
           if (od > coneLen || od < 1) continue;
           if ((ox * ux2 + oy * uy2) / od < 0.5) continue;
+          if (directional && (!this.targetableForControl(u, o) || !this.controlSight(u, o))) continue;
           hits.push(o);
         }
-        if (!hits.includes(t)) hits.push(t);
+        if (t && !hits.includes(t)) hits.push(t);
         const tier = Math.min(3, Math.max(1, u.chargeTier || 1));
         this.fx.push({ kind: 'breath', school: s.fxSchool || s.style, x: u.x, y: u.y,
           ang: Math.atan2(dy, dx), len: coneLen, t: 0, full: tier >= 3 });
@@ -3792,10 +4136,10 @@ var Simulation = {
   },
 
   /* 混合职业无 CD 治疗：治疗链跳 3 人递减 15/7.5/3.75%；愈合带 5 秒 HoT 共 10% */
-  castHeal(u) {
+  castHeal(u, manual = null) {
     const cls = CLASSES[u.cls] || CLASSES.warrior;
     if (this.t < (u.silenceT || 0)) return false;
-    const h = cls.skills && cls.skills.heal;
+    const h = manual?.skill || cls.skills?.heal;
     if (!h) return false;
     /* 回响：核心治疗有独立 CD 与精华消耗 —— 攒不到精华就回头打活化烈焰攒资源 */
     if (h.cd && this.t < (u.atkCd[h.name] || 0)) return false;
@@ -3803,7 +4147,7 @@ var Simulation = {
     /* 恩护·梦境吐息（蓄力锥形群疗）：≥2 名队友掉血且自身 45 内无敌（蓄得满）
        才放 —— 贴脸时 AI 蓄不满，宁可读回响。 */
     const br = cls.skills && cls.skills.breath;
-    if (br && !u.castKind && this.t >= (u.atkCd[br.name] || 0)
+    if (!manual && br && !u.castKind && this.t >= (u.atkCd[br.name] || 0)
         && u.rage >= (br.cost || 0) && this.foesNear(u, 45) === 0) {
       const inR = [];
       for (const o of this.units) {
@@ -3821,11 +4165,13 @@ var Simulation = {
     }
     const friends = [];
     for (const o of this.units) {
-      if (o.dead || o.side !== u.side || o.hp >= o.maxHp) continue;
+      if (o.dead || o.side !== u.side || o.hp >= o.maxHp && o !== manual?.target) continue;
       if (this.distanceBetween(u, o) > (h.range || HEAL_RANGE)) continue;
+      if (manual && (!this.targetableForControl(u, o) || o !== u && !this.controlSight(u, o))) continue;
       friends.push(o);
     }
     if (!friends.length) return false;
+    if (manual && !friends.includes(manual.target)) return false;
     /* 恢复德：以 HoT 为主。和别的治疗「读到血线才奶一口」不同，它要在掉血
        之前就把 HoT 铺上去（预铺），所以选人看的是「缺口 + HoT 覆盖薄」，
        一次给目标补齐 heal.hots 里所有持续治疗；绽放叠层、回春/愈合各跳各的。
@@ -3841,9 +4187,9 @@ var Simulation = {
         };
         return (a.hp / a.maxHp + cov(a) * 0.25) - (b.hp / b.maxHp + cov(b) * 0.25);
       });
-      if (friends[0].hp / friends[0].maxHp > (h.at || 0.92)) return false;
+      if (!manual && friends[0].hp / friends[0].maxHp > (h.at || 0.92)) return false;
       this.dismount(u);
-      const t = friends[0];
+      const t = manual?.target || friends[0];
       if (h.pct) this.heal(t, t.maxHp * h.pct, u);
       for (const cfg of h.hots) this.addHot(t, cfg, u, h);
       u.cd = Math.max(ROLES[u.role].cd * (0.9 + Math.random() * 0.2), h.cd || 0);
@@ -3852,7 +4198,7 @@ var Simulation = {
       return true;
     }
     friends.sort((a, b) => a.hp / a.maxHp - b.hp / b.maxHp);
-    if (friends[0].hp / friends[0].maxHp > (h.at || 0.65)) return false;
+    if (!manual && friends[0].hp / friends[0].maxHp > (h.at || 0.65)) return false;
     /* 治疗职业的本职是奶队友：只要自己没到濒死，就把队友排到自己前面。
        以前纯按血量排，自己掉一点血就永远先奶自己，看着像「只会给自己加血」。 */
     const self = friends.find(o => o.id === u.id);
@@ -3860,6 +4206,10 @@ var Simulation = {
     if (!selfCritical) {
       friends.sort((a, b) => (a.id === u.id ? 1 : 0) - (b.id === u.id ? 1 : 0)
         || a.hp / a.maxHp - b.hp / b.maxHp);
+    }
+    if (manual) {
+      friends.splice(friends.indexOf(manual.target), 1);
+      friends.unshift(manual.target);
     }
     /* 治疗链要「一节一节贴着人跳」：第一跳 40 码内挑最该奶的，之后每跳只
        在上一个目标 jump（12.5 码）内找。以前是三个人各自只要离萨满 40 码就算，
@@ -3878,7 +4228,7 @@ var Simulation = {
        治疗本身不设冷却（独自面对输出时血线要撑得住），但「每帧都先满足
        自愈」会让混合职业一刀不出：被贴着打就全程读条，别人也打不死它，
        它也不打人。留一个自愈阈值，血线在阈值上方时正常输出。 */
-    if (picks.length === 1 && picks[0] === u
+    if (!manual && picks.length === 1 && picks[0] === u
         && u.hp / u.maxHp > (h.selfAt != null ? h.selfAt : 0.55)) return false;
     this.dismount(u);
     const cnt = picks.length;
@@ -3892,7 +4242,7 @@ var Simulation = {
     if (hh.cost) u.rage -= hh.cost;
     if (hh.cd) u.atkCd[hh.name] = this.t + hh.cd;
     if (hh.cast) {
-      this.beginCast(u, 'heal', hh, false, null, picks);
+      this.beginCast(u, 'heal', hh, false, null, picks, 0, manual && { ...manual, deaths: manual.target.deaths });
       return true;
     }
     const chainHit = [];
@@ -3999,12 +4349,12 @@ var Simulation = {
      · 每层独立记到期时刻（8 秒），各自过期，可叠加（上限 maxStack）
      · 只在交战中叠（有目标或刚挨打），脱战不空耗怒气
      · 用 furAt 做 0.4 秒节流，免得一帧内把攒的怒气一次花光 */
-  tryFur(u) {
+  tryFur(u, manual = false) {
     const fur = ((CLASSES[u.cls] || {}).skills || {}).fur;
     if (!fur) return false;
     const cost = fur.cost || 40;
     if (u.rage < cost || this.t < (u.furAt || 0)) return false;
-    if (!u.tgt && u.engaged <= 0) return false;
+    if (!manual && !u.tgt && u.engaged <= 0) return false;
     // 先清掉过期层，再判断上限
     const dur = fur.dur || 8;
     u.furStacks = (u.furStacks || []).filter(exp => exp > this.t);
@@ -4018,15 +4368,15 @@ var Simulation = {
     return true;
   },
 
-  trySurvival(u, tgt, d) {
+  trySurvival(u, tgt, d, manual = false, yaw) {
     const sv = ((CLASSES[u.cls] || {}).skills || {}).survival;
     if (!sv || this.t < u.survCd) return false;
     /* 治疗宠物（兽王猎）：宠物血量偏低、且周围相对安全（近处无敌人）才用。
        受击会打断 —— 用「本帧周围有敌人就不施放」近似，不引入新的读条分支。 */
     if (sv.kind === 'healpet') {
       const p = u.pet;
-      if (!p || p.state === 'dead' || p.hp / p.maxHp > (sv.at || 0.55)) return false;
-      if (this.foesNear(u, 90) > 0) return false;
+      if (!p || p.state === 'dead' || (!manual && p.hp / p.maxHp > (sv.at || 0.55))) return false;
+      if (!manual && this.foesNear(u, 90) > 0) return false;
       p.hp = Math.min(p.maxHp, p.hp + p.maxHp * (sv.heal || 0.30));
       u.survCd = this.t + sv.cd;
       this.fx.push({ kind: 'heal', x: p.x, y: p.y - 12, ...this.mapPosition(p), t: 0, side: u.side, ...skillVisualEvent(u, sv), pct: sv.heal || 0.30 });
@@ -4040,7 +4390,7 @@ var Simulation = {
        结束 AoE 的到期时刻写在 moonArmorEndT，由 updateUnit 结算，
        用 moonArmorFired 防止同一窗口重复触发。 */
     if (sv.kind === 'moonarmor') {
-      if (u.hp / u.maxHp > (sv.at || 0.55)) return false;
+      if (!manual && u.hp / u.maxHp > (sv.at || 0.55)) return false;
       u.moonArmorT = this.t + (sv.dur || 6);
       u.moonDotBoost = sv.moonDotBoost || 0;
       u.moonArmorEndT = this.t + (sv.dur || 6);
@@ -4063,7 +4413,7 @@ var Simulation = {
        和减伤不同——它是「把伤害还回去」，越被围越划算。
        必须先过血线检查，否则满血也会开、并且每帧抢占掉其它战术槽。 */
     if (sv.kind === 'karma') {
-      if (u.hp / u.maxHp > (sv.at || 0.45)) return false;
+      if (!manual && u.hp / u.maxHp > (sv.at || 0.45)) return false;
       u.karmaT = this.t + (sv.karmaT || 6);
       u.karmaPool = 0;
       u.karmaBack = sv.karmaBack || 0.8;
@@ -4099,7 +4449,7 @@ var Simulation = {
         if (r < worst) worst = r;
         if (r < (o.id === u.id ? 0.5 : (sv.at || 0.62))) any = true;
       }
-      if (!any) return false;
+      if (!any && !manual) return false;
       for (const o of this.units) {
         if (o.dead || o.side !== u.side) continue;
         if (this.distanceBetween(u, o) > (sv.healRange || 100)) continue;
@@ -4120,7 +4470,7 @@ var Simulation = {
     }
     /* 时间膨胀：接下来 5 秒的爆发伤害减半，另一半转成 8 秒 DoT 延后结算。 */
     if (sv.kind === 'dilate') {
-      if (u.hp / u.maxHp > (sv.at || 0.45)) return false;
+      if (!manual && u.hp / u.maxHp > (sv.at || 0.45)) return false;
       u.dilateT = this.t + (sv.dur || 5);
       u.dilateDot = sv.convert || 0.50;
       u.survCd = this.t + sv.cd;
@@ -4131,7 +4481,7 @@ var Simulation = {
     /* 鳞片屏障（恩护）：高额护盾；护盾存续期间蓄力吐息不会被伤害打断
        （伤害本来就不打断蓄力，护盾的真实价值是硬吃爆发保住读条）。 */
     if (sv.kind === 'scaleshield') {
-      if (u.hp / u.maxHp > (sv.at || 0.50)) return false;
+      if (!manual && u.hp / u.maxHp > (sv.at || 0.50)) return false;
       u.shieldHp = Math.max(u.shieldHp, u.maxHp * (sv.shield || 0.30));
       u.shieldT = this.t + (sv.shieldT || 8);
       u.survCd = this.t + sv.cd;
@@ -4142,8 +4492,8 @@ var Simulation = {
       return true;
     }
     if (sv.kind === 'guard') {
-      let best = null, worst = sv.allyAt || 0.55;
-      for (const o of this.units) {
+      let best = manual ? tgt : null, worst = sv.allyAt || 0.55;
+      for (const o of manual ? [] : this.units) {
         if (o.dead || o.side !== u.side) continue;
         if (this.distanceBetween(u, o) > (sv.range || HEAL_RANGE)) continue;
         const r = o.hp / o.maxHp;
@@ -4161,8 +4511,8 @@ var Simulation = {
       this.fx.push({ kind: 'skill', x: best.x, y: best.y - 18, ...this.mapPosition(best), t: 0, text: sv.name, color: (CLASSES[u.cls] || {}).color });
       return true;
     }
-    if (u.hp / u.maxHp > (sv.at || 0.45)) return false;
-    this.castTactical(u, tgt, sv);
+    if (!manual && u.hp / u.maxHp > (sv.at || 0.45)) return false;
+    this.castTactical(u, tgt, sv, manual ? yaw : undefined);
     u.survCd = this.t + sv.cd;
     return true;
   },
@@ -4201,10 +4551,333 @@ var Simulation = {
     return pick;
   },
 
+  castSupport(u, tgt, sp, manual = false) {
+    if (!sp || this.t < u.suppCd) return false;
+    /* 冰冻陷阱（兽王猎）：在目标位置布置陷阱，敌人踩中冻结 4 秒。
+       冻结复用 blindT（定身 + 受击立即解除 = 「受伤破冻」），守点神器；
+       不打断读条、不占眩晕递减 —— 这是冰冻陷阱和胁迫的定位区别。 */
+    if (sp.kind === 'freezetrap') {
+      let pick = manual ? tgt : null;
+      if (tgt && !tgt.dead) pick = tgt;
+      if (!pick) {
+        let pd = 1e9;
+        for (const o of this.units) {
+          if (o.dead || o.side === u.side || this.isHidden(o, u)) continue;
+          const od = Math.hypot(o.x - u.x, o.y - u.y);
+          if (od > (sp.range || 60) || od >= pd) continue;
+          pick = o; pd = od;
+        }
+      }
+      if (!pick) return false;
+      this.zones.push({ x: pick.x, y: pick.y, ...this.mapPosition(pick), r: sp.r || 36, until: this.t + (sp.life || 15),
+        side: u.side, kind: 'freeze', dur: sp.dur || 4, nextFx: this.t, fired: false, by: u.id });
+      u.suppCd = this.t + sp.cd;
+      this.fx.push({ kind: 'skill', x: u.x, y: u.y - 18, ...this.mapPosition(u), t: 0, text: sp.name, color: (CLASSES[u.cls] || {}).color });
+      if (u.side === 'p') this.pushEvent((CLASSES[u.cls] || {}).name + '·冰冻陷阱');
+      this.stat.skills = (this.stat.skills || 0) + 1;
+      return true;
+    }
+    /* 恶魔之门：A 门在脚下、B 门朝己方基地，周围队友各自被分派一个门意图，
+       走到 A 门主动交互才传送。每个队友还有 60 秒内置 CD。 */
+    if (sp.kind === 'portal') {
+      const pair = this.placeGate(u, sp);
+      let assigned = 0;
+      for (const a of this.units) {
+        if (a.dead || a.side !== u.side) continue;
+        if (this.distanceBetween(u, a) > 120) continue;
+        if ((a.gateCd[pair.id] || 0) > this.t) continue;
+        a.gate = pair; a.gateT = this.t + (sp.dur || 20);
+        assigned++;
+      }
+      if (assigned) {
+        u.suppCd = this.t + sp.cd;
+        u.lastFightT = this.t;
+        this.fx.push({ kind: 'skill', x: u.x, y: u.y - 18, ...this.mapPosition(u), t: 0, text: sp.name, color: (CLASSES[u.cls] || {}).color });
+        return true;
+      }
+    }
+    /* 逆转（恩护）：小治疗 + 6 秒 HoT，没有 kind 的 support 治疗走这里 */
+    if (sp.hot && !sp.kind) {
+      let pick = manual ? tgt : null, worst = 2;
+      for (const o of manual ? [] : this.units) {
+        if (o.dead || o.side !== u.side) continue;
+        if (this.distanceBetween(u, o) > (sp.range || HEAL_RANGE)) continue;
+        const r = o.hp / o.maxHp;
+        if (r > (sp.at || 0.88)) continue;
+        if (r < worst) { worst = r; pick = o; }
+      }
+      if (pick) {
+        this.heal(pick, pick.maxHp * (sp.pct || 0.10), u);
+        this.addHot(pick, sp.hot, u);
+        u.suppCd = this.t + (sp.allyCd || 12);
+        this.fx.push({ kind: 'heal', x: pick.x, y: pick.y - 14, ...this.mapPosition(pick), t: 0, side: u.side, ...skillVisualEvent(u, sp), pct: sp.pct || 0.10 });
+        return true;
+      }
+    }
+    /* 激流（riptide，恢复萨）：瞬发治疗 + 一个 12 秒小 HoT。带 8 秒 CD，
+       所以不会像普通瞬发治疗那样每帧刷屏。找最危险的队友（自己也算）。 */
+    if (sp.kind === 'riptide') {
+      let pick = manual ? tgt : null, worst = 2;
+      for (const o of manual ? [] : this.units) {
+        if (o.dead || o.side !== u.side) continue;
+        if (this.distanceBetween(u, o) > (sp.range || HEAL_RANGE)) continue;
+        const r = o.hp / o.maxHp;
+        const th = o.id === u.id ? (sp.selfAt || 0.60) : (sp.allyAt || 0.90);
+        if (r > th) continue;
+        const score = r - (o.id === u.id ? 0.05 : 0);
+        if (score < worst) { worst = score; pick = o; }
+      }
+      if (pick) {
+        this.heal(pick, pick.maxHp * (sp.pct || 0.10), u);
+        if (sp.hot) this.addHot(pick, sp.hot, u);
+        u.suppCd = this.t + sp.cd;
+        u.lastFightT = this.t;
+        this.fx.push({ kind: 'heal', ...skillVisualEvent(u, sp), school: sp.fxSchool, x: pick.x, y: pick.y - 14, ...this.mapPosition(pick), worldY: pick.y, t: 0, side: u.side,
+                       fromX: u.x, fromY: u.y - 10, ally: pick.id !== u.id, pct: sp.pct || 0.10 });
+        this.fx.push({ kind: 'skill', x: u.x, y: u.y - 18, ...this.mapPosition(u), t: 0, text: sp.name, color: (CLASSES[u.cls] || {}).color });
+        this.stat.heals = (this.stat.heals || 0) + 1;
+        return true;
+      }
+    }
+    /* 雷霆风暴（stormburst，元素萨）：以自己为圆心把范围内敌人一起击退
+       + 减速。是近战贴脸时的自保技，只有圈里真有敌人才交 CD，别空放。
+       击退写坐标（不是力），每帧移动由寻路兜底；减速走 slowT/slowMul。 */
+    if (sp.kind === 'stormburst') {
+      const R = sp.r || 30;
+      let any = false;
+      for (const o of this.units) {
+        if (o.dead || o.side === u.side) continue;
+        if (this.distanceBetween(u, o) > R) continue;
+        if (this.t < (o.immuneT || 0)) continue;   // 圣盾/无敌不吃击退减速
+        const dx = o.x - u.x, dy = o.y - u.y;
+        const d = Math.hypot(dx, dy) || 1;
+        const kn = this.ccDist(o, sp.knock || 48);
+        /* 雷霆风暴推人下台：起点在台地、沿 o-u 方向推到低处才摔 */
+        const impact = this.prepareKnockback(u, o, kn);
+        this.displace(o, clamp(o.x + dx / d * kn, 20, this.field.w - 20),
+          clamp(o.y + dy / d * kn, 20, this.field.h - 20));
+        o.h = this.layerAt(o.x, o.y, o); o.nav = null;
+        o.slowT = Math.max(o.slowT || 0, this.t + this.ccDur(o, sp.slow || 4));
+        o.slowMul = Math.min(o.slowMul || 0.78, sp.slowMul || 0.50);
+        this.finishKnockback(u, o, impact);
+        any = true;
+      }
+      if (any || manual) {
+        u.suppCd = this.t + sp.cd;
+        u.lastFightT = this.t;
+        this.fx.push({ kind: 'aoe', ...skillVisualEvent(u, sp), school: sp.fxSchool || sp.style, x: u.x, y: u.y, ...this.mapPosition(u), t: 0, r: R, color: (CLASSES[u.cls] || {}).color });
+        this.fx.push({ kind: 'skill', x: u.x, y: u.y - 18, ...this.mapPosition(u), t: 0, text: sp.name, color: (CLASSES[u.cls] || {}).color });
+        if (u.side === 'p') this.pushEvent((CLASSES[u.cls] || {}).name + '·雷霆风暴 · 击退减速');
+        this.stat.skills = (this.stat.skills || 0) + 1;
+        return true;
+      }
+    }
+    /* 图腾功能槽（增强）：风怒图腾，交战里顺手插，别空放。 */
+    if (sp.totem && !sp.kind) {
+      let engaged = false;
+      for (const o of this.units) {
+        if (o.dead || o.side === u.side) continue;
+        if (this.distanceBetween(u, o) <= 130) { engaged = true; break; }
+      }
+      if (engaged || manual) {
+        this.placeTotem(u, sp.totem, sp);
+        u.suppCd = this.t + sp.cd;
+        u.lastFightT = this.t;
+        this.fx.push({ kind: 'skill', x: u.x, y: u.y - 18, ...this.mapPosition(u), t: 0, text: sp.name, color: (CLASSES[u.cls] || {}).color });
+        this.stat.skills = (this.stat.skills || 0) + 1;
+        return true;
+      }
+    }
+    /* 雷光聚神茶（tea）：给自己蓄一发强化治疗，下次治疗瞬发且 ×1.5。
+       只在队友有人掉血时蓄，免得空放浪费 15 秒 CD。 */
+    if (sp.kind === 'tea') {
+      let hurt = false;
+      for (const o of this.units) {
+        if (o.dead || o.side !== u.side || o.hp >= o.maxHp) continue;
+        if (this.distanceBetween(u, o) <= HEAL_RANGE) { hurt = true; break; }
+      }
+      if (hurt || manual) {
+        u.teaT = this.t + (sp.teaT || 8);
+        u.teaMul = sp.teaMul || 1.5;
+        u.suppCd = this.t + sp.cd;
+        u.lastFightT = this.t;
+        this.stat.skills = (this.stat.skills || 0) + 1;
+        this.fx.push({ kind: 'skill', x: u.x, y: u.y - 18, ...this.mapPosition(u), t: 0, text: sp.name, color: (CLASSES[u.cls] || {}).color });
+        return true;
+      }
+    }
+    /* 心灵之火（innerfire）：给自己挂限时增伤窗口，不需要目标。
+       和猎人印记一样占功能槽 CD，交战里顺手开，别空放。 */
+    if (sp.kind === 'innerfire') {
+      u.burstT = this.t + (sp.burstT || 8);
+      u.burstMul = sp.burstMul || 1.10;
+      u.burstName = sp.name || '爆发';
+      u.suppCd = this.t + sp.cd;
+      u.lastFightT = this.t;
+      this.stat.skills = (this.stat.skills || 0) + 1;
+      this.fx.push({ kind: 'skill', x: u.x, y: u.y - 18, ...this.mapPosition(u), t: 0, text: sp.name, color: (CLASSES[u.cls] || {}).color });
+      return true;
+    }
+    /* 狂奔怒吼（守护德）：给附近友军群体加速，交战里顺手开。
+       和恢复德的 mobility 版同效果（+30%/4s），但占 support 功能槽：
+       要求附近至少还有 2 个队友在往这边赶，免得空放 18 秒 CD。 */
+    if (sp.kind === 'roar') {
+      let mates = 0;
+      for (const o of this.units) {
+        if (o.dead || o.side !== u.side || o === u) continue;
+        if (this.distanceBetween(u, o) <= (sp.range || HEAL_RANGE)) mates++;
+      }
+      if (!manual && mates < 2) return false;
+      const until = this.t + (sp.hasteT || 4);
+      for (const o of this.units) {
+        if (o.dead || o.side !== u.side) continue;
+        if (this.distanceBetween(u, o) > (sp.range || HEAL_RANGE)) continue;
+        o.hasteT = Math.max(o.hasteT || 0, until);
+        o.hasteMul = Math.max(o.hasteMul || 0, sp.groupHaste || 0.30);
+        this.fx.push({ kind: 'skill', x: o.x, y: o.y - 18, ...this.mapPosition(o), t: 0, text: sp.name, color: (CLASSES[u.cls] || {}).color });
+      }
+      u.suppCd = this.t + sp.cd;
+      u.lastFightT = this.t;
+      this.stat.skills = (this.stat.skills || 0) + 1;
+      return true;
+    }
+    /* 猎人印记：给敌人挂易伤，全队跟着受益。没有队友濒死时才标，
+       免得把保命槽的 CD 让给一个增伤。目标优先当前交手的人。 */
+    if (sp.kind === 'mark') {
+      let pick = manual ? tgt : null;
+      if (tgt && !tgt.dead && this.distanceBetween(u, tgt) <= (sp.range || 140)) pick = tgt;
+      else {
+        let bd = Infinity;
+        for (const o of this.units) {
+          if (o.dead || o.side === u.side) continue;
+          const dd = this.distanceBetween(u, o);
+          if (dd <= (sp.range || 140) && dd < bd) { bd = dd; pick = o; }
+        }
+      }
+      if (pick) {
+        pick.markT = this.t + (sp.dur || 6);
+        pick.markDmg = sp.dmgTaken || 0.08;
+        u.suppCd = this.t + sp.cd;
+        u.cd = Math.max(u.cd, 0.55);
+        u.lastFightT = this.t;
+        this.stat.skills = (this.stat.skills || 0) + 1;
+        this.fx.push({ kind: 'skill', x: pick.x, y: pick.y - 18, ...this.mapPosition(pick), t: 0, text: sp.name, color: (CLASSES[u.cls] || {}).color });
+        return true;
+      }
+    }
+    /* 真言术：盾：救赎的预铺手段。队友血量只要不是满的就能挂（allyAt 0.92），
+       给它续上救赎标记，之后戒律牧打伤害就转成治疗。盾本身吸收 15% 生命。 */
+    if (sp.kind === 'shield') {
+      let best = manual ? tgt : null, worst = 2;
+      for (const o of manual ? [] : this.units) {
+        if (o.dead || o.side !== u.side) continue;
+        const r = o.hp / o.maxHp;
+        const th = o.id === u.id ? (sp.selfAt || 0.55) : (sp.allyAt || 0.92);
+        if (r > th) continue;
+        if (this.distanceBetween(u, o) > (sp.range || HEAL_RANGE)) continue;
+        // 救赎标记快到期、或还没挂上的人优先续，避免把盾浪费在同一人身上
+        const score = r - ((o.atoneBy === u.id && this.t < o.atoneT - 3) ? 0.10 : 0);
+        if (score < worst) { worst = score; best = o; }
+      }
+      if (best) {
+        const capHp = best.maxHp * (sp.shield || 0.15);
+        best.shieldHp = Math.max(best.shieldHp, capHp);
+        best.shieldT = this.t + (sp.shieldT || 8);
+        if (u.atonePct > 0) { best.atoneT = this.t + u.atoneDur; best.atoneBy = u.id; }
+        u.suppCd = this.t + sp.cd;
+        u.cd = Math.max(u.cd, 0.55);
+        u.lastFightT = this.t;
+        this.stat.skills = (this.stat.skills || 0) + 1;
+        this.fx.push({ kind: 'skill', x: best.x, y: best.y - 18, ...this.mapPosition(best), t: 0, text: sp.name, color: (CLASSES[u.cls] || {}).color });
+        return true;
+      }
+    }
+    /* 激活（activate，恢复德功能槽）：点名一名队友，6 秒内 TA 的所有
+       技能瞬发。优先给「正在读条」的法系/治疗 —— 把爆发窗口接在一次
+       即将出手的大招上收益最高；没人读条就退而给法系/治疗；自己不吃。
+       附近完全没有队友就不放，别空扔 45 秒 CD。 */
+    if (sp.kind === 'activate') {
+      let pick = manual ? tgt : null, best = -1;
+      for (const o of manual ? [] : this.units) {
+        if (o.dead || o.side !== u.side || o.id === u.id) continue;
+        if (this.distanceBetween(u, o) > (sp.range || HEAL_RANGE)) continue;
+        const tg = this.classTags(o);
+        let sc = 0;
+        if (o.castKind) sc += 100;                  // 正在读条：窗口立刻兑现
+        if (tg.heal) sc += 30;                      // 治疗队友
+        if (tg.caster) sc += 20;                    // 法系队友
+        if (sc > best) { best = sc; pick = o; }
+      }
+      if (pick) {
+        pick.instantT = this.t + (sp.dur || 6);
+        u.suppCd = this.t + sp.cd;
+        u.cd = Math.max(u.cd, 0.55);
+        u.lastFightT = this.t;
+        this.stat.skills = (this.stat.skills || 0) + 1;
+        this.fx.push({ kind: 'skill', x: u.x, y: u.y - 18, ...this.mapPosition(u), t: 0, text: sp.name, color: (CLASSES[u.cls] || {}).color });
+        this.fx.push({ kind: 'beam', pts: [{ x: u.x, y: u.y, ...this.mapPosition(u) }, { x: pick.x, y: pick.y, ...this.mapPosition(pick) }], t: 0, color: '#7CFF6B' });
+        if (u.side === 'p') this.pushEvent((CLASSES[u.cls] || {}).name + '·激活 → ' + (CLASSES[pick.cls] || {}).name);
+        return true;
+      }
+    }
+    let best = manual ? tgt : null, worst = 2;
+    for (const o of manual ? [] : this.units) {
+      if (o.dead || o.side !== u.side) continue;
+      const r = o.hp / o.maxHp;
+      const th = o.id === u.id ? (sp.selfAt || 0.45) : (sp.allyAt || 0.60);
+      if (r > th) continue;
+      if (this.distanceBetween(u, o) > (sp.range || HEAL_RANGE)) continue;
+      const score = r - (o.id === u.id ? 0.05 : 0);   // 同等危险时先保自己
+      if (score < worst) { worst = score; best = o; }
+    }
+    if (best) {
+      best.drT = this.t + (sp.drT || 4);
+      best.dr = 1 - (sp.dr || 0.30);
+      u.suppCd = this.t + sp.cd;
+      u.cd = Math.max(u.cd, 0.55);
+      u.lastFightT = this.t;
+      this.stat.skills = (this.stat.skills || 0) + 1;
+      this.fx.push({ kind: 'skill', x: best.x, y: best.y - 18, ...this.mapPosition(best), t: 0, text: sp.name, color: (CLASSES[u.cls] || {}).color });
+      return true;
+    }
+    return false;
+  },
+
+  castMitigate(u, mg, manual = false) {
+    if (mg && u.rage >= (mg.cost || 0)) {
+      const cur = (u.shieldHp > 0 && this.t < u.shieldT) ? u.shieldHp : 0;
+      const capHp = u.maxHp * (mg.shieldMax || 0.45);
+      const capping = !!this.capNodeOf(u);
+      if (cur < capHp - 1 && (manual || (cur <= (mg.atShield || 10) && (u.hp / u.maxHp <= (mg.at || 0.8) || capping)))) {
+        const amt = u.maxHp * (mg.shield || 0.17);
+        u.rage -= mg.cost;
+        u.shieldHp = Math.min(capHp, cur + amt);
+        u.shieldT = this.t + (mg.shieldT || 8);
+        u.cd = Math.max(u.cd, 0.55);      // 占一次出手：加盾的代价就是不输出
+        this.stat.skills = (this.stat.skills || 0) + 1;
+        this.fx.push({ kind: 'skill', x: u.x, y: u.y - 18, ...this.mapPosition(u), t: 0, text: mg.name, color: (CLASSES[u.cls] || {}).color });
+        return true;
+      }
+    }
+
+    return false;
+  },
+
+  castTaunt(u, pick, tt) {
+    pick.tauntBy = u.id;
+    pick.tauntT = this.t + (tt.lock || 2.5);
+    pick.tgt = u;
+    u.tauntCd = this.t + tt.cd;
+    u.cd = Math.max(u.cd, 0.55);
+    u.face = pick.x >= u.x ? 1 : -1;
+    this.stat.skills = (this.stat.skills || 0) + 1;
+    this.fx.push({ kind: 'skill', x: u.x, y: u.y - 18, ...this.mapPosition(u), t: 0, text: tt.name, color: (CLASSES[u.cls] || {}).color });
+    this.pushEvent((CLASSES[u.cls] || {}).name + '·嘲讽 → ' + ((CLASSES[pick.cls] || {}).name || '?'));
+  },
+
   tryTactical(u, tgt, d) {
     const sk = (CLASSES[u.cls] || {}).skills;
     if (!sk) return false;
-    const hpR = u.hp / u.maxHp;
     if (this.trySurvival(u, tgt, d)) return true;
 
     /* 打断：优先级压在控制/功能之前 —— 掐掉一口读条治疗或爆发，
@@ -4245,317 +4918,12 @@ var Simulation = {
 
     /* 功能槽（保护之手）：找 40 码内血量最危险的友军，自己也算一个。
        和生存槽分开：生存救自己，功能救队友，两者不互相挤 CD。 */
-    const sp = sk.support;
-    if (sp && this.t >= u.suppCd) {
-      /* 冰冻陷阱（兽王猎）：在目标位置布置陷阱，敌人踩中冻结 4 秒。
-         冻结复用 blindT（定身 + 受击立即解除 = 「受伤破冻」），守点神器；
-         不打断读条、不占眩晕递减 —— 这是冰冻陷阱和胁迫的定位区别。 */
-      if (sp.kind === 'freezetrap') {
-        let pick = null;
-        if (tgt && !tgt.dead) pick = tgt;
-        if (!pick) {
-          let pd = 1e9;
-          for (const o of this.units) {
-            if (o.dead || o.side === u.side || this.isHidden(o, u)) continue;
-            const od = Math.hypot(o.x - u.x, o.y - u.y);
-            if (od > (sp.range || 60) || od >= pd) continue;
-            pick = o; pd = od;
-          }
-        }
-        if (!pick) return false;
-        this.zones.push({ x: pick.x, y: pick.y, ...this.mapPosition(pick), r: sp.r || 36, until: this.t + (sp.life || 15),
-          side: u.side, kind: 'freeze', dur: sp.dur || 4, nextFx: this.t, fired: false, by: u.id });
-        u.suppCd = this.t + sp.cd;
-        this.fx.push({ kind: 'skill', x: u.x, y: u.y - 18, ...this.mapPosition(u), t: 0, text: sp.name, color: (CLASSES[u.cls] || {}).color });
-        if (u.side === 'p') this.pushEvent((CLASSES[u.cls] || {}).name + '·冰冻陷阱');
-        this.stat.skills = (this.stat.skills || 0) + 1;
-        return true;
-      }
-      /* 恶魔之门：A 门在脚下、B 门朝己方基地，周围队友各自被分派一个门意图，
-         走到 A 门主动交互才传送。每个队友还有 60 秒内置 CD。 */
-      if (sp.kind === 'portal') {
-        const pair = this.placeGate(u, sp);
-        let assigned = 0;
-        for (const a of this.units) {
-          if (a.dead || a.side !== u.side) continue;
-          if (this.distanceBetween(u, a) > 120) continue;
-          if ((a.gateCd[pair.id] || 0) > this.t) continue;
-          a.gate = pair; a.gateT = this.t + (sp.dur || 20);
-          assigned++;
-        }
-        if (assigned) {
-          u.suppCd = this.t + sp.cd;
-          u.lastFightT = this.t;
-          this.fx.push({ kind: 'skill', x: u.x, y: u.y - 18, ...this.mapPosition(u), t: 0, text: sp.name, color: (CLASSES[u.cls] || {}).color });
-          return true;
-        }
-      }
-      /* 逆转（恩护）：小治疗 + 6 秒 HoT，没有 kind 的 support 治疗走这里 */
-      if (sp.hot && !sp.kind) {
-        let pick = null, worst = 2;
-        for (const o of this.units) {
-          if (o.dead || o.side !== u.side) continue;
-          if (this.distanceBetween(u, o) > (sp.range || HEAL_RANGE)) continue;
-          const r = o.hp / o.maxHp;
-          if (r > (sp.at || 0.88)) continue;
-          if (r < worst) { worst = r; pick = o; }
-        }
-        if (pick) {
-          this.heal(pick, pick.maxHp * (sp.pct || 0.10), u);
-          this.addHot(pick, sp.hot, u);
-          u.suppCd = this.t + (sp.allyCd || 12);
-          this.fx.push({ kind: 'heal', x: pick.x, y: pick.y - 14, ...this.mapPosition(pick), t: 0, side: u.side, ...skillVisualEvent(u, sp), pct: sp.pct || 0.10 });
-          return true;
-        }
-      }
-      /* 激流（riptide，恢复萨）：瞬发治疗 + 一个 12 秒小 HoT。带 8 秒 CD，
-         所以不会像普通瞬发治疗那样每帧刷屏。找最危险的队友（自己也算）。 */
-      if (sp.kind === 'riptide') {
-        let pick = null, worst = 2;
-        for (const o of this.units) {
-          if (o.dead || o.side !== u.side) continue;
-          if (this.distanceBetween(u, o) > (sp.range || HEAL_RANGE)) continue;
-          const r = o.hp / o.maxHp;
-          const th = o.id === u.id ? (sp.selfAt || 0.60) : (sp.allyAt || 0.90);
-          if (r > th) continue;
-          const score = r - (o.id === u.id ? 0.05 : 0);
-          if (score < worst) { worst = score; pick = o; }
-        }
-        if (pick) {
-          this.heal(pick, pick.maxHp * (sp.pct || 0.10), u);
-          if (sp.hot) this.addHot(pick, sp.hot, u);
-          u.suppCd = this.t + sp.cd;
-          u.lastFightT = this.t;
-          this.fx.push({ kind: 'heal', ...skillVisualEvent(u, sp), school: sp.fxSchool, x: pick.x, y: pick.y - 14, ...this.mapPosition(pick), worldY: pick.y, t: 0, side: u.side,
-                         fromX: u.x, fromY: u.y - 10, ally: pick.id !== u.id, pct: sp.pct || 0.10 });
-          this.fx.push({ kind: 'skill', x: u.x, y: u.y - 18, ...this.mapPosition(u), t: 0, text: sp.name, color: (CLASSES[u.cls] || {}).color });
-          this.stat.heals = (this.stat.heals || 0) + 1;
-          return true;
-        }
-      }
-      /* 雷霆风暴（stormburst，元素萨）：以自己为圆心把范围内敌人一起击退
-         + 减速。是近战贴脸时的自保技，只有圈里真有敌人才交 CD，别空放。
-         击退写坐标（不是力），每帧移动由寻路兜底；减速走 slowT/slowMul。 */
-      if (sp.kind === 'stormburst') {
-        const R = sp.r || 30;
-        let any = false;
-        for (const o of this.units) {
-          if (o.dead || o.side === u.side) continue;
-          if (this.distanceBetween(u, o) > R) continue;
-          if (this.t < (o.immuneT || 0)) continue;   // 圣盾/无敌不吃击退减速
-          const dx = o.x - u.x, dy = o.y - u.y;
-          const d = Math.hypot(dx, dy) || 1;
-          const kn = this.ccDist(o, sp.knock || 48);
-          /* 雷霆风暴推人下台：起点在台地、沿 o-u 方向推到低处才摔 */
-          const impact = this.prepareKnockback(u, o, kn);
-          this.displace(o, clamp(o.x + dx / d * kn, 20, this.field.w - 20),
-            clamp(o.y + dy / d * kn, 20, this.field.h - 20));
-          o.h = this.layerAt(o.x, o.y, o); o.nav = null;
-          o.slowT = Math.max(o.slowT || 0, this.t + this.ccDur(o, sp.slow || 4));
-          o.slowMul = Math.min(o.slowMul || 0.78, sp.slowMul || 0.50);
-          this.finishKnockback(u, o, impact);
-          any = true;
-        }
-        if (any) {
-          u.suppCd = this.t + sp.cd;
-          u.lastFightT = this.t;
-          this.fx.push({ kind: 'aoe', ...skillVisualEvent(u, sp), school: sp.fxSchool || sp.style, x: u.x, y: u.y, ...this.mapPosition(u), t: 0, r: R, color: (CLASSES[u.cls] || {}).color });
-          this.fx.push({ kind: 'skill', x: u.x, y: u.y - 18, ...this.mapPosition(u), t: 0, text: sp.name, color: (CLASSES[u.cls] || {}).color });
-          if (u.side === 'p') this.pushEvent((CLASSES[u.cls] || {}).name + '·雷霆风暴 · 击退减速');
-          this.stat.skills = (this.stat.skills || 0) + 1;
-          return true;
-        }
-      }
-      /* 图腾功能槽（增强）：风怒图腾，交战里顺手插，别空放。 */
-      if (sp.totem && !sp.kind) {
-        let engaged = false;
-        for (const o of this.units) {
-          if (o.dead || o.side === u.side) continue;
-          if (this.distanceBetween(u, o) <= 130) { engaged = true; break; }
-        }
-        if (engaged) {
-          this.placeTotem(u, sp.totem, sp);
-          u.suppCd = this.t + sp.cd;
-          u.lastFightT = this.t;
-          this.fx.push({ kind: 'skill', x: u.x, y: u.y - 18, ...this.mapPosition(u), t: 0, text: sp.name, color: (CLASSES[u.cls] || {}).color });
-          this.stat.skills = (this.stat.skills || 0) + 1;
-          return true;
-        }
-      }
-      /* 雷光聚神茶（tea）：给自己蓄一发强化治疗，下次治疗瞬发且 ×1.5。
-         只在队友有人掉血时蓄，免得空放浪费 15 秒 CD。 */
-      if (sp.kind === 'tea') {
-        let hurt = false;
-        for (const o of this.units) {
-          if (o.dead || o.side !== u.side || o.hp >= o.maxHp) continue;
-          if (this.distanceBetween(u, o) <= HEAL_RANGE) { hurt = true; break; }
-        }
-        if (hurt) {
-          u.teaT = this.t + (sp.teaT || 8);
-          u.teaMul = sp.teaMul || 1.5;
-          u.suppCd = this.t + sp.cd;
-          u.lastFightT = this.t;
-          this.stat.skills = (this.stat.skills || 0) + 1;
-          this.fx.push({ kind: 'skill', x: u.x, y: u.y - 18, ...this.mapPosition(u), t: 0, text: sp.name, color: (CLASSES[u.cls] || {}).color });
-          return true;
-        }
-      }
-      /* 心灵之火（innerfire）：给自己挂限时增伤窗口，不需要目标。
-         和猎人印记一样占功能槽 CD，交战里顺手开，别空放。 */
-      if (sp.kind === 'innerfire') {
-        u.burstT = this.t + (sp.burstT || 8);
-        u.burstMul = sp.burstMul || 1.10;
-        u.burstName = sp.name || '爆发';
-        u.suppCd = this.t + sp.cd;
-        u.lastFightT = this.t;
-        this.stat.skills = (this.stat.skills || 0) + 1;
-        this.fx.push({ kind: 'skill', x: u.x, y: u.y - 18, ...this.mapPosition(u), t: 0, text: sp.name, color: (CLASSES[u.cls] || {}).color });
-        return true;
-      }
-      /* 狂奔怒吼（守护德）：给附近友军群体加速，交战里顺手开。
-         和恢复德的 mobility 版同效果（+30%/4s），但占 support 功能槽：
-         要求附近至少还有 2 个队友在往这边赶，免得空放 18 秒 CD。 */
-      if (sp.kind === 'roar') {
-        let mates = 0;
-        for (const o of this.units) {
-          if (o.dead || o.side !== u.side || o === u) continue;
-          if (this.distanceBetween(u, o) <= (sp.range || HEAL_RANGE)) mates++;
-        }
-        if (mates < 2) return false;
-        const until = this.t + (sp.hasteT || 4);
-        for (const o of this.units) {
-          if (o.dead || o.side !== u.side) continue;
-          if (this.distanceBetween(u, o) > (sp.range || HEAL_RANGE)) continue;
-          o.hasteT = Math.max(o.hasteT || 0, until);
-          o.hasteMul = Math.max(o.hasteMul || 0, sp.groupHaste || 0.30);
-          this.fx.push({ kind: 'skill', x: o.x, y: o.y - 18, ...this.mapPosition(o), t: 0, text: sp.name, color: (CLASSES[u.cls] || {}).color });
-        }
-        u.suppCd = this.t + sp.cd;
-        u.lastFightT = this.t;
-        this.stat.skills = (this.stat.skills || 0) + 1;
-        return true;
-      }
-      /* 猎人印记：给敌人挂易伤，全队跟着受益。没有队友濒死时才标，
-         免得把保命槽的 CD 让给一个增伤。目标优先当前交手的人。 */
-      if (sp.kind === 'mark') {
-        let pick = null;
-        if (tgt && !tgt.dead && this.distanceBetween(u, tgt) <= (sp.range || 140)) pick = tgt;
-        else {
-          let bd = Infinity;
-          for (const o of this.units) {
-            if (o.dead || o.side === u.side) continue;
-            const dd = this.distanceBetween(u, o);
-            if (dd <= (sp.range || 140) && dd < bd) { bd = dd; pick = o; }
-          }
-        }
-        if (pick) {
-          pick.markT = this.t + (sp.dur || 6);
-          pick.markDmg = sp.dmgTaken || 0.08;
-          u.suppCd = this.t + sp.cd;
-          u.cd = Math.max(u.cd, 0.55);
-          u.lastFightT = this.t;
-          this.stat.skills = (this.stat.skills || 0) + 1;
-          this.fx.push({ kind: 'skill', x: pick.x, y: pick.y - 18, ...this.mapPosition(pick), t: 0, text: sp.name, color: (CLASSES[u.cls] || {}).color });
-          return true;
-        }
-      }
-      /* 真言术：盾：救赎的预铺手段。队友血量只要不是满的就能挂（allyAt 0.92），
-         给它续上救赎标记，之后戒律牧打伤害就转成治疗。盾本身吸收 15% 生命。 */
-      if (sp.kind === 'shield') {
-        let best = null, worst = 2;
-        for (const o of this.units) {
-          if (o.dead || o.side !== u.side) continue;
-          const r = o.hp / o.maxHp;
-          const th = o.id === u.id ? (sp.selfAt || 0.55) : (sp.allyAt || 0.92);
-          if (r > th) continue;
-          if (this.distanceBetween(u, o) > (sp.range || HEAL_RANGE)) continue;
-          // 救赎标记快到期、或还没挂上的人优先续，避免把盾浪费在同一人身上
-          const score = r - ((o.atoneBy === u.id && this.t < o.atoneT - 3) ? 0.10 : 0);
-          if (score < worst) { worst = score; best = o; }
-        }
-        if (best) {
-          const capHp = best.maxHp * (sp.shield || 0.15);
-          best.shieldHp = Math.max(best.shieldHp, capHp);
-          best.shieldT = this.t + (sp.shieldT || 8);
-          if (u.atonePct > 0) { best.atoneT = this.t + u.atoneDur; best.atoneBy = u.id; }
-          u.suppCd = this.t + sp.cd;
-          u.cd = Math.max(u.cd, 0.55);
-          u.lastFightT = this.t;
-          this.stat.skills = (this.stat.skills || 0) + 1;
-          this.fx.push({ kind: 'skill', x: best.x, y: best.y - 18, ...this.mapPosition(best), t: 0, text: sp.name, color: (CLASSES[u.cls] || {}).color });
-          return true;
-        }
-      }
-      /* 激活（activate，恢复德功能槽）：点名一名队友，6 秒内 TA 的所有
-         技能瞬发。优先给「正在读条」的法系/治疗 —— 把爆发窗口接在一次
-         即将出手的大招上收益最高；没人读条就退而给法系/治疗；自己不吃。
-         附近完全没有队友就不放，别空扔 45 秒 CD。 */
-      if (sp.kind === 'activate') {
-        let pick = null, best = -1;
-        for (const o of this.units) {
-          if (o.dead || o.side !== u.side || o.id === u.id) continue;
-          if (this.distanceBetween(u, o) > (sp.range || HEAL_RANGE)) continue;
-          const tg = this.classTags(o);
-          let sc = 0;
-          if (o.castKind) sc += 100;                  // 正在读条：窗口立刻兑现
-          if (tg.heal) sc += 30;                      // 治疗队友
-          if (tg.caster) sc += 20;                    // 法系队友
-          if (sc > best) { best = sc; pick = o; }
-        }
-        if (pick) {
-          pick.instantT = this.t + (sp.dur || 6);
-          u.suppCd = this.t + sp.cd;
-          u.cd = Math.max(u.cd, 0.55);
-          u.lastFightT = this.t;
-          this.stat.skills = (this.stat.skills || 0) + 1;
-          this.fx.push({ kind: 'skill', x: u.x, y: u.y - 18, ...this.mapPosition(u), t: 0, text: sp.name, color: (CLASSES[u.cls] || {}).color });
-          this.fx.push({ kind: 'beam', pts: [{ x: u.x, y: u.y, ...this.mapPosition(u) }, { x: pick.x, y: pick.y, ...this.mapPosition(pick) }], t: 0, color: '#7CFF6B' });
-          if (u.side === 'p') this.pushEvent((CLASSES[u.cls] || {}).name + '·激活 → ' + (CLASSES[pick.cls] || {}).name);
-          return true;
-        }
-      }
-      let best = null, worst = 2;
-      for (const o of this.units) {
-        if (o.dead || o.side !== u.side) continue;
-        const r = o.hp / o.maxHp;
-        const th = o.id === u.id ? (sp.selfAt || 0.45) : (sp.allyAt || 0.60);
-        if (r > th) continue;
-        if (this.distanceBetween(u, o) > (sp.range || HEAL_RANGE)) continue;
-        const score = r - (o.id === u.id ? 0.05 : 0);   // 同等危险时先保自己
-        if (score < worst) { worst = score; best = o; }
-      }
-      if (best) {
-        best.drT = this.t + (sp.drT || 4);
-        best.dr = 1 - (sp.dr || 0.30);
-        u.suppCd = this.t + sp.cd;
-        u.cd = Math.max(u.cd, 0.55);
-        u.lastFightT = this.t;
-        this.stat.skills = (this.stat.skills || 0) + 1;
-        this.fx.push({ kind: 'skill', x: best.x, y: best.y - 18, ...this.mapPosition(best), t: 0, text: sp.name, color: (CLASSES[u.cls] || {}).color });
-        return true;
-      }
-    }
+    if (this.castSupport(u, tgt, sk.support)) return true;
 
     /* 耗怒减伤（坦克）：没有 CD，只要有怒、盾快没了就补。
        「正在开旗」也算条件 —— 坦克站圈里哪怕满血也要先垫一层，
        因为下一波集火来的时候，盾得已经在那儿了。 */
-    const mg = sk.mitigate;
-    if (mg && u.rage >= (mg.cost || 0)) {
-      const cur = (u.shieldHp > 0 && this.t < u.shieldT) ? u.shieldHp : 0;
-      const capHp = u.maxHp * (mg.shieldMax || 0.45);
-      const capping = !!this.capNodeOf(u);
-      if (cur <= (mg.atShield || 10) && cur < capHp - 1
-          && (hpR <= (mg.at || 0.8) || capping)) {
-        const amt = u.maxHp * (mg.shield || 0.17);
-        u.rage -= mg.cost;
-        u.shieldHp = Math.min(capHp, cur + amt);
-        u.shieldT = this.t + (mg.shieldT || 8);
-        u.cd = Math.max(u.cd, 0.55);      // 占一次出手：加盾的代价就是不输出
-        this.stat.skills = (this.stat.skills || 0) + 1;
-        this.fx.push({ kind: 'skill', x: u.x, y: u.y - 18, ...this.mapPosition(u), t: 0, text: mg.name, color: (CLASSES[u.cls] || {}).color });
-        return true;
-      }
-    }
+    if (this.castMitigate(u, sk.mitigate)) return true;
 
     /* 控制：只在「控了有用」时用，不当成另一个输出技能。
        注意它不认 pickEnemy 选出来的那个目标 —— 眼前多半是个近战，
@@ -4753,26 +5121,21 @@ var Simulation = {
         pick = o; pd = od;
       }
       if (pick) {
-        pick.tauntBy = u.id;
-        pick.tauntT = this.t + (tt.lock || 2.5);
-        pick.tgt = u;
-        u.tauntCd = this.t + tt.cd;
-        u.cd = Math.max(u.cd, 0.55);
-        u.face = pick.x >= u.x ? 1 : -1;
-        this.stat.skills = (this.stat.skills || 0) + 1;
-        this.fx.push({ kind: 'skill', x: u.x, y: u.y - 18, ...this.mapPosition(u), t: 0, text: tt.name, color: (CLASSES[u.cls] || {}).color });
-        this.pushEvent((CLASSES[u.cls] || {}).name + '·嘲讽 → ' + ((CLASSES[pick.cls] || {}).name || '?'));
+        this.castTaunt(u, pick, tt);
         return true;
       }
     }
 
     /* 位移：只在真的够不着的时候用，冲上去是为了下一帧就能砍到。
        旗圈里不乱冲 —— 那是把人从旗下面带走，等于白送进度。 */
-    const mb = sk.mobility;
+    return this.castMobility(u, tgt, d, sk.mobility);
+  },
+
+  castMobility(u, tgt, d, mb, manual = false, yaw) {
     if (mb && mb.kind === 'pull' && this.t >= u.mobCd
-        && d > (mb.at || 46) && d <= (mb.range || 120)) {
+        && (manual || d > (mb.at || 46)) && d <= (mb.range || 120)) {
       const moved = this.pullTo(u, tgt, mb.pull || 120);
-      if (moved > 16) {
+      if (moved > 16 || manual && moved > 0) {
         if (mb.dmg && !tgt.dead) {
           const dmg = u.atk * mb.dmg * INSTANT_BALANCE * (0.9 + Math.random() * 0.2);
           this.applySkillHit(u, tgt, mb, dmg);
@@ -4786,29 +5149,29 @@ var Simulation = {
       }
     }
     /* 闪现 / 疾影冲刺：远离当前目标，顺带给闪避。 */
-    if (mb && mb.kind === 'leap' && this.t >= u.mobCd && !u.castKind && tgt) {
-      this.castTactical(u, tgt, mb);
+    if (mb && mb.kind === 'leap' && this.t >= u.mobCd && !u.castKind && (tgt || manual)) {
+      this.castTactical(u, tgt, mb, manual ? yaw : undefined);
       u.mobCd = this.t + mb.cd;
       return true;
     }
     /* 浮空 / 梦境飞行：引导期间可移动施法，并免疫减速。 */
     if (mb && mb.kind === 'hover' && this.t >= u.mobCd && !u.castKind) {
-      this.castTactical(u, tgt, mb);
+      this.castTactical(u, tgt, mb, manual ? yaw : undefined);
       u.mobCd = this.t + mb.cd;
       return true;
     }
     /* 恶魔法阵：朝己方基地方向短距转移并解减速。 */
     if (mb && mb.kind === 'homestep' && this.t >= u.mobCd && !u.castKind) {
-      this.castTactical(u, tgt, mb);
+      this.castTactical(u, tgt, mb, manual ? yaw : undefined);
       u.mobCd = this.t + mb.cd;
       return true;
     }
     /* 恶魔大跳：跳向目标，落地 AOE 伤害 + 减速。 */
     /* 近战射程 30，chargeTo 会停在 range*0.7≈21：25 的门槛位移只有 4，
        永远过不了 moved>16 的判定。抬到 46 才是真正的「开团大跳」。 */
-    if (mb && mb.kind === 'leapstrike' && this.t >= u.mobCd && tgt && d > (mb.at || 46)) {
+    if (mb && mb.kind === 'leapstrike' && this.t >= u.mobCd && tgt && (manual || d > (mb.at || 46))) {
       const moved = this.chargeTo(u, tgt, mb.leap || 120);
-      if (moved > 16) {
+      if (moved > 16 || manual && moved > 0) {
         const dmg = u.atk * (mb.dmg || 0.6) * INSTANT_BALANCE;
         this.applySkillHit(u, tgt, mb, dmg);
         for (const o of this.units) {
@@ -4836,7 +5199,7 @@ var Simulation = {
         if (this.t < (o.immuneT || 0) || this.t < (o.scaleT || 0)) continue;
         picks.push(o);
       }
-      if (picks.length >= 2) {
+      if (picks.length >= 2 || manual) {
         for (const o of picks) {
           this.mountCombat(o);
           o.rootT = Math.max(o.rootT || 0, this.t + (mb.root || 3));
@@ -4860,16 +5223,16 @@ var Simulation = {
           if (o.dead || o.side !== u.side || o === u) continue;
           if (this.distanceBetween(u, o) <= (s.range || HEAL_RANGE)) mates++;
         }
-        if (mates < 2) return false;
+        if (!manual && mates < 2) return false;
       }
       this.castTactical(u, tgt, s);
       u.mobCd = this.t + (mb.cd || 12);
       return true;
     }
     if (mb && mb.kind === 'charge' && this.t >= u.mobCd
-        && d > (mb.at || 62) && d < 240) {
+        && (manual || d > (mb.at || 62)) && d < 240) {
       const moved = this.chargeTo(u, tgt, mb.dash || 100);
-      if (moved > 16) {
+      if (moved > 16 || manual && moved > 0) {
         if (mb.slow) tgt.slowT = this.t + this.ccDur(tgt, mb.slow);
         u.mobCd = this.t + mb.cd;
         u.cd = 0.35;
@@ -4881,7 +5244,7 @@ var Simulation = {
     return false;
   },
 
-  castTactical(u, tgt, s) {
+  castTactical(u, tgt, s, yaw) {
     if (tgt && !this.canAffect(u, tgt)) return;
     this.mountCombat(u);
     const cls = CLASSES[u.cls] || CLASSES.warrior;
@@ -4896,7 +5259,8 @@ var Simulation = {
        贴脸的近战直接吹离旗圈，给读条争取空窗。 */
     if (s.kind === 'typhoon') {
       const R = s.range || 45;
-      const fx = tgt ? tgt.x - u.x : (u.face || 1), fy = tgt ? tgt.y - u.y : 0;
+      const fx = yaw !== undefined ? Math.sin(yaw) : tgt ? tgt.x - u.x : (u.face || 1);
+      const fy = yaw !== undefined ? Math.cos(yaw) : tgt ? tgt.y - u.y : 0;
       const fl = Math.hypot(fx, fy) || 1;
       /* 台风起手即推专属事件：3D 原生风锥，空放也有可见表现 */
       this.fx.push({ kind: 'typhoon', ...skillVisualEvent(u, s), x: u.x, y: u.y, ...this.mapPosition(u), dx: fx / fl, dy: fy / fl,
@@ -4904,6 +5268,7 @@ var Simulation = {
       let any = false;
       for (const o of this.units) {
         if (o.dead || o.side === u.side || this.isHidden(o, u) || !this.canAffect(u, o)) continue;
+        if (yaw !== undefined && !this.controlSight(u, o)) continue;
         if (this.t < (o.immuneT || 0)) continue;
         const dx = o.x - u.x, dy = o.y - u.y;
         const d = Math.hypot(dx, dy);
@@ -4943,7 +5308,7 @@ var Simulation = {
     if (s.dr) { u.drT = this.t + (s.drT || 5); u.dr = 1 - s.dr; }
     /* 消散：减伤期间完全不能行动（不是眩晕，不吃递减、不算被控）。
        updateUnit 在硬控判定后面单独拦 dissolveT。 */
-    if (s.kind === 'dissolve') u.dissolveT = this.t + (s.drT || 4);
+    if (s.kind === 'dissolve' || s.dissolve) u.dissolveT = this.t + (s.drT || 4);
     if (s.heal) this.heal(u, u.maxHp * s.heal, u);
     if (s.selfHeal) this.heal(u, u.maxHp * s.selfHeal, u);
     /* 黑暗契约：先扣自己 15% 当前血，再按最大生命 30% 套盾。 */
@@ -5027,14 +5392,16 @@ var Simulation = {
     if (s.cleanseSlow) u.slowT = 0;
     /* 逃脱：沿敌人反方向瞬移一段，顺手给追兵挂减速。
        落点按场地边界收紧，避免跳到地图外卡死。 */
-    if (s.leap && tgt) {
-      const dx = u.x - tgt.x, dy = u.y - tgt.y;
+    if (s.leap && (tgt || yaw !== undefined)) {
+      const sign = s.slow ? -1 : 1;
+      const dx = tgt ? u.x - tgt.x : Math.sin(yaw) * sign;
+      const dy = tgt ? u.y - tgt.y : Math.cos(yaw) * sign;
       const dd = Math.hypot(dx, dy) || 1;
       this.displace(u, clamp(u.x + dx / dd * s.leap, 20, this.field.w - 20),
         clamp(u.y + dy / dd * s.leap, 20, this.field.h - 20));
       u.h = this.layerAt(u.x, u.y, u);
       u.nav = null; u.lastRamp = null;
-      if (s.slow && this.t >= (tgt.immuneT || 0)) {
+      if (tgt && s.slow && this.t >= (tgt.immuneT || 0)) {
         tgt.slowT = this.t + this.ccDur(tgt, s.slow);
         tgt.slowMul = s.slowMul || 0.78;
       }
@@ -5102,6 +5469,9 @@ var Simulation = {
       const dance = this.t < (u.burstT || 0) ? (u.burstMul || 1) : 1;
       const dmg = u.atk * s.dmg * INSTANT_BALANCE * (1 + wrath) * dance * (0.9 + Math.random() * 0.2);
       this.applySkillHit(u, tgt, s, dmg);
+    } else if (s.kind === 'silence' && tgt && this.t >= (tgt.immuneT || 0) && this.t >= (tgt.scaleT || 0)) {
+      tgt.silenceT = Math.max(tgt.silenceT || 0, this.t + s.silence);
+      this.breakCast(u, tgt, 'silence');
     }
     this.fx.push({ kind: 'skill', x: u.x, y: u.y - 18, ...this.mapPosition(u), t: 0, text: s.name, color: cls.color });
     if (!s.dmg) this.stat.skills = (this.stat.skills || 0) + 1;   // 有伤害的由 applySkillHit 记
@@ -5152,7 +5522,7 @@ var Simulation = {
     return step;
   },
 
-  melee(u, t) {
+  melee(u, t, requested) {
     if (!this.canAffect(u, t)) return;
     this.mountCombat(u);
     const role = ROLES[u.role];
@@ -5168,7 +5538,7 @@ var Simulation = {
     const opening = u.stealth && this.isHidden(u, t);   // 潜行中且没被察觉 = 真偷袭
     const stealthed = !!u.stealth;                       // 出手前是否在潜行（野性德撕碎：潜行中释放 ×1.5）
     if (u.stealth) this.breakStealth(u, 'attack');   // 出手即现形
-    const pick = this.chooseSkill(u, t);
+    const pick = requested || this.chooseSkill(u, t);
     /* 灵魂燃烧不是一次伤害，而是把目标身上所有 DoT 提前结清 */
     if (pick.s && pick.s.soulburn && t && !t.dead) {
       this.soulburn(t, u, pick.s);
@@ -5212,7 +5582,7 @@ var Simulation = {
       * (1 + wrath) * dance * aura * (1 + (u.formBonus || 0)) * formMul * stealthMul
       * this.skillMul(u, t, pick.s) * this.rollProc(u) * (0.88 + Math.random() * 0.24);
     if (pick.s && pick.s.cast) {
-      this.beginCast(u, 'attack', pick.s, pick.burst, t, null, dmg);
+      this.beginCast(u, 'attack', pick.s, pick.burst, t, null, dmg, pick.manual);
       return;
     }
     u.cd = role.cd * (0.9 + Math.random() * 0.2);
@@ -5255,7 +5625,7 @@ var Simulation = {
     if (pick.s) this.fx.push({ kind: 'skill', soft: !pick.burst, x: u.x, y: u.y - 18, ...this.mapPosition(u), t: 0, text: pick.s.name, color: cls.color });
   },
 
-  shoot(u, t) {
+  shoot(u, t, requested) {
     if (!this.canAffect(u, t)) return;
     this.mountCombat(u);
     const role = ROLES[u.role];
@@ -5269,7 +5639,7 @@ var Simulation = {
     /* 瞄准射击：大招就绪时改打射程内血比例最低的人。只在大招那一发生效，
        不干扰平时的索敌，也不把人从岗位上钓走。 */
     const bs = cls.skills && cls.skills.burst;
-    if (t && bs && bs.finish && this.t >= u.burstCd) {
+    if (!requested && t && bs && bs.finish && this.t >= u.burstCd) {
       let best = t, low = t.hp / t.maxHp;
       for (const o of this.units) {
         if (o.dead || o.side === u.side || o === t) continue;
@@ -5280,7 +5650,7 @@ var Simulation = {
       }
       t = best;
     }
-    const pick = this.chooseSkill(u, t);
+    const pick = requested || this.chooseSkill(u, t);
     /* 灵魂燃烧不是一次伤害，而是把目标身上所有 DoT 提前结清 */
     if (pick.s && pick.s.soulburn && t && !t.dead) {
       this.soulburn(t, u, pick.s);
@@ -5298,7 +5668,7 @@ var Simulation = {
     const dmg = u.atk * (this.t < u.dmgT ? CRATE_DMG : 1) * mul * bal * tax * (1 + wrath) * dance * aura
       * this.skillMul(u, t, pick.s) * this.rollProc(u) * (0.9 + Math.random() * 0.2);
     if (pick.s && pick.s.cast) {
-      this.beginCast(u, 'attack', pick.s, pick.burst, t, null, dmg);
+      this.beginCast(u, 'attack', pick.s, pick.burst, t, null, dmg, pick.manual);
       return;
     }
     u.cd = role.cd * (0.92 + Math.random() * 0.16);
@@ -5607,6 +5977,7 @@ var Simulation = {
     this.dismount(u);
     this.onDeath(u, by);
     u.dead = true;
+    if (this.control?.unit === u) this.releaseControl();
     /* 死亡直接中断自己的开旗读条（不算「被打断」，不记 capBreak） */
     this.interruptObjective(u, false);
     u.deadT = 0;
