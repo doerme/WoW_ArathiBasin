@@ -69,7 +69,7 @@
             </div>
             <label class="field">握法<select id="grip"></select></label>
             <label class="field" id="weapon-field">武器<select id="weapon"></select></label>
-            <p class="help" id="equipment-help" hidden>该形态不显示武器。切回人形或法袍时，可继续使用已选装备。</p>
+            <p class="help" id="equipment-help" hidden>该形态不显示武器。切回可穿戴形态时，可继续使用已选装备。</p>
             <p class="help" id="model-weapon-note" hidden>装备管理已配置主手。这里设置的是主手槽空置时采用的外观。</p>
           </fieldset>
           <fieldset id="equipment-fields" aria-label="配装" hidden>
@@ -131,12 +131,13 @@
         </div>
         <div id="model-controls" class="preview-footer" hidden>
           <span class="help">拖动旋转 · 滚轮缩放</span>
+          <span class="help" id="gear-cloak-note" hidden>披风在龙人形态隐藏，切回人形后显示。</span>
           <label class="pose" id="gear-form-field" hidden>形态<select id="gear-form">
             <option value="fitting">人形试穿</option><option value="battle">战场形态</option>
           </select></label>
           <label class="pose">动作<select id="pose">
             <option value="idle">站立</option><option value="walk">行走</option>
-            <option value="cast">施法</option><option value="strike">攻击</option>
+            <option value="cast">施法</option><option value="strike">攻击</option><option value="ride">骑乘</option>
           </select></label>
         </div>
       </section>

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from '../lib/three/addons/controls/OrbitControls.js';
-import { UnitFigures } from './unit-figures.js';
-import { formHeight, unitForm } from './unit-forms.js';
+import { defaultEquipment, UnitFigures } from './unit-figures.js';
+import { unitForm, unitModelHeight } from './unit-forms.js';
 
 export function createModelPreview(panel) {
   const scene = new THREE.Scene();
@@ -28,9 +28,9 @@ export function createModelPreview(panel) {
   const ground = new THREE.GridHelper(140, 14, 0x535d42, 0x2e382d);
   scene.add(ground);
 
-  let appearance, outfit, unit, modelHeight, fittingMode, pose = 'idle', poseStart = 0;
+  let appearance, outfit, unit, modelHeight, fittingMode, raisedWeapon, pose = 'idle', poseStart = 0;
   const figures = new UnitFigures(scene, 1, {
-    modelFor: () => appearance || {}, equipmentFor: () => outfit, showIndicators: false,
+    modelFor: () => appearance || {}, equipmentFor: () => outfit, showIndicators: false, forceEquipmentDetail: true,
   });
   const floor = () => 0;
   new ResizeObserver(() => {
@@ -47,7 +47,8 @@ export function createModelPreview(panel) {
     const now = timestamp / 1000;
     const elapsed = now - poseStart;
     unit.castKind = pose === 'cast' ? 'attack' : '';
-    unit.y = pose === 'walk' ? Math.sin(elapsed * 2) * 7 : 0;
+    unit.mounted = pose === 'ride';
+    unit.y = pose === 'walk' || unit.mounted ? Math.sin(elapsed * 2) * 7 : 0;
     unit.weaponStrike = pose === 'strike' ? {
       time: now - (elapsed % 0.8), yaw: 0.6, hand: Math.floor(elapsed / 0.8) % 2 ? -1 : 1,
     } : null;
@@ -59,20 +60,25 @@ export function createModelPreview(panel) {
   return {
     update(cls, settings, action, { equipment, fitting = false } = {}) {
       if (unit?.cls !== cls) {
-        unit = { cls, role: CLASSES[cls].role, side: 'p', x: 0, y: 0 };
+        unit = { id: 1, cls, role: CLASSES[cls].role, side: 'p', x: 0, y: 0 };
       }
       appearance = settings;
       outfit = equipment;
-      const height = formHeight(unitForm(unit, 0, settings || {}), settings);
-      if (height !== modelHeight || fitting !== fittingMode) {
+      unit.mounted = action === 'ride';
+      const form = unitForm(unit, 0, settings || {});
+      const height = unitModelHeight(unit, 0, settings || {}, form);
+      const grip = outfit?.weaponLoadout?.grip ?? settings?.equipment?.grip ?? defaultEquipment(unit, form).grip;
+      const needsRoom = !unit.mounted && (grip === 'twoHanded' || grip === 'staff');
+      if (height !== modelHeight || fitting !== fittingMode || needsRoom !== raisedWeapon) {
         const offset = camera.position.clone().sub(controls.target);
-        const padding = fitting ? 5 : 8;
+        const padding = needsRoom ? 12 : fitting ? 5 : 8;
         const distance = Math.max(fitting ? 64 : 100, (height / 2 + padding) / Math.tan(camera.fov * Math.PI / 360));
-        controls.target.y = height * 0.45;
+        controls.target.y = height * (needsRoom ? 0.54 : 0.45);
         camera.position.copy(controls.target).add(offset.setLength(distance));
         controls.update();
         modelHeight = height;
         fittingMode = fitting;
+        raisedWeapon = needsRoom;
       }
       if (pose !== action) {
         pose = action;

@@ -70,6 +70,37 @@ const EQUIPMENT_APPEARANCES = (() => {
     { id: 'miststeel', name: '雾钢', color: '#566d88', trim: '#afe4f0' },
     { id: 'amberlight', name: '琥炬', color: '#9f593f', trim: '#ffd17c' },
   ];
+  // Width, length, and trim cut come from the collection; each slot uses the same proportions differently.
+  const armorCuts = {
+    starweave: [0.92, 1.15, 'point'], dawnweave: [1.04, 0.94, 'band'],
+    thornleaf: [1.05, 1.04, 'split'], ashstride: [0.91, 0.88, 'lapel'],
+    reedwatch: [1.00, 1.04, 'scale'], rainward: [1.13, 0.92, 'lapel'],
+    ironhold: [1.10, 1.03, 'band'], redforge: [1.18, 0.94, 'point'],
+    wrath: [1.27, 1.15, 'split'], judgement: [1.05, 1.20, 'inlay'],
+    dragonstalker: [1.21, 1.17, 'point'], bloodfang: [0.97, 1.19, 'point'],
+    transcendence: [0.95, 0.87, 'inlay'], 'ten-storms': [1.06, 1.23, 'split'],
+    netherwind: [1.10, 1.09, 'split'], nemesis: [1.15, 1.24, 'lapel'],
+    stormrage: [1.16, 1.12, 'scale'], 'pale-rider': [1.22, 1.08, 'scale'],
+    netherwalker: [1.08, 0.98, 'inlay'], 'earth-warder': [1.17, 1.12, 'inlay'],
+    'august-acolyte': [1.02, 1.07, 'band'],
+  };
+  const cloakCuts = {
+    pineveil: [0.86, 0.91, 'point'], emberfall: [1.12, 0.79, 'split'],
+    'wow-15138': [1.05, 1.06, 'scale'], 'pale-rider': [0.94, 1.13, 'band'],
+    netherwalker: [0.89, 1.12, 'split'], 'earth-warder': [1.16, 0.98, 'inlay'],
+    'august-acolyte': [0.96, 0.87, 'lapel'],
+  };
+  const classicWeaponCuts = {
+    19019: 2, 17182: 2, 22631: 2, 18713: 2, 22691: 2, 18816: 2, 17068: 2,
+    32837: 2, 32838: 3, 32375: 2, 34334: 3, 49623: 2, 46017: 2, 19106: 2,
+    18203: 2, 18202: 3, 19361: 2, 19368: 2, 19861: 2, 19366: 2,
+  };
+
+  function armorGeometry(slot, cut) {
+    const [width, length, trim] = cut;
+    return { slot, width, length, trim };
+  }
+
   const items = new Map();
   const bySlot = Object.fromEntries(Object.keys(slots).map(slot => [slot, []]));
   const templates = new Map();
@@ -80,7 +111,9 @@ const EQUIPMENT_APPEARANCES = (() => {
   }
 
   function addWeapon(type, appearance, hand) {
-    const item = { ...type, ...appearance, detail: type.name };
+    const cut = appearance.source ? classicWeaponCuts[appearance.source.itemId]
+      : appearance.id.startsWith('miststeel-') ? 0 : 1;
+    const item = { ...type, ...appearance, detail: type.name, geometry: { model: type.model, cut } };
     items.set(item.id, item);
     for (const slot of ['mainHand', 'offHand']) {
       if (type[slot] && (!hand || hand === slot)) bySlot[slot].push(item);
@@ -93,11 +126,11 @@ const EQUIPMENT_APPEARANCES = (() => {
         const id = style.id + '-' + slot;
         const piece = slot === 'head' && armorType === 'cloth' ? '兜帽' : suffix;
         const item = { ...style, id, name: style.name + piece, armorType, detail: armorNames[armorType] };
-        addPiece(slot, item);
+        addPiece(slot, { ...item, geometry: armorGeometry(slot, armorCuts[style.id]) });
       }
     }
   }
-  for (const cloak of [...cloaks, classic.cloak]) addPiece('back', { ...cloak, detail: slots.back });
+  for (const cloak of [...cloaks, classic.cloak]) addPiece('back', { ...cloak, detail: slots.back, geometry: armorGeometry('back', cloakCuts[cloak.id]) });
   for (const { id, name, family, color, trim, source, pieces } of classic.armorSets) {
     const outfit = {};
     const armorType = armorByFamily[family];
@@ -105,6 +138,7 @@ const EQUIPMENT_APPEARANCES = (() => {
       const pieceId = id + '-' + slot;
       addPiece(slot, {
         id: pieceId, name: reference.name ?? name + ' · ' + slots[slot], color, trim, family, armorType,
+        geometry: armorGeometry(slot, slot === 'back' ? cloakCuts[id] : armorCuts[id]),
         detail: slot === 'back' ? slots.back : armorNames[armorType], source: reference,
       });
       outfit[slot] = pieceId;
@@ -150,6 +184,6 @@ const EQUIPMENT_APPEARANCES = (() => {
     return parts;
   }
 
-  return { slots, choices, item, templateFor, allowsOffHand, changeSlot, resolve };
+  return { slots, choices, item, appearances: () => [...items.values()], templateFor, allowsOffHand, changeSlot, resolve };
 })();
 if (typeof module === 'object' && module.exports) module.exports = EQUIPMENT_APPEARANCES;

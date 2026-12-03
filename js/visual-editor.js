@@ -5,6 +5,7 @@ import { createSceneSpellPreview } from './scene-spell-preview.js';
 import { TYPHOON_DURATION } from './scene-spell-fx.js';
 import { defaultEquipment } from './unit-figures.js';
 import { unitForm } from './unit-forms.js';
+import { isWearableForm } from './unit-biped.js';
 
 const $ = id => document.getElementById(id);
 const { catalog, files, forms, grips, weapons, equipment, limits, own, sceneModels, validate } = VISUAL_RULES;
@@ -238,6 +239,7 @@ function renderFields() {
   if ($('spec-field').parentElement !== specHost) specHost.prepend($('spec-field'));
   for (const [group] of gearGroups) $(group).hidden = !isEquipment();
   $('gear-form-field').hidden = true;
+  $('gear-cloak-note').hidden = true;
   $('file-name').textContent = 'config/' + files[type];
   for (const tab of tabs) tab.setAttribute('aria-pressed', String(tab.dataset.type === type));
 
@@ -255,7 +257,7 @@ function renderFields() {
     const baseGear = defaultEquipment({ cls, role: CLASSES[cls].role }, form);
     options($('grip'), [['', '默认 · ' + gripNames[baseGear.grip]], ...grips.map(grip => [grip, gripNames[grip]])], model.equipment?.grip);
     options($('weapon'), weapons.map(weapon => [weapon, weaponNames[weapon]]), model.equipment?.weapon);
-    const holdsEquipment = form === 'humanoid' || form === 'robe';
+    const holdsEquipment = isWearableForm(form);
     $('grip').disabled = !holdsEquipment;
     $('equipment-help').hidden = holdsEquipment;
     $('weapon-field').hidden = !holdsEquipment || !weaponGrips.has(model.equipment?.grip);
@@ -384,11 +386,14 @@ function updatePreview() {
     if (isEquipment()) {
       const model = own(JSON.parse(states['spec-models'].saved), cls) || {};
       const form = unitForm({ cls }, 0, model);
-      const hasEquipment = form === 'humanoid' || form === 'robe';
+      const hasEquipment = isWearableForm(form);
       $('gear-form-field').hidden = hasEquipment;
       $('gear-form').options[1].textContent = '战场形态 · ' + formNames[form];
       const appearance = !hasEquipment && $('gear-form').value === 'fitting' ? { ...model, form: 'humanoid' } : model;
-      modelPreview?.update(cls, appearance, $('pose').value, { equipment: equipment.resolve(settings()), fitting: true });
+      const pose = $('pose').value;
+      const outfit = equipment.resolve(settings());
+      $('gear-cloak-note').hidden = form !== 'dracthyr' || pose === 'ride' || !outfit?.back;
+      modelPreview?.update(cls, appearance, pose, { equipment: outfit, fitting: true });
     } else {
       modelPreview?.update(cls, bucket(), $('pose').value);
     }

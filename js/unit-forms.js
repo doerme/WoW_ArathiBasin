@@ -153,29 +153,32 @@ const DRACTHYR_TAIL = (() => {
   }
   return segs;
 })();
-export function drawDracthyr(rig, batch, stride, casting, team, variant = 'teal', color) {
+export function dracthyrSkin(variant, color) {
+  const palette = DRACTHYR_PALETTES[variant] || DRACTHYR_PALETTES.teal;
+  return color == null ? palette : { ...palette, scale: color };
+}
+
+export function drawDracthyr(rig, batch, head, stride, casting, team, skin, chestArmor) {
   const body = rig.root.matrix;
-  const P = DRACTHYR_PALETTES[variant] || DRACTHYR_PALETTES.teal;
-  const scale = color ?? P.scale, scaleDark = P.scaleDark, belly = P.belly;
-  const gold = P.gold, clawC = P.claw, hornC = P.horn, membrane = P.membrane;
+  const { scale, scaleDark, belly, gold, horn: hornC, membrane, eye } = skin;
   const tailSwing = stride * 0.5;
 
   /* ---- 颈：分节圆柱，前倾 0.35 ---- */
   rig.drawPart(batch, body, 'taper', scale, 0, 22.5, 0.5, 3.6, 4.0, 3.6, 0.35);
 
-  /* ---- 头部（演示 head 组 @ (0,2.55,0.15)）：层叠头骨 ---- */
-  rig.drawPart(batch, body, 'block', scale, 0, 26.0, 1.5, 4.2, 3.6, 5.0);      // 颅骨
-  rig.drawPart(batch, body, 'block', scaleDark, 0, 28.5, 1.0, 3.0, 1.4, 3.0);  // 头冠
-  rig.drawPart(batch, body, 'block', scale, 0, 25.0, 5.5, 2.4, 2.0, 4.2);      // 长吻
-  rig.drawPart(batch, body, 'block', scaleDark, 0, 23.6, 5.3, 2.0, 0.8, 3.6);  // 下颌
-  rig.drawPart(batch, body, 'block', scaleDark, 0, 26.1, 7.6, 1.0, 0.5, 0.6);  // 鼻
+  // 头角和长吻与头盔共用头部挂点。
+  rig.drawPart(batch, head, 'block', scale, 0, 0.00, 0.00, 4.2, 3.6, 5.0);      // 颅骨
+  rig.drawPart(batch, head, 'block', scaleDark, 0, 2.50, -0.50, 3.0, 1.4, 3.0);  // 头冠
+  rig.drawPart(batch, head, 'block', scale, 0, -1.00, 4.00, 2.4, 2.0, 4.2);      // 长吻
+  rig.drawPart(batch, head, 'block', scaleDark, 0, -2.40, 3.80, 2.0, 0.8, 3.6);  // 下颌
+  rig.drawPart(batch, head, 'block', scaleDark, 0, 0.10, 6.10, 1.0, 0.5, 0.6);  // 鼻
   /* 双角：两段后掠弯角（深色）+ 金角尖 + 金颊刺；发光黄眼 */
   for (const side of [-1, 1]) {
-    rig.drawPart(batch, body, 'taper', hornC, side * 1.4, 28.95, -0.59, 1.4, 3.4, 1.4, -0.55, -side * 0.25);
-    rig.drawPart(batch, body, 'taper', hornC, side * 1.4, 31.51, -3.07, 1.0, 3.0, 1.0, -1.15, -side * 0.25);
-    rig.drawPart(batch, body, 'taper', gold, side * 1.4, 32.69, -4.88, 0.5, 1.4, 0.5, -1.3, -side * 0.25);
-    rig.drawPart(batch, body, 'taper', gold, side * 2.0, 26.0, 2.0, 0.7, 2.0, 0.7, 0, side * (Math.PI / 2 + 0.3));
-    rig.drawPart(batch, body, 'block', P.eye, side * 1.4, 26.5, 4.1, 0.7, 0.6, 0.5);
+    rig.drawPart(batch, head, 'taper', hornC, side * 1.4, 2.95, -2.09, 1.4, 3.4, 1.4, -0.55, -side * 0.25);
+    rig.drawPart(batch, head, 'taper', hornC, side * 1.4, 5.51, -4.57, 1.0, 3.0, 1.0, -1.15, -side * 0.25);
+    rig.drawPart(batch, head, 'taper', gold, side * 1.4, 6.69, -6.38, 0.5, 1.4, 0.5, -1.3, -side * 0.25);
+    rig.drawPart(batch, head, 'taper', gold, side * 2.0, 0.00, 0.50, 0.7, 2.0, 0.7, 0, side * (Math.PI / 2 + 0.3));
+    rig.drawPart(batch, head, 'block', eye, side * 1.4, 0.50, 2.60, 0.7, 0.6, 0.5);
   }
 
   /* ---- 躯干：龙胸 + 深色背块 + 米色腹甲（微倾）---- */
@@ -183,33 +186,17 @@ export function drawDracthyr(rig, batch, stride, casting, team, variant = 'teal'
   rig.drawPart(batch, body, 'block', belly, 0, 15.0, 1.3, 4.4, 5.0, 3.0, 0.06);
   rig.drawPart(batch, body, 'block', scaleDark, 0, 15.0, -1.2, 5.0, 3.0, 3.0);
   /* 金胸边 + 腰带 + 阵营色胸带 */
-  rig.drawPart(batch, body, 'block', gold, 0, 21.8, 0.5, 6.4, 0.8, 4.4);
+  if (!chestArmor) rig.drawPart(batch, body, 'block', gold, 0, 21.8, 0.5, 6.4, 0.8, 4.4);
   rig.drawPart(batch, body, 'block', gold, 0, 12.2, 0.8, 5.0, 1.0, 3.4);
-  rig.drawPart(batch, body, 'block', team, 0, 20.4, 2.45, 4.0, 1.2, 0.5);
+  if (!chestArmor) rig.drawPart(batch, body, 'block', team, 0, 20.4, 2.45, 4.0, 1.2, 0.5);
   /* 腹甲鳞片板：4 层叠片 */
   for (let i = 0; i < 4; i++) {
-    rig.drawPart(batch, body, 'block', belly, 0, 16.8 - i * 2.0, 3.0, 4.0 - i * 0.5, 0.9, 0.6);
+    rig.drawPart(batch, body, 'block', belly, 0, 16.8 - i * 2.0, chestArmor ? 2.67 : 3.0, 4.0 - i * 0.5, 0.9, 0.6);
   }
   /* 背部金鬃刺：5 根后掠 */
   for (let i = 0; i < 5; i++) {
     rig.drawPart(batch, body, 'taper', gold, 0, 21.0 - i * 1.6, -2.8, 0.8, 2.2, 0.8, -0.7, 0);
   }
-  /* 金肩甲 */
-  for (const side of [-1, 1]) {
-    rig.drawPart(batch, body, 'block', gold, side * 3.8, 21.0, 0.5, 2.4, 1.6, 3.0, 0, 0.25 * side);
-  }
-
-  /* ---- 手臂（肩 pivot）：上臂/前臂圆柱 + 爪手 + 三爪尖 ---- */
-  for (const side of [-1, 1]) {
-    const arm = rig.setPivot(side * 4.2, 20.5, 0.5, side * stride * 0.15, -0.18 * side);
-    rig.drawPart(batch, arm, 'taper', scale, 0, -2.1, 0, 2.2, 4.2, 2.2);
-    rig.drawPart(batch, arm, 'taper', scale, 0, -6.0, 0, 1.8, 4.0, 1.8);
-    rig.drawPart(batch, arm, 'block', scaleDark, 0, -9.0, 0, 1.4, 1.6, 1.4);
-    for (let f = 0; f < 3; f++) {
-      rig.drawPart(batch, arm, 'block', clawC, (f - 1) * 0.5, -10.3, 0.2, 0.3, 1.2, 0.3, 0.4);
-    }
-  }
-
   /* ---- 背翼：翼骨两段 + 翼膜薄片；读条张开扇动，平时收拢 ---- */
   for (const side of [-1, 1]) {
     const wing = rig.setPivot(side * 3.0, 21.0, -1.8,
@@ -227,17 +214,6 @@ export function drawDracthyr(rig, batch, stride, casting, team, variant = 'teal'
   }
   const fin = DRACTHYR_TAIL[4];
   rig.drawPart(batch, body, 'block', gold, fin.x, fin.y + 1.1, fin.z - 0.6, 0.2, 2.2, 1.2, 0, tailSwing * 0.9);
-
-  /* ---- 两足立地（髋 pivot）：大腿/小腿圆柱 + 脚掌 + 三爪趾 ---- */
-  for (const side of [-1, 1]) {
-    const leg = rig.setPivot(side * 2.2, 11.5, 0, side * stride * 0.5);
-    rig.drawPart(batch, leg, 'taper', scale, 0, -2.2, 0, 2.8, 4.5, 2.8);
-    rig.drawPart(batch, leg, 'taper', scaleDark, 0, -6.2, 0.6, 2.2, 4.5, 2.2, 0.25);
-    rig.drawPart(batch, leg, 'block', scaleDark, 0, -9.0, 1.0, 1.8, 1.2, 3.0);
-    for (let t = 0; t < 3; t++) {
-      rig.drawPart(batch, leg, 'block', clawC, 0.6 - t * 0.6, -9.5, 3.0, 0.4, 0.5, 1.4);
-    }
-  }
 }
 
 export function drawTree(rig, batch, stride, casting, team, color) {

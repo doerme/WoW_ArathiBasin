@@ -591,7 +591,12 @@ var V3 = {
       && (!chaseUnit || unit.side === chaseUnit.side || !unit.stealth || !sim.isHidden(unit, chaseUnit)));
     const totems = sim.totems.filter(totem => this.canSee(totem));
     const chaseLift = control ? sim.controlJumpHeight(chaseUnit) : 0;
-    const chasePose = this.figures.sync(units, sim.t, sim.elevationAt, totems, chaseUnit, chaseLift);
+    const detailView = {
+      camera: this.battleCamera.activeCamera,
+      viewportHeight: this.renderer.domElement.clientHeight,
+      followed: chaseUnit ?? sim.unitById(this.followedUnitId),
+    };
+    const chasePose = this.figures.sync(units, sim.t, sim.elevationAt, totems, chaseUnit, chaseLift, detailView);
     if (chasePose) {
       this.cameraOcclusion ??= new CameraOcclusion(this.mapRoot);
       this.battleCamera.updateChasePose(chasePose, control?.pitch, dt, this.cameraOcclusion);
