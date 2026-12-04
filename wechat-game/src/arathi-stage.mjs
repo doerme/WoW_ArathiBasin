@@ -57,7 +57,7 @@ export function mount({ container, canvas, context, interfaceCanvas, getScreen }
       void main() {
         vec4 controls = texture2D(controlsTexture, sampleUV);
         vec3 color = controls.rgb;
-        if (showWorld) color = mix(texture2D(worldTexture, sampleUV).rgb, color, controls.a);
+        if (showWorld && controls.a < 1.0) color = mix(texture2D(worldTexture, sampleUV).rgb, color, controls.a);
         gl_FragColor = vec4(color, 1.0);
         #include <colorspace_fragment>
       }
@@ -68,8 +68,13 @@ export function mount({ container, canvas, context, interfaceCanvas, getScreen }
   composite.add(plane);
 
   function resizeWorld() {
-    const { width, height, worldRatio } = getScreen();
+    const { width, height, worldRatio, topBand, bottomBand } = getScreen();
     world.setSize(Math.max(1, Math.floor(width * worldRatio)), Math.max(1, Math.floor(height * worldRatio)));
+    // The opaque HUD covers these rows. Keep a pixel for the composite's linear sampling.
+    const start = Math.max(0, Math.floor(bottomBand * world.height / height) - 1);
+    const end = Math.min(world.height, Math.ceil((height - topBand) * world.height / height) + 1);
+    world.scissorTest = true;
+    world.scissor.set(0, start, world.width, Math.max(0, end - start));
   }
   resizeWorld();
 

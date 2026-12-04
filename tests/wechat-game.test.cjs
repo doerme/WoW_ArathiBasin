@@ -6,7 +6,7 @@ const { render } = require('../wechat-game/src/view');
 const { createWechatSurface } = require('../wechat-game/src/wechat-surface');
 const { createFrameBudget } = require('../wechat-game/src/frame-budget');
 
-test('微信渲染先降低帧率，持续卡顿才降分辨率，稳定后恢复清晰度', () => {
+test('微信 3D 保持高清分辨率下限，优先降低绘制频率并在稳定后恢复', () => {
   const budget = createFrameBudget();
   budget.resetTiming(0);
   let frames = 0;
@@ -16,18 +16,18 @@ test('微信渲染先降低帧率，持续卡顿才降分辨率，稳定后恢�
     frames++;
     assert.equal(budget.sample(now, tick === 30 ? 50 : 8), false);
   }
-  assert.equal(frames, 60);
-  assert.equal(budget.ratio, 1);
+  assert.equal(frames, 48);
+  assert.equal(budget.ratio, 2);
   let cadenceChanges = 0;
   for (let now = 2080; now <= 2400; now += 50) {
-    if (budget.canRender(now) && budget.sample(now, 34)) cadenceChanges++;
+    if (budget.canRender(now) && budget.sample(now, 41)) cadenceChanges++;
   }
   assert.equal(cadenceChanges, 1);
-  assert.equal(budget.ratio, 1);
+  assert.equal(budget.ratio, 2);
   for (let now = 2450; now <= 4000; now += 100) {
     if (budget.canRender(now)) budget.sample(now, 82);
   }
-  assert.equal(budget.ratio, 0.6);
+  assert.equal(budget.ratio, 1.75);
   budget.resetTiming(4500);
   const upgrades = [];
   let healthyFrames = 0;
@@ -39,7 +39,7 @@ test('微信渲染先降低帧率，持续卡顿才降分辨率，稳定后恢�
     if (budget.sample(now, cost)) upgrades.push({ now, ratio: budget.ratio });
   }
   assert.ok(upgrades[0].now >= 11_000, '降档后等一段时间再试升档');
-  assert.deepEqual(upgrades.map(change => change.ratio), [0.7, 0.85, 1, 1, 1.25, 1.5]);
+  assert.deepEqual(upgrades.map(change => change.ratio), [2, 2, 2]);
 });
 
 test('微信画布向原三维镜头转发触摸和跟随事件', () => {

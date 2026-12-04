@@ -179,6 +179,10 @@ function renderBattle(frame, state, runtime, threeD) {
   }
 }
 
+function hudBands({ top, bottom }) {
+  return { topBand: top + 46, bottomBand: bottom + 40 };
+}
+
 function render(ctx, screen, state, runtime, drawCastHud) {
   const threeD = Boolean(drawCastHud);
   const frame = { ctx, ...screen, buttons: [], view: null, stick: null };
@@ -192,8 +196,9 @@ function render(ctx, screen, state, runtime, drawCastHud) {
     fill(ctx, background, 0, 0, frame.width, frame.height);
   } else {
     if (state.phase === 'fight') drawCastHud();
-    fill(ctx, background, 0, 0, frame.width, frame.top + 46);
-    fill(ctx, background, 0, frame.height - frame.bottom - 40, frame.width, frame.bottom + 40);
+    const { topBand, bottomBand } = hudBands(frame);
+    fill(ctx, background, 0, 0, frame.width, topBand);
+    fill(ctx, background, 0, frame.height - bottomBand, frame.width, bottomBand);
   }
   if (!landscape) {
     label(ctx, '请横屏游玩', frame.width / 2, frame.height / 2, { center: true, size: 20, color: gold });
@@ -203,4 +208,4 @@ function render(ctx, screen, state, runtime, drawCastHud) {
   return frame;
 }
 
-module.exports = { render };
+module.exports = { hudBands, render };

@@ -1,5 +1,5 @@
 const createRuntime = require('./generated/arathi-runtime');
-const { render } = require('./src/view');
+const { hudBands, render } = require('./src/view');
 const { createWechatSurface } = require('./src/wechat-surface');
 const { createFrameBudget } = require('./src/frame-budget');
 
@@ -30,7 +30,7 @@ const requestFrame = canvas.requestAnimationFrame
     : callback => setTimeout(callback, 1000 / 30);
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 const timeOrigin = Date.now();
-const budget = createFrameBudget();
+const budget = createFrameBudget(Boolean(gl));
 
 function readPreferences() {
   try {
@@ -79,7 +79,7 @@ function resize(event) {
   const info = typeof wx.getWindowInfo === 'function' ? wx.getWindowInfo() : wx.getSystemInfoSync();
   const width = event?.windowWidth || info.windowWidth;
   const height = event?.windowHeight || info.windowHeight;
-  const ratio = Math.min(gl ? 1.5 : 2, info.pixelRatio || 1);
+  const ratio = Math.min(2, info.pixelRatio || 1);
   const safe = info.safeArea;
   const fits = safe && safe.right <= width + 1 && safe.bottom <= height + 1
     && safe.right - safe.left > width / 2 && safe.bottom - safe.top > height / 2;
@@ -90,8 +90,10 @@ function resize(event) {
     top: fits ? Math.max(0, safe.top) : 0, bottom: fits ? Math.max(0, height - safe.bottom) : 0,
     capsuleLeft: capsule && capsule.left > width * 0.65 && capsule.top < 55 ? capsule.left : width,
   };
-  interfaceCanvas.width = Math.floor(width * ratio);
-  interfaceCanvas.height = Math.floor(height * ratio);
+  Object.assign(screen, hudBands(screen));
+  const hudRatio = gl ? Math.min(ratio, 1.5) : ratio;
+  interfaceCanvas.width = Math.floor(width * hudRatio);
+  interfaceCanvas.height = Math.floor(height * hudRatio);
   ctx.setTransform(interfaceCanvas.width / width, 0, 0, interfaceCanvas.height / height, 0, 0);
   stage?.resize();
 }

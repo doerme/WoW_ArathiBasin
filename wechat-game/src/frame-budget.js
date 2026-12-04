@@ -1,17 +1,15 @@
 const QUALITY = [
-  { ratio: 1.5, interval: 1000 / 30 },
-  { ratio: 1.25, interval: 1000 / 30 },
-  { ratio: 1, interval: 1000 / 30 },
-  { ratio: 1, interval: 1000 / 24 },
-  { ratio: 0.85, interval: 1000 / 24 },
-  { ratio: 0.7, interval: 1000 / 24 },
-  { ratio: 0.6, interval: 1000 / 24 },
+  { ratio: 2, fps: 30 },
+  { ratio: 2, fps: 24 },
+  { ratio: 2, fps: 20 },
+  { ratio: 1.75, fps: 20 },
 ];
 const RECOVERY_MS = 3500;
 const UPGRADE_COOLDOWN_MS = 8000;
 
-function createFrameBudget() {
-  let tier = QUALITY.findIndex(({ ratio }) => ratio === 1);
+function createFrameBudget(threeD = true) {
+  let tier = QUALITY.findIndex(({ fps }) => fps === (threeD ? 24 : 30));
+  const interval = () => 1000 / QUALITY[tier].fps;
   let nextFrame = 0;
   let previousFrame = null;
   let pressure = 0;
@@ -22,8 +20,8 @@ function createFrameBudget() {
     get ratio() { return QUALITY[tier].ratio; },
     canRender(now) {
       if (now + 1 < nextFrame) return false;
-      const { interval } = QUALITY[tier];
-      nextFrame = Math.max(nextFrame + interval, now + interval * 0.55);
+      const period = interval();
+      nextFrame = Math.max(nextFrame + period, now + period * 0.55);
       return true;
     },
     resetTiming(now) {
@@ -33,13 +31,13 @@ function createFrameBudget() {
       stableTime = 0;
     },
     sample(now, cost) {
-      const { interval } = QUALITY[tier];
+      const period = interval();
       if (previousFrame !== null) {
         const elapsed = now - previousFrame;
-        const missed = elapsed > interval * 1.3 || cost > interval * 0.88;
-        const severe = elapsed > interval * 2.3 || cost > interval * 1.85;
+        const missed = elapsed > period * 1.3 || cost > period * 0.88;
+        const severe = elapsed > period * 2.3 || cost > period * 1.85;
         pressure = Math.max(0, pressure + (severe ? 4 : missed ? 1 : -0.75));
-        const hasHeadroom = !missed && cost <= interval * 0.72;
+        const hasHeadroom = !missed && cost <= period * 0.72;
         stableTime = Math.max(0, stableTime + (hasHeadroom ? elapsed : -2 * elapsed));
       }
       previousFrame = now;
@@ -49,7 +47,7 @@ function createFrameBudget() {
       } else if (tier > 0 && now >= retryAt && stableTime >= RECOVERY_MS) {
         tier--;
       } else return false;
-      this.resetTiming(now + QUALITY[tier].interval);
+      this.resetTiming(now + interval());
       return true;
     },
   };
