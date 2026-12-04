@@ -7,14 +7,16 @@ const SKILL_OFFSETS = [[0, 0], [0, -18]];
 const SKILL_LABEL_MS = 760;
 
 export class CastHud {
-  constructor(container) {
-    const canvas = container.ownerDocument.createElement('canvas');
-    canvas.className = 'cast-hud';
-    canvas.setAttribute('aria-hidden', 'true');
-    canvas.style.pointerEvents = 'none';
-    container.appendChild(canvas);
-    this.canvas = canvas;
-    this.context = canvas.getContext('2d');
+  constructor(container, sharedCanvas) {
+    this.canvas = sharedCanvas ?? container.ownerDocument.createElement('canvas');
+    this.sharedCanvas = Boolean(sharedCanvas);
+    if (!this.sharedCanvas) {
+      this.canvas.className = 'cast-hud';
+      this.canvas.setAttribute('aria-hidden', 'true');
+      this.canvas.style.pointerEvents = 'none';
+      container.appendChild(this.canvas);
+    }
+    this.context = this.canvas.getContext('2d');
     this.projected = new Vector3();
     this.seen = new WeakSet();
     this.recent = [];
@@ -23,6 +25,7 @@ export class CastHud {
   resize(width, height, pixelRatio) {
     this.width = width;
     this.height = height;
+    if (this.sharedCanvas) return;
     this.canvas.width = Math.max(1, Math.round(width * pixelRatio));
     this.canvas.height = Math.max(1, Math.round(height * pixelRatio));
     this.context.setTransform(this.canvas.width / width, 0, 0, this.canvas.height / height, 0, 0);
@@ -31,12 +34,12 @@ export class CastHud {
   reset() {
     this.recent.length = 0;
     this.seen = new WeakSet();
-    this.context.clearRect(0, 0, this.width, this.height);
+    if (!this.sharedCanvas) this.context.clearRect(0, 0, this.width, this.height);
   }
 
   render(sim, camera, now, elevationAt, visible) {
     const ctx = this.context;
-    ctx.clearRect(0, 0, this.width, this.height);
+    if (!this.sharedCanvas) ctx.clearRect(0, 0, this.width, this.height);
     this.occupied = [];
     const fontSize = this.width < 500 ? 10 : 11;
     ctx.font = `700 ${fontSize}px system-ui, "PingFang SC", "Microsoft YaHei", sans-serif`;

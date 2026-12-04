@@ -7,7 +7,8 @@ const DETAIL_LIMIT = 16;
 const RANK_MARGIN = 5;
 
 export class EquipmentDetail {
-  constructor() {
+  constructor(limit = DETAIL_LIMIT) {
+    this.limit = limit;
     this.detailUnits = new Set();
     this.feet = new Vector3();
     this.head = new Vector3();
@@ -44,7 +45,7 @@ export class EquipmentDetail {
         }
       }
       candidates.sort((a, b) => b.rank - a.rank || a.unit.id - b.unit.id);
-      for (const { unit } of candidates.slice(0, DETAIL_LIMIT)) next.add(unit);
+      for (const { unit } of candidates.slice(0, this.limit)) next.add(unit);
     }
     this.detailUnits = next;
     return next;

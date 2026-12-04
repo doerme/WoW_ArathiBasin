@@ -75,16 +75,26 @@ var V3 = {
 
   /* ================= 生命周期 ================= */
 
-  init(container, directionPad) {
+  init(container, directionPad, {
+    rendererOptions, observeResize = true, shadows = true, clouds = true,
+    equipmentDetailLimit, castHudCanvas, terrainStep = 1, cullOffscreenUnits = false, batchStaticProps = false,
+  } = {}) {
     this.container = container;
+    this.terrainStep = terrainStep;
+    this.batchStaticProps = batchStaticProps;
+    if (cullOffscreenUnits) {
+      this.figureClip = new THREE.Matrix4();
+      this.figureFrustum = new THREE.Frustum();
+      this.figureBounds = new THREE.Sphere();
+    }
 
     /* 渲染器：抗锯齿开，像素比封顶 2（4K 屏不爆帧） */
-    this.renderer = new THREE.WebGLRenderer({ antialias: true });
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, ...rendererOptions });
     this.renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
-    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.enabled = shadows;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     container.appendChild(this.renderer.domElement);
-    this.castHud = new CastHud(container);
+    this.castHud = new CastHud(container, castHudCanvas);
     this.entryMarker = container.querySelector('#entry-marker');
     this.feedback = container.querySelector('#character-feedback');
     this.feedbackText = this.feedback.querySelector('#character-feedback-text');
@@ -93,7 +103,7 @@ var V3 = {
     this.hudProjection = new THREE.Vector3();
 
     this.scene = new THREE.Scene();
-    this.sky = createBattleSky();
+    this.sky = createBattleSky(clouds);
     this.scene.background = this.sky.material.uniforms.horizonColor.value;
     this.scene.fog = new THREE.Fog(this.scene.background, 1600, 2600);
     this.scene.add(this.sky);
@@ -127,7 +137,7 @@ var V3 = {
 
     /* 光照：暖阳 + 冷天光，影子朝东南，同 2D 的「左上亮」 */
     const sun = new THREE.DirectionalLight(0xfff2cc, 2.2);
-    sun.castShadow = true;
+    sun.castShadow = shadows;
     sun.shadow.mapSize.set(2048, 2048);
     sun.shadow.bias = -0.0006;
     this.sun = sun;
@@ -136,7 +146,11 @@ var V3 = {
     this.scene.add(new THREE.HemisphereLight(0x9db8d8, 0x2a3320, 0.85));
 
     /* 单位批次与通用特效容器 */
-    this.figures = new UnitFigures(this.scene, SQUAD_SIZE * 2, { equipmentFor: unit => this.outfits?.get(unit) });
+    this.figures = new UnitFigures(this.scene, SQUAD_SIZE * 2, {
+      equipmentFor: unit => this.outfits?.get(unit),
+      equipmentDetailLimit,
+      castShadows: shadows,
+    });
     this.fxSprites = [];              // pixelfx 活动 sprite
     this.fxSeed = 0;
     this.spellLinks = [];
@@ -145,8 +159,10 @@ var V3 = {
     this.chaseClip = new THREE.Matrix4();
     this.chaseFrustum = new THREE.Frustum();
     this.resetDynamic();
-    this.resizeObserver = new ResizeObserver(() => this.resize());
-    this.resizeObserver.observe(container);
+    if (observeResize) {
+      this.resizeObserver = new ResizeObserver(() => this.resize());
+      this.resizeObserver.observe(container);
+    }
     this.resize();
   },
 
@@ -611,6 +627,20 @@ var V3 = {
       followed: chaseUnit ?? sim.unitById(this.followedUnitId),
       canSee,
     };
+    if (this.figureFrustum && chaseUnit && this.lastFigureViewer === chaseUnit) {
+      const controlYaw = control?.yaw ?? chaseUnit.manualYaw;
+      const lastYaw = this.lastFigureYaw;
+      // After a fast camera turn, draw the full formation once before culling again.
+      const delta = Number.isFinite(controlYaw) && Number.isFinite(lastYaw)
+        ? Math.atan2(Math.sin(controlYaw - lastYaw), Math.cos(controlYaw - lastYaw)) : 0;
+      if (Math.abs(delta) < 0.25) {
+        detailView.drawUnit = (unit, floor, height) => {
+          this.figureBounds.center.set(unit.x, floor + height * 0.5, unit.y);
+          this.figureBounds.radius = Math.max(64, height);
+          return this.figureFrustum.intersectsSphere(this.figureBounds);
+        };
+      }
+    }
     const chasePose = this.figures.sync(units, sim.t, sim.elevationAt, sim.totems, chaseUnit, chaseLift, detailView);
     if (chasePose) {
       this.cameraOcclusion ??= new CameraOcclusion(this.mapRoot);
@@ -671,13 +701,26 @@ var V3 = {
     this.scene.fog.far = Math.max(2600, distance + 1500 * overviewScale);
     this.sky.material.uniforms.time.value = now / 1000;
     const camera = this.battleCamera.activeCamera;
+    if (this.figureFrustum) {
+      camera.updateMatrixWorld();
+      this.figureFrustum.setFromProjectionMatrix(this.figureClip.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+      this.lastFigureViewer = chaseUnit;
+      this.lastFigureYaw = control?.yaw ?? chaseUnit?.manualYaw;
+    }
     this.renderer.render(this.scene, camera);
     this.updateEntryMarker(camera);
     this.updateCharacterFeedback(control, chasePose, camera);
-    const showCastLabels = !chaseUnit && distance <= (mode.castLabelDistance ?? Infinity);
-    if (showCastLabels) this.castHud.render(sim, camera, now, sim.elevationAt, entity => this.canSee(entity));
+    this.showCastLabels = !chaseUnit && distance <= (mode.castLabelDistance ?? Infinity);
+    if (!this.castHud.sharedCanvas) this.renderCastHud(now);
+  },
+
+  renderCastHud(now) {
+    const sim = this.sim;
+    if (this.showCastLabels) {
+      this.castHud.render(sim, this.battleCamera.activeCamera, now, sim.elevationAt, entity => this.canSee(entity));
+    }
     else if (this.castLabelsVisible) this.castHud.reset();
-    this.castLabelsVisible = showCastLabels;
+    this.castLabelsVisible = this.showCastLabels;
   },
 
   // 一条模拟事件只派发一次，范围、弹射和治疗各走自己的表现。

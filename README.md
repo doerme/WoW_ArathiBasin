@@ -123,6 +123,12 @@ macOS / Linux 也可以直接跑 `./start.sh`。
 
 GitHub Pages 上的「外观配置」以只读模式显示已发布的配置，支持查看技能阶段、召唤物、变身、专精模型和配装预设，并提供预览。通过浏览器写入文件时，请运行 `node serve.js` 并使用本机回环地址。Python 和 PowerShell 在本机启动的静态服务也可用于试调。配置 JSON 可以直接编辑并提交。
 
+## 微信小游戏
+
+浏览器继续从仓库根目录的 `index.html` 进入 3D 战场，使用现有的静态服务器或 GitHub Pages。
+
+[阿拉希盆地微信小游戏工程](wechat-game/)从 `wechat-game/game.js` 启动，复用 Web 版的地图、战斗规则、AI、Three.js 场景、模型和特效。首次构建从仓库根目录运行 `npm ci --prefix scripts`，之后用 `node scripts/build-wechat-game.cjs` 生成微信包。详见[微信小游戏说明](wechat-game/README.md)。
+
 ## 🎮 在线试玩
 
 项目通过 GitHub Pages 托管，推送后自动生效：

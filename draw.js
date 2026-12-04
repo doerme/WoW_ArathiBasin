@@ -11,7 +11,7 @@ var Cv = {
     this.ctx = canvas.getContext('2d');
     // 画布被判得很小的时候，字和圆点要按反比放大才看得清
     const w = Math.max(320, window.innerWidth);
-    this.uiK = w < 620 ? 1.9 : w < 900 ? 1.5 : 1.12;
+    this.uiK = (w < 620 ? 1.9 : w < 900 ? 1.5 : 1.12) * ARATHI_SCALE;
     this.bg = this.makeBG();
   },
 
@@ -768,8 +768,9 @@ var Cv = {
   /* ---------- 每帧 ---------- */
   render(now) {
     const g = this.ctx;
-    g.clearRect(0, 0, this.W, this.H);
-    g.drawImage(this.bg, 0, 0);
+    const { w, h } = Sim.field;
+    g.clearRect(0, 0, w, h);
+    g.drawImage(this.bg, 0, 0, w, h);
 
     this.drawBases(now);
     this.drawNodes(now);
@@ -1064,7 +1065,7 @@ var Cv = {
   drawBases(now) {
     const g = this.ctx;
     for (const side of ['p', 'e']) {
-      const b = BASES[side];
+      const b = ArathiMap.bases[side];
       const c = this.color(side);
       const pulse = 0.5 + 0.5 * Math.sin(now / 620 + (side === 'p' ? 0 : 3));
       g.save();

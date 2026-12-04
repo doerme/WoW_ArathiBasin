@@ -106,9 +106,27 @@ function makeHealthBar() {
   return { sprite, texture, context: canvas.getContext('2d'), lastFill: -1 };
 }
 
-function updateHealthBar(bar, unit, floor, height, enemyHud = false) {
-  bar.sprite.visible = !unit.dead && (enemyHud || unit.hp < unit.maxHp - 0.5);
-  if (!bar.sprite.visible) return;
+function showIndicator(scene, view, key, visible, create) {
+  if (visible && !view[key]) {
+    view[key] = create();
+    scene.add(view[key].sprite);
+  }
+  const indicator = view[key];
+  if (indicator) indicator.sprite.visible = visible;
+  return visible ? indicator : null;
+}
+
+const BAR_KEYS = ['bar', 'capBar', 'resBar', 'chargeBar'];
+const RANGE_KEYS = ['healRing', 'atkRing'];
+
+function hideIndicators(view) {
+  for (const key of BAR_KEYS) if (view[key]) view[key].sprite.visible = false;
+  for (const key of RANGE_KEYS) if (view[key]) view[key].mesh.visible = false;
+}
+
+function updateHealthBar(scene, view, unit, floor, height, enemyHud = false) {
+  const bar = showIndicator(scene, view, 'bar', !unit.dead && (enemyHud || unit.hp < unit.maxHp - 0.5), makeHealthBar);
+  if (!bar) return;
   bar.sprite.position.set(unit.x, floor + height + 7, unit.y);
   bar.sprite.material.depthTest = enemyHud;
   const color = enemyHud ? '#e56752' : unit.side === 'e' ? '#d06a4c' : '#66b0e6';
@@ -140,10 +158,10 @@ function makeCapBar() {
   return { sprite, texture, context: canvas.getContext('2d'), lastFill: -1, lastSide: '' };
 }
 
-function updateCapBar(bar, unit, floor, height) {
+function updateCapBar(scene, view, unit, floor, height) {
   const active = !unit.dead && !!unit.capNode && unit.capNeed > 0;
-  bar.sprite.visible = active;
-  if (!active) return;
+  const bar = showIndicator(scene, view, 'capBar', active, makeCapBar);
+  if (!bar) return;
   bar.sprite.position.set(unit.x, floor + height + 13, unit.y);
   const fill = Math.round(62 * THREE.MathUtils.clamp(unit.capT / unit.capNeed, 0, 1));
   const side = unit.side;
@@ -175,11 +193,11 @@ function makeResBar() {
   return { sprite, texture, context: canvas.getContext('2d'), lastFill: -1, lastColor: '' };
 }
 
-function updateResBar(bar, unit, floor, height) {
+function updateResBar(scene, view, unit, floor, height) {
   const res = CLASSES[unit.cls]?.skills?.resource;
   const active = !unit.dead && res && unit.rageMax > 0;
-  bar.sprite.visible = !!active;
-  if (!active) return;
+  const bar = showIndicator(scene, view, 'resBar', Boolean(active), makeResBar);
+  if (!bar) return;
   bar.sprite.position.set(unit.x, floor + height + 2.6, unit.y);
   const frac = unit.rage / unit.rageMax;
   const fill = Math.round(62 * THREE.MathUtils.clamp(frac, 0, 1));
@@ -226,11 +244,11 @@ function makeChargeBar() {
   return { sprite, texture, context: canvas.getContext('2d'), lastKey: '' };
 }
 
-function updateChargeBar(bar, unit, floor, height) {
+function updateChargeBar(scene, view, unit, floor, height) {
   const s = unit.castSkill;
   const active = !unit.dead && unit.castKind && s && (s.charge || s.chargeHeal);
-  bar.sprite.visible = !!active;
-  if (!active) return;
+  const bar = showIndicator(scene, view, 'chargeBar', Boolean(active), makeChargeBar);
+  if (!bar) return;
   bar.sprite.position.set(unit.x, floor + height + 17, unit.y);
   const simT = typeof Sim !== 'undefined' ? Sim.t : 0;
   const tier = Math.min(3, Math.max(1, unit.chargeTier || 1));
@@ -304,12 +322,16 @@ export function defaultEquipment(unit, form) {
 }
 
 export class UnitFigures {
-  constructor(scene, capacity, { modelFor = modelOverride, equipmentFor, summonFor, showIndicators = true, forceEquipmentDetail = false } = {}) {
+  constructor(scene, capacity, {
+    modelFor = modelOverride, equipmentFor, summonFor, showIndicators = true, forceEquipmentDetail = false,
+    equipmentDetailLimit, castShadows = true,
+  } = {}) {
     this.modelFor = modelFor;
     this.equipmentFor = equipmentFor;
     this.summonFor = summonFor ?? ((cls, id) => skillModelAppearance('summon-models', cls, id));
     this.forceEquipmentDetail = forceEquipmentDetail;
-    this.gearDetail = new EquipmentDetail();
+    this.gearDetail = new EquipmentDetail(equipmentDetailLimit);
+    this.castShadows = castShadows;
     this.showIndicators = showIndicators;
     this.scene = scene;
     this.views = new Map();
@@ -369,7 +391,7 @@ export class UnitFigures {
       mesh.count = 0;
       mesh.visible = false;
       mesh.frustumCulled = false;
-      mesh.castShadow = material === this.opaqueMaterial;
+      mesh.castShadow = this.castShadows && material === this.opaqueMaterial;
       mesh.receiveShadow = shape !== 'ring';
       this.meshes.push(mesh);
       this.scene.add(mesh);
@@ -652,25 +674,14 @@ export class UnitFigures {
     const active = new Set(units);
     for (const [unit, view] of this.views) {
       if (active.has(unit)) continue;
-      this.scene.remove(view.bar.sprite);
-      view.bar.texture.dispose();
-      view.bar.sprite.material.dispose();
-      if (view.capBar) {
-        this.scene.remove(view.capBar.sprite);
-        view.capBar.texture.dispose();
-        view.capBar.sprite.material.dispose();
+      for (const key of BAR_KEYS) {
+        const bar = view[key];
+        if (!bar) continue;
+        this.scene.remove(bar.sprite);
+        bar.texture.dispose();
+        bar.sprite.material.dispose();
       }
-      if (view.resBar) {
-        this.scene.remove(view.resBar.sprite);
-        view.resBar.texture.dispose();
-        view.resBar.sprite.material.dispose();
-      }
-      if (view.chargeBar) {
-        this.scene.remove(view.chargeBar.sprite);
-        view.chargeBar.texture.dispose();
-        view.chargeBar.sprite.material.dispose();
-      }
-      for (const key of ['healRing', 'atkRing']) {
+      for (const key of RANGE_KEYS) {
         const ring = view[key];
         if (ring) {
           this.scene.remove(ring.mesh);
@@ -695,18 +706,23 @@ export class UnitFigures {
     let chasePose = null;
     for (const unit of units) {
       let view = this.views.get(unit);
+      const floor = elevationAt(unit.x, unit.y, unit);
+      const base = this.modelFor(unit.cls);
+      const form = unit.dead && view?.state.form ? view.state.form : unitForm(unit, time, base);
+      if (unit !== chaseUnit && detailView?.drawUnit
+        && !detailView.drawUnit(unit, floor, unitModelHeight(unit, time, base, form))) {
+        if (view) {
+          this.updatePose(unit, view.state, time);
+          hideIndicators(view);
+        }
+        continue;
+      }
       if (!view) {
-        view = { state: poseState(unit, time), bar: makeHealthBar(), capBar: makeCapBar(), resBar: makeResBar(), chargeBar: makeChargeBar() };
-        this.scene.add(view.bar.sprite);
-        this.scene.add(view.capBar.sprite);
-        this.scene.add(view.resBar.sprite);
-        this.scene.add(view.chargeBar.sprite);
+        view = { state: poseState(unit, time) };
         this.views.set(unit, view);
       }
-      const floor = elevationAt(unit.x, unit.y, unit);
       this.updatePose(unit, view.state, time);
-      const base = this.modelFor(unit.cls);
-      if (!unit.dead || !view.state.form) view.state.form = unitForm(unit, time, base);
+      view.state.form = form;
       const appearance = formAppearance(unit, view.state.form, base);
       const chase = unit === chaseUnit;
       const outfit = this.equipmentFor?.(unit);
@@ -715,28 +731,30 @@ export class UnitFigures {
       if (!unit.dead && time < unit.cloneT) this.drawClones(unit, view.state, time, elevationAt, outfit);
       if (chase) chasePose = pose;
       if (!this.showIndicators) continue;
-      const height = unitModelHeight(unit, time, appearance, view.state.form);
+      const indicatorHeight = unitModelHeight(unit, time, appearance, view.state.form);
       if (chaseUnit) {
-        if (unit.side !== chaseUnit.side) updateHealthBar(view.bar, unit, floor, height, true);
-        else view.bar.sprite.visible = false;
-        view.capBar.sprite.visible = view.resBar.sprite.visible = view.chargeBar.sprite.visible = false;
-        if (view.healRing) view.healRing.mesh.visible = false;
-        if (view.atkRing) view.atkRing.mesh.visible = false;
+        hideIndicators(view);
+        if (unit.side !== chaseUnit.side) updateHealthBar(this.scene, view, unit, floor, indicatorHeight, true);
         continue;
       }
       if (!unit.dead) this.drawTeamRing(unit, floor, TEAM[unit.side], elevationAt);
-      updateHealthBar(view.bar, unit, floor, height);
-      updateCapBar(view.capBar, unit, floor, height);
-      updateResBar(view.resBar, unit, floor, height);
-      updateChargeBar(view.chargeBar, unit, floor, height);
+      updateHealthBar(this.scene, view, unit, floor, indicatorHeight);
+      updateCapBar(this.scene, view, unit, floor, indicatorHeight);
+      updateResBar(this.scene, view, unit, floor, indicatorHeight);
+      updateChargeBar(this.scene, view, unit, floor, indicatorHeight);
+      updateChargeBar(view.chargeBar, unit, floor, indicatorHeight);
       this.updateRangeRings(view, unit, floor, time);
     }
     for (const pack of wolfPacks) this.drawWolfPack(pack, time, elevationAt, detailView?.canSee);
     for (const mesh of this.meshes) {
       mesh.visible = mesh.count > 0;
       if (!mesh.visible) continue;
-      mesh.instanceMatrix.needsUpdate = true;
-      mesh.instanceColor.needsUpdate = true;
+      // Only the live prefix is redrawn. Leave spare capacity resident on the GPU.
+      for (const attribute of [mesh.instanceMatrix, mesh.instanceColor]) {
+        attribute.clearUpdateRanges();
+        attribute.addUpdateRange(0, mesh.count * attribute.itemSize);
+        attribute.needsUpdate = true;
+      }
     }
     return chasePose;
   }

@@ -1,7 +1,8 @@
 import { BackSide, BoxGeometry, Color, Mesh, ShaderMaterial } from '../lib/three/three.module.min.js';
 
-export function createBattleSky() {
+export function createBattleSky(clouds = true) {
   const material = new ShaderMaterial({
+    defines: clouds ? { BATTLE_CLOUDS: 1 } : {},
     uniforms: {
       horizonColor: { value: new Color(0xb8ccd6) },
       zenithColor: { value: new Color(0x4282bd) },
@@ -27,6 +28,7 @@ export function createBattleSky() {
       uniform float time;
       varying vec3 skyDirection;
 
+      #ifdef BATTLE_CLOUDS
       float hash(vec2 cell) {
         vec3 p = fract(vec3(cell.xyx) * 0.1031);
         p += dot(p, p.yzx + 33.33);
@@ -40,6 +42,7 @@ export function createBattleSky() {
         float b = mix(hash(cell + vec2(0.0, 1.0)), hash(cell + vec2(1.0, 1.0)), f.x);
         return mix(a, b, f.y);
       }
+      #endif
 
       void main() {
         vec3 direction = normalize(skyDirection);
@@ -49,6 +52,7 @@ export function createBattleSky() {
         float blue = pow(height, 0.48) * mix(0.80, 1.0, upperSky);
         vec3 color = mix(horizonColor, zenithColor, blue);
 
+        #ifdef BATTLE_CLOUDS
         if (height > 0.015) {
           // 低处的云沿地平线拉长，再逐渐融入雾色。
           vec2 wind = vec2(0.018, 0.008) * time;
@@ -62,6 +66,7 @@ export function createBattleSky() {
           vec3 cloud = mix(cloudShade, cloudLight, smoothstep(0.52, 0.73, density));
           color = mix(color, cloud, coverage);
         }
+        #endif
 
         gl_FragColor = vec4(color, 1.0);
         #include <colorspace_fragment>

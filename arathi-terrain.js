@@ -394,7 +394,11 @@ function islandK(x, y) {
   const dy = (y - WATER.cy) / WATER.ib;
   return Math.hypot(dx, dy) / wobble(Math.atan2(dy, dx), 2.9, 0.42);
 }
-function inIsland(x, y) { return islandK(x, y) <= 1; }
+function inIsland(x, y) {
+  // The three shoreline harmonics can extend the island radius by at most 6.552%.
+  return Math.abs(x - WATER.cx) <= WATER.ia * 1.07 && Math.abs(y - WATER.cy) <= WATER.ib * 1.07
+    && islandK(x, y) <= 1;
+}
 
 /* 这里是沙滩吗：在岛上、但不在铁匠铺那块台地上。
    只有这一圈能从水面直接走上来，岛的其余几面都是直接立在水里的崖。 */
@@ -432,6 +436,8 @@ var BAYS = (function () {
 
 function onBridgeAt(x, y) {
   for (const b of BRIDGES) {
+    if (x < Math.min(b.x1, b.x2) - BRIDGE_HALF || x > Math.max(b.x1, b.x2) + BRIDGE_HALF
+      || y < Math.min(b.y1, b.y2) - BRIDGE_HALF || y > Math.max(b.y1, b.y2) + BRIDGE_HALF) continue;
     if (segDistTo(x, y, b.x1, b.y1, b.x2, b.y2) <= BRIDGE_HALF) return b;
   }
   return null;
@@ -444,8 +450,10 @@ function onBridgeAt(x, y) {
 var BRIDGE_PAD = 44;
 function onBridgePad(x, y) {
   for (const b of BRIDGES) {
-    if (Math.hypot(x - b.x1, y - b.y1) <= BRIDGE_PAD) return true;
-    if (Math.hypot(x - b.x2, y - b.y2) <= BRIDGE_PAD) return true;
+    if (Math.abs(x - b.x1) <= BRIDGE_PAD && Math.abs(y - b.y1) <= BRIDGE_PAD
+      && Math.hypot(x - b.x1, y - b.y1) <= BRIDGE_PAD) return true;
+    if (Math.abs(x - b.x2) <= BRIDGE_PAD && Math.abs(y - b.y2) <= BRIDGE_PAD
+      && Math.hypot(x - b.x2, y - b.y2) <= BRIDGE_PAD) return true;
   }
   return false;
 }
@@ -748,15 +756,21 @@ function bridgeDeckAt(b, t) {
   return terrainElevationAt(b.x1 + (b.x2 - b.x1) * t, b.y1 + (b.y2 - b.y1) * t) + BRIDGE_DECK;
 }
 
-function surfaceElevationAt(x, y) {
+function bridgeSurfaceAt(x, y) {
   // 两座主桥都沿南北轴，桥板只占桥段内的矩形；桥头的干岸仍取地面高度。
   if (Math.abs(x - WATER.cx) <= BRIDGE_HALF) {
     for (const b of BRIDGES) {
       const t = (y - b.y1) / (b.y2 - b.y1);
-      if (t >= 0 && t <= 1) return Math.max(terrainElevationAt(x, y), bridgeDeckAt(b, t));
+      if (t >= 0 && t <= 1) return bridgeDeckAt(b, t);
     }
   }
+  return null;
+}
+
+function surfaceElevationAt(x, y) {
   const elevation = terrainElevationAt(x, y);
+  const deck = bridgeSurfaceAt(x, y);
+  if (deck !== null) return Math.max(elevation, deck);
   return elevation < WATER_LEVEL && inRiver(x, y) ? WATER_LEVEL : elevation;
 }
 
@@ -876,7 +890,10 @@ function hasTerrainSight(x, y, elevation, tx, ty, targetElevation) {
   for (let i = 1; i < steps; i++) {
     const t = i / steps;
     const ray = elevation + (targetElevation - elevation) * t;
-    if (surfaceElevationAt(x + dx * t, y + dy * t) > ray) return false;
+    const px = x + dx * t, py = y + dy * t;
+    if (terrainElevationAt(px, py) > ray) return false;
+    const deck = bridgeSurfaceAt(px, py);
+    if (deck === null ? ray < WATER_LEVEL && inRiver(px, py) : deck > ray) return false;
   }
   return true;
 }

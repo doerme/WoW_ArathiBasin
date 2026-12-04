@@ -1,6 +1,43 @@
 import * as THREE from '../lib/three/three.module.min.js';
 import { LANDMARKS, buildSpawnShelter } from './landmarks.js';
 
+// Keep each landmark independently culled while sending one mesh per material.
+function batchLandmark(group) {
+  group.updateMatrixWorld(true);
+  const inverse = group.matrixWorld.clone().invert();
+  const byMaterial = new Map();
+  group.traverse(mesh => {
+    if (!mesh.isMesh || mesh.isInstancedMesh || !mesh.material.isMeshLambertMaterial || !mesh.geometry.attributes.normal) return;
+    if (!byMaterial.has(mesh.material)) byMaterial.set(mesh.material, []);
+    byMaterial.get(mesh.material).push(mesh);
+  });
+  const discarded = new Set();
+  for (const [material, meshes] of byMaterial) {
+    if (meshes.length < 2) continue;
+    const length = meshes.reduce((sum, mesh) => sum
+      + (mesh.geometry.index?.count ?? mesh.geometry.attributes.position.count) * 3, 0);
+    const positions = new Float32Array(length);
+    const normals = new Float32Array(length);
+    let offset = 0;
+    for (const mesh of meshes) {
+      const geometry = mesh.geometry.index ? mesh.geometry.toNonIndexed() : mesh.geometry.clone();
+      geometry.applyMatrix4(inverse.clone().multiply(mesh.matrixWorld));
+      positions.set(geometry.attributes.position.array, offset);
+      normals.set(geometry.attributes.normal.array, offset);
+      offset += geometry.attributes.position.array.length;
+      geometry.dispose();
+      discarded.add(mesh.geometry);
+      mesh.removeFromParent();
+    }
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+    group.add(new THREE.Mesh(geometry, material));
+  }
+  group.traverse(mesh => discarded.delete(mesh.geometry));
+  for (const geometry of discarded) geometry.dispose();
+}
+
 function roadDistance(x, z, limit) {
   let nearest = limit;
   for (const [x1, y1, x2, y2] of ROADS) {
@@ -107,8 +144,14 @@ function buildBasinScenery(map, buildingBounds) {
 
 const ArathiScene = {
   buildTerrain() {
-    const { cols, rows, dx, dy, values } = ELEVATION_GRID;
+    const grid = ELEVATION_GRID;
+    const cols = Math.ceil(grid.cols / this.terrainStep);
+    const rows = Math.ceil(grid.rows / this.terrainStep);
+    const dx = this.W / cols, dy = this.H / rows;
     const nx = cols + 1, nz = rows + 1;
+    const elevation = this.terrainStep === 1
+      ? (i, j) => grid.values[j * nx + i]
+      : (i, j) => terrainElevationAt(i * dx, j * dy);
     const geo = new THREE.PlaneGeometry(this.W, this.H, cols, rows);
     geo.rotateX(-Math.PI / 2);
     const pos = geo.attributes.position;
@@ -125,10 +168,10 @@ const ArathiScene = {
       for (let i = 0; i < nx; i++) {
         const idx = j * nx + i;
         const x = i * dx, z = j * dy;
-        const height = values[idx];
+        const height = elevation(i, j);
         pos.setY(idx, height);
-        const slopeX = (values[j * nx + Math.min(cols, i + 1)] - values[j * nx + Math.max(0, i - 1)]) / (2 * dx);
-        const slopeZ = (values[Math.min(rows, j + 1) * nx + i] - values[Math.max(0, j - 1) * nx + i]) / (2 * dy);
+        const slopeX = (elevation(Math.min(cols, i + 1), j) - elevation(Math.max(0, i - 1), j)) / (2 * dx);
+        const slopeZ = (elevation(i, Math.min(rows, j + 1)) - elevation(i, Math.max(0, j - 1))) / (2 * dy);
         const slope = Math.hypot(slopeX, slopeZ);
         const k = waterK(x, z);
         const variation = 0.48 + 0.22 * Math.sin(x * 0.019) * Math.cos(z * 0.023)
@@ -170,7 +213,7 @@ const ArathiScene = {
 
   buildWater() {
     // 水色由河床深度决定。地形遮住岛、沙滩和桥头，水面轮廓复用碰撞用的岸线。
-    const geometry = new THREE.RingGeometry(0.38, 1, 160, 22);
+    const geometry = new THREE.RingGeometry(0.38, 1, Math.ceil(160 / this.terrainStep), Math.ceil(22 / this.terrainStep));
     geometry.rotateX(-Math.PI / 2);
     const pos = geometry.attributes.position;
     const colors = new Float32Array(pos.count * 3);
@@ -221,26 +264,29 @@ const ArathiScene = {
       deck.castShadow = deck.receiveShadow = true;
       bridge.add(deck);
 
-      for (const side of [-1, 1]) {
+      const bays = Math.ceil((len - 12) / 28);
+      const bayWidth = (len - 12) / bays;
+      const posts = new THREE.InstancedMesh(new THREE.BoxGeometry(4, 17, 4), woodDark, (bays + 1) * 2);
+      const rails = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 3, 3), woodDark, bays * 2);
+      const part = new THREE.Object3D();
+      for (const [sideIndex, side] of [-1, 1].entries()) {
         const z = side * (BRIDGE_HALF - 2);
-        const bays = Math.ceil((len - 12) / 28);
-        const bayWidth = (len - 12) / bays;
         for (let i = 0; i <= bays; i++) {
           const distance = 6 + bayWidth * i;
           const rise = riseAt(distance);
-          const post = new THREE.Mesh(new THREE.BoxGeometry(4, 17, 4), woodDark);
-          post.position.set(distance - len / 2, 7 + rise, z);
-          post.castShadow = true;
-          bridge.add(post);
+          plankMatrix.makeTranslation(distance - len / 2, 7 + rise, z);
+          posts.setMatrixAt(sideIndex * (bays + 1) + i, plankMatrix);
           if (i === bays) continue;
           const nextRise = riseAt(distance + bayWidth);
-          const rail = new THREE.Mesh(new THREE.BoxGeometry(Math.hypot(bayWidth, nextRise - rise), 3, 3), woodDark);
-          rail.position.set(distance + bayWidth / 2 - len / 2, 12 + (rise + nextRise) / 2, z);
-          rail.rotation.z = Math.atan2(nextRise - rise, bayWidth);
-          rail.castShadow = true;
-          bridge.add(rail);
+          part.position.set(distance + bayWidth / 2 - len / 2, 12 + (rise + nextRise) / 2, z);
+          part.rotation.z = Math.atan2(nextRise - rise, bayWidth);
+          part.scale.x = Math.hypot(bayWidth, nextRise - rise);
+          part.updateMatrix();
+          rails.setMatrixAt(sideIndex * bays + i, part.matrix);
         }
       }
+      posts.castShadow = rails.castShadow = true;
+      bridge.add(posts, rails);
       this.landscape.add(bridge);
     }
   },
@@ -327,6 +373,7 @@ const ArathiScene = {
     mine.traverse(mesh => {
       if (mesh.isMesh && mesh.material.isMeshLambertMaterial) mesh.castShadow = mesh.receiveShadow = true;
     });
+    if (this.batchStaticProps) batchLandmark(mine);
     this.landscape.add(mine);
   },
 
@@ -339,6 +386,7 @@ const ArathiScene = {
     }
     for (const side of ['p', 'e']) buildSpawnShelter(landmarks, BASES[side], side, sampleGround);
     const buildingBounds = landmarks.children.map(group => new THREE.Box3().setFromObject(group).expandByScalar(12));
+    if (this.batchStaticProps) landmarks.children.forEach(batchLandmark);
     this.landscape.add(landmarks);
     buildBasinScenery(this, buildingBounds);
 
@@ -492,6 +540,7 @@ export function mountArathiScene(view, root) {
 
   const map = Object.assign(Object.create(ArathiScene), {
     W: FIELD.w, H: FIELD.h, mapRoot: root, landscape, flagMeshes: new Map(), startGateMeshes: [],
+    terrainStep: view.terrainStep ?? 1, batchStaticProps: view.batchStaticProps,
     overviewScale: ARATHI_SCALE, focusScale: ARATHI_SCALE,
     placeGroundRing: view.placeGroundRing.bind(view),
     focusBuilding(id) {

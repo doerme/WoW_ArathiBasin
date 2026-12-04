@@ -11,6 +11,7 @@ export function skillModelAppearance(type, cls, id, settings = active[type]) {
 }
 
 function randomPresetIndex(count) {
+  if (!globalThis.crypto?.getRandomValues) return Math.floor(Math.random() * count);
   const sample = new Uint32Array(1);
   const range = 2 ** 32;
   const limit = range - range % count;
@@ -34,18 +35,27 @@ export function effectOverride(event, settings = active['skill-effects'], stage 
   return own(own(own(settings, event.fxClass), event.fxSkill), stage);
 }
 
+function configureVisual(type, data, catalog) {
+  const settings = VISUAL_RULES.read(type, data, catalog, CLASS_FAMILY);
+  active[type] = type === 'spec-equipment'
+    ? Object.fromEntries(Object.entries(settings).map(([cls, presets]) => [cls,
+      presets.map(preset => VISUAL_RULES.equipment.resolve(preset.slots)),
+    ]))
+    : settings;
+}
+
+export function loadBundledVisualConfig(config) {
+  const catalog = VISUAL_RULES.catalog(CLASS_ORDER, CLASSES);
+  for (const [type, data] of Object.entries(config)) configureVisual(type, data, catalog);
+}
+
 export async function loadVisualConfig() {
   const catalog = VISUAL_RULES.catalog(CLASS_ORDER, CLASSES);
   const errors = await Promise.all(Object.entries(VISUAL_RULES.files).map(async ([type, file]) => {
     try {
       const response = await fetch(new URL('../config/' + file, import.meta.url), { cache: 'no-store' });
       if (!response.ok) throw new Error('HTTP ' + response.status);
-      const data = VISUAL_RULES.read(type, await response.json(), catalog, CLASS_FAMILY);
-      active[type] = type === 'spec-equipment'
-        ? Object.fromEntries(Object.entries(data).map(([cls, presets]) => [cls,
-          presets.map(preset => VISUAL_RULES.equipment.resolve(preset.slots)),
-        ]))
-        : data;
+      configureVisual(type, await response.json(), catalog);
     } catch (error) {
       active[type] = {};
       console.warn('外观配置读取失败', file, error);
