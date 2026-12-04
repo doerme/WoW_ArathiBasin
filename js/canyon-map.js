@@ -49,14 +49,21 @@ function buildHeadquarters(side) {
     bottom: Math.max(mirror(a), mirror(b)) });
   const decks = [
     { ...rect(548, 736, 164, 316), height: tunnel * canyonYard, level: 1, floor: null, openings: [] },
-    { ...rect(548, 744, 164, 316), height: flag * canyonYard, level: 2, floor: side + '2', openings: [] },
+    { ...rect(520, 764, 164, 316), height: flag * canyonYard, level: 2, floor: side + '2', openings: [] },
     { ...rect(560, 724, 164, 228), height: loft * canyonYard, level: 3, floor: side + '3', openings: [] },
   ];
+  const { left: flagLeft, right: flagRight } = decks[1];
   const link = (a, b, width, options = {}) => ({ a: point(...a), b: point(...b), width, ...options });
-  const branch = link([580, 286], [580, 184, 2], 26, { slope: true });
+  const branch = link([580, 286], [580, 184, 2], 34, { slope: true });
   const loftStair = link([700, 274, 2], [700, 184, 3], 25);
-  const ramp = link([710, 316, 2], [710, 550], 60, { outer: true });
-  const graveRamp = link([444, 324, 'g'], [444, 245], 36, { slope: true });
+  const ramp = link([710, 316, 2], [710, 550], 80, { outer: true });
+  const flankWidth = 42, flankX = flagLeft + flankWidth / 2 + 2;
+  const flankRamp = link([flankX, 316, 2], [flankX, 483], flankWidth, { outer: true });
+  const graveRamp = link([444, 324, 'g'], [444, 245], 44, { slope: true });
+  const tunnelX = 640, tunnelWidth = 70;
+  const tunnelLeft = tunnelX - tunnelWidth / 2, tunnelRight = tunnelX + tunnelWidth / 2;
+  const rampLeft = ramp.a.x - ramp.width / 2 - 2, rampRight = ramp.a.x + ramp.width / 2 + 2;
+  const flankRight = flankRamp.a.x + flankRamp.width / 2 + 2;
   for (const [transition, deck] of [[branch, decks[1]], [loftStair, decks[2]]]) {
     const { a, b, width } = transition;
     const opening = rect(b.x - width / 2 - 2, b.x + width / 2 + 2, mirror(b.y), mirror(a.y) + 5);
@@ -66,36 +73,40 @@ function buildHeadquarters(side) {
   }
   const walls = [
     [[548, 164, 736, 164], [548, 164, 548, 316], [736, 164, 736, 316],
-      [548, 316, 612, 316], [668, 316, 736, 316]],
-    [[548, 164, 744, 164], [548, 164, 548, 316], [744, 164, 744, 316],
-      [548, 316, 678, 316], [742, 316, 744, 316]],
+      [548, 316, tunnelLeft, 316], [tunnelRight, 316, 736, 316]],
+    [[flagLeft, 164, flagRight, 164], [flagLeft, 164, flagLeft, 316], [flagRight, 164, flagRight, 316],
+      [flankRight, 316, rampLeft, 316], [rampRight, 316, flagRight, 316]],
     [[560, 164, 724, 164], [560, 164, 560, 228], [724, 164, 724, 228],
       [560, 228, 610, 228], [648, 228, 685, 228], [715, 228, 724, 228]],
   ].flatMap((segments, i) => segments.map(([x1, y1, x2, y2]) => ({
     ...edge(point(x1, y1), point(x2, y2), [35, 16, 16][i], decks[i].height, i === 0 ? 8 : 5),
     level: i + 1, kind: i === 0 ? 'wall' : 'rail',
   })));
-  const tunnelPoints = [point(640, 316), point(640, 505), point(640, 545)];
-  for (const x of [612, 668]) {
+  const tunnelPoints = [point(tunnelX, 316), point(tunnelX, 505), point(tunnelX, 545)];
+  for (const x of [tunnelLeft, tunnelRight]) {
     walls.push({ ...edge(point(x, 316), point(x, 505), 34, tunnel * canyonYard), level: 1, kind: 'tunnel' });
   }
   const tunnelRoute = [point(600, 180, 2), branch.b, branch.a, ...tunnelPoints];
+  const hutBuff = (x, y, kind, name, pickupName, color) => ({
+    ...point(x, y), kind, name, pickupName, color, height: hut * canyonYard,
+    hut: rect(x - 34, x + 34, y - 26, y + 26),
+  });
 
   return {
     side, direction, decks, walls,
-    links: [branch, loftStair, ramp, graveRamp],
+    links: [branch, loftStair, ramp, graveRamp, flankRamp],
     jumps: [
       link([629, 224, 3], [629, 251, 2], 26, { jump: true }),
-      link([444, 404, 'g'], [444, 436], 44, { jump: true }),
+      link([444, 404, 'g'], [444, 436], 48, { jump: true }),
     ],
-    tunnel: { points: tunnelPoints, path: tunnelRoute, branch, width: 56 },
+    tunnel: { points: tunnelPoints, path: tunnelRoute, branch, width: tunnelWidth },
     ridge: [ramp.a, ramp.b, point(879, 648)],
-    flank: [...tunnelRoute, point(513, 590), point(393, 683)],
+    flank: [point(607, 303, 2), flankRamp.a, flankRamp.b, point(501, 585), point(393, 683)],
     flag: { ...point(642, 244, 2), r: 38 },
     start: { ...point(641, 270), spread: 12 },
-    grave: { ...point(444, 369, 'g'), spread: 16 },
-    graveDeck: { ...rect(367, 503, 324, 406), height: grave * canyonYard, floor: side + 'g' },
-    altar: point(397, 361, 'g'),
+    grave: { ...point(444, 369, 'g'), spread: 16, serviceId: 'canyon-grave-' + side },
+    graveDeck: { ...rect(354, 519, 324, 406), height: grave * canyonYard, floor: side + 'g' },
+    altar: point(384, 359, 'g'),
     holding: point(623, 289, 2),
     guard: point(671, 277, 2),
     lookouts: [point(630, 207, 3), point(582, 204, 3)],
@@ -103,13 +114,11 @@ function buildHeadquarters(side) {
       point(601, 299, 2), point(674, 192, 2),
       point(719, 182, 3), point(677, 181, 3),
       point(598, 525), point(682, 525), point(531, 434), point(765, 418),
-      point(350, 313), point(350, 417), point(518, 313), point(518, 417)],
+      point(337, 313), point(337, 417), point(533, 313), point(533, 417)],
     buffs: [
-      { ...point(640, 408), kind: 'spd', name: '隧道加速', color: '#7cc7ff', height: tunnel * canyonYard },
-      { ...point(326, 529), kind: 'heal', name: '恢复小屋', color: '#7be07b', height: hut * canyonYard,
-        hut: rect(292, 360, 503, 555) },
-      { ...point(949, 711), kind: 'dmg', name: '狂暴小屋', color: '#ff9a5c', height: hut * canyonYard,
-        hut: rect(915, 983, 685, 737) },
+      { ...point(tunnelX, 408), kind: 'spd', name: '隧道加速', color: '#7cc7ff', height: tunnel * canyonYard },
+      hutBuff(306, 534, 'heal', '恢复小屋', '恢复增益', '#7be07b'),
+      hutBuff(970, 694, 'dmg', '狂暴小屋', '狂暴增益', '#ff9a5c'),
     ].map(buff => ({ ...buff, id: side + '-' + buff.kind, side })),
   };
 }
@@ -167,10 +176,13 @@ export function groundAt(x, y) {
   // The walkable edge is already on the rising flank; the cliff continues up beyond it.
   const mountain = 11 * blend(rim, -115, 0) + 46 * (Math.max(0, rim) / 166) ** 1.25;
   const camp = headquarters.p;
-  const tunnelFloor = (1 - blend(Math.abs(x - 640), 32, 50)) * (1 - blend(z, 505, 545))
-    * blend(z, 137, 164) * tunnel;
+  const [tunnelDoor, tunnelExit, tunnelEnd] = camp.tunnel.points;
+  const tunnelHalf = camp.tunnel.width / 2;
+  const tunnelFloor = (1 - blend(Math.abs(x - tunnelDoor.x), tunnelHalf + 4, tunnelHalf + 22))
+    * (1 - blend(z, tunnelExit.y, tunnelEnd.y)) * blend(z, camp.decks[0].top - 27, camp.decks[0].top) * tunnel;
   const hallFloor = (1 - blend(rectDistance(x, z, camp.decks[0]), 0, 25)) * tunnel;
-  const shoulder = (1 - blend(Math.hypot(x - camp.ridge[1].x, z - camp.ridge[1].y), 33, 69)) * hut;
+  const ridgeFoot = camp.ridge[1];
+  const shoulder = (1 - blend(Math.hypot(x - ridgeFoot.x, z - ridgeFoot.y), 42, 69)) * hut;
   let height = Math.max(mountain, tunnelFloor, hallFloor, shoulder);
   for (const feature of canyonCover) height = Math.max(height, feature.height * ovalProfile(x, z, feature));
   for (const buff of camp.buffs) {

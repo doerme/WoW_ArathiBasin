@@ -11,6 +11,7 @@ var EPIC_MOUNT_SPEED = 2;
    折算，而是统一用 MOUNT_SPEED 绝对速度 —— 现实里也没人骑马比马本身快。 */
 var MOUNT_SPEED = 84;
 var MOUNT_COMBAT_DELAY = 3;
+const MOUNT_THREAT_DELAY = 3;
 var SPELL_RELEASE_POSE_TIME = 0.30;
 const CONTROL_JUMP_DURATION = 0.5;
 const CONTROL_JUMP_HEIGHT = 10;
@@ -193,6 +194,7 @@ var Simulation = {
     this.units = []; this.shots = []; this.fx = []; this.events = [];
     this.zones = [];    // 日光术：定点沉默区域，逐帧给区内敌人续沉默
     this.crates = [];
+    this.revivalPulses = new Map();
     this.totems = [];   // 萨满图腾：独立实体，有位置/血量/范围效果，只吃单体与平砍
     this.pets = [];     // 兽王猎宠物：猎人的附属战斗单元，不进 units、不跑完整 AI
     this.gates = [];    // 恶魔之门：成对实体，A 进 B 出，友方有独立内置 CD
@@ -1015,6 +1017,7 @@ var Simulation = {
     u.order = null; u.orderReflexT = 0; u.orderAt = 0;  // 复活后重新由指挥官受令
     this.dismount(u);
     u.mountCombatUntil = 0;
+    u.mountThreatUntil = 0;
     u.nav = null;
     u.lastRamp = null;
     u.revengeT = 0; u.fightHoldT = 0;
@@ -1086,6 +1089,7 @@ var Simulation = {
     /* 兽王猎：每次 spawn（含开局与复活）都重新召唤宠物。
        旧宠物实体在 kill 里已标记为 dead 等待召唤，这里挂一只新的。 */
     if ((CLASSES[u.cls] || {}).pet) this.summonPet(u);
+    return base;
   },
 
   alive(side) {
@@ -1462,8 +1466,11 @@ var Simulation = {
     if (this.t >= this.nextRespawn) {
       for (const u of this.units) {
         if (u.dead && u.respawnAt <= this.t + 0.001) {
-          this.spawn(u);
-          this.onRespawn(u);
+          const site = this.spawn(u);
+          if (site?.serviceId && this.revivalPulses.get(site.serviceId) !== this.t) {
+            this.revivalPulses.set(site.serviceId, this.t);
+          }
+          this.onRespawn(u, site);
           this.fx.push({ kind: 'rise', x: u.x, y: u.y, ...this.mapPosition(u), t: 0, side: u.side });
         }
       }
@@ -3675,7 +3682,12 @@ var Simulation = {
     // 守护德在长途徒步中会进入旅行形态，开局的短暂等待也按全程形态估算。
     const travelSpeed = footSpeed * (1 + (u.travelMul || 0));
     const shortTrip = !u.mounted && remaining / travelSpeed <= this.mountCastTime + remaining / ridingSpeed;
-    if (shortTrip || this.mountBlocked(u) || this.foeNearby(u, Math.max(60, u.range + 18))) {
+    const blocked = shortTrip || this.mountBlocked(u);
+    // 敌人在警戒范围边缘来回进出时，先继续徒步，等威胁消失后再读条。
+    if (!blocked && this.foeNearby(u, Math.max(60, u.range + 18))) {
+      u.mountThreatUntil = this.t + MOUNT_THREAT_DELAY;
+    }
+    if (blocked || this.t < u.mountThreatUntil) {
       if (u.mounted || u.mountCastUntil) this.dismount(u);
       return false;
     }

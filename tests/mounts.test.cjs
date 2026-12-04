@@ -162,6 +162,58 @@ test('短途不停步，长途召唤时原地等三秒，改派近处任务取�
   assert.equal(unit.moving, true);
 });
 
+test('敌人在警戒距离边缘进出时，阿拉希 AI 下马后继续徒步，安全后再召唤', () => {
+  const sim = start(ArathiRules);
+  const stable = sim.nodes.find(n => n.id === 'st');
+  const smith = sim.nodes.find(n => n.id === 'bs');
+  const unit = soldier(sim, stable);
+  const foe = sim.add('e', 'melee', 'steady', null, 'warrior');
+  Object.assign(unit, { task: smith.i, dropId: foe.id, dropT: 20 });
+  const update = (time, distance) => {
+    sim.t = time;
+    Object.assign(foe, { x: unit.x + distance, y: unit.y });
+    sim.updateUnit(unit, step);
+  };
+
+  update(1, 61);
+  assert.ok(unit.mountCastUntil > sim.t);
+  update(1.5, 59);
+  assert.equal(unit.mountCastUntil, 0);
+  for (const [time, distance] of [[1.6, 61], [2, 59], [4.9, 61]]) {
+    update(time, distance);
+    assert.equal(unit.mountCastUntil, 0);
+    assert.equal(unit.moving, true);
+  }
+
+  update(5, 61);
+  assert.ok(unit.mountCastUntil > sim.t);
+  update(unit.mountCastUntil, 61);
+  assert.equal(unit.mounted, true);
+  update(8.5, 59);
+  assert.equal(unit.mounted, false);
+  assert.equal(unit.moving, true);
+});
+
+test('阿拉希两侧湖岸去铁匠铺时沿外岸上桥，只需召唤一次坐骑', () => {
+  for (const [side, x, y] of [['p', 450, 487], ['e', 1070, 653]]) {
+    const sim = start(ArathiRules);
+    const smith = sim.nodes.find(n => n.id === 'bs');
+    const unit = Object.assign(sim.add(side, 'ranged', 'steady', null, 'devastation'), {
+      x: x * ARATHI_SCALE, y: y * ARATHI_SCALE, task: smith.i,
+    });
+    let summons = 0;
+    for (let frame = 0; frame < 30 * 60 && !sim.inFlagRange(unit, smith); frame++) {
+      sim.t = 1 + frame * step;
+      const casting = unit.mountCastUntil;
+      sim.updateUnit(unit, step);
+      if (!casting && unit.mountCastUntil) summons++;
+      assert.equal(inRiver(unit.x, unit.y), false, side);
+    }
+    assert.equal(sim.inFlagRange(unit, smith), true, side);
+    assert.equal(summons, 1, side);
+  }
+});
+
 test('盾吸收的命中也打断召唤，交战三秒后才能重读，硬控与复活清除坐骑', () => {
   const sim = start(ArathiRules);
   const unit = soldier(sim, BASES.p);

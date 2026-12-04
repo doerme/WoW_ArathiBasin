@@ -192,7 +192,12 @@ test('双方可沿三条路线往返旗座，空路优先走中路，敌人堵�
   for (const side of Canyon.sides) {
     const mine = Canyon.bases[side], theirs = Canyon.bases[Canyon.other(side)];
     const unit = add(side);
+    const exits = new Set();
     for (const lane of Canyon.lanes.keys()) {
+      const path = Canyon.path(side, false, lane);
+      const exit = headquarters[side].links.find(link => path.includes(link.a) && path.includes(link.b));
+      assert.ok(exit);
+      exits.add(exit);
       place(unit, mine);
       for (const [towardHome, destination] of [[false, theirs], [true, mine]]) {
         let reachedMid = false, reachedBase = false;
@@ -209,6 +214,7 @@ test('双方可沿三条路线往返旗座，空路优先走中路，敌人堵�
         assert.ok(reachedMid && reachedBase, `${side}, lane ${lane}, returning ${towardHome}`);
       }
     }
+    assert.equal(exits.size, 3);
   }
 
   Sim.reset();
@@ -340,6 +346,12 @@ test('南北地形镜像，隧道平接谷底并经独立分支上旗台', () =>
     assert.ok(routeBetween(entry, flag).includes(branch.a));
     assert.ok(routeBetween(grave, flag).length > 0);
     assert.equal(canWalk(grave, flag), false);
+    for (let i = 0; i < 16; i++) {
+      const angle = i * Math.PI / 8, radius = 12 + grave.spread;
+      const landing = { x: grave.x + radius * Math.cos(angle), y: grave.y + radius * Math.sin(angle), floor: grave.floor };
+      assert.ok(canWalk(grave, landing) && canWalk(landing, grave));
+      assert.equal(elevationAt(landing.x, landing.y, landing), camp.graveDeck.height);
+    }
     assert.equal(canWalk(buffs[0], { x: buffs[0].x + 42, y: buffs[0].y }), false);
     assert.equal(sight(buffs[0].x, buffs[0].y, 18, buffs[0].x + 42, buffs[0].y, 18), false);
   }
@@ -466,6 +478,7 @@ test('峡谷复活波按实际复活的阵营触发，两个战场实例交替�
   Sim.t = Sim.nextRespawn;
   Sim.step(0);
   assert.deepEqual(Sim.respawnPulse, { p: -Infinity, e: -Infinity });
+  assert.equal(Sim.revivalPulses.size, 0);
   Sim.kill(ally, null);
   const revival = Sim.nextRespawn;
   const flags = Sim.flags;
@@ -480,6 +493,8 @@ test('峡谷复活波按实际复活的阵营触发，两个战场实例交替�
   Sim.step(0);
   assert.equal(Sim.respawnPulse.p, revival);
   assert.equal(Sim.respawnPulse.e, -Infinity);
+  assert.deepEqual([...Sim.revivalPulses], [[headquarters.p.grave.serviceId, revival]]);
+  assert.equal(arathi.revivalPulses.size, 0);
   assert.equal(ally.dead, false);
   assert.equal(enemy.dead, false);
   assert.equal(ally.floor, headquarters.p.grave.floor);

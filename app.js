@@ -528,8 +528,50 @@ function refreshTop() {
 }
 
 /* ---------------- 渲染：侧栏据点 ---------------- */
-function buildObjectiveList() { mode.buildObjectives(Sim, $); }
-function refreshObjectives() { mode.refreshObjectives(Sim, $); }
+function buildObjectiveList() {
+  const wasOpen = $('service-list')?.open ?? false;
+  mode.buildObjectives(Sim, $);
+  if (!mode.services?.length) return;
+  const details = document.createElement('details');
+  details.id = 'service-list';
+  details.open = wasOpen;
+  const heading = document.createElement('summary');
+  heading.textContent = '战场勤务';
+  const rows = document.createElement('div');
+  rows.className = 'service-items';
+  details.append(heading, rows);
+  for (const site of mode.services) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'nrow service-row';
+    button.dataset.cameraX = site.x;
+    button.dataset.cameraY = site.y;
+    button.dataset.cameraHeight = Sim.elevationAt(site.x, site.y, site);
+    button.dataset.cameraRange = site.role === 'revival' ? 1 : 1.6;
+    if (site.role === 'supply') button.dataset.supplyId = site.id;
+    if (site.cameraBuilding) button.dataset.cameraBuilding = site.cameraBuilding;
+    button.title = '定位' + site.name;
+    const name = document.createElement('span');
+    name.textContent = site.name;
+    const status = document.createElement('span');
+    status.className = 'service-status';
+    status.id = 'service-status-' + site.id;
+    button.append(name, status);
+    rows.append(button);
+  }
+  $('node-list').append(details);
+}
+
+function refreshObjectives() {
+  mode.refreshObjectives(Sim, $);
+  for (const site of mode.services || []) {
+    const label = $('service-status-' + site.id);
+    if (!label) continue;
+    const { detail, side } = site.status(Sim);
+    if (label.textContent !== detail) label.textContent = detail;
+    if (label.dataset.side !== (side || '')) label.dataset.side = side || '';
+  }
+}
 
 /* ---------------- 渲染：观战名单 ---------------- */
 function mountSquadRows(container, units) {
@@ -1213,9 +1255,18 @@ function bind() {
   $('node-list').addEventListener('click', e => {
     const button = e.target.closest('[data-camera-x]');
     if (button) {
-      const { cameraBuilding, cameraX, cameraY, cameraHeight, cameraRange } = button.dataset;
-      if (cameraBuilding && window.V3?.focusBuilding(cameraBuilding)) return;
-      window.V3?.focusPoint(Number(cameraX), Number(cameraY), Number(cameraHeight), Number(cameraRange));
+      const { cameraBuilding, cameraX, cameraY, cameraHeight, cameraRange, supplyId } = button.dataset;
+      const view = window.V3;
+      const service = button.classList.contains('service-row');
+      if (!cameraBuilding || !view?.focusBuilding(cameraBuilding)) {
+        const supply = supplyId && mode.services.find(site => site.id === supplyId);
+        const point = supply ? supply.status(Sim).point : null;
+        const x = point?.x ?? Number(cameraX), y = point?.y ?? Number(cameraY);
+        const height = point ? Sim.elevationAt(x, y, point) : Number(cameraHeight);
+        const range = Number(cameraRange) / (service ? view?.map?.focusScale ?? 1 : 1);
+        view?.focusPoint(x, y, height, range);
+      }
+      if (service) $('stage3d').scrollIntoView({ block: 'nearest' });
     }
   });
   $('squad').addEventListener('click', e => {

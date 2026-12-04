@@ -22,11 +22,11 @@ export function createPixelAnimation(definition, { seed, flip = false } = {}) {
     canvas, origin,
     get done() { return elapsed >= life; },
     get opacity() { return Math.max(0, Math.min(1, (life - elapsed) / 0.18)); },
-    advance(dt) {
+    advance(dt, paint = true) {
       elapsed += dt;
       if (this.done) return false;
       fx.update(dt * speed);
-      if (elapsed < nextFrame) return false;
+      if (!paint || elapsed < nextFrame) return false;
       nextFrame = elapsed + 1 / 30;
       clearFrame(frame);
       fx.draw(frame);

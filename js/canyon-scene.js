@@ -473,7 +473,7 @@ function buildHeadquarters(root, camp) {
   return { groups, wallMeshes, stairs, tunnelRoof };
 }
 
-function makeSpirit(root, camp) {
+function buildGraveyard(root, camp) {
   const colors = palette[camp.side];
   const ground = camp.graveDeck.height;
   const stone = material(colors.stone), trim = material(colors.trim);
@@ -486,7 +486,7 @@ function makeSpirit(root, camp) {
   const lip = camp.direction > 0 ? bottom - 3 : top + 3;
   for (const x of [jump.a.x - 15, jump.a.x + 15]) box(root, trim, x, ground + 0.4, lip, 15, 0.8, 3);
   const altar = new THREE.Group();
-  altar.name = camp.side + '-spirit-healer';
+  altar.name = camp.side + '-revival-altar';
   altar.position.set(camp.altar.x, ground, camp.altar.y);
   root.add(altar);
   const masonry = camp.side === 'p';
@@ -505,36 +505,6 @@ function makeSpirit(root, camp) {
       box(root, trim, x, y + 16, z, 9, 6, 3).rotation.z = dx * 0.006;
     }
   }
-
-  const spirit = new THREE.Group();
-  altar.add(spirit);
-  const glow = new THREE.MeshBasicMaterial({ color: colors.spirit, transparent: true,
-    opacity: 0.78, depthWrite: false, side: THREE.DoubleSide });
-  const dim = new THREE.MeshLambertMaterial({ color: colors.spirit, emissive: colors.flag,
-    emissiveIntensity: 0.25, transparent: true, opacity: 0.78, depthWrite: false });
-  mesh(spirit, new THREE.ConeGeometry(12, 29, 6, 1), dim, 0, 3, 0);
-  mesh(spirit, new THREE.IcosahedronGeometry(5, 1), glow, 0, 23, 0);
-  const halo = mesh(spirit, new THREE.TorusGeometry(7, 1, 6, 18), glow, 0, 31, 0);
-  halo.rotation.x = Math.PI * 0.35;
-
-  const wings = [];
-  for (const side of [-1, 1]) {
-    const wing = new THREE.Group();
-    wing.position.set(side * 5, 15, -2);
-    spirit.add(wing);
-    for (let i = 0; i < 6; i++) {
-      const feather = mesh(wing, new THREE.SphereGeometry(1, 6, 4), glow, side * (9 + i * 3.3), 3 - i * 1.8, 0);
-      feather.scale.set(3.4, 15.8 - i * 0.95, 1.0);
-      feather.rotation.z = side * (-0.85 + i * 0.16);
-    }
-    wings.push(wing);
-  }
-  const ripple = mesh(altar, new THREE.RingGeometry(12, 15, 48),
-    new THREE.MeshBasicMaterial({ color: colors.spirit, transparent: true, opacity: 0,
-      depthWrite: false, side: THREE.DoubleSide }), 0, 1.2, 0);
-  ripple.rotation.x = -Math.PI / 2;
-  ripple.visible = false;
-  return { spirit, wings, ripple };
 }
 
 function buildFlag(root, side) {
@@ -559,9 +529,10 @@ function boundsFor(deck) {
 }
 
 function buildSupplies(root) {
-  const roof = material(0x704832), wooden = material(0x8c7050), trim = material(0x493c2c);
+  const shingles = material(0x704832), wooden = material(0x8c7050), trim = material(0x493c2c);
   return new Map(canyonBuffs.map(buff => {
     const { hut, x, y: z, height, color } = buff;
+    let roof;
     if (hut) {
       box(root, wooden, x, height - 2, z, hut.right - hut.left, 4, hut.bottom - hut.top);
       for (const wall of hutWalls(buff)) {
@@ -569,25 +540,25 @@ function buildSupplies(root) {
         box(segment, wooden, 0, wall.height / 2, 0, wall.thickness, wall.height, wall.length).castShadow = true;
         box(segment, trim, 0, wall.height - 1, 0, wall.thickness + 1, 3, wall.length);
       }
+      roof = new THREE.Group();
+      roof.name = 'canyon-supply-roof-' + buff.id;
+      roof.position.set(x, height, z);
+      root.add(roof);
       for (const side of [-1, 1]) {
-        const panel = box(root, roof, x + side * 18, height + 31, z, 42, 4, 60);
+        const panel = box(roof, shingles, side * 18, 31, 0, 42, 4, 60);
         panel.rotation.z = -side * 0.32;
         panel.castShadow = true;
       }
     }
     const glow = new THREE.MeshBasicMaterial({ color });
     const marker = new THREE.Group();
+    marker.name = 'canyon-supply-' + buff.id;
     marker.position.set(x, height + 0.6, z);
     root.add(marker);
     const ring = mesh(marker, new THREE.TorusGeometry(9, 0.7, 6, 24), glow, 0, 0, 0);
     ring.rotation.x = Math.PI / 2;
     const icon = mesh(marker, new THREE.OctahedronGeometry(5), glow, 0, 10, 0);
-    if (hut) {
-      const front = buff.side === 'p' ? hut.bottom : hut.top;
-      const sign = mesh(root, new THREE.OctahedronGeometry(5), glow, x, height + 25, front);
-      sign.scale.set(1, 0.8, 0.5);
-    }
-    return [buff.id, { marker, icon }];
+    return [buff.id, { marker, icon, roof, hut, height }];
   }));
 }
 
@@ -598,8 +569,9 @@ export function mountCanyonScene(view, root) {
   const sides = Object.keys(headquarters);
   const camps = Object.fromEntries(sides.map(side => {
     const camp = headquarters[side];
-    return [side, { layout: camp, buildings: buildHeadquarters(root, camp), spirit: makeSpirit(root, camp),
-      flags: buildFlag(root, side) }];
+    const buildings = buildHeadquarters(root, camp);
+    buildGraveyard(root, camp);
+    return [side, { layout: camp, buildings, flags: buildFlag(root, side) }];
   }));
 
   const controls = document.createElement('div');
@@ -612,6 +584,7 @@ export function mountCanyonScene(view, root) {
       '<button type="button" data-level="' + level + '">' + label + '</button>').join('') + '</div>';
   view.container.appendChild(controls);
   let selected = 'p', level = 0;
+  let openRoof;
   function syncControls() {
     for (const button of controls.querySelectorAll('[data-side]')) {
       button.setAttribute('aria-pressed', String(button.dataset.side === selected));
@@ -620,13 +593,28 @@ export function mountCanyonScene(view, root) {
       button.setAttribute('aria-pressed', String(Number(button.dataset.level) === level));
     }
   }
+  function closeSupplyRoof() {
+    if (!openRoof) return;
+    openRoof.visible = true;
+    openRoof = undefined;
+  }
   function clearCutaway() {
+    closeSupplyRoof();
     level = 0;
     syncControls();
   }
   function focusBuilding(id) {
+    const supply = supplies.get(id);
+    if (supply?.roof) {
+      clearCutaway();
+      openRoof = supply.roof;
+      openRoof.visible = false;
+      view.focusBounds(boundsFor({ ...supply.hut, height: supply.height }));
+      return true;
+    }
     const [side, place] = id.split('-');
     if (!camps[side] || !['tunnel', 'flag', 'loft'].includes(place)) return false;
+    closeSupplyRoof();
     selected = side;
     level = { tunnel: 1, flag: 2, loft: 3 }[place];
     syncControls();
@@ -641,6 +629,7 @@ export function mountCanyonScene(view, root) {
   function choose(event) {
     const button = event.target.closest('button');
     if (!button) return;
+    closeSupplyRoof();
     if (button.dataset.side) selected = button.dataset.side;
     if (button.dataset.level) level = Number(button.dataset.level);
     syncControls();
@@ -690,7 +679,7 @@ export function mountCanyonScene(view, root) {
         }
       }
       for (const side of sides) {
-        const { layout, buildings, flags, spirit } = camps[side];
+        const { layout, buildings, flags } = camps[side];
         const { groups, wallMeshes, stairs, tunnelRoof } = buildings;
         const cutaway = level > 0 && selected === side;
         for (let i = 0; i < groups.length; i++) groups[i].visible = !cutaway || i < level;
@@ -724,15 +713,6 @@ export function mountCanyonScene(view, root) {
           vertices.setZ(i, Math.sin(x * 0.16 - now / 160) * (x + 16.5) * 0.11);
         }
         vertices.needsUpdate = true;
-
-        const elapsed = sim.t - sim.respawnPulse[side];
-        const burst = elapsed >= 0 && elapsed < 1.15 ? 1 - elapsed / 1.15 : 0;
-        spirit.spirit.position.y = 27 + Math.sin(now / 390) * 2.3 + burst * 6;
-        spirit.wings[0].rotation.y = 0.25 + Math.sin(now / 420) * 0.12 + burst * 0.72;
-        spirit.wings[1].rotation.y = -spirit.wings[0].rotation.y;
-        spirit.ripple.visible = burst > 0;
-        spirit.ripple.material.opacity = burst * 0.87;
-        spirit.ripple.scale.setScalar(1 + (1 - burst) * 4);
       }
     },
   };

@@ -1226,6 +1226,14 @@ function buildMineEntrance(batch, mine) {
   const west = facing === 1;
   const rock = west ? 0x586979 : 0x665c55;
   const ore = west ? 0x996b50 : 0x91bccc;
+  const { minX, minY, maxX, maxY } = mine.loadingBounds;
+  const yardX = (minX + maxX) / 2, yardZ = (minY + maxY) / 2;
+  const yardGround = groundAt(yardX, yardZ);
+  batch.add('box', west ? 0x60717c : 0x73675b, yardX, yardGround + 0.38, yardZ,
+    maxX - minX, 0.74, maxY - minY);
+  for (const edge of [minY + 3, maxY - 3]) {
+    batch.add('box', 0x9eaeb1, yardX, yardGround + 0.82, edge, maxX - minX - 7, 0.54, 1.3);
+  }
   if (west) {
     stonePortal(batch, rock, shades.p.stone, x, ground - 1, z, 57, 42, 12, -yaw);
   } else {
@@ -1383,8 +1391,9 @@ function buildMine(root, batch, site, cover) {
   const caption = label(root, mine.name + '矿室', x, workY + 19, z, 0.85);
   caption.visible = false;
   const outside = {
-    minX: Math.min(site.x, mine.entrance.x) - 15, maxX: Math.max(site.x, mine.entrance.x) + 15,
-    minY: Math.min(site.y, mine.entrance.y) - 28, maxY: Math.max(site.y, mine.entrance.y) + 28,
+    minX: Math.min(site.x, mine.entrance.x, mine.loadingBounds.minX) - 15,
+    maxX: Math.max(site.x, mine.entrance.x, mine.loadingBounds.maxX) + 15,
+    minY: mine.loadingBounds.minY - 7, maxY: mine.loadingBounds.maxY + 7,
   };
   return {
     exteriorHeight: 49,

@@ -16,6 +16,7 @@ function buildBasinScenery(map, buildingBounds) {
   const random = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296);
   const transform = new THREE.Object3D();
   const trunks = [], crowns = [], stones = [], reeds = [];
+  const graveyards = Object.values(ARATHI_GRAVEYARDS);
   const color = new THREE.Color();
   const material = new THREE.MeshLambertMaterial();
   function place(batch, tint, x, height, z, sx, sy, sz, rotation, tilt = 0) {
@@ -30,6 +31,7 @@ function buildBasinScenery(map, buildingBounds) {
       && !buildingBounds.some(b => x >= b.min.x && x <= b.max.x && z >= b.min.z && z <= b.max.z)
       && !NODES.some(n => Math.hypot(x - n.x, z - n.y) < n.r + 24)
       && !Object.values(BASES).some(base => Math.hypot(x - base.x, z - base.y) < base.r + 25)
+      && !graveyards.some(site => Math.hypot(x - site.x, z - site.y) < distance + (12 + site.spread) / ARATHI_SCALE)
       && roadDistance(x, z, distance) >= distance;
   }
 
@@ -252,6 +254,7 @@ const ArathiScene = {
     const building = ARATHI_BUILDINGS.mine;
     const x = node.x + building.x, z = node.y + building.z;
     mine.position.set(x, this.groundY(x, z), z);
+    mine.rotation.y = building.yaw;
 
     const rock = new THREE.MeshLambertMaterial({ color: 0x746454, flatShading: true });
     const wood = new THREE.MeshLambertMaterial({ color: 0x9c6b3b });
@@ -378,31 +381,29 @@ const ArathiScene = {
       flag.position.set(b.x + 13, baseY + 38, b.y);
       this.landscape.add(flag);
 
-      const direction = side === 'p' ? 1 : -1;
-      const gateX = b.x + direction * 45, gateZ = b.y + direction * 38;
+      const { x: gateX, y: gateZ, yaw, halfWidth, postWidth, height, leafDepth, leafHeight } = ARATHI_START_GATES[side];
       const gate = new THREE.Group();
       gate.position.set(gateX, this.groundY(gateX, gateZ), gateZ);
-      gate.rotation.y = Math.PI / 4;
-      gate.visible = false;
-      const posts = new THREE.BoxGeometry(5, 24, 5);
-      const slats = new THREE.BoxGeometry(2, 18, 2);
-      const rail = new THREE.BoxGeometry(26, 2.5, 2.8);
+      gate.rotation.y = yaw;
+      const posts = new THREE.BoxGeometry(postWidth, height, postWidth);
+      const slats = new THREE.BoxGeometry(2, leafHeight, 2);
+      const rail = new THREE.BoxGeometry(halfWidth, 2.5, leafDepth);
       const wood = new THREE.MeshLambertMaterial({ color: 0x68503c });
       const leaves = [];
       for (const end of [-1, 1]) {
         const post = new THREE.Mesh(posts, poleMat);
-        post.position.set(end * 27, 12, 0);
+        post.position.set(end * halfWidth, height / 2, 0);
         gate.add(post);
         const leaf = new THREE.Group();
-        leaf.position.x = end * 26;
+        leaf.position.x = end * halfWidth;
         for (const height of [6, 15]) {
           const beam = new THREE.Mesh(rail, wood);
-          beam.position.set(-end * 13, height, 0);
+          beam.position.set(-end * halfWidth / 2, height, 0);
           leaf.add(beam);
         }
-        for (const distance of [3, 9, 16, 23]) {
+        for (const fraction of [0.12, 0.37, 0.63, 0.88]) {
           const slat = new THREE.Mesh(slats, wood);
-          slat.position.set(-end * distance, 10, 0);
+          slat.position.set(-end * fraction * halfWidth, 10, 0);
           leaf.add(slat);
         }
         gate.add(leaf);
@@ -418,8 +419,7 @@ const ArathiScene = {
 
   update(sim, now) {
     const closed = sim.startGatesClosed && sim.t === 0;
-    for (const { gate, leaves } of this.startGateMeshes) {
-      gate.visible = Boolean(sim.usesWotlkRules);
+    for (const { leaves } of this.startGateMeshes) {
       for (const { leaf, end } of leaves) leaf.rotation.y = closed ? 0 : end * Math.PI / 2;
     }
     for (const n of sim.nodes) {

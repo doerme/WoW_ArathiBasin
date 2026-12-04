@@ -6,7 +6,7 @@ import rules from '../js/visual-rules.js';
 import { pixelEffectFor, pixelEffects, sceneEffectFor } from '../js/combat-fx.js';
 import { skillEffectDefaults } from '../js/skill-effect-defaults.js';
 import { wotlkItems, wotlkSpells } from '../js/wotlk-reference.js';
-import { createFrame, clearFrame, createFx } from '../lib/pixelfx/core/fx.js';
+import { createFrame, clearFrame, createFx, painterFor } from '../lib/pixelfx/core/fx.js';
 import { Group } from '../lib/three/three.module.min.js';
 import { SceneSpellEffects, TYPHOON_DURATION } from '../js/scene-spell-fx.js';
 import { formAppearance, formHeight, unitForm } from '../js/unit-forms.js';
@@ -162,6 +162,16 @@ test('六技能的默认特效均通过配置校验并可绘制，旧覆盖读�
   assert.deepEqual(rules.read('skill-effects', old, catalog), { discpriest: { burst: { hit: null } } });
   assert.equal(old.discpriest.interrupt.hit, null);
   assert.throws(() => rules.validate('skill-effects', old, catalog), /技能无效/);
+});
+
+test('像素线段跳过非法坐标，后续线段照常绘制', () => {
+  const frame = createFrame(4, 4);
+  const painter = painterFor(frame);
+  for (const coordinate of [NaN, Infinity, 2 ** 54]) {
+    painter.line(0, 0, coordinate, 2, () => assert.fail('非法坐标进入逐像素循环'));
+  }
+  painter.line(0, 0, 3, 0, 0xffffffff);
+  assert.deepEqual([...frame.color.slice(0, 4)], Array(4).fill(0xffffffff));
 });
 
 test('召唤和变身配置按专精和模型校验，预览与战场模型使用所选比例和颜色', () => {

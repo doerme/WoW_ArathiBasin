@@ -1,6 +1,29 @@
 import { Canyon, createCanyonRules } from '../canyon.js';
 import { canyonBounds, canyonHollows, canyonYard, elevationAt, headquarters, midfield } from './canyon-map.js';
 import { mountCanyonScene } from './canyon-scene.js';
+import { revivalService, secondsUntil } from './battlefield-services.js';
+
+const services = Object.values(headquarters).flatMap(camp => {
+  const side = camp.side;
+  const team = Canyon.teamNames[side];
+  return [
+    {
+      ...camp.altar, id: camp.grave.serviceId, role: 'revival', modelLift: 10.5,
+      name: team + ' · 灵魂医者',
+      status: sim => revivalService(sim, camp.grave.serviceId, side),
+    },
+    ...camp.buffs.filter(buff => buff.hut).map(buff => ({
+      ...buff, id: 'canyon-supply-' + buff.id, role: 'supply',
+      name: team + ' ' + buff.name, cameraBuilding: buff.id,
+      status(sim) {
+        const actual = sim.canyonBuffs.find(item => item.id === buff.id);
+        if (!actual) return { detail: '准备物资' };
+        const delay = secondsUntil(sim, actual.readyAt);
+        return { detail: delay ? '补给刷新 · ' + delay + ' 秒' : buff.pickupName };
+      },
+    })),
+  ];
+});
 
 function terrainRow(name, point, building = '') {
   const height = elevationAt(point.x, point.y, point);
@@ -41,6 +64,7 @@ export const canyonMode = {
   compactFeed: true,
   createSimulation: profile => createSimulation(createCanyonRules(profile)),
   mountScene: viewMount,
+  services,
   clock: remaining => Math.floor(remaining / 60) + ':' + String(remaining % 60).padStart(2, '0'),
   lineupHint: kind => kind === 'random' ? '10 个位置独立随机' : '3 治疗 · 1 前排 · 2 潜行 · 2 远程 · 2 机动',
   feed: sim => sim.flagEvents,

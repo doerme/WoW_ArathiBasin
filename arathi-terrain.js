@@ -16,10 +16,12 @@
 const ARATHI_SCALE = 2;
 const ARATHI_HEIGHT_UNIT = YARD;
 const ARATHI_FLAG_RADIUS = 14 * YARD;
-const ARATHI_REFERENCE_HEIGHTS = { bs: 0, mill: 56, mine: -66, st: 1, farm: 1, p: 2, e: 2 };
+// 五个据点的高程按 3.3.5a 旗点的 Z 坐标取整，以铁匠铺为零点。
+const ARATHI_REFERENCE_HEIGHTS = { bs: 0, mill: 56, mine: -66, st: -12, farm: -11, p: 2, e: 2 };
 const ARATHI_WATER_COST = 1.5;
 const layoutHeight = height => height * ARATHI_HEIGHT_UNIT / ARATHI_SCALE;
 const BASIN_FLOOR = layoutHeight(-2);
+const LAKE_BANK_HEIGHT = layoutHeight(-14);
 
 // 将两套坐标的相对点距适配到现有场地，保留双方对应的开局动线。
 var NODES = [
@@ -83,7 +85,7 @@ var BRIDGES = [
   { x1: 760, y1: 250, x2: 760, y2: 430 },   // 正北 · 12 点，跨水主桥
   { x1: 760, y1: 710, x2: 760, y2: 890 },   // 正南 · 6 点，与北桥严格点对称
 ];
-var BRIDGE_HALF = 28;
+var BRIDGE_HALF = 32;
 /* 岸上的上桥栈道：绕岛心从正北/正南各偏 15°，两端严格点对称。
    (677,261) 朝马厩，(843,879) 朝农场，waterK≈1.10，都在干岸上。 */
 var BRIDGE_APPROACH = [
@@ -115,15 +117,15 @@ var TERRAIN = [
 
 /* z1 / z2 是两端的地形层，half 是半宽。坡道端点按地形及高差贴合。 */
 var RAMPS = [
-  { x1: 760,  y1: 470, z1: 1,  x2: 760,  y2: 395, z2: 0, half: 28, bridge: true },   // 铁匠铺 · 北桥引桥
-  { x1: 760,  y1: 670, z1: 1,  x2: 760,  y2: 745, z2: 0, half: 28, bridge: true },   // 铁匠铺 · 南桥引桥
+  { x1: 760,  y1: 470, z1: 1,  x2: 760,  y2: 395, z2: 0, half: BRIDGE_HALF, bridge: true },   // 铁匠铺 · 北桥引桥
+  { x1: 760,  y1: 670, z1: 1,  x2: 760,  y2: 745, z2: 0, half: BRIDGE_HALF, bridge: true },   // 铁匠铺 · 南桥引桥
   // 9 点 / 3 点的沙滩口：从水面走上来，再爬这段短坡上台地（两端会被 snapRamps 贴到崖线）
   { x1: 832,  y1: 570, z1: 1,  x2: 890,  y2: 570, z2: 0, half: 16, bay: true },   // 铁匠铺 · 东口（3 点）
   { x1: 688,  y1: 570, z1: 1,  x2: 630,  y2: 570, z2: 0, half: 16, bay: true },   // 铁匠铺 · 西口（9 点）
-  { x1: 1195, y1: 420, z1: -1, x2: 1195, y2: 595, z2: 0, half: 24 },   // 矿坑 · 南口（通农场、部落）
-  { x1: 1060, y1: 260, z1: -1, x2: 910,  y2: 250, z2: 0, half: 24 },   // 矿坑 · 西口（通马厩、北线）
-  { x1: 325,  y1: 720, z1: 1,  x2: 325,  y2: 545, z2: 0, half: 30 },   // 台地 · 北口（通马厩、联盟）
-  { x1: 460,  y1: 880, z1: 1,  x2: 610,  y2: 890, z2: 0, half: 30 },   // 台地 · 东口，正对农场
+  { x1: 1195, y1: 420, z1: -1, x2: 1195, y2: 595, z2: 0, half: 29 },   // 矿坑 · 南口（通农场、部落）
+  { x1: 1060, y1: 260, z1: -1, x2: 910,  y2: 250, z2: 0, half: 29 },   // 矿坑 · 西口（通马厩、北线）
+  { x1: 325,  y1: 720, z1: 1,  x2: 325,  y2: 545, z2: 0, half: 34 },   // 台地 · 北口（通马厩、联盟）
+  { x1: 460,  y1: 880, z1: 1,  x2: 610,  y2: 890, z2: 0, half: 34 },   // 台地 · 东口，正对农场
 ];
 
 /* ---------- 坡道自动贴合 ----------
@@ -201,24 +203,24 @@ snapRamps();
 
 // Wall and support dimensions are shared by the scene and ground movement.
 var ARATHI_BUILDINGS = {
-  mill: { x: -108, z: -48, parts: [
+  mill: { x: -105, z: 26, parts: [
     ['timber', 66, 26, 4, 0, 15, -17],
     ...[-32, 0, 32].map(x => ['darkWood', 5, 32, 6, x, 17, 17]),
     ...[-32, 32].map(x => ['timber', 5, 30, 29, x, 16, -5]),
   ] },
-  bs: { x: -67, z: -55, parts: [
+  bs: { x: -99, z: -73, parts: [
     ['stone', 62, 25, 34, 0, 12.5, -4],
     ...[-22, 6].map(x => ['darkWood', 4, 18, 4, x, 9, 28]),
     ['stone', 19, 12, 10, -8, 6, 17],
   ] },
-  farm: { x: 90, z: -59, parts: [['clay', 69, 28, 41, 0, 14, 0]] },
-  st: { x: -89, z: 47, parts: [
+  farm: { x: 110, z: 24, parts: [['clay', 69, 28, 41, 0, 14, 0]] },
+  st: { x: -110, z: -24, parts: [
     ['timber', 70, 26, 4, 0, 13, -18],
     ...[-33, -11, 11, 33].flatMap(x => [
       ['darkWood', 4, 27, 5, x, 13.5, 18], ['timber', 3, 10, 34, x, 5, 0],
     ]),
   ] },
-  mine: { x: 108, z: -68, parts: [
+  mine: { x: 100, z: -26, yaw: -0.62, parts: [
     ['facade', 48, 35, 2, 0, 0, 7],
     ...[-1, 1].map(side => ['wood', 6, 34, 7, side * 23, 17, 11, side * 0.12]),
   ] },
@@ -230,8 +232,16 @@ var ARATHI_BUILDINGS = {
   ] },
 };
 
-var ARATHI_WALLS = Object.entries(ARATHI_BUILDINGS).flatMap(([id, building]) => {
-  const site = BASES[id] || NODES.find(node => node.id === id);
+const ARATHI_START_GATES = Object.fromEntries(Object.entries(BASES).map(([side, base]) => {
+  const direction = side === 'p' ? 1 : -1;
+  return [side, {
+    x: base.x + direction * 45, y: base.y + direction * 38,
+    yaw: Math.PI / 4 + (side === 'e' ? Math.PI : 0),
+    halfWidth: 32, postWidth: 5, height: 24, leafDepth: 3, leafHeight: 18,
+  }];
+}));
+
+function buildingWalls(site, building) {
   const cos = Math.cos(building.yaw || 0), sin = Math.sin(building.yaw || 0);
   return building.parts.map(([, w, h, d, x, , z, tilt]) => {
     const halfX = w / 2 + (tilt ? Math.abs(Math.sin(tilt)) * h / 2 : 0) + 1;
@@ -242,7 +252,26 @@ var ARATHI_WALLS = Object.entries(ARATHI_BUILDINGS).flatMap(([id, building]) => 
     const extentY = Math.abs(sin) * halfX + Math.abs(cos) * halfY;
     return { centerX, centerY, cos, sin, halfX, halfY, extentX, extentY };
   });
+}
+
+const fixedArathiWalls = Object.entries(ARATHI_BUILDINGS).flatMap(([id, building]) =>
+  buildingWalls(BASES[id] || NODES.find(node => node.id === id), building));
+const gateWalls = closed => Object.values(ARATHI_START_GATES).flatMap(gate => {
+  const { halfWidth, postWidth, height, leafDepth, leafHeight, yaw } = gate;
+  return buildingWalls(gate, {
+    x: 0, z: 0, yaw,
+    parts: [-halfWidth, halfWidth].flatMap(offset => [
+      ['post', postWidth, height, postWidth, offset, height / 2, 0],
+      closed ? ['leaf', halfWidth, leafHeight, leafDepth, offset / 2, leafHeight / 2, 0]
+        : ['leaf', leafDepth, leafHeight, halfWidth, offset, leafHeight / 2, halfWidth / 2],
+    ]),
+  });
 });
+var ARATHI_WALLS = [
+  ...fixedArathiWalls,
+  ...gateWalls(false),
+];
+const ARATHI_PREP_WALLS = [...fixedArathiWalls, ...gateWalls(true)];
 
 function arathiWallHit(x, y, tx, ty, wall) {
   const { centerX, centerY, cos, sin, halfX, halfY, extentX, extentY } = wall;
@@ -616,8 +645,9 @@ function rampAtHeightCell(x, y) {
 buildHeightGrid();
 
 /* 连续高度和逻辑层共享地形轮廓。网格的对角线与 Three.js PlaneGeometry 一致。 */
-var WATER_LEVEL = layoutHeight(-5);
+var WATER_LEVEL = LAKE_BANK_HEIGHT - layoutHeight(3);
 var BRIDGE_DECK = 4;
+const BRIDGE_DECK_TRANSITION = 64;
 
 /* 盆地边缘的山脊向内过渡成可通行的低坡，与湖岸、据点和桥头留出距离。 */
 function basinRimHeight(x, y) {
@@ -633,7 +663,12 @@ function basinRimHeight(x, y) {
 }
 
 function landElevation(x, y) {
-  const rim = BASIN_FLOOR + basinRimHeight(x, y);
+  // 湖岸和南北桥头随湖面下沉，往伐木场和矿洞方向平滑接回盆地地面。
+  const shoreBlend = 1 - smoothElevation((waterK(x, y) - 1.06) / 0.17);
+  const bridgeBlend = (1 - smoothElevation((Math.abs(x - WATER.cx) - 48) / 96))
+    * (1 - smoothElevation((Math.abs(y - WATER.cy) - 320) / 72));
+  const rim = BASIN_FLOOR + basinRimHeight(x, y)
+    + (LAKE_BANK_HEIGHT - BASIN_FLOOR) * Math.max(shoreBlend, bridgeBlend);
   for (const region of TERRAIN) {
     const k = terrainK(x, y, region);
     if (k >= 1) continue;
@@ -647,8 +682,11 @@ function landElevation(x, y) {
   let relief = rim;
   for (const [id, site] of lowlandSites) {
     const distance = Math.hypot(x - site.x, y - site.y);
-    const rise = layoutHeight(ARATHI_REFERENCE_HEIGHTS[id]) - BASIN_FLOOR;
-    relief = Math.max(relief, BASIN_FLOOR + rise * smoothElevation((150 - distance) / 80));
+    if (distance >= 150) continue;
+    const blend = smoothElevation((150 - distance) / 80);
+    const target = layoutHeight(ARATHI_REFERENCE_HEIGHTS[id]);
+    if (target < BASIN_FLOOR) relief += (target - relief) * blend;
+    else relief = Math.max(relief, BASIN_FLOOR + (target - BASIN_FLOOR) * blend);
   }
   return relief;
 }
@@ -718,7 +756,11 @@ function terrainElevationAt(x, y) {
 }
 
 function bridgeDeckAt(b, t) {
-  return terrainElevationAt(b.x1 + (b.x2 - b.x1) * t, b.y1 + (b.y2 - b.y1) * t) + BRIDGE_DECK;
+  const dx = b.x2 - b.x1, dy = b.y2 - b.y1;
+  const endDistance = Math.min(t, 1 - t) * Math.hypot(dx, dy);
+  // 木板两端逐步嵌入引桥，让桥板顶面和两端地面齐平。
+  const rise = BRIDGE_DECK * smoothElevation(endDistance / BRIDGE_DECK_TRANSITION);
+  return terrainElevationAt(b.x1 + dx * t, b.y1 + dy * t) + rise;
 }
 
 function surfaceElevationAt(x, y) {
@@ -784,11 +826,11 @@ function arathiGroundBlock(x, y, tx, ty, layer, nextLayer) {
   return arathiSteepGround(tx, ty) ? 'slope' : null;
 }
 
-function traceArathiGround(x, y, tx, ty) {
+function traceArathiGround(x, y, tx, ty, gatesClosed = false) {
   const dx = tx - x, dy = ty - y, length = Math.hypot(dx, dy);
   if (length === 0) return { x, y, block: null };
   let wallT = Infinity;
-  for (const wall of ARATHI_WALLS) {
+  for (const wall of gatesClosed ? ARATHI_PREP_WALLS : ARATHI_WALLS) {
     const entry = arathiWallHit(x, y, tx, ty, wall);
     if (entry !== null) wallT = Math.min(wallT, entry);
   }
@@ -905,7 +947,8 @@ const ArathiMap = (() => {
       y: WATER.cy + Math.sin(angle) * WATER.ib * radius };
   }).filter(point => inRiver(point.x, point.y) && arathiCanStand(point.x, point.y)).map(worldPoint);
 
-  const trace = sampleSegment(traceArathiGround);
+  const trace = (x, y, tx, ty, gatesClosed) =>
+    traceArathiGround(toLayout(x), toLayout(y), toLayout(tx), toLayout(ty), gatesClosed);
   const findDrop = sampleSegment(arathiDropLanding);
   const readBridgeRoute = sampleSegment(bridgeRoute);
   return {
@@ -921,7 +964,9 @@ const ArathiMap = (() => {
       };
     }),
     bases: { p: worldSite(BASES.p), e: worldSite(BASES.e) },
-    graveyards: Object.fromEntries(Object.entries(ARATHI_GRAVEYARDS).map(([id, site]) => [id, worldPoint(site)])),
+    graveyards: Object.fromEntries(Object.entries(ARATHI_GRAVEYARDS).map(([id, site]) => [
+      id, worldPoint({ ...site, serviceId: 'arathi-grave-' + id }),
+    ])),
     supplies: Object.fromEntries(Object.entries(ARATHI_SUPPLY_POINTS).map(([id, site]) => [id, worldPoint(site)])),
     ramps: [...ramps.values()],
     bridges: [...bridges.values()],
@@ -960,7 +1005,7 @@ const ArathiMap = (() => {
     },
     canStand: samplePoint(arathiCanStand),
     clearSegment: (a, b) => !trace(a.x, a.y, b.x, b.y).block,
-    traceGround: (x, y, tx, ty) => worldPoint(trace(x, y, tx, ty)),
+    traceGround: (x, y, tx, ty, gatesClosed) => worldPoint(trace(x, y, tx, ty, gatesClosed)),
     dropLanding(x, y, tx, ty) {
       const landing = findDrop(x, y, tx, ty);
       return landing && worldPoint(landing);

@@ -1,8 +1,10 @@
 import { createFrostpassRules, Frostpass } from '../frostpass.js';
 import {
-  approachDistances, captainPosts, crossings, elevationAt, forts, landmarks, passes, referenceElevation, westSummit,
+  approachDistances, captainPosts, crossings, elevationAt, forts, landmarks, mineInteriors,
+  objectives, passes, referenceElevation, westSummit,
 } from './frostpass-map.js';
 import { mountFrostpassScene } from './frostpass-scene.js';
+import { revivalService, secondsUntil as secondsLeft } from './battlefield-services.js';
 
 const { teamNames, sides } = Frostpass;
 const ratedCounts = [10, 8, 6, 10, 6];
@@ -14,9 +16,47 @@ const defaultLineup = [
   'havoc', 'warrior', 'assassin', 'survhunter', 'wwmonk', 'survhunter',
 ];
 
-const secondsLeft = (sim, at) => Math.max(0, Math.ceil(at - sim.t));
 const pct = value => Math.round(Math.max(0, Math.min(1, value)) * 100);
 const unitHp = unit => unit.dead ? 0 : Math.max(1, pct(unit.hp / unit.maxHp));
+
+function mineSupplies(sim, id) {
+  const mine = sim.mines.find(site => site.id === id);
+  const side = mine?.owner;
+  if (!side) return { detail: '停工 · 等待占领' };
+  if (mine.lastDelivery && sim.t - mine.lastDelivery.time < 5) {
+    return { side, detail: teamNames[mine.lastDelivery.side] + ' · 军资已交接' };
+  }
+  if (sim.isClassic) {
+    const detail = mine.stock ? mine.stock + ' 包矿料待交接' : '备料 · ' + secondsLeft(sim, mine.dispatchAt) + ' 秒';
+    return { side, detail };
+  }
+  const wagon = sim.wagons.find(item => item.mineId === id);
+  const production = '补员 ' + secondsLeft(sim, mine.reinforceAt) + ' 秒';
+  if (!wagon) return { side, detail: production + ' · 发车 ' + secondsLeft(sim, mine.dispatchAt) + ' 秒' };
+  const convoy = wagon.interceptProgress > 0 ? '补给车遇袭' : wagon.escorted ? '护送交付' : '补给车待护送';
+  return { side, detail: production + ' · ' + convoy + ' · ' + forts[wagon.side].supply.name };
+}
+
+const services = [
+  ...sides.map(side => ({
+    ...forts[side].spawn, id: forts[side].spawn.serviceId, role: 'revival',
+    name: forts[side].name + ' · 复活引导员',
+    status: sim => revivalService(sim, forts[side].spawn.serviceId, side),
+  })),
+  ...objectives.filter(site => site.kind === 'graveyard').map(site => ({
+    ...site, id: site.serviceId, role: 'revival', name: site.name + ' · 复活引导员',
+    status(sim) {
+      const node = sim.graveyards.find(grave => grave.id === site.id);
+      const side = node && !node.contested && !node.capturing ? node.owner : null;
+      return revivalService(sim, site.serviceId, side);
+    },
+  })),
+  ...objectives.filter(site => site.kind === 'mine').map(site => ({
+    ...mineInteriors[site.id].attendant, id: 'frostpass-supply-' + site.id,
+    role: 'mine', name: site.name + ' · 后勤员',
+    status: sim => mineSupplies(sim, site.id),
+  })),
+];
 
 function distanceHint(id) {
   const [north, south] = sides.map(side => approachDistances[side].get(id));
@@ -113,6 +153,7 @@ export const frostpassMode = {
   focusOffset: [55, 475, 320],
   createSimulation: profile => createSimulation(createFrostpassRules(profile)),
   mountScene: mountFrostpassScene,
+  services,
   clock: remaining => Math.floor(remaining / 60) + ':' + String(remaining % 60).padStart(2, '0'),
   lineupHint: kind => kind === 'random' ? '40 个位置独立随机' : '10 治疗 · 8 前排 · 6 潜行 · 10 远程 · 6 机动',
   feed: sim => sim.frostEvents,

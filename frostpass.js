@@ -280,6 +280,8 @@ function updateWagons(sim, dt) {
     if (wagon.next < wagon.path.length) return true;
     sim.score[wagon.side] = Math.min(sim.scoreTarget, sim.score[wagon.side] + Frostpass.wagonSupply);
     sim.readiness[wagon.side]++;
+    const mine = sim.mines.find(site => site.id === wagon.mineId);
+    mine.lastDelivery = { time: sim.t, side: wagon.side };
     sim.allocTimer = 0;
     record(sim, nameOf(wagon.side) + '矿车到站，补充 12 兵力、1 战备');
     return false;
@@ -363,6 +365,10 @@ function updateSalvage(sim) {
     sim.readiness[cargo.side] += rewards;
     sim.allocTimer = 0;
     const material = cargo.kind === 'ore' ? '矿料' : '军资';
+    if (cargo.mineId) {
+      const mine = sim.mines.find(site => site.id === cargo.mineId);
+      mine.lastDelivery = { time: sim.t, side: cargo.side };
+    }
     record(sim, nameOf(cargo.side) + '运抵' + material + ' ' + cargo.amount + ' 份' + (rewards ? '，+' + rewards + ' 战备' : ''));
     return false;
   });
