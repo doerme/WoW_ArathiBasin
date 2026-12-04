@@ -49,15 +49,37 @@ test('阿拉希保留双倍场地，以铁匠铺为零校准据点高程和桥�
   assert.deepEqual(Sim.field, { w: 3040, h: 2280 });
   assert.deepEqual(Sim.nodes.map(({ x, y, r }) => [x, y, r]),
     layoutNodes.map(({ x, y, r }) => [x * 2, y * 2, r * 2]));
-  assert.deepEqual(NODES.map(n => terrainElevationAt(n.x, n.y) / ARATHI_HEIGHT_UNIT), [12, -6, 0, 1, 1]);
+  assert.deepEqual(NODES.map(n => terrainElevationAt(n.x, n.y) / ARATHI_HEIGHT_UNIT), [56, -66, 0, 1, 1]);
   assert.ok(terrainElevationAt(BASES.p.x, BASES.p.y) > 0);
   assert.equal(terrainElevationAt(BASES.p.x, BASES.p.y), terrainElevationAt(BASES.e.x, BASES.e.y));
   const lake = world(985, 570), bridge = world(760, 340);
   assert.ok(terrainElevationAt(lake.x, lake.y) < WATER_LEVEL);
   assert.equal(surfaceElevationAt(lake.x, lake.y), WATER_LEVEL);
   assert.equal(surfaceElevationAt(bridge.x, bridge.y) - terrainElevationAt(bridge.x, bridge.y), bridgeDeck * 2);
+  const mine = node('mine');
+  assert.ok(terrainElevationAt(mine.x, mine.y) < WATER_LEVEL);
+  assert.equal(surfaceElevationAt(mine.x, mine.y), terrainElevationAt(mine.x, mine.y));
+  assert.equal(inRiver(mine.x, mine.y), false);
   for (const [left, right] of [[0, 1], [2, 3]]) {
     assert.equal(RAMPS[left].cost1To2, RAMPS[right].cost1To2);
+  }
+});
+
+test('伐木场与矿场的四条坡道以可走坡度连接两层，可双向通行', () => {
+  const ramps = RAMPS.filter(ramp => ramp.region === 'hill' || ramp.region === 'pit');
+  assert.equal(ramps.length, 4);
+  for (const ramp of ramps) {
+    assert.ok(Math.abs(ramp.elevation2 - ramp.elevation1) / ramp.length <= 0.70, ramp.region);
+    const dx = (ramp.x2 - ramp.x1) * 24 / ramp.length;
+    const dy = (ramp.y2 - ramp.y1) * 24 / ramp.length;
+    const inside = { x: ramp.x1 - dx, y: ramp.y1 - dy, id: ramp.region + ' 内侧' };
+    const outside = { x: ramp.x2 + dx, y: ramp.y2 + dy, id: ramp.region + ' 平地' };
+    assert.equal(heightAt(inside.x, inside.y), ramp.z1);
+    assert.equal(heightAt(outside.x, outside.y), 0);
+    assert.ok(!inRiver(inside.x, inside.y) && !inRiver(outside.x, outside.y), ramp.region);
+    assert.ok(ArathiMap.clearSegment(inside, outside) && ArathiMap.clearSegment(outside, inside), ramp.region);
+    walkTo('p', inside, outside, 8);
+    walkTo('p', outside, inside, 8);
   }
 });
 
@@ -301,7 +323,7 @@ test('引桥和沙滩坡道的地形格边缘允许单位沿路离开', () => {
 test('摔伤按落差加重，滑翔和落水免伤，AI 拒绝会重伤的跳跃', () => {
   const up = world(410, 820), down = world(560, 820);
   const height = firstDropHeight(up.x, up.y, down.x, down.y, 1);
-  assert.ok(height > 36 && height <= 42);
+  assert.ok(height > 168 && height <= 174);
   assert.equal(fallDamageAtHeight('warrior', 12), 0);
   assert.equal(fallDamageAtHeight('warrior', 54), 0.25);
   assert.equal(fallDamageAtHeight('warrior', 96), 0.5);
@@ -341,8 +363,8 @@ test('远程可沿无遮拦路线跨高度射击，近战不可，离手后目�
   Sim.reset();
   const archer = Sim.add('p', 'ranged', 'steady', null, 'hunter');
   const target = Sim.add('e', 'melee', 'steady', null, 'warrior');
-  Object.assign(archer, world(420, 745));
-  Object.assign(target, world(466, 745));
+  Object.assign(archer, world(430, 745));
+  Object.assign(target, world(480, 745));
   assert.equal(Sim.canHit(archer, target), true);
   assert.equal(Sim.canHit({ ...archer, role: 'melee' }, target), false);
   Sim.shoot(archer, target);

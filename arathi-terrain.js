@@ -15,7 +15,7 @@
 
 const ARATHI_SCALE = 2;
 const ARATHI_HEIGHT_UNIT = YARD;
-const ARATHI_REFERENCE_HEIGHTS = { bs: 0, mill: 12, mine: -6, st: 1, farm: 1, p: 2, e: 2 };
+const ARATHI_REFERENCE_HEIGHTS = { bs: 0, mill: 56, mine: -66, st: 1, farm: 1, p: 2, e: 2 };
 const ARATHI_WATER_COST = 1.5;
 const layoutHeight = height => height * ARATHI_HEIGHT_UNIT / ARATHI_SCALE;
 const BASIN_FLOOR = layoutHeight(-2);
@@ -112,9 +112,7 @@ var TERRAIN = [
     shoulder: { angle: 2.08, reach: 1.38, rise: layoutHeight(24) } },
 ];
 
-/* 坡道：两端各自的高度 z1 / z2，half 是半宽。
-   刻意做得又长又陡（140～160px），从台地下到平地要真走一段，
-   跳下去就是一下，这样「跳落差」和「老实绕坡道」才有明显差别。 */
+/* z1 / z2 是两端的地形层，half 是半宽。坡道端点按地形及高差贴合。 */
 var RAMPS = [
   { x1: 760,  y1: 470, z1: 1,  x2: 760,  y2: 395, z2: 0, half: 28, bridge: true },   // 铁匠铺 · 北桥引桥
   { x1: 760,  y1: 670, z1: 1,  x2: 760,  y2: 745, z2: 0, half: 28, bridge: true },   // 铁匠铺 · 南桥引桥
@@ -131,11 +129,9 @@ var RAMPS = [
    地形边缘是 wobble 抖动出来的，手写坐标很容易正好落在一段「凹」进去的崖线上：
    坡道顶悬在崖外，人爬到顶发现脚下是平地，然后又想爬上去，于是在坡道口来回磨。
    以前「马厩绕上伐木场」卡死就是这个原因。
-   这里沿坡道轴线把两端贴回地形本身：
-     · 台地/坑那头（z≠0）贴到 terrainK ≈ 0.62 —— 稳稳踩在地形里侧
-     · 平地那头（z=0）保证在 terrainK ≥ 1.32 —— 明确在崖外
-   轴线不动，只改长度，所以画出来的坡道照样是斜的、看着就陡。 */
+   两端沿轴线贴到地形里侧及崖外。台地和矿坑的平地端再按高差延伸。 */
 var RAMP_IN_K = 0.72, RAMP_OUT_K = 1.22;
+const MAX_LAND_RAMP_GRADE = 0.70;
 
 function rampBlobOf(x, y, h) {
   let best = null, bd = 1e9;
@@ -173,11 +169,7 @@ function snapRamps() {
     if (L < 1) continue;
     ux /= L; uy /= L;
 
-    /* 两头都按地形重新定，长度就只跨崖壁和坡脚那一小段。
-       以前只有里头那头是算的、外头用死坐标，坡道会拖出两百多像素，
-       变成一大片趴在草地上的浅色色块。 */
     const inner = walkUntilK(blob, ax, ay, ux, uy, RAMP_IN_K, true);
-    // 引桥要沿着桥面多爬一段（桥本身就在水上方），台地/矿坑的坡道贴着崖壁就够
     let outer = walkUntilK(blob, ax, ay, -ux, -uy, r.bridge ? 1.32 : RAMP_OUT_K, false);
     if (r.bridge) {
       /* 引桥外端必须正好接到桥面外端，中间不能留缝。
@@ -191,6 +183,12 @@ function snapRamps() {
       if (nearB) outer = nearB.end1
         ? { x: nearB.b.x2, y: nearB.b.y2 }
         : { x: nearB.b.x1, y: nearB.b.y1 };
+    } else if (!r.bay && inner && outer) {
+      const rise = Math.abs(blob.elevation - BASIN_FLOOR);
+      const minLength = Math.ceil(rise / MAX_LAND_RAMP_GRADE);
+      if (Math.hypot(outer.x - inner.x, outer.y - inner.y) < minLength) {
+        outer = { x: inner.x - ux * minLength, y: inner.y - uy * minLength };
+      }
     }
 
     if (inner) { if (aTop) { r.x1 = inner.x; r.y1 = inner.y; } else { r.x2 = inner.x; r.y2 = inner.y; } }

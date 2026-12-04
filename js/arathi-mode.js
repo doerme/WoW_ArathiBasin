@@ -39,8 +39,9 @@ export const arathiMode = {
       const z = Math.round((sim.groundAt(n.x, n.y) - datum) / ARATHI_HEIGHT_UNIT);
       const mark = z >= 8 ? ' ▲' : z <= -4 ? ' ▼' : '';
       const height = z > 0 ? '+' + z : z;
+      const terrainView = n.id === 'mill' || n.id === 'mine' ? ' data-camera-building="' + n.id + '"' : '';
       return '<button type="button" class="nrow" data-camera-x="' + n.x +
-        '" data-camera-y="' + n.y + '" title="定位' + n.name + ' · 相对铁匠铺 Z ' + height + '">' +
+        '" data-camera-y="' + n.y + '"' + terrainView + ' title="定位' + n.name + ' · 相对铁匠铺 Z ' + height + '">' +
         '<i class="ndot" id="ndot' + i + '"></i>' +
         '<span class="nn">' + n.name + mark + '</span>' +
         '<span class="nbar"><i id="nbar' + i + '"></i></span>' +

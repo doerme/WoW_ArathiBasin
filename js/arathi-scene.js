@@ -460,6 +460,24 @@ export function mountArathiScene(view, root) {
     W: FIELD.w, H: FIELD.h, mapRoot: root, landscape, flagMeshes: new Map(),
     overviewScale: ARATHI_SCALE, focusScale: ARATHI_SCALE,
     placeGroundRing: view.placeGroundRing.bind(view),
+    focusBuilding(id) {
+      const regionId = id === 'mill' ? 'hill' : id === 'mine' ? 'pit' : null;
+      if (!regionId) return false;
+      const { cx, cy, ra, rb, elevation } = TERRAIN.find(region => region.id === regionId);
+      // 给场地轮廓和建筑留出空间，俯一点可以看到矿场坡口和坑底。
+      const minY = Math.min(elevation, BASIN_FLOOR);
+      const maxY = Math.max(elevation + 62, BASIN_FLOOR);
+      const bounds = [-ra * 1.16, ra * 1.16].flatMap(dx =>
+        [-rb * 1.16, rb * 1.16].flatMap(dz => [minY, maxY].map(y =>
+          new THREE.Vector3(cx + dx, y, cy + dz).multiplyScalar(ARATHI_SCALE))));
+      for (const ramp of RAMPS) {
+        if (ramp.region !== regionId) continue;
+        const { x2, y2 } = ramp;
+        bounds.push(new THREE.Vector3(x2, this.groundY(x2, y2), y2).multiplyScalar(ARATHI_SCALE));
+      }
+      view.focusBounds(bounds, [0, 720, 440]);
+      return true;
+    },
   });
   map.buildTerrain();
   map.buildStatics();
