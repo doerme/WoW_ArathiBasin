@@ -45,7 +45,7 @@ test('每个专精的六个主动技能可从接管入口施放并触发已配�
   for (const cls of CLASS_ORDER) {
     const initial = setup(cls);
     const entries = initial.sim.controlSkills(initial.actor);
-    assert.equal(entries.length, 6, cls);
+    assert.equal(entries.length, cls === 'retpal' ? 7 : 6, cls);
     assert.equal(entries.length, expectedSlots.flatMap(slot => CLASSES[cls].skills?.[slot] || []).length, cls);
     assert.equal(new Set(entries.map(entry => entry.id)).size, entries.length, cls);
     for (const { id, skill, target, slot } of entries) {
@@ -113,10 +113,9 @@ function castAndResolve(sim, actor, id, target) {
   sim.updateShots(1);
 }
 
-test('压制、审判与瞄准射击的强化在原目标的对应终结技命中时消耗', () => {
+test('压制与瞄准射击的强化在原目标的对应终结技命中时消耗', () => {
   for (const [cls, lead, follow] of [
     ['warrior', 'attacks:压制', 'attacks:致死打击'],
-    ['retpal', 'attacks:审判', 'attacks:裁决'],
     ['markhunter', 'burst', 'attacks:奥术射击'],
   ]) {
     const { sim, actor, enemy } = setup(cls);
@@ -160,13 +159,21 @@ test('惩戒骑按人数选择圣能终结技，敏锐贼可在暗影之舞中�
   const paladin = setup('retpal');
   const paladinSkills = CLASSES.retpal.skills;
   paladin.actor.rage = 3;
+  // v3：大招神罚天降 CD 好就优先（不吃圣能）
+  assert.equal(paladin.sim.chooseSkill(paladin.actor, paladin.enemy).s.name, '神罚天降');
+  paladin.actor.burstCd = paladin.sim.t + 40;
+  // 单目标无标记 → 风暴让位给裁决（裁决饥饿修复：风暴不再单目标吃光圣能）
   assert.equal(paladin.sim.chooseSkill(paladin.actor, paladin.enemy).s.name, '裁决');
-  const extra = paladin.sim.add('e', 'melee', 'steady', null, 'warrior');
-  Object.assign(extra, { x: paladin.enemy.x, y: paladin.enemy.y + 12 });
-  assert.equal(paladin.sim.chooseSkill(paladin.actor, paladin.enemy).s, paladinSkills.burst);
+  // 锥内 ≥2 敌 → 神圣风暴优先（喂进引爆池/多目标收益才值 3 圣能）
+  const mob = paladin.sim.add('e', 'melee', 'steady', null, 'warrior');
+  Object.assign(mob, { x: 300 + 40, y: 300, castKind: 'attack' });
+  assert.equal(paladin.sim.chooseSkill(paladin.actor, paladin.enemy).s.name, '神圣风暴');
+  paladin.actor.atkCd['神圣风暴'] = paladin.sim.t + 15;
+  // 风暴进 CD → 贴脸裁决
+  assert.equal(paladin.sim.chooseSkill(paladin.actor, paladin.enemy).s.name, '裁决');
   paladin.actor.burstCd = 0;
   castAndResolve(paladin.sim, paladin.actor, paladinSkills.burst.visualId, paladin.enemy);
-  assert.equal(paladin.actor.rage, 0);
+  assert.equal(paladin.actor.rage, 3);  // 神罚不吃圣能
 
   const { sim, actor, enemy } = setup('subtlety');
   actor.rage = 0;

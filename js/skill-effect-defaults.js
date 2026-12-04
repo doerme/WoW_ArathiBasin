@@ -54,10 +54,11 @@ export const skillEffectDefaults = {
   },
   retpal: {
     'attacks:审判': { hit: pixel('holy/holy-pillar', 0.32, 3.6, light) },
-    'attacks:十字军打击': { hit: pixel('melee/sword-slash', 0.43, 1.9, light) },
+    'attacks:光明利刃': { aoe: pixel('holy/holy-pillar', 0.32, 3.6, light) },
     'attacks:裁决': { hit: pixel('melee/heavy-cleave', 0.51, 1.9, light) },
-    burst: { aoe: pixel('melee/spin-slash', 0.60, 1.8, light) },
-    tactical: { hit: pixel('melee/hammer-smash', 0.44, 2.4, light) },
+    'attacks:神圣风暴': { aoe: pixel('melee/spin-slash', 0.60, 1.8, light) },
+    burst: { aoe: pixel('holy/holy-pillar', 0.55, 3.0, light) },
+    tactical: { aoe: pixel('holy/holy-pillar', 0.40, 3.0, light) },
     survival: { activate: holyShield },
   },
   markhunter: {

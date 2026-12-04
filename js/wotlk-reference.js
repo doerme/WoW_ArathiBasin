@@ -13,14 +13,14 @@ export const wotlkSpells = {
     "嘲讽": { spellId: 355, castMs: 0, rangeYards: [0, 30] },
   },
   "圣骑士": {
-    "十字军打击": { spellId: 35395, castMs: 0, rangeYards: [0, 5] },
+    "审判": { spellId: 53408, castMs: 0, rangeYards: [0, 20] },
+    "光明利刃": { spellId: 48881, castMs: 0, rangeYards: [0, 20] },
     "圣光闪现": { spellId: 48785, castMs: 1500, rangeYards: [0, 40] },
     "神圣震击": { spellId: 48825, castMs: 0, rangeYards: [0, 20], friendlyRangeYards: [0, 40] },
     "圣盾术": { spellId: 642, castMs: 0, rangeYards: [0, 0] },
     "神恩祝福": { spellId: 633, castMs: 0, rangeYards: [0, 40] },
     "忏悔": { spellId: 20066, castMs: 0, rangeYards: [0, 30] },
     "神圣风暴": { spellId: 53385, castMs: 0, rangeYards: [0, 0] },
-    "制裁之锤": { spellId: 10308, castMs: 0, rangeYards: [0, 10] },
   },
   "猎人": {
     "奥术射击": { spellId: 49045, castMs: 0, rangeYards: [0, 35] },

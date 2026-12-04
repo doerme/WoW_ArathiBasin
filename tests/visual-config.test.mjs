@@ -139,7 +139,7 @@ test('特效覆盖按专精、技能和阶段匹配，且保留素材默认配�
 test('六技能的默认特效均通过配置校验并可绘制，旧覆盖读取时只清除退役技能', () => {
   assert.equal(rules.validate('skill-effects', skillEffectDefaults, catalog), skillEffectDefaults);
   for (const [cls, entries] of catalog) {
-    assert.equal(entries.size, 6, cls);
+    assert.equal(entries.size, cls === 'retpal' ? 7 : 6, cls);
     for (const [id, { skill }] of entries) {
       const stages = skillEffectDefaults[cls]?.[id];
       assert.ok(stages || skill.visualScene, cls + '/' + id);

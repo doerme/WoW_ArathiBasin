@@ -447,6 +447,9 @@ var Simulation = {
       else if (p.key === 'beacon') u.beaconMul = p.val || 0;
       else if (p.key === 'zeal') { u.zealHeal = p.heal || 0.25; u.zealSpd = p.spd || 0.15; u.zealAt = p.at || 0.50; }
       else if (p.key === 'sacrifice') { u.sacMul = p.val || 0.05; u.sacR = p.radius || 30 * YARD; u.sacFloor = p.floor || 0.15; }
+      /* 惩戒骑 v3 双被动：定罪（命中叠罪印）/ 殉道之焰（被围窗口） */
+      else if (p.key === 'sin') { u.sinVal = p.val || 0.03; u.sinMax = p.stacks || 3; u.sinDur = p.dur || 8; u.sinJudgeVal = p.judge || 0.25; }
+      else if (p.key === 'martyr') { u.martyrVal = p.val || 0.12; u.martyrDR = p.dr || 0.10; u.martyrR = p.r || 10 * YARD; u.martyrMin = p.min || 2; }
       /* 奶骑 v5：道标不再是独立被动——震击（beaconGrant）奶友动态挂载，
          镜像比例从 burst 上读（v5 设计：道标随震击滚动）。 */
       if (cls.skills && cls.skills.burst && cls.skills.burst.beaconGrant) {
@@ -497,6 +500,7 @@ var Simulation = {
       else if (p.key === 'wrath') {
         u.wrathMul = p.val || 0.3; u.wrathDur = p.dur || 3;
         u.wrathCdVal = p.cd || 6; u.wrathRange = (p.range || 40) * YARD;
+        u.wrathSelfAt = p.selfAt || 0;   // 扩触发：自身单笔承伤 >15% HP 也进窗口
       }
     }
     /* 资源职业（怒气/能量）：max 上限 + start 开局初始值 + 被打回怒（坦克的命根子） */
@@ -960,6 +964,124 @@ var Simulation = {
         if (this.distanceBetween(o, t) <= 50) this.hurt(o, pool * 0.15, from, 'fire');
       }
     }
+  },
+
+  /* 定罪（惩戒骑）：命中叠罪印 —— 目标输出 -3%/层（-9% 封顶），
+     叠满 3 层即「宣判」：惩戒骑下一击 +25%（单发行刑，打完清层重计）。 */
+  applySinHit(u, t) {
+    const judged = t.sinJudge && this.t < (t.sinT || 0);
+    if (this.t >= (t.sinT || 0)) t.sinStacksN = 0;
+    t.sinStacksN = judged ? 1 : Math.min(u.sinMax || 3, (t.sinStacksN || 0) + 1);
+    t.sinJudge = false;
+    t.sinT = this.t + (u.sinDur || 8);
+    t.sinPct = u.sinVal;
+    if (!judged && t.sinStacksN >= (u.sinMax || 3)) t.sinJudge = true;
+    this.fx.push({ kind: 'skill', soft: !judged, x: t.x, y: t.y - 26, ...this.mapPosition(t), t: 0,
+      text: judged ? '行刑' : '定罪', color: '#E7A6C0' });
+  },
+
+  /* 神罚天降（惩戒骑大招）：对目标挂 8s 神罚标记 —— 每秒 0.10 神圣伤害
+     （复用 dots 通道），标记期内施术者对该目标造成的全部伤害进引爆池；
+     到期在目标处引爆，由 10 码内全部敌对单位均摊（含目标自己）。 */
+  castPenance(u, t, s) {
+    const cls = CLASSES[u.cls] || CLASSES.warrior;
+    this.mountCombat(u);
+    this.playSpellPose(u, s, 'holy');
+    t.penT = this.t + (s.markT || 8);
+    t.penBy = u;
+    t.penPool = 0;
+    this.addDot(t, { name: '神罚', dot: s.markT || 8, dotMul: s.tick || 0.10, style: 'holy', fxSchool: 'holy' }, u);
+    this.recordSkillTravel(u, t, s, 'holy', { to: this.skillTravelPoint(t, 2) });
+    u.cd = Math.max(u.cd, 0.55);
+    u.lastFightT = this.t;
+    this.stat.skills = (this.stat.skills || 0) + 1;
+    this.fx.push({ kind: 'skill', soft: false, x: t.x, y: t.y - 30, ...this.mapPosition(t), t: 0, text: s.name, color: cls.color });
+    this.fx.push({ kind: 'aoe', ...skillVisualEvent(u, s), school: 'holy', x: t.x, y: t.y, ...this.mapPosition(t), t: 0, r: 10 * YARD, color: '#FFE9A8' });
+  },
+
+  explodePenance(t) {
+    const pool = t.penPool || 0;
+    const from = (t.penBy && !t.penBy.dead) ? t.penBy : t;
+    t.penT = 0; t.penPool = 0; t.penBy = null;   // 先清账再结算：爆炸不喂自己
+    if (pool <= 0 || t.dead) return;
+    const victims = (this.units || []).filter(o => o && !o.dead && o.side !== from.side
+      && this.distanceBetween(o, t) <= 10 * YARD);
+    if (!victims.length) victims.push(t);
+    const share = pool / victims.length;
+    this.fx.push({ kind: 'aoe', school: 'holy', x: t.x, y: t.y, ...this.mapPosition(t), t: 0, r: 10 * YARD, color: '#FFE9A8' });
+    for (const v of victims) this.hurt(v, share, from, 'holy');
+    if (from !== t && from.cls) this.pushEvent(CLASSES[from.cls].name + '·神罚天降 · 引爆');
+  },
+
+  /* 神圣风暴（惩戒骑）：直线 AOE（窄锥角近似 12 码宽 × 20 码长）。
+     只命中 1 人触发圣光裁决 +solo；对神罚标记目标 +25% 喂引爆池。 */
+  castConeStorm(u, t, s) {
+    const cls = CLASSES[u.cls] || CLASSES.warrior;
+    const dx0 = t.x - u.x, dy0 = t.y - u.y;
+    const dl = Math.hypot(dx0, dy0) || 1;
+    const dx = dx0 / dl, dy = dy0 / dl;
+    this.mountCombat(u);
+    this.playSkillPose(u, s, t, 'weapon');
+    this.recordSkillTravel(u, t, s, 'holy', { to: this.skillTravelPoint(t, 2) });
+    const hits = [];
+    for (const o of this.units) {
+      if (o.dead || o.side === u.side || !this.canAffect(u, o)) continue;
+      const ox = o.x - u.x, oy = o.y - u.y;
+      const od = Math.hypot(ox, oy) || 1;
+      if (od > s.coneLen || od < 1) continue;
+      if ((ox * dx + oy * dy) / od < (s.coneDot || 0.64)) continue;
+      hits.push({ o, od });
+    }
+    hits.sort((a, b) => a.od - b.od);
+    const tax = (cls.hybrid || cls.skills.heal) ? HYBRID_DMG_TAX : 1;
+    for (const h of hits) {
+      let dmg = u.atk * (s.dmg || 1) * INSTANT_BALANCE * tax
+        * this.passiveMul(u, h.o) * this.rollProc(u) * (0.9 + Math.random() * 0.2);
+      if (s.solo && hits.length === 1) {
+        dmg *= 1 + s.solo;
+        this.fx.push({ kind: 'skill', soft: false, x: h.o.x, y: h.o.y - 26, ...this.mapPosition(h.o), t: 0, text: '圣光裁决', color: cls.color });
+      }
+      if (h.o.penT > this.t && h.o.penBy === u) dmg *= 1 + (s.markBonus || 0);
+      this.hurt(h.o, dmg, u, 'holy');
+    }
+    if (s.cost) u.rage = Math.max(0, u.rage - s.cost);
+    u.cd = Math.max(ROLES[u.role].cd * (0.9 + Math.random() * 0.2), 0.55);
+    u.swing = 1;
+    u.lastFightT = this.t;
+    this.stat.skills = (this.stat.skills || 0) + 1;
+    this.fx.push({ kind: 'aoe', ...skillVisualEvent(u, s), school: 'holy', x: u.x + dx * s.coneLen * 0.5, y: u.y + dy * s.coneLen * 0.5,
+      ...this.mapPosition(u), t: 0, r: 30, color: cls.color });
+    if (hits.length) this.fx.push({ kind: 'slash', x: (u.x + t.x) / 2, y: (u.y + t.y) / 2 - 8, ...this.mapPosition(u), t: 0, ang: Math.atan2(t.y - u.y, t.x - u.x) });
+  },
+
+  /* 神圣庇佑反炸（惩戒骑）：盾破/到期结算，伤害 = 已吸收量 + 剩余盾额，
+     由惩戒骑 10 码内所有敌人均摊 —— 打得越狠炸得越狠。 */
+  explodeBlessing(u) {
+    const amount = (u.blessAbsorb || 0) + (u.shieldHp || 0);
+    u.blessShield = false; u.blessAbsorb = 0; u.blessT = 0;
+    if (amount <= 0) return;
+    const victims = (this.units || []).filter(o => o && !o.dead && o.side !== u.side
+      && this.distanceBetween(o, u) <= 10 * YARD);
+    if (!victims.length) return;
+    const share = amount / victims.length;
+    this.fx.push({ kind: 'aoe', school: 'holy', x: u.x, y: u.y, ...this.mapPosition(u), t: 0, r: 10 * YARD, color: '#FFE9A8' });
+    this.pushEvent(CLASSES[u.cls].name + '·神圣庇佑 · 反炸');
+    for (const v of victims) this.hurt(v, share, u, 'holy');
+  },
+
+  /* per-skill 攻击射程（惩戒骑审判/光明利刃 20 码远程化）：
+     近战默认贴身 role.range*0.9；列表里带 s.range 的攻击 CD 就绪时出手半径放大。 */
+  rangedAttackReady(u, d) {
+    const list = (CLASSES[u.cls].skills && CLASSES[u.cls].skills.attacks) || [];
+    for (const a of list) {
+      const reach = a.range || a.coneLen;
+      if (!reach) continue;
+      if (a.cost && (u.rage || 0) < a.cost) continue;
+      if ((u.atkCd[a.name] || 0) > this.t) continue;
+      if (d !== undefined && d > reach) continue;
+      return true;
+    }
+    return false;
   },
 
   /* 灵魂燃烧提前结清施法者留在目标身上的持续伤害。 */
@@ -3203,6 +3325,9 @@ var Simulation = {
     }
     /* 限时吸血到期（萨满之怒）：清掉，别让 6 秒变永久 */
     if (u.leechT && this.t >= u.leechT) { u.leech = 0; u.leechT = 0; }
+    /* 惩戒骑：神罚到期引爆 / 庇佑到期反炸（盾破的即时引爆在 hurt 里）。 */
+    if (u.penT && this.t >= u.penT && !u.dead) this.explodePenance(u);
+    if (u.blessShield && u.shieldT && this.t >= u.shieldT && !u.dead) this.explodeBlessing(u);
     if (u.burstMaxHp && this.t >= u.burstT) {
       u.maxHp -= u.burstMaxHp;
       u.hp = Math.min(u.hp, u.maxHp);
@@ -3590,7 +3715,7 @@ var Simulation = {
         u.panicFrames = 0;
       }
     } else {
-      if (d > role.range * 0.9 && !rooted) {
+      if (d > role.range * 0.9 && !rooted && !(d <= 20 * YARD && this.rangedAttackReady(u, d))) {
         /* 岸边别追下水：目标泡在水里、我在岸上，追进去就是水速腰斩，
            而且「河里不打架」的上岸反射会把我拽回来 —— 岸线拉锯。
            站在岸上等：对面同样交战状态会被 shoreGoal 拉上岸，
@@ -3600,7 +3725,8 @@ var Simulation = {
           return;
         }
         this.chase(u, tgt, d, dt);
-      } else if (u.cd <= 0 && this.canHit(u, tgt)) {
+      } else if (u.cd <= 0 && this.canHit(u, tgt)
+          && (d <= role.range * 0.9 || this.rangedAttackReady(u, d))) {
         this.melee(u, tgt);
       }
     }
@@ -4211,6 +4337,7 @@ var Simulation = {
         && (!b.consumeImmolate || this.hasOwnDot(t, u, '献祭'))
         && (!b.selfHeal || u.hp < u.maxHp * 0.80);
       if (ok && b.hotStreak && !this.quickAttack(u, t, b)) ok = false;
+      if (ok && b.kind === 'penance') ok = !!t && !t.dead && this.distanceBetween(u, t) <= 20 * YARD;
       if (ok && b.aoe >= 80) {
         let near = 0;
         for (const o of this.units) {
@@ -4254,6 +4381,22 @@ var Simulation = {
     }
     const list = sk.attacks || [];
     if (!list.length) return { s: null, burst: false };
+    /* 中距缠斗（惩戒骑）：目标在贴身圈外但远程键够得着 → 直接放远程键，
+       不傻跑贴脸；远程键全在 CD 时落到常规轮转（继续走近）。 */
+    if (t && !t.dead) {
+      const d0 = Math.hypot(t.x - u.x, t.y - u.y);
+      const baseR = ROLES[u.role].range * 0.9;
+      if (d0 > baseR) {
+        const ranged = list.filter(a => a.range && d0 <= a.range
+          && (u.atkCd[a.name] || 0) <= this.t && (!a.cost || (u.rage || 0) >= a.cost)
+          && (!a.gain || (u.rage || 0) < 3));
+        if (ranged.length) {
+          const s = ranged[(u.atkIdx || 0) % ranged.length];
+          u.atkIdx = (u.atkIdx || 0) + 1;
+          return { s, burst: false };
+        }
+      }
+    }
     /* 踏风拳谱：按 form.step 声明的顺序出招，顺序本身决定伤害。
        断谱三条件：换了目标、超过 gap 秒没接上、正被控。断谱就归零重打，
        同时把 formHits 清零 —— 连招层数要靠「连续按序命中同一目标」重新攒。
@@ -4309,6 +4452,10 @@ var Simulation = {
       (a.heatFinisher && u.hotStreakHits > 0 && u.hotStreakTgt === t?.id && u.hotStreakDeaths === t.deaths) ||
       (a.petHaste && u.pet && u.pet.state !== 'dead' && this.t >= (u.pet.hasteUntil || 0)) ||
       (a.dotBonusName && !a.cost && this.hasOwnDot(t, u, a.dotBonusName)) ||
+      /* 神圣风暴：喂神罚标记目标或锥内 ≥2 敌才优先；单目标无标记让位给裁决，
+         否则风暴每轮吃光圣能，裁决一次都打不出来（实测 50 局 0 次）。 */
+      (a.coneLen && this.distanceBetween(u, t) <= a.coneLen
+        && ((t && t.penT > this.t && t.penBy === u) || this.foesNear(u, a.coneLen) >= 2)) ||
       (a.charge && this.t < u.burstT));
     if (specialty) return { s: specialty, burst: false };
 
@@ -4587,6 +4734,15 @@ var Simulation = {
       this.fx.push({ kind: 'mortal', x: t.x, y: t.y - 10, ...this.mapPosition(t), t: 0, side: u.side });
       this.pushEvent(cls.name + '·' + s.name + ' · 减疗 ' + s.healCutT + 's');
     }
+    /* 惩戒骑定罪：命中叠罪印（目标输出 -3%/层），叠满=宣判（行刑清层重计）。 */
+    if (!t.dead && !immune && u.sinVal) this.applySinHit(u, t);
+    /* 公正审判（审判命中）：软减速 -20% × 4s，不吃硬控递减。 */
+    if (s.slow && !immune) {
+      t.slowT = Math.max(t.slowT || 0, this.t + this.ccDur(t, s.slow.dur || 4));
+      t.slowMul = Math.min(t.slowMul || 0.78, s.slow.mul || 0.80);
+    }
+    /* 攻击自愈（审判 2.5%）：贴脸续航。 */
+    if (s.healOnHit) this.heal(u, u.maxHp * s.healOnHit, u);
     /* 野性成长：以施法者为中心的范围群疗。放在这里而不是 castHeal，
        是因为它是有 CD 的爆发，且要能跟伤害技能共用一次出手。 */
     this.applyCasterSkill(u, s);
@@ -4661,9 +4817,14 @@ var Simulation = {
          和治疗链的 green 链环区分开——这个是伤害弹射，蓝白色。 */
       const chainPts = s.chain ? [{ x: u.x, y: u.y - 10, ...this.mapPosition(u), worldY: u.y }, { x: t.x, y: t.y - 12, ...this.mapPosition(t), worldY: t.y }] : null;
       const travelPoints = chainPts ? [shot ? this.shotTravelOrigin(shot) : this.skillTravelPoint(u), this.skillTravelPoint(t)] : null;
+      /* 光明利刃（aoeMax）：只溅射最近的 N 个副目标；不填=旧行为（圈内全部）。 */
+      const side = [];
       for (const o of this.units) {
         if (o.dead || o.side === u.side || o === t) continue;
-        if (this.distanceBetween(o, t) <= s.aoe) {
+        if (this.distanceBetween(o, t) <= s.aoe) side.push(o);
+      }
+      if (s.aoeMax) side.sort((a, b) => this.distanceBetween(a, t) - this.distanceBetween(b, t));
+      for (const o of (s.aoeMax ? side.slice(0, s.aoeMax) : side)) {
           if (chainPts) {
             chainPts.push({ x: o.x, y: o.y - 12, ...this.mapPosition(o), worldY: o.y });
             travelPoints.push(this.skillTravelPoint(o));
@@ -4677,7 +4838,6 @@ var Simulation = {
              主目标由上面的 applySkillHit 开头挂，这里补的是周围那些。 */
           if (s.dot && this.t >= (o.immuneT || 0)) this.addDot(o, s, u);
           this.hurt(o, dmg * 0.6, u, school);
-        }
       }
       if (!chainPts) this.fx.push({ kind: 'aoe', ...skillVisualEvent(u, s), school, x: t.x, y: t.y, ...this.mapPosition(t), t: 0, r: s.aoe, color: cls.color });
       /* 即使旁边没有第二个人，也要画「施法者 → 主目标」这一节电弧。
@@ -5422,6 +5582,10 @@ var Simulation = {
     }
     /* 唤魔师高地专精：站坡道/高台打人更疼 */
     if (u.highDmgBonus && u.h === 'r') m *= 1 + u.highDmgBonus;
+    /* 定罪（惩戒骑）：被挂罪印的目标输出 -3%/层；宣判=惩戒骑下一击 +25%。 */
+    if (this.t < (u.sinT || 0) && u.sinStacksN) m *= 1 - (u.sinPct || 0.03) * u.sinStacksN;
+    if (u.martyrVal && this.foesNear(u, u.martyrR) >= u.martyrMin) m *= 1 + u.martyrVal;
+    if (t && t.sinJudge && this.t < (t.sinT || 0) && u.sinJudgeVal) m *= 1 + u.sinJudgeVal;
     return m;
   },
 
@@ -5610,6 +5774,25 @@ var Simulation = {
       this.playSpellPose(u, sv, 'nature');
       u.shieldHp = Math.max(u.shieldHp, u.maxHp * (sv.shield || 0.30));
       u.shieldT = this.t + (sv.shieldT || 8);
+      this.emitSkillEffect(u, sv, 'activate');
+      u.survCd = this.t + sv.cd;
+      u.cd = Math.max(u.cd, 0.55);
+      u.lastFightT = this.t;
+      this.stat.skills = (this.stat.skills || 0) + 1;
+      this.fx.push({ kind: 'skill', x: u.x, y: u.y - 18, t: 0, text: sv.name, color: (CLASSES[u.cls] || {}).color });
+      return true;
+    }
+    /* 神圣庇佑（惩戒骑）：-30% 受伤 6s + 50% HP 护盾；盾破/到期反炸
+       （破盾即时引爆在 hurt 的护盾分支，到期引爆在 updateUnit）。 */
+    if (sv.kind === 'blessing') {
+      if (!manual && u.hp / u.maxHp > (sv.at || 0.45)) return false;
+      this.playSpellPose(u, sv, 'holy');
+      u.blessT = this.t + (sv.drT || 6);
+      u.blessDRMul = 1 - (sv.dr || 0.30);
+      u.shieldHp = Math.max(u.shieldHp, u.maxHp * (sv.shield || 0.50));
+      u.shieldT = this.t + (sv.drT || 6);
+      u.blessShield = true;
+      u.blessAbsorb = 0;
       this.emitSkillEffect(u, sv, 'activate');
       u.survCd = this.t + sv.cd;
       u.cd = Math.max(u.cd, 0.55);
@@ -6147,7 +6330,19 @@ var Simulation = {
       }
       /* 心灵尖啸（fear）走和 stun 相同的选人逻辑：aoe 圈里 ≥2 人就群恐，
          单体时也对旗手/残血生效。恐惧的 cc 时长走统一递减。 */
-      if (tc.kind === 'stun' || tc.kind === 'fear') {
+      /* 盲目圣光（fearAll）：防御群盲 —— 圈里 ≥2 敌人才开，单人不值得交 30s CD。 */
+      if (tc.fearAll) {
+        let near = 0, nearT = null, nd = 1e9;
+        for (const o of this.units) {
+          if (o.dead || o.side === u.side || this.isHidden(o, u)) continue;
+          const od = this.distanceBetween(o, u);
+          if (od > (tc.range || u.range)) continue;
+          near++;
+          if (od < nd) { nd = od; nearT = o; }
+        }
+        if (near >= 2) tct = nearT;
+      }
+      if (tc.kind === 'stun' || (tc.kind === 'fear' && !tc.fearAll)) {
         const R = tc.range || u.range;
         /* 武器战 Playbook：风暴之锤优先留给治疗读条中（治疗加权 30）——
            断一口奶比断一口输出值钱；其余读条者次之。 */
@@ -6248,7 +6443,7 @@ var Simulation = {
       }
       /* 恐惧（死亡缠绕 / 恐惧符文）：优先恐正在读条或开旗的人，
          其次是射程内离自己最近的敌人。 */
-      if (tc.kind === 'fear') {
+      if (tc.kind === 'fear' && !tc.fearAll) {
         const R = tc.range || u.range;
         let pick = null, score = -1;
         for (const o of this.units) {
@@ -6560,6 +6755,21 @@ var Simulation = {
       if (s.selfHealPct) this.heal(u, u.maxHp * s.selfHealPct, u);
       this.fx.push({ kind: 'stun', x: tgt.x, y: tgt.y - 18, ...this.mapPosition(tgt), t: 0, color: '#8B4AE0' });
     }
+    /* 盲目圣光（惩戒骑 fearAll）：10 码内其余敌人逐个致盲（主目标走上面的单恐惧）。 */
+    if (s.fearAll) {
+      if (tgt) this.recordSkillTravel(u, tgt, s, 'holy', { to: this.skillTravelPoint(tgt, 2) });
+      let any = false;
+      for (const o of this.units) {
+        if (o.dead || o.side === u.side || o === tgt || !this.canControl(o)) continue;
+        if (this.t < (o.immuneT || 0) || this.t < (o.frenzyT || 0) || this.ccBlocked(o)) continue;
+        if (this.distanceBetween(o, u) > (s.range || u.range)) continue;
+        this.mountCombat(o);
+        o.blindT = Math.max(o.blindT || 0, this.t + s.fear);
+        this.fx.push({ kind: 'stun', x: o.x, y: o.y - 18, ...this.mapPosition(o), t: 0, color: '#FFE9A8' });
+        any = true;
+      }
+      this.fx.push({ kind: 'aoe', ...skillVisualEvent(u, s), school: 'holy', x: u.x, y: u.y, ...this.mapPosition(u), t: 0, r: s.range || u.range, color: '#FFE9A8' });
+    }
     /* 恶魔法阵：朝己方基地瞬移一段并解减速 */
     if (s.kind === 'homestep') {
       const home = this.home(u.side);
@@ -6813,6 +7023,9 @@ var Simulation = {
     const pick = { ...(requested || this.chooseSkill(u, t)) };
     pick.s = this.prepareAttack(u, t, pick.s);
     if (pick.s?.totem || pick.s?.cloneT) { this.castSelfAttack(u, pick.s); return; }
+    /* 惩戒骑专用通道：神罚标记 / 直线风暴不走常规近战命中。 */
+    if (pick.s && pick.s.kind === 'penance' && t && !t.dead) { this.castPenance(u, t, pick.s); return; }
+    if (pick.s && pick.s.coneLen && t && !t.dead) { this.castConeStorm(u, t, pick.s); return; }
     this.playSkillPose(u, pick.s, t, 'weapon');
     /* 灵魂燃烧提前结清施法者自己的持续伤害。 */
     if (pick.s && pick.s.soulburn && t && !t.dead) {
@@ -7167,6 +7380,8 @@ var Simulation = {
       t.sleepT = 0;
       this.fx.push({ kind: 'stun', x: t.x, y: t.y - 18, ...this.mapPosition(t), t: 0, color: '#FFE9A8' });
     }
+    /* 神罚引爆池（惩戒骑）：标记期内施术者对该目标造成的全部伤害入账。 */
+    if (t.penT > this.t && from === t.penBy && dmg > 0) t.penPool = (t.penPool || 0) + dmg;
     /* 牺牲光环（奶骑）：队友受伤时，30 码内 HP>50% 的牺牲光环骑士替其
        承担 5%（队友少挨这 5%，骑士多挨这 5%）。骑士血量 <15% 自动停手；
        _sacLock 防止转移来的伤害再触发别的骑士的光环（连环套）。
@@ -7186,6 +7401,10 @@ var Simulation = {
     /* 常驻减伤（坚韧一家）：只有数据里填了 key:'pdr' 的被动才有值，
        没填的职业 pDr = 0，行为与改动前完全一致。 */
     if (t.pDr) dmg *= 1 - t.pDr;
+    /* 神圣庇佑（惩戒骑）：6 秒窗口 -30% 受伤（护盾另算）。 */
+    if (this.t < (t.blessT || 0)) dmg *= (t.blessDRMul || 1);
+    /* 殉道之焰（惩戒骑）：被围时受伤 -10%。 */
+    if (t.martyrVal && this.foesNear(t, t.martyrR) >= t.martyrMin) dmg *= 1 - t.martyrDR;
     // 猎人印记：全队对这个目标的伤害都吃 +8%，不是只有猎人自己
     if (t.markT > this.t && t.markDmg > 0) dmg *= 1 + t.markDmg;
     /* 烙印：目标带魔法烙印时法术伤害 +5%，带物理烙印时物理伤害 +5%。
@@ -7265,8 +7484,16 @@ var Simulation = {
       const ab = Math.min(t.shieldHp, dmg);
       t.shieldHp -= ab;
       dmg -= ab;
-      if (t.shieldHp <= 0.01) { t.shieldHp = 0; t.shieldT = 0; }
+      if (t.blessShield) t.blessAbsorb = (t.blessAbsorb || 0) + ab;
+      if (t.shieldHp <= 0.01) { t.shieldHp = 0; t.shieldT = 0; if (t.blessShield) this.explodeBlessing(t); }
       if (ab > 0.5) this.fx.push({ kind: 'absorb', x: t.x, y: t.y - 8, ...this.mapPosition(t), t: 0 });
+    }
+    /* 复仇之怒扩触发（惩戒骑）：自身单笔承伤 >15% HP 也进增伤窗口。 */
+    if (t.wrathMul && (t.wrathSelfAt || 0) > 0 && dmg >= t.maxHp * t.wrathSelfAt
+        && from && from !== t && this.t >= (t.wrathCd || 0)) {
+      t.wrathT = this.t + (t.wrathDur || 3);
+      t.wrathCd = this.t + (t.wrathCdVal || 6);
+      this.fx.push({ kind: 'skill', x: t.x, y: t.y - 18, ...this.mapPosition(t), t: 0, text: '复仇之怒', color: (CLASSES[t.cls] || {}).color });
     }
     /* 被打回怒：坦克的怒气主来源。0.6 秒节流 ——
        被十几个人围着打也不能一秒攒满，否则「围殴」等于给对面送资源。 */
