@@ -33,6 +33,7 @@ const skillModelItems = Object.fromEntries(Object.keys(skillModelLinks).map(type
 ]));
 const skillModelSelection = {};
 const endpoint = 'api/visual-config';
+const readOnly = !['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
 const tabs = [...document.querySelectorAll('[data-type]')];
 const states = Object.fromEntries(Object.keys(files).map(key => [key, {
   draft: {}, saved: '{}', etag: null, status: '正在读取配置', error: false, busy: true, loading: true, recovery: null,
@@ -102,10 +103,10 @@ function renderPresets() {
   $('gear-preset').disabled = $('gear-copy').disabled = $('gear-rename').disabled = $('gear-delete').disabled = !preset;
   $('gear-preset-note').hidden = items.length < 2;
   const specTemplate = equipment.specTemplateFor(cls);
-  $('gear-spec-template').hidden = !specTemplate;
+  $('gear-spec-template').hidden = readOnly || !specTemplate;
   if (specTemplate) $('gear-apply-spec').textContent = '套用「' + specTemplate.name + '」';
   const template = currentTemplate();
-  $('gear-template').hidden = !template;
+  $('gear-template').hidden = readOnly || !template;
   if (template) {
     $('gear-apply-template').textContent = '套用「' + template.name + '」';
     $('gear-template-source').href = template.source.url;
@@ -142,7 +143,7 @@ const gearButtons = new Map();
 for (const [group, slots] of gearGroups) {
   for (const slot of slots) {
     const button = gearButton('gear-slot');
-    button.setAttribute('aria-controls', 'gear-choices');
+    button.setAttribute('aria-controls', readOnly ? 'gear-availability' : 'gear-choices');
     button.addEventListener('click', () => {
       gearSlot = slot;
       gearNotice('');
@@ -162,29 +163,30 @@ function gearNotice(message) {
 function renderEquipmentFields() {
   const outfit = currentPreset()?.slots || {};
   const allowsOffHand = equipment.allowsOffHand(outfit);
+  let help = '';
   for (const [slot, button] of gearButtons) {
     const item = equipment.item(outfit[slot]);
     let label = item?.name || '默认外观';
     if (slot === 'offHand' && outfit.mainHand && !item) label = allowsOffHand ? '空置' : '主手占用';
     describeGear(button, slot, item, equipment.slots[slot], label);
     button.setAttribute('aria-pressed', String(slot === gearSlot));
+    if (readOnly && slot === gearSlot) help = item?.detail ? label + ' · ' + item.detail : label;
   }
 
-  let choices = equipment.choices(cls, CLASS_FAMILY[cls], gearSlot);
-  let help = '';
-  if (gearSlot === 'offHand') {
+  let choices = readOnly ? [] : equipment.choices(cls, CLASS_FAMILY[cls], gearSlot);
+  if (!readOnly && gearSlot === 'offHand') {
     if (!choices.length) help = '该专精没有副手款式。';
     else if (!allowsOffHand) {
       help = outfit.mainHand ? '当前主手占用双手。' : '请先选择单手主武器。';
       choices = [];
     }
-  } else if (gearSlot === 'mainHand' && outfit.offHand) {
+  } else if (!readOnly && gearSlot === 'mainHand' && outfit.offHand) {
     help = '切换到双手武器或卸下主手时，副手也会卸下。';
   }
   $('gear-slot-title').textContent = equipment.slots[gearSlot] + '外观';
   $('gear-availability').textContent = help;
   $('gear-availability').hidden = !help;
-  $('gear-remove').hidden = !outfit[gearSlot];
+  $('gear-remove').hidden = readOnly || !outfit[gearSlot];
   const source = equipment.item(outfit[gearSlot])?.source;
   const link = $('gear-item-source');
   link.hidden = !source;
@@ -192,6 +194,7 @@ function renderEquipmentFields() {
     link.href = source.url;
     link.textContent = source.version + ' · ' + (source.ensemble ? '套装物品 ' : '物品 ') + source.itemId + ' ↗';
   }
+  if (readOnly) return;
   const list = $('gear-choices');
   const focused = list.contains(document.activeElement) ? document.activeElement.dataset.appearance : undefined;
   const buttons = choices.map(item => {
@@ -270,9 +273,9 @@ function renderSkillModelFields() {
   $('summon-action').hidden = !action;
   $('summon-action').textContent = action;
   $('skill-model-scale').placeholder = defaults.scale;
-  $('skill-model-scale').value = model.scale ?? '';
+  $('skill-model-scale').value = model.scale ?? (readOnly ? defaults.scale : '');
   $('skill-model-color').placeholder = defaults.color;
-  $('skill-model-color').value = model.color ?? '';
+  $('skill-model-color').value = model.color ?? (readOnly ? defaults.color : '');
   $('preview-name').textContent = defaults.name;
 }
 
@@ -312,15 +315,16 @@ function renderFields() {
     const formDefault = unitForm({ cls }, 0, {});
     options($('form'), [['', '默认 · ' + formNames[formDefault]], ...Object.entries(formNames)], model.form);
     $('model-scale').placeholder = '1';
-    $('model-scale').value = model.scale ?? '';
+    $('model-scale').value = model.scale ?? (readOnly ? 1 : '');
     $('model-color').value = model.color ?? '';
     const baseGear = defaultEquipment({ cls, role: CLASSES[cls].role }, form);
     options($('grip'), [['', '默认 · ' + gripNames[baseGear.grip]], ...grips.map(grip => [grip, gripNames[grip]])], model.equipment?.grip);
-    options($('weapon'), weapons.map(weapon => [weapon, weaponNames[weapon]]), model.equipment?.weapon);
+    options($('weapon'), weapons.map(weapon => [weapon, weaponNames[weapon]]), model.equipment?.weapon ?? baseGear.weapon);
     const holdsEquipment = isWearableForm(form);
-    $('grip').disabled = !holdsEquipment;
+    const grip = model.equipment?.grip ?? (readOnly ? baseGear.grip : undefined);
+    $('grip').disabled = readOnly || !holdsEquipment;
     $('equipment-help').hidden = holdsEquipment;
-    $('weapon-field').hidden = !holdsEquipment || !weaponGrips.has(model.equipment?.grip);
+    $('weapon-field').hidden = !holdsEquipment || !weaponGrips.has(grip);
     const savedPresets = own(JSON.parse(states['spec-equipment'].saved), cls);
     $('model-weapon-note').hidden = !holdsEquipment || !savedPresets?.some(preset => preset.slots.mainHand);
     $('preview-name').textContent = CLASSES[cls].name + ' · ' + formNames[form];
@@ -351,7 +355,9 @@ function renderFields() {
       const scene = stage === 'scene';
       const base = scene ? undefined : pixelEffectFor(event, {});
       const fx = settings();
-      const model = Object.hasOwn(sceneModels, fx?.effect);
+      const sceneFx = readOnly && scene ? sceneEffectFor(event, current().draft) : undefined;
+      const pixels = readOnly ? (scene ? sceneFx?.pixel : pixelEffectFor(event, current().draft)) : undefined;
+      const model = readOnly ? Boolean(sceneFx && !pixels) : Object.hasOwn(sceneModels, fx?.effect);
       const defaultName = scene ? sceneModels[event.fxScene] : base?.[0].meta.name ?? '无特效';
       $('effect-legend').textContent = scene ? '范围特效' : '像素特效';
       options($('effect'), [
@@ -361,15 +367,15 @@ function renderFields() {
         ...VISUAL_RULES.effects.map(key => [key, pixelEffects[key].meta.name + ' · ' + key]),
       ], fx === null ? 'off' : fx?.effect);
       $('legacy-range').hidden = fx !== undefined || !hasLegacyRange();
-      $('effect-options').hidden = !fx;
+      $('effect-options').hidden = readOnly ? !sceneFx && !pixels : !fx;
       $('fx-color-field').hidden = !model;
       $('fx-palette-fields').hidden = model;
       $('fx-scale').placeholder = model ? '1' : base?.[1] ?? '0.4';
       $('fx-speed').placeholder = model ? '1' : base?.[2] ?? '2';
-      $('fx-scale').value = fx?.scale ?? '';
-      $('fx-speed').value = fx?.speed ?? '';
+      $('fx-scale').value = fx?.scale ?? (readOnly ? pixels?.[1] ?? 1 : '');
+      $('fx-speed').value = fx?.speed ?? (readOnly ? pixels?.[2] ?? 1 : '');
       $('fx-color').value = fx?.color ?? '';
-      $('palette').value = fx?.palette?.join(', ') ?? '';
+      $('palette').value = (fx?.palette ?? pixels?.[3]?.palette)?.join(', ') ?? '';
     }
     $('preview-name').textContent = (currentSkill?.skill.name || CLASSES[cls].name) + (stage ? ' · ' + stageNames[stage] : '');
   }
@@ -401,7 +407,7 @@ function updateActions() {
   $('reload').textContent = dirty
     ? (state.recovery === 'conflict' ? '放弃草稿并重新读取' : '保留草稿并重试')
     : '重试读取';
-  $('status').textContent = error || state.status || (dirty ? '有未保存的修改' : '已读取配置');
+  $('status').textContent = error || state.status || (dirty ? '有未保存的修改' : readOnly ? '已读取发布配置' : '已读取配置');
   $('status').classList.toggle('error', Boolean(error) || state.error);
 }
 
@@ -459,7 +465,7 @@ function updatePreview() {
         modelPreview = createModelPreview($('model-view'));
       } catch {
         modelPreviewFailed = true;
-        $('model-empty').textContent = '当前浏览器无法打开 3D 预览，可以继续编辑外观。';
+        $('model-empty').textContent = '当前浏览器无法打开 3D 预览。';
         $('model-empty').hidden = false;
       }
     }
@@ -546,7 +552,7 @@ function updateSpellPreview(invalid) {
   note.hidden = ready;
   $('replay').disabled = !ready;
   if (!ready) {
-    note.textContent = invalid ? '修正参数后可预览' : effect ? '当前浏览器无法打开 3D 预览，可以继续编辑。' : '此技能的范围表现已关闭';
+    note.textContent = invalid ? '修正参数后可预览' : effect ? '当前浏览器无法打开 3D 预览。' : '此技能的范围表现已关闭';
     return;
   }
   const { skill, stages } = entry();
@@ -589,7 +595,7 @@ async function load(key, { discard = false } = {}) {
         notice = error.status === 404 ? outdatedService : '已从文件读取配置。保存接口暂不可用，可保留草稿并重试。';
       }
     }
-    snapshot ??= await readConfig(key, 'config/' + files[key]);
+    snapshot ??= await readConfig(key, new URL('../config/' + files[key], import.meta.url));
     const saved = JSON.stringify(snapshot.data);
     if (dirty && !discard && saved !== state.saved && saved !== draft) {
       state.etag = null;
@@ -618,7 +624,7 @@ async function load(key, { discard = false } = {}) {
 }
 
 async function save() {
-  if ($('save').disabled) return;
+  if (!canWrite || $('save').disabled) return;
   const key = type, state = current();
   const snapshot = JSON.stringify(state.draft);
   state.busy = true;
@@ -687,14 +693,18 @@ $('skill-model').addEventListener('change', ({ target }) => {
   renderFields();
 });
 $('stage').addEventListener('change', event => { stage = event.target.value; renderFields(); });
-$('effect').addEventListener('change', ({ target: { value } }) => {
+function onEdit(id, event, handler) {
+  if (!readOnly) $(id).addEventListener(event, handler);
+}
+
+onEdit('effect', 'change', ({ target: { value } }) => {
   const previous = stage === 'scene' ? undefined : settings();
   setEffect(value === '' ? undefined : value === 'off' ? null : { ...previous, effect: value });
   draftChanged(true);
 });
 const readNumber = input => input.value === '' ? (input.validity.badInput ? NaN : undefined) : Number(input.value);
 for (const [id, field] of [['skill-model-scale', 'scale'], ['skill-model-color', 'color']]) {
-  $(id).addEventListener('input', ({ target }) => {
+  onEdit(id, 'input', ({ target }) => {
     const model = { ...settings() };
     const value = field === 'scale' ? readNumber(target) : target.value.trim() || undefined;
     if (value === undefined) delete model[field];
@@ -704,7 +714,7 @@ for (const [id, field] of [['skill-model-scale', 'scale'], ['skill-model-color',
   });
 }
 for (const [id, name] of [['fx-scale', 'scale'], ['fx-speed', 'speed'], ['palette', 'palette'], ['fx-color', 'color']]) {
-  $(id).addEventListener('input', ({ target }) => {
+  onEdit(id, 'input', ({ target }) => {
     const updated = { ...settings() };
     const trimmed = target.value.trim();
     const value = name === 'palette' ? (trimmed ? trimmed.split(',').map(color => color.trim()) : undefined)
@@ -715,16 +725,16 @@ for (const [id, name] of [['fx-scale', 'scale'], ['fx-speed', 'speed'], ['palett
     draftChanged();
   });
 }
-$('form').addEventListener('change', ({ target }) => { updateModel({ form: target.value || undefined }); draftChanged(true); });
-$('model-scale').addEventListener('input', ({ target }) => { updateModel({ scale: readNumber(target) }); draftChanged(); });
-$('model-color').addEventListener('input', ({ target }) => { updateModel({ color: target.value.trim() || undefined }); draftChanged(); });
-$('grip').addEventListener('change', ({ target }) => {
+onEdit('form', 'change', ({ target }) => { updateModel({ form: target.value || undefined }); draftChanged(true); });
+onEdit('model-scale', 'input', ({ target }) => { updateModel({ scale: readNumber(target) }); draftChanged(); });
+onEdit('model-color', 'input', ({ target }) => { updateModel({ color: target.value.trim() || undefined }); draftChanged(); });
+onEdit('grip', 'change', ({ target }) => {
   const grip = target.value;
   const weapon = bucket()?.equipment?.weapon || 'sword';
   updateModel({ equipment: grip ? (weaponGrips.has(grip) ? { grip, weapon } : { grip }) : undefined });
   draftChanged(true);
 });
-$('weapon').addEventListener('change', ({ target }) => {
+onEdit('weapon', 'change', ({ target }) => {
   updateModel({ equipment: { grip: $('grip').value, weapon: target.value } });
   draftChanged();
 });
@@ -733,18 +743,18 @@ $('gear-preset').addEventListener('change', ({ target }) => {
   gearNotice('');
   renderFields();
 });
-$('gear-new').addEventListener('click', () => {
+onEdit('gear-new', 'click', () => {
   addPreset();
   gearNotice('');
   draftChanged(true);
 });
-$('gear-copy').addEventListener('click', () => {
+onEdit('gear-copy', 'click', () => {
   const { name, slots } = currentPreset();
   addPreset(name + ' 副本', slots);
   gearNotice('');
   draftChanged(true);
 });
-$('gear-delete').addEventListener('click', () => {
+onEdit('gear-delete', 'click', () => {
   const id = currentPreset().id;
   const remaining = presets().filter(preset => preset.id !== id);
   if (remaining.length) current().draft[cls] = remaining;
@@ -754,14 +764,14 @@ $('gear-delete').addEventListener('click', () => {
   draftChanged(true);
   $(remaining.length ? 'gear-preset' : 'gear-new').focus();
 });
-$('gear-rename').addEventListener('click', () => {
+onEdit('gear-rename', 'click', () => {
   $('gear-preset-name').value = currentPreset().name;
   $('gear-preset-name').setCustomValidity('');
   $('gear-rename-dialog').showModal();
   $('gear-preset-name').select();
 });
-$('gear-preset-name').addEventListener('input', event => event.target.setCustomValidity(''));
-$('gear-rename-form').addEventListener('submit', event => {
+onEdit('gear-preset-name', 'input', event => event.target.setCustomValidity(''));
+onEdit('gear-rename-form', 'submit', event => {
   event.preventDefault();
   const input = $('gear-preset-name');
   const name = input.value.trim();
@@ -771,27 +781,27 @@ $('gear-rename-form').addEventListener('submit', event => {
   $('gear-rename-dialog').close();
   draftChanged(true);
 });
-$('gear-rename-cancel').addEventListener('click', () => $('gear-rename-dialog').close());
-$('gear-apply-spec').addEventListener('click', () => {
+onEdit('gear-rename-cancel', 'click', () => $('gear-rename-dialog').close());
+onEdit('gear-apply-spec', 'click', () => {
   const template = equipment.specTemplateFor(cls);
   const preset = currentPreset() || addPreset(template.name);
   preset.slots = { ...template.slots };
   gearNotice('');
   draftChanged(true);
 });
-$('gear-apply-template').addEventListener('click', () => {
+onEdit('gear-apply-template', 'click', () => {
   const template = currentTemplate();
   const preset = currentPreset() || addPreset(template.name);
   preset.slots = { ...preset.slots, ...template.slots };
   gearNotice('');
   draftChanged(true);
 });
-$('gear-choices').addEventListener('click', event => {
+onEdit('gear-choices', 'click', event => {
   const choice = event.target.closest('button[data-appearance]');
   if (choice) changeGear(choice.dataset.appearance);
 });
-$('gear-remove').addEventListener('click', () => changeGear());
-$('restore').addEventListener('click', () => {
+onEdit('gear-remove', 'click', () => changeGear());
+onEdit('restore', 'click', () => {
   if (isEquipment()) currentPreset().slots = {};
   else if (isSkillModel()) setSkillModel({});
   else if (isModel()) delete current().draft[cls];
@@ -799,7 +809,7 @@ $('restore').addEventListener('click', () => {
   gearNotice('');
   draftChanged(true);
 });
-$('save').addEventListener('click', save);
+onEdit('save', 'click', save);
 $('reload').addEventListener('click', () => load(type, { discard: current().recovery === 'conflict' }));
 $('replay').addEventListener('click', updatePreview);
 $('pose').addEventListener('change', updatePreview);
@@ -812,12 +822,22 @@ window.addEventListener('beforeunload', event => {
   }
 });
 
+if (readOnly) {
+  document.body.dataset.readOnly = '';
+  for (const element of document.querySelectorAll('[data-edit-only]')) element.hidden = true;
+  for (const input of $('configuration-fields').querySelectorAll('input')) input.readOnly = true;
+  for (const id of ['effect', 'form', 'weapon']) $(id).disabled = true;
+  $('palette').removeAttribute('aria-describedby');
+  $('palette').placeholder = $('fx-color').placeholder = $('model-color').placeholder = '默认配色';
+  $('manage-summon').textContent = '查看召唤物';
+  $('manage-transformation').textContent = '查看变身';
+}
 renderFields();
-if (['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)) {
+if (!readOnly) {
   try {
     const res = await fetch(endpoint, { cache: 'no-store' });
     canWrite = res.ok && (await res.json()).enabled === true;
   } catch { /* A static host has no configuration API. */ }
 }
-$('capability').textContent = canWrite ? '本地文件编辑' : '预览模式 · 使用本机 Node.js 服务可保存';
+$('capability').textContent = readOnly ? '线上只读' : canWrite ? '本地文件编辑' : '预览模式 · 使用本机 Node.js 服务可保存';
 await Promise.all(Object.keys(files).map(key => load(key)));

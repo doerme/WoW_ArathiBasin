@@ -43,6 +43,9 @@ button:disabled, select:disabled { opacity: 0.5; }
 button[aria-pressed="true"], button.primary { background: #e1c484; border-color: #e1c484; color: #242017; }
 :focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
 .help, #capability, #preview-name, .file-name, #status { color: var(--muted); font-size: 13px; }
+body[data-read-only] #capability { color: var(--gold); }
+body[data-read-only] .fields select:disabled { appearance: none; opacity: 1; }
+body[data-read-only] .fields input::placeholder { color: var(--muted); opacity: 1; }
 .file-name { font: 12px/1.6 Consolas, monospace; overflow-wrap: anywhere; }
 #status { margin: 6px 0 12px; min-height: 1.55em; }
 #status.error { color: #ffb49b; }

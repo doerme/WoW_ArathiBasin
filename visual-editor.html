@@ -36,10 +36,10 @@
         <button type="button" class="tab" data-type="spec-models" aria-pressed="false" disabled>专精模型</button>
         <button type="button" class="tab" data-type="spec-equipment" aria-pressed="false" disabled>装备管理</button>
       </nav>
-      <span id="capability" role="status">正在读取本地配置</span>
+      <span id="capability" role="status">正在初始化配置页</span>
     </div>
     <div class="workspace">
-      <section class="settings" aria-label="配置表单">
+      <section class="settings" aria-label="配置详情">
         <div class="fields" id="configuration-fields">
           <label class="field" id="spec-field">职业专精<select id="spec"></select></label>
           <div id="effect-fields">
@@ -50,7 +50,7 @@
               <legend id="effect-legend">像素特效</legend>
               <label class="field">阶段<select id="stage"></select></label>
               <label class="field">表现<select id="effect"></select></label>
-              <p id="legacy-range" class="help" hidden>默认表现沿用已保存的像素范围设置。恢复默认可清除该设置。</p>
+              <p id="legacy-range" class="help" hidden>默认表现沿用已保存的像素范围设置。<span data-edit-only>恢复默认可清除该设置。</span></p>
               <div id="effect-options" hidden>
                 <div class="paired">
                   <label class="field">大小<input id="fx-scale" type="number" step="0.01" inputmode="decimal"></label>
@@ -58,7 +58,7 @@
                 </div>
                 <div id="fx-palette-fields">
                   <label class="field">配色<input id="palette" type="text" spellcheck="false" autocomplete="off" aria-describedby="palette-help"></label>
-                  <p class="help" id="palette-help">用逗号分隔 2–12 个 #RRGGBB 色值，留空时使用默认配色。</p>
+                  <p class="help" id="palette-help" data-edit-only>用逗号分隔 2–12 个 #RRGGBB 色值，留空时使用默认配色。</p>
                 </div>
                 <label class="field" id="fx-color-field" hidden>颜色<input id="fx-color" type="text" spellcheck="false" autocomplete="off" placeholder="#RRGGBB"></label>
               </div>
@@ -85,13 +85,13 @@
             </div>
             <label class="field">握法<select id="grip"></select></label>
             <label class="field" id="weapon-field">武器<select id="weapon"></select></label>
-            <p class="help" id="equipment-help" hidden>该形态不显示武器。切回可穿戴形态时，可继续使用已选装备。</p>
-            <p class="help" id="model-weapon-note" hidden>装备管理已配置主手。这里设置的是主手槽空置时采用的外观。</p>
+            <p class="help" id="equipment-help" hidden>该形态不显示武器。<span data-edit-only>切回可穿戴形态时，可继续使用已选装备。</span></p>
+            <p class="help" id="model-weapon-note" hidden>此处显示主手槽空置时采用的武器外观。</p>
           </fieldset>
           <fieldset id="equipment-fields" aria-label="配装" hidden>
             <div class="gear-presets">
               <label class="field">试穿预设<select id="gear-preset"></select></label>
-              <div class="actions preset-actions">
+              <div class="actions preset-actions" data-edit-only>
                 <button type="button" id="gear-new">新建</button>
                 <button type="button" id="gear-copy">复制</button>
                 <button type="button" id="gear-rename">重命名</button>
@@ -108,7 +108,7 @@
             </div>
             <h3 id="gear-slot-title">头盔外观</h3>
             <p id="gear-availability" class="help" hidden></p>
-            <div id="gear-choices" class="gear-choices" role="group" aria-labelledby="gear-slot-title"></div>
+            <div id="gear-choices" class="gear-choices" role="group" aria-labelledby="gear-slot-title" data-edit-only></div>
             <a id="gear-item-source" class="gear-source" target="_blank" rel="noreferrer" hidden></a>
             <button type="button" id="gear-remove" hidden>卸下装备</button>
             <p id="gear-change" class="help" role="status" hidden></p>
@@ -118,8 +118,8 @@
           <div class="file-name" id="file-name"></div>
           <p id="status" role="status"></p>
           <div class="actions">
-            <button type="button" id="save" class="primary" disabled>保存配置</button>
-            <button type="button" id="restore" disabled>恢复默认</button>
+            <button type="button" id="save" class="primary" data-edit-only disabled>保存配置</button>
+            <button type="button" id="restore" data-edit-only disabled>恢复默认</button>
             <button type="button" id="reload" hidden>重试读取</button>
           </div>
         </div>
