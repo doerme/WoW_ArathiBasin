@@ -11,6 +11,7 @@ var EPIC_MOUNT_SPEED = 2;
    折算，而是统一用 MOUNT_SPEED 绝对速度 —— 现实里也没人骑马比马本身快。 */
 var MOUNT_SPEED = 84;
 var MOUNT_COMBAT_DELAY = 3;
+const MOUNT_THREAT_DELAY = 3;
 var SPELL_RELEASE_POSE_TIME = 0.30;
 const CONTROL_JUMP_DURATION = 0.5;
 const CONTROL_JUMP_HEIGHT = 10;
@@ -1000,6 +1001,7 @@ var Simulation = {
     u.order = null; u.orderReflexT = 0; u.orderAt = 0;  // 复活后重新由指挥官受令
     this.dismount(u);
     u.mountCombatUntil = 0;
+    u.mountThreatUntil = 0;
     u.nav = null;
     u.lastRamp = null;
     u.revengeT = 0; u.fightHoldT = 0;
@@ -3647,7 +3649,12 @@ var Simulation = {
     // 守护德在长途徒步中会进入旅行形态，开局的短暂等待也按全程形态估算。
     const travelSpeed = footSpeed * (1 + (u.travelMul || 0));
     const shortTrip = !u.mounted && remaining / travelSpeed <= this.mountCastTime + remaining / ridingSpeed;
-    if (shortTrip || this.mountBlocked(u) || this.foeNearby(u, Math.max(60, u.range + 18))) {
+    const blocked = shortTrip || this.mountBlocked(u);
+    // 敌人在警戒范围边缘来回进出时，先继续徒步，等威胁消失后再读条。
+    if (!blocked && this.foeNearby(u, Math.max(60, u.range + 18))) {
+      u.mountThreatUntil = this.t + MOUNT_THREAT_DELAY;
+    }
+    if (blocked || this.t < u.mountThreatUntil) {
       if (u.mounted || u.mountCastUntil) this.dismount(u);
       return false;
     }

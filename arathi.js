@@ -1827,21 +1827,23 @@ var ArathiRules = {
       if (waypoint) return { ...waypoint, water: false };
     }
     const shallowCost = dist(u.x, u.y, tx, ty) * ARATHI_WATER_COST;
-    if (!mustBridge && !fromIsland && !toIsland && !crossesIsland
+    if (!mustBridge && !fromIsland && !toIsland && !crossesIsland && !ArathiMap.onBridgeAt(tx, ty)
         && (!r || shallowCost < r.cost) && ArathiMap.clearSegment(u, target)) {
       return { ...target, water: true };
     }
     if (!r) {
-      // 找不到桥路也别一头扎进水里：先往最近的桥头靠，到了再重新规划
+      // 直达不了桥时先去同一岸的桥头，弯曲的外岸用岸边小道相连。
       let best = null, bd = 1e9;
       for (const b of ArathiMap.bridges) {
         for (const p of [{ x: b.x1, y: b.y1 }, { x: b.x2, y: b.y2 }]) {
+          if (ArathiMap.inIsland(p.x, p.y) !== fromIsland) continue;
           const d = Math.hypot(u.x - p.x, u.y - p.y);
           if (d < bd) { bd = d; best = p; }
         }
       }
-      return best ? { x: best.x, y: best.y, water: false }
-                  : { x: tx, y: ty, water: true };
+      if (!best) return { ...target, water: true };
+      const [waypoint] = fromIsland ? [] : arathiObstacleRoute(u, best, ArathiMap.shoreTrail);
+      return { ...(waypoint || best), water: false };
     }
 
     if (Math.hypot(u.x - r.ax, u.y - r.ay) > 18 * ARATHI_SCALE) return { x: r.ax, y: r.ay, water: false };
