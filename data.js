@@ -151,6 +151,11 @@ var CLASS_FAMILY = {
    heal    无 CD 治疗，队友低于阈值时优先放；
    burst   有 CD 的偏大招。
    伤害倍率以「两招平均≈1」为准，避免远程整体输出突然翻倍。 */
+/* 读条节奏系数：data.js 里的 cast 秒数保留「原版相对比例」作设计基准，
+   引擎实际读条 = cast × CAST_PACE。战场的节奏比正式服快（硬控 1~2s、
+   爆发 CD 18~25s），2 秒读条在这个节奏里根本读不完——实测恢复萨完成率
+   81% 但痛苦术系读条压力最大。0.6 = 1.5s→0.9s、2s→1.2s、2.5s→1.5s。 */
+var CAST_PACE = 0.6;
 var CLASSES = {
   /* 武器战：第一套「攒耗资源」的技能模型。
      循环层不再是「两招轮流用」，而是一招攒怒、一招耗怒：
@@ -1142,13 +1147,19 @@ var CLASSES = {
     ],
     skills: {
       resource: { name: '精华', max: 5, start: 3, color: '#67E8C8' },
-      attacks: [{ name: '活化烈焰', dmg: 0.45, gain: 1, allyHeal: 0.10, allyRange: 25 * YARD, style: 'fire' }],
-      heal: { name: '回响', handGlowSchool: 'nature', pct: 0.10, range: HEAL_RANGE, at: 0.82, cast: 1.5, selfAt: 0.60,
-        echoMark: true, cost: 2, cd: 9 },
-      breath: { name: '梦境吐息', handGlowSchool: 'nature', pct: 0.12, cd: 22, cost: 2, cast: 1.5, chargeHeal: true,
+      /* 恩护身份证：全场唯一「移动读条」的治疗。
+         活化烈焰 0.9s（×CAST_PACE）边跑边读：25 码内有掉血队友就改成治疗
+         （allyHeal），没有就当输出攒精华。不再瞬发——瞬发让它要么白赚机动
+         要么数值缩水，移动读条才是「机动奶」的真形态。
+         群抬强项：梦境吐息锥形 6 人，需要站位的群体大治疗，和活化烈焰形成
+         「跑着单奶 + 站定群抬」的节奏。 */
+      attacks: [{ name: '活化烈焰', dmg: 0.45, gain: 1, allyHeal: 0.18, allyRange: 25 * YARD, cast: 1.5, moveCast: true, style: 'fire' }],
+      heal: { name: '回响', handGlowSchool: 'nature', pct: 0.14, range: HEAL_RANGE, at: 0.82, cast: 1.5, selfAt: 0.60,
+        echoMark: true, cost: 2, cd: 7 },
+      breath: { name: '梦境吐息', handGlowSchool: 'nature', pct: 0.15, cd: 22, cost: 1, cast: 1.5, chargeHeal: true,
         chargeTime: 1.5, coneHeal: 18 * YARD, targets: 6, essReduce: 6, minTargets: 2,
         hot: { key: 'dream', dur: 5, tick: 1, total: 0.10 } },
-      burst: { name: '时光停滞', handGlowSchool: 'arcane', actionPose: 'spell', cd: 120, dmg: 0.15, burstT: 6, burstMul: 1, timeStop: true },
+      burst: { name: '时光停滞', handGlowSchool: 'arcane', actionPose: 'spell', cd: 90, dmg: 0.15, burstT: 6, burstMul: 1, timeStop: true },
       survival: { kind: 'scaleshield', name: '鳞片屏障', cd: 35, shield: 0.30, shieldT: 8, at: 0.50 },
       mobility: { kind: 'hover', name: '振翅滑翔', cd: 28, dur: 8, slowImmune: 8, dragonSwift: true },
     },
