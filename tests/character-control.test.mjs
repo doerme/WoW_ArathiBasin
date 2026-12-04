@@ -135,6 +135,9 @@ test('压制、审判与瞄准射击的强化在原目标的对应终结技命�
 
 test('神圣震击触发一次瞬发圣光闪现，治疗链读取首跳目标上的本方激流', () => {
   const paladin = setup('hpal');
+  /* 闪现三态：满能优先升格神光术。要验证震击触发窗（圣光术），
+     先把圣能清掉，保证走的 hp1 分支。 */
+  paladin.actor.rage = 0;
   castAndResolve(paladin.sim, paladin.actor, 'burst', paladin.ally);
   assert.ok(paladin.actor.swiftHealT > paladin.sim.t);
   castAndResolve(paladin.sim, paladin.actor, 'heal', paladin.ally);

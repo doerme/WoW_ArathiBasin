@@ -155,7 +155,7 @@ test('霜狼山谷南北扩展，堡垒和两类哨塔按各自尺寸生成', ()
   assert.equal(unit.y, from.y);
   sim.goTo(unit, forts.e.rally, 1);
   assert.ok(unit.y > previousHeight, '南端行军超出了旧地图边界');
-  assert.ok(Math.abs(pathLength([from, unit]) - 40.74) < 1e-9);
+  assert.ok(Math.abs(pathLength([from, unit]) - 42.0) < 1e-9);
   for (let i = 0; i < (sim.mountCastTime + 1) * 20; i++) sim.step(1 / 20);
   assert.ok(unit.y > previousHeight);
   assert.ok(pathLength([from, unit]) > 1);

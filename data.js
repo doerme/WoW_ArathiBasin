@@ -167,31 +167,49 @@ var CLASSES = {
      不会出现「攒了 3 下还差 5 点」的尴尬帧。 */
   warrior: {
     name: '武器战', color: '#C69B6D', role: 'melee',
-    stat: { hp: 1.12, atk: 1.05, spd: 0.97 },
+    stat: { hp: 1.12, atk: 1.05, spd: 1.00 },
     passive: [
-      { key: 'pdr', name: '坚韧', val: 0.12, desc: '受伤 -12%' },
-      { key: 'veng', name: '复仇', val: 0.25, desc: '挨打后 3 秒内下次攻击 +25%' },
-      { key: 'exec', name: '处决', val: 0.15, at: 0.35, desc: '对血量低于 35% 的目标伤害 +15%' },
+      /* 突然死亡：每 5 次出手亮一次（确定性计数，同增强萨风怒的路子），
+         下一次致死打击免费且 +30% —— 概率改计数，避免欧非局方差，指标可测。 */
+      { key: 'suddendeath', name: '突然死亡', every: 5, bonus: 0.30,
+        desc: '每 5 次出手：下一次致死打击不耗怒气且伤害 +30%' },
+      /* 乘胜追击：命中斩杀线内（<35%）目标 → 返还 20 怒；
+         若击杀目标 → 冲锋 CD 清零 + 回复 20% 血量。
+         残局追击加速器，敌人健康时这个被动不存在。 */
+      { key: 'execmom', name: '乘胜追击', val: 20, at: 0.35, killPct: 0.20,
+        desc: '命中血量低于 35% 的目标：返还 20 怒气；若击杀：冲锋 CD 清零并回复 20% 血量' },
+      /* 摧枯拉朽：连续打同一目标伤害递增，换目标清零 —— 双手巨剑
+         「一剑比一剑重」，同时反向拉动 AI 集火不横跳。 */
+      { key: 'rampage', name: '摧枯拉朽', val: 0.10, max: 3,
+        desc: '连续攻击同一目标伤害递增 +10%/层（最多 3 层），换目标清零' },
     ],
     skills: {
-      resource: { name: '怒气', max: 100, start: 20, color: '#C69B6D' },
+      resource: { name: '怒气', max: 100, start: 0, color: '#C69B6D' },
       attacks: [
         { name: '压制', dmg: 0.65, gain: 20, empowers: { skill: '致死打击', bonus: 0.18, duration: 6 },
           desc: '积攒 20 怒，强化对该目标的下一次致死打击' },
         { name: '致死打击', dmg: 1.40, cost: 40, healCut: 0.5, healCutT: 3 },
       ],
-      burst: { name: '剑刃风暴', cd: 25, dmg: 1.90, aoe: 80 },
+      /* 剑刃风暴（重做）：引导形态技。原版 6s/每秒一跳/8 码/可移动/免疫失控。
+         战场换算：4s 引导 × 每秒 1 跳 × 16 码（48px，原版 8 码÷近战 5 码 × 我方近战 10 码），每跳 0.55 伤害 + 5 怒。
+         paceless：引导时长是玩法本体（原版 8s 也没缩），不吃 CAST_PACE。
+         ccImmune：减速/定身/眩晕/恐惧/缴械/沉默全免 —— 伤害打不断，唯一
+         停止方式是死亡。可移动、保命技可用，攻击技锁定。AI 战略：被控时开
+         （解控追杀）、贴身治疗在 8 码内时开（压制奶量）、人多时开（AoE 收割）。 */
+      burst: { name: '剑刃风暴', cd: 30, cast: 4, paceless: true, channel: true, tick: 1,
+        dmg: 0.55, radius: 16 * YARD, aoe: 16 * YARD, rageGain: 5, moveChannel: true, ccImmune: true,
+        storm: true, style: 'storm', desc: '引导 4 秒旋风斩：每秒对 16 码内所有敌人造成伤害并 +5 怒；期间可移动，免疫减速/定身/眩晕/恐惧/缴械/沉默，只有死亡能停下你。' },
       tactical: {
         kind: 'stun', name: '风暴之锤', actionPose: 'other', cd: 22, dmg: 0.50,
         cc: 1.2, range: 20 * YARD, style: 'storm', desc: '20 码内眩晕 1.2 秒',
       },
       survival: {
-        kind: 'dr', name: '剑在人在', cd: 40, dr: 0.25, drT: 5, reflect: 0.15, at: 0.45,
+        kind: 'dr', name: '剑在人在', cd: 35, dr: 0.25, drT: 5, reflect: 0.15, at: 0.45,
         desc: '减伤 25% 持续 5 秒，期间反弹 15% 伤害',
       },
       mobility: {
-        kind: 'charge', name: '冲锋', cd: 12, dash: 100, slow: 2.0, at: 62,
-        desc: '冲向 62 码内的目标，命中减速 40% 持续 2 秒',
+        kind: 'charge', name: '冲锋', cd: 12, dash: 100, slow: 2.0, at: 62, rageGain: 10,
+        desc: '冲向单个目标（AI 只在约 21 码外使用），命中减速 40% 持续 2 秒并获得 10 怒气',
       },
     },
   },
@@ -199,7 +217,7 @@ var CLASSES = {
      打不动人，也打不死 —— 价值是用时间换点：站住旗圈、驱逐、扛住集火。 */
   pwar: {
     name: '防护战', color: '#8C9BA5', role: 'melee',
-    stat: { hp: 1.18, atk: 0.70, spd: 0.94 },
+    stat: { hp: 1.18, atk: 0.70, spd: 1.00 },
     passive: [
       { key: 'pdr', name: '盾牌精通', val: 0.12, desc: '受伤 -12%' },
       { key: 'ccres', name: '钢铁意志', val: 0.30, desc: '被控制时间 -30%' },
@@ -225,7 +243,7 @@ var CLASSES = {
 
   paladin: {
     name: '圣骑士', color: '#F48CBA', role: 'melee',
-    stat: { hp: 1.08, atk: 0.95, spd: 0.98 },
+    stat: { hp: 1.08, atk: 0.95, spd: 1.00 },
     active: { name: '神圣护盾', cd: 20, dr: 0.60, drT: 6, knock: 60, desc: '6 秒减伤 40% 并震退身边敌人' },
     passive: [{ name: '光环', desc: '附近友军脱战回血 +30%' }, { name: '忠诚', desc: '守自家点时移速 +10%' }],
     skills: {
@@ -238,23 +256,37 @@ var CLASSES = {
   /* 奶骑（神圣骑）：治疗量和其他四个治疗持平，差别在「手套」。
      圣光道标把奶队友的 50% 复制给自己，所以团战里越奶越硬；
      圣盾术是唯一的保命窗口，保护之手改成可给自己/队友放的功能技能。 */
+  /* 奶骑 v5（样板间 2026-12-04 定稿）：核心机制 = 道标镜像经济。
+     震击奶友 → 该友军成道标 6s，所有治疗 50% 镜像流向道标；
+     闪现三态：圣光闪现（读条12%）→ 圣光术（震击触发瞬发18%）→ 神光术（满3圣能瞬发24%）。
+     神恩祝福 = 保护之手+圣疗融合（回50%血+减伤30%）；忏悔 = 30码软控瘫痪3s受伤即醒。
+     三被动：神圣壁垒（HP+10%+受击+1能）/ 狂热圣光（HP<50%治疗+25%移速+15%）/
+     牺牲光环（HP>50%时30码内友军受伤5%转移给自己）。不做爆发技。 */
   hpal: {
     name: '奶骑', color: '#F48CBA', role: 'melee',
+    stat: { hp: 1.10 },   // 神圣壁垒：板甲奶身份，30 专精唯一板甲奶比布皮奶硬一档
     active: { name: '圣盾术', cd: 40, dr: 1, drT: 5, cleanse: true, immune: true, desc: '解负面 + 免疫伤害 5 秒' },
     passive: [
-      { name: '光环', desc: '附近友军脱战回血 +30%' },
-      { key: 'beacon', name: '圣光道标', val: 0.5, desc: '对友方的治疗有 50% 复制给自己' },
-      { name: '净化', desc: '自身减疗时间减半' },
+      { key: 'holyBarrier', name: '神圣壁垒', desc: 'HP +10%，受击 +1 圣能（2 秒冷却，转移伤害同样触发）' },
+      { key: 'zeal', name: '狂热圣光', heal: 0.25, spd: 0.15, at: 0.50, desc: 'HP <50% 时治疗 +25%、移速 +15%' },
+      { key: 'sacrifice', name: '牺牲光环', val: 0.05, radius: 30 * YARD, floor: 0.15, desc: 'HP >50% 时，30 码内友军受到伤害的 5% 转移给自己' },
     ],
     skills: {
-      attacks: [{ name: '十字军打击', dmg: 1.05 }],
-      // 圣光闪现：16% × 117 血 / 1.5 秒读条 ≈ 11.5 hp/s，和另外四个治疗统一
-      heal: { name: '圣光闪现', pct: 0.16, range: HEAL_RANGE, at: 0.80, cast: 1.5, selfAt: 0.55 },
-      burst: { name: '神圣震击', cd: 18, dmg: 0.90, allyHeal: 0.15, allyRange: HEAL_RANGE, style: 'holy',
-        swiftHeal: 7, desc: '治疗友军或伤害敌人，随后一发圣光闪现可瞬发' },
+      /* 圣能：十字军打击 +1 / 震击 +1 / 受击 +1（神圣壁垒）；唯一出口：神光术耗 3 */
+      resource: { name: '圣能', max: 3, start: 0, color: '#F48CBA', onHurt: 1, onHurtGap: 2 },
+      attacks: [{ name: '十字军打击', dmg: 1.05, gain: 1, desc: '近战攒圣能——只有贴脸能放，攒能要冒挨打风险' }],
+      /* 圣光闪现三态：pct 12% 是镜像定价（挂道标时目标+镜像等效 18%）；
+         hp1 = 震击触发窗（圣光术，瞬发×1.5）；hp3 = 满能（神光术，瞬发×2 耗 3 能） */
+      heal: { name: '圣光闪现', pct: 0.12, range: HEAL_RANGE, at: 0.80, cast: 1.5, selfAt: 0.55,
+        hp1: { name: '圣光术', pctMul: 1.5 }, hp3: { name: '神光术', pctMul: 2, cost: 3 } },
+      burst: { name: '神圣震击', cd: 7, dmg: 0.95, allyHeal: 0.14, allyRange: HEAL_RANGE, style: 'holy',
+        swiftHeal: 8, beaconGrant: 6, desc: '治疗友军（该友军成为圣光道标 6 秒）或伤害敌人；释放后下一个圣光闪现瞬发且效果 +50%（圣光术）' },
       survival: { kind: 'dr', name: '圣盾术', handGlowSchool: 'holy', actionPose: 'spell', cd: 40, dr: 1, drT: 5, at: 0.45, cleanse: true, immune: true, desc: '解负面 + 免疫伤害 5 秒' },
-      support: { name: '保护之手', cd: 40, range: HEAL_RANGE, dr: 0.30, drT: 4, allyAt: 0.60, selfAt: 0.45, desc: '给最危险的友军（也可自己）减伤 30% / 4 秒' },
-      interrupt: { kind: 'kick', name: '责难', cd: 22, silence: 2, range: 20 * YARD, style: 'holy', desc: '打断目标读条并锁神圣/自然/暗影系 2 秒' },
+      /* 神恩祝福：保护之手+圣疗术融合技 */
+      support: { name: '神恩祝福', cd: 60, range: HEAL_RANGE, healPct: 0.30, dr: 0.30, drT: 4, allyAt: 0.50, selfAt: 0.40, desc: '给友军或自己回复 30% 血 + 减伤 30%/4 秒' },
+      /* 忏悔：全沙盘第一个「受伤即醒」软控——瘫痪不断读条不算硬控递减，
+         但被打瞬间清醒，落点最好在团队集火开始前 */
+      interrupt: { kind: 'sleep', name: '忏悔', cd: 30, cc: 3, range: 30 * YARD, style: 'holy', desc: '30 码瘫痪 3 秒（软控：受到任何伤害立即解除）' },
     },
   },
   /* 惩戒骑：第三套资源模型 —— 3 点圣能。
@@ -290,7 +322,7 @@ var CLASSES = {
   /* 旧猎人模型：只留数据供老存档读取（LEGACY_CLASS.hunter → markhunter），不再上场。 */
   hunter: {
     name: '猎人', color: '#AAD372', role: 'ranged',
-    stat: { hp: 0.94, atk: 1.06, spd: 1.02 },
+    stat: { hp: 0.94, atk: 1.06, spd: 1.00 },
     active: { name: '瞄准射击', fxSchool: 'physical', cd: 18, dmg: 2.30, desc: '超远高伤，优先打残血' },
     passive: [{ name: '鹰眼', desc: '视野 +20%，更早触发警报' }, { name: '处决', desc: '目标低于 35% 血时伤害 +25%' }],
     skills: {
@@ -327,7 +359,7 @@ var CLASSES = {
      鱼叉把人拉近、蛛网自己定人、假死清仇恨让敌人改目标，脱战吃喝更稳。 */
   survhunter: {
     name: '生存猎', color: '#8FBC5A', role: 'melee',
-    stat: { hp: 1.02, atk: 1.06, spd: 1.12 },
+    stat: { hp: 1.02, atk: 1.06, spd: 1.00 },
     fall: 0.7,   // 野外求生：跳落差伤害减轻
     pet: { name: '狩猎伙伴', hp: 60, dmg: 0.32, atkSpd: 2.2, keep: 26, recallAt: 0.30, respawn: 15 },
     passive: [
@@ -356,7 +388,7 @@ var CLASSES = {
      不为它单独开大分支。 */
   bmhunter: {
     name: '兽王猎', color: '#D2A679', role: 'ranged',
-    stat: { hp: 0.98, atk: 1.08, spd: 1.02 },
+    stat: { hp: 0.98, atk: 1.08, spd: 1.00 },
     // 宠物承担主要输出，倒刺射击提高其普通撕咬频率。
     pet: { name: '宠物', hp: 70, dmg: 0.60, atkSpd: 1.8, keep: 26,
       recallAt: 0.30, respawn: 15, color: '#D2A679' },
@@ -390,7 +422,7 @@ var CLASSES = {
   },
   rogue: {
     name: '盗贼', color: '#FFF468', role: 'scout',
-    stat: { hp: 0.92, atk: 1.10, spd: 1.12 },
+    stat: { hp: 0.92, atk: 1.10, spd: 1.00 },
     fall: 0.5,   // 轻身：跳落差伤害减半
     /* 潜行：真隐身。脱战 wait 秒后自动进入，移速 speed 倍；
        默认谁也看不见，只有贴到 detect（5 码）以内才有 seeRate 的几率被某个
@@ -424,7 +456,7 @@ var CLASSES = {
      刀扇多线流血，波波稳定。单体偏弱、多目标才显威力。 */
   assassin: {
     name: '刺杀贼', color: '#D8D62C', role: 'scout',
-    stat: { hp: 0.96, atk: 1.02, spd: 1.08 },
+    stat: { hp: 0.96, atk: 1.02, spd: 1.00 },
     fall: 0.5,
     stealth: {
       speed: 0.78, detect: 5 * YARD, seeChance: 0.45,
@@ -451,7 +483,7 @@ var CLASSES = {
      暗影之舞开一轮 6 秒窗口倾泻；团战有奶就打不动，别往人堆里挤。 */
   subtlety: {
     name: '敏锐贼', color: '#E8D34A', role: 'scout',
-    stat: { hp: 0.94, atk: 1.10, spd: 1.14 },
+    stat: { hp: 0.94, atk: 1.10, spd: 1.00 },
     fall: 0.5,
     stealth: {
       speed: 0.82, detect: 5 * YARD, seeChance: 0.45,
@@ -517,7 +549,7 @@ var CLASSES = {
      消散=自锁减伤（4 秒不能动，换 40% 减伤），沉默专挑会施法的人。 */
   shadowpriest: {
     name: '暗牧', color: '#8A2BE2', role: 'ranged',
-    stat: { hp: 0.98, atk: 1.00, spd: 0.98 },
+    stat: { hp: 0.98, atk: 1.00, spd: 1.00 },
     passive: [
       { key: 'dotboost', name: '暗影亲和', val: 0.15, desc: '所有 DoT 伤害 +15%' },
       { key: 'leech', name: '吸血鬼之触', val: 0.10, desc: '造成伤害的 10% 回自身生命' },
@@ -572,7 +604,7 @@ var CLASSES = {
      熔岩爆裂追加烈焰震击伤害，雷霆风暴提供近身击退。 */
   elsham: {
     name: '元素萨', color: '#2E9BE6', role: 'ranged',
-    stat: { hp: 0.90, atk: 1.10, spd: 0.98 },
+    stat: { hp: 0.90, atk: 1.10, spd: 1.00 },
     passive: [
       { key: 'dotboost', name: '烈焰蔓延', val: 0.15, desc: 'DoT 伤害 +15%' },
       { key: 'castBonus', name: '元素余韵', val: 0.10, desc: '读条伤害 +10%' },
@@ -596,7 +628,7 @@ var CLASSES = {
      冰霜震击负责定身。 */
   ensham: {
     name: '增强萨', color: '#1E7FC4', role: 'melee',
-    stat: { hp: 1.00, atk: 1.04, spd: 1.02 },
+    stat: { hp: 1.00, atk: 1.04, spd: 1.00 },
     passive: [
       { key: 'windfury', name: '风怒武器', every: 3, mul: 0.60, desc: '每 3 次出手追加一发 0.6 倍攻击' },
       { key: 'castBonus', name: '元素武器', val: 0.08, desc: '元素伤害 +8%' },
@@ -616,7 +648,7 @@ var CLASSES = {
   },
   mage: {
     name: '法师', color: '#3FC7EB', role: 'ranged',
-    stat: { hp: 0.88, atk: 1.12, spd: 0.98 },
+    stat: { hp: 0.88, atk: 1.12, spd: 1.00 },
     active: { name: '炎爆术', cd: 18, dmg: 1.90, aoe: 60, desc: '高伤并小范围溅射' },
     passive: [{ name: '奥术智慧', desc: '增益效果 +25%' }, { name: '闪现', desc: '首次低于 25% 血时后撤' }],
     skills: {
@@ -629,7 +661,7 @@ var CLASSES = {
   },
   warlock: {
     name: '术士', color: '#8788EE', role: 'ranged',
-    stat: { hp: 0.94, atk: 1.05, spd: 0.96 },
+    stat: { hp: 0.94, atk: 1.05, spd: 1.00 },
     active: { name: '召唤地狱火', fxSchool: 'fire', cd: 25, dmg: 1.60, aoe: 90, desc: '范围压制' },
     passive: [{ name: '吸取生命', desc: '造成伤害时回血 15%' }, { name: '黑暗契约', desc: '血越低伤害越高，最多 +20%' }],
     skills: {
@@ -642,7 +674,7 @@ var CLASSES = {
   },
   monk: {
     name: '武僧', color: '#00FF98', role: 'melee',
-    stat: { hp: 0.98, atk: 1.00, spd: 1.08 },
+    stat: { hp: 0.98, atk: 1.00, spd: 1.00 },
     active: { name: '神鹤引项踢', cd: 18, dmg: 1.40, aoe: 80, desc: '范围伤害并短时闪避' },
     passive: [{ name: '轻盈', desc: '坡道/涉水移速 +15%' }, { name: '真气', desc: '脱战回血 +20%' }],
     skills: {
@@ -660,7 +692,7 @@ var CLASSES = {
      风火雷电的 cloneT 是分身追击、业报之触的 karmaT 是延期反弹，都是新机制。 */
   wwmonk: {
     name: '踏风僧', color: '#00FF98', role: 'melee',
-    stat: { hp: 0.96, atk: 1.04, spd: 1.12 },
+    stat: { hp: 0.96, atk: 1.04, spd: 1.00 },
     passive: [
       { key: 'food', name: '真气', val: 0.20, desc: '脱战吃喝恢复 +20%' },
       { key: 'formmaster', name: '拳谱大师', val: 0.03, desc: '拳谱连招每层 +3%，最多 15%' },
@@ -690,7 +722,7 @@ var CLASSES = {
      所以织雾必须打伤害才奶得满，但奶法完全不同于戒律牧。 */
   mwmonk: {
     name: '织雾僧', color: '#7DE8B8', role: 'melee',
-    stat: { hp: 0.98, atk: 0.90, spd: 1.06 },
+    stat: { hp: 0.98, atk: 0.90, spd: 1.00 },
     passive: [
       { key: 'food', name: '真气', val: 0.20, desc: '脱战吃喝恢复 +20%' },
       { key: 'mister', name: '迷雾之赐', val: 0.10, desc: '所有治疗量 +10%（已计入技能系数）' },
@@ -716,7 +748,7 @@ var CLASSES = {
   },
   druid: {
     name: '德鲁伊', color: '#FF7C0A', role: 'melee',
-    stat: { hp: 1.02, atk: 0.98, spd: 1.06 },
+    stat: { hp: 1.02, atk: 0.98, spd: 1.00 },
     fall: 0.5,   // 野性轻盈：跳落差伤害减半
     active: { name: '熊形态', cd: 20, dr: 0.60, drT: 8, taunt: 120, desc: '8 秒减伤并嘲讽附近敌人' },
     passive: [{ name: '旅行姿态', desc: '非战斗移速 +20%' }, { name: '自然愈合', desc: '脱战回血 +40%' }, { name: '野性轻盈', desc: '跳落差伤害减半' }],
@@ -736,7 +768,7 @@ var CLASSES = {
      原来的「40% 减伤 / 40 秒 CD」铁鬃已移除，避免两套减伤并存。 */
   gdruid: {
     name: '守护德', color: '#FF7C0A', role: 'melee',
-    stat: { hp: 1.18, atk: 0.67, spd: 0.92 },
+    stat: { hp: 1.18, atk: 0.67, spd: 1.00 },
     active: { name: '狂暴回复', cd: 22, selfHeal: 0.20, dr: 0.20, drT: 5, desc: '回 20% 生命并减伤 20% 持续 5 秒' },
     passive: [
       { key: 'pdr', name: '厚皮', val: 0.10, desc: '受伤 -10%' },
@@ -760,7 +792,7 @@ var CLASSES = {
      猛虎之怒加快连击点循环，疾奔帮助转火。 */
   fdruid: {
     name: '野性德', color: '#FF9A2E', role: 'melee',
-    stat: { hp: 1.02, atk: 1.05, spd: 1.14 },
+    stat: { hp: 1.02, atk: 1.05, spd: 1.00 },
     fall: 0.5,   // 野性轻盈：跳落差伤害减半
     stealth: {
       speed: 0.88, detect: 5 * YARD, seeChance: 0.45,
@@ -797,7 +829,7 @@ var CLASSES = {
      生命之树形态三被动把治疗量抬上去，代价是输出伤害 -15%。 */
   rdruid: {
     name: '恢复德', color: '#7CFF6B', role: 'melee',
-    stat: { hp: 1.02, atk: 0.98, spd: 1.06 },
+    stat: { hp: 1.02, atk: 0.98, spd: 1.00 },
     fall: 0.5,
     active: { name: '野性成长', cd: 20, groupHot: { dur: 8, tick: 4, total: 0.12 }, healRange: 100, desc: '范围内友军 8 秒内持续回血' },
     passive: [
@@ -836,7 +868,7 @@ var CLASSES = {
      本次只补一次（防批量刷 DoT）。台风击退，日光术封锁范围内的施法。 */
   bdruid: {
     name: '平衡德', color: '#9D7BD8', role: 'ranged',
-    stat: { hp: 1.42, atk: 1.12, spd: 0.96 },
+    stat: { hp: 1.42, atk: 1.12, spd: 1.00 },
     fall: 0,   // 振翅：免疫落差伤害；枭兽形态约束见 passive（无治疗技能）
     active: { name: '星辰坠落', cd: 60, aura: 10, auraDps: 0.13, r: 30 * YARD,
       auraMoonfire: 0.10, desc: '10 秒内以自身为圆心 40 码每秒 AOE，每跳 10% 自动补月火' },
@@ -877,7 +909,7 @@ var CLASSES = {
   },
   dk: {
     name: '死亡骑士', color: '#C41E3A', role: 'melee',
-    stat: { hp: 1.14, atk: 1.02, spd: 0.94 },
+    stat: { hp: 1.14, atk: 1.02, spd: 1.00 },
     active: { name: '死亡缠绕', cd: 10, dmg: 1.20, heal: 0.25, desc: '伤害敌人或治疗友军' },
     passive: [{ name: '冰霜之咬', desc: '攻击附带减速' }, { name: '亡者之韧', desc: '受到治疗 +15%' }],
     skills: {
@@ -922,7 +954,7 @@ var CLASSES = {
      防战的断崖测试（0.70→64%、0.73→100%）证明坦克 atk 多 0.03 就碾压输出。 */
   bdk: {
     name: '鲜血DK', color: '#C41E3A', role: 'melee',
-    stat: { hp: 1.16, atk: 0.63, spd: 0.92 },
+    stat: { hp: 1.16, atk: 0.63, spd: 1.00 },
     active: { name: '吸血鬼之血', cd: 22, selfHeal: 0.20, dr: 0.20, drT: 8, desc: '回 20% 生命并减伤 20% 持续 8 秒' },
     passive: [
       { key: 'healTaken', name: '亡者之韧', val: 0.15, desc: '受到治疗 +15%' },
@@ -942,7 +974,7 @@ var CLASSES = {
   },
   dh: {
     name: '恶魔猎手', color: '#A330C9', role: 'scout',
-    stat: { hp: 0.94, atk: 1.08, spd: 1.12 },
+    stat: { hp: 0.94, atk: 1.08, spd: 1.00 },
     fall: 0,     // 滑翔：跳落差完全无伤
     active: { name: '疾影冲刺', cd: 10, dmg: 1.50, dash: 120, desc: '冲刺穿过单位并获得短暂闪避' },
     passive: [{ name: '恶魔之敏', desc: '击杀后移速 +30%' }, { name: '滑翔', desc: '跳落差免疫伤害' }],
@@ -956,7 +988,7 @@ var CLASSES = {
   },
   evoker: {
     name: '唤魔师', color: '#33937F', role: 'ranged',
-    stat: { hp: 0.94, atk: 1.02, spd: 1.02 },
+    stat: { hp: 0.94, atk: 1.02, spd: 1.00 },
     fall: 0,     // 展翼滑翔：跳落差完全无伤
     active: { name: '龙息术', cd: 20, dmg: 1.80, aoe: 100, desc: '扇形伤害并打断开旗' },
     passive: [{ name: '高地专精', desc: '高台/坡道伤害 +10%' }, { name: '翼行', desc: '展翼滑翔，跳落差免疫伤害' }],
@@ -973,7 +1005,7 @@ var CLASSES = {
      读条职业拿法术反制（打断），闪现是向后位移。 */
   firemage: {
     name: '火法', color: '#FF7A29', role: 'ranged',
-    stat: { hp: 0.88, atk: 1.14, spd: 0.98 },
+    stat: { hp: 0.88, atk: 1.14, spd: 1.00 },
     passive: [
       { key: 'ignite', name: '点燃', dur: 4, val: 0.35, splash: 0.15, r: 50, desc: '火系命中累计点燃，4 秒到期爆开' },
       { key: 'hotstreak', name: '炽热连击', hits: 2, dur: 6, mul: 1.30, desc: '同目标连续 2 次火系命中后炎爆瞬发 ×1.3' },
@@ -994,7 +1026,7 @@ var CLASSES = {
   /* 冰法：寒冰箭挂减速，冰枪打减速/定身目标加成；寒冰指确定性触发。 */
   frostmage: {
     name: '冰法', color: '#66C2FF', role: 'ranged',
-    stat: { hp: 0.90, atk: 1.08, spd: 0.98 },
+    stat: { hp: 0.90, atk: 1.08, spd: 1.00 },
     passive: [
       { key: 'shatter', name: '碎裂', val: 0.30, desc: '对定身目标伤害 +30%' },
       { key: 'frostfinger', name: '寒冰指', every: 3, mul: 1.60, desc: '每 3 次寒冰箭后冰枪瞬发强化' },
@@ -1016,7 +1048,7 @@ var CLASSES = {
   /* 痛苦术：多 DoT 并行；灵魂燃烧提前收割，恶魔之门是全队转场工具。 */
   affwarlock: {
     name: '痛苦术', color: '#8B4AE0', role: 'ranged',
-    stat: { hp: 0.94, atk: 1.06, spd: 0.96 },
+    stat: { hp: 0.94, atk: 1.06, spd: 1.00 },
     passive: [
       { key: 'leech', name: '吸取生命', val: 0.15, desc: '造成伤害的 15% 回血' },
       { key: 'darkpact', name: '黑暗契约', val: 0.20, desc: '自身血量越低伤害越高，最多 +20%' },
@@ -1037,7 +1069,7 @@ var CLASSES = {
   /* 毁灭术：献祭作为增伤灯，混乱之箭吃掉献祭并穿透减伤，爆燃让烧尽瞬发。 */
   deswarlock: {
     name: '毁灭术', color: '#6B4FD8', role: 'ranged',
-    stat: { hp: 0.92, atk: 1.10, spd: 0.96 },
+    stat: { hp: 0.92, atk: 1.10, spd: 1.00 },
     passive: [
       { key: 'backdraft', name: '爆燃', dur: 4, desc: '混乱之箭后 4 秒烧尽瞬发' },
       { key: 'voidwalker', name: '虚空行者', val: 0.15, desc: '范围伤害 −15%' },
@@ -1058,7 +1090,7 @@ var CLASSES = {
   /* 浩劫：混乱打击攒怒、刃舞/眼棱耗怒；眼棱完整引导触发恶魔变形。 */
   havoc: {
     name: '浩劫', color: '#A330C9', role: 'scout',
-    stat: { hp: 0.96, atk: 1.10, spd: 1.10 },
+    stat: { hp: 0.96, atk: 1.10, spd: 1.00 },
     fall: 0,
     passive: [
       { key: 'demonspeed', name: '恶魔之敏', val: 0.30, desc: '击杀后移速 +30%' },
@@ -1084,7 +1116,7 @@ var CLASSES = {
        根因有三层：atk 0.92 偏高、灵魂切削 aoe 高频命中、痛苦转化 30%
        把受伤变成护盾形成永动。atk 压到 0.84，痛苦转化降到 18%，
        灵魂切削去掉治疗、降为单体小 aoe，目标输出 240~270、治疗归零。 */
-    stat: { hp: 1.10, atk: 0.84, spd: 1.02 },
+    stat: { hp: 1.10, atk: 0.84, spd: 1.00 },
     fall: 0,
     passive: [
       { key: 'pdr', name: '恶魔监视', val: 0.10, desc: '受伤 −10%' },
@@ -1109,7 +1141,7 @@ var CLASSES = {
      硬控打断进冷却；大招窗口内直接满蓄且不可打断；精华可缩短吐息冷却。 */
   devastation: {
     name: '湮灭', color: '#33937F', role: 'ranged',
-    stat: { hp: 0.92, atk: 1.06, spd: 1.02 },
+    stat: { hp: 0.92, atk: 1.06, spd: 1.00 },
     fall: 0,
     passive: [
       { key: 'highground', name: '高地专精', val: 0.10, desc: '高处伤害 +10%' },
@@ -1135,7 +1167,7 @@ var CLASSES = {
      蓄力机制与湮灭共用：安全时满蓄 150%，贴脸低蓄 60%，硬控打断进冷却。 */
   preservation: {
     name: '恩护', color: '#4FAF8E', role: 'ranged',
-    stat: { hp: 0.94, atk: 0.98, spd: 1.02 },
+    stat: { hp: 0.94, atk: 0.98, spd: 1.00 },
     hybrid: true,
     fall: 0,
     passive: [
@@ -1215,7 +1247,9 @@ var SPEC_COMBOS = {
 
 // 交战侧重与各战场的主、备岗位。技能顺序和资源条件沿用各专精的技能表。
 var SPEC_AI = {
-  warrior:      { combat: 'mortalStrike', arathi: ['teamfight', 'reinforce'], canyon: ['intercept', 'attack'], frostpass: ['assault', 'advance'] },
+  /* warrior.huntHeal 是预留接口：强行转打奶的猎杀半径；
+     后续集火优先级（focusTarget）从这里注入转火目标，不必再改 pickEnemy。 */
+  warrior:      { combat: 'mortalStrike', huntHeal: { radius: 150 }, arathi: ['teamfight', 'reinforce'], canyon: ['intercept', 'attack'], frostpass: ['assault', 'advance'] },
   pwar:         { combat: 'peel',         arathi: ['defend', 'reinforce'],    canyon: ['guard', 'intercept'],  frostpass: ['defend', 'siege'] },
   hpal:         { combat: 'peel',         arathi: ['teamfight', 'reinforce'], canyon: ['attack', 'guard'],     frostpass: ['assault', 'siege'] },
   retpal:       { combat: 'focus',        arathi: ['teamfight', 'skirmish'],  canyon: ['attack', 'intercept'], frostpass: ['assault', 'siege'] },
@@ -1402,13 +1436,15 @@ var KITE_DEFAULT = 0.45;
    chase —— 追杀：谁打我我就追出去弄死他，打完再回来开。勇猛、猎手型。
    以前所有人都是「有敌人就先打完」，等于全场都是 chase，
    混战里旗永远开不动（实测开旗成功率只有 29%）。 */
+/* chargeAtMul：冲锋触发门槛乘数（仅猎手 0.8）——门槛基线 62px≈21 码，
+   猎手爱追落单的，17 码就开始冲。其余性格不填 = 1.0，行为不变。 */
 var TRAITS = {
   brave:  { key: 'brave',  name: '勇猛', push: 1.58, hold: 0.58, recall: 0.70, chase: 1.35, foodAt: 0.30, sneak: 0.15, kite: 0.15, cap: 'drive', desc: '见点就冲，站着对轰' },
   steady: { key: 'steady', name: '稳重', push: 0.88, hold: 1.45, recall: 1.05, chase: 0.78, foodAt: 0.50, sneak: 0.25, kite: 0.50, cap: 'hold',  desc: '占住就守，略微拉扯' },
   loyal:  { key: 'loyal',  name: '死忠', push: 0.92, hold: 1.10, recall: 1.90, chase: 0.92, foodAt: 0.45, sneak: 0.30, kite: 0.35, cap: 'drive', desc: '哪丢了就往哪冲' },
   roam:   { key: 'roam',   name: '游击', push: 1.28, hold: 0.68, recall: 0.82, chase: 1.12, foodAt: 0.40, sneak: 1.00, kite: 0.95, cap: 'drive', desc: '专挑没人守的点，全程风筝' },
   turtle: { key: 'turtle', name: '死守', push: 0.32, hold: 1.90, recall: 0.58, chase: 0.42, foodAt: 0.70, sneak: 0.05, kite: 0.10, cap: 'hold',  home: true, desc: '半步不离自己的点' },
-  hunter: { key: 'hunter', name: '猎手', push: 1.22, hold: 0.80, recall: 0.62, chase: 1.75, foodAt: 0.35, sneak: 0.55, kite: 0.80, cap: 'chase', desc: '专挑落单的追，边追边放' },
+  hunter: { key: 'hunter', name: '猎手', push: 1.22, hold: 0.80, recall: 0.62, chase: 1.75, foodAt: 0.35, sneak: 0.55, kite: 0.80, cap: 'chase', chargeAtMul: 0.8, desc: '专挑落单的追，边追边放' },
 };
 
 /* 性格面板上的说明：开旗时被骚扰的处理方式 */

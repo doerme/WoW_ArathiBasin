@@ -228,7 +228,7 @@ var Simulation = {
     this.cmdStat = { issued: 0, activated: 0, refused: 0, achieved: 0,
       arrived: 0, fastArrive: 0, obeySamples: 0, obeyHits: 0, expired: 0,
       playerIssued: 0, playerAchieved: 0, playerRefused: 0, aiOverridden: 0 };
-    this.stat = { drops: 0, glide: 0, softDrop: 0, hardDrop: 0, splash: 0, revenge: 0, ramp: 0, crates: 0, food: 0, skills: 0, heals: 0, casts: 0, stealthCaps: 0, spotted: 0, breakAtk: 0, breakHit: 0, breakCap: 0, breakFood: 0, knockoff: 0 };
+    this.stat = { drops: 0, glide: 0, softDrop: 0, hardDrop: 0, splash: 0, revenge: 0, ramp: 0, crates: 0, food: 0, skills: 0, heals: 0, casts: 0, stealthCaps: 0, spotted: 0, breakAtk: 0, breakHit: 0, breakCap: 0, breakFood: 0, knockoff: 0, sdProc: 0, momProc: 0, momKill: 0 };
     this.populateObjectives();
   },
 
@@ -362,9 +362,11 @@ var Simulation = {
       ccT: 0, ccCount: 0, ccLastT: -99, ccImmuneT: 0,
       rootT: 0,       // 血魔之握的短定身：只锁走位，不占 stun 递减
       blindT: 0,      // 致盲：定身 + 受击立刻解除，不占 stun 递减
+      sleepT: 0,      // 忏悔（奶骑）：瘫痪 + 受击立刻解除，不占 stun 递减
+      beaconTgt: 0, beaconUntil: 0,   // 圣光道标挂载目标（v5：震击奶友动态挂）
       /* ---- 被动族：常驻减伤 / 复仇窗口 / 反击 / 道标 / 复仇之怒 ---- */
       pDr: 0, vengT: 0, reflectT: 0, reflectMul: 0,
-      ccRes: 0, capBoost: 1, beacon: 0, healTaken: 0, leech: 0,
+      ccRes: 0, capBoost: 1, beaconMul: 0, healTaken: 0, leech: 0,
       wrathT: 0, wrathMul: 0, wrathCd: 0,
       /* 冰霜 DK：受治疗放大、杀戮机器触发、冰霜之咬 */
       procT: 0, procMul: 1, procChance: 0, procBonus: 0, frostbite: 0,
@@ -430,10 +432,24 @@ var Simulation = {
       else if (p.key === 'eclipse') { u.eclipseChance = p.chance || 0; u.eclipseGain = p.gain || 0; u.eclipseDmg = p.dmg || 0; }
       else if (p.key === 'veng') u.vengVal = p.val || 0.25;
       else if (p.key === 'exec') { u.execAt = p.at || 0.35; u.execVal = p.val || 0.15; }
+      /* 武器战三被动：突然死亡（确定性计数触发免费强化致死）、
+         乘胜追击（斩杀线内命中返怒+冲锋CD清零）、摧枯拉朽（盯人递增）。 */
+      else if (p.key === 'suddendeath') { u.sdEvery = p.every || 5; u.sdBonus = 1 + (p.bonus || 0.30); u.sdCount = 0; u.sdArmed = false; }
+      else if (p.key === 'execmom') { u.momGain = p.val || 20; u.momAt = p.at || 0.35; u.momKillPct = p.killPct || 0; }
+      else if (p.key === 'rampage') { u.rampVal = p.val || 0.10; u.rampMax = p.max || 3; u.rampTgt = 0; u.rampStack = 0; }
       else if (p.key === 'ccres') u.ccRes = Math.min(0.8, p.val || 0.3);
       else if (p.key === 'capboost') u.capBoost = 1 + (p.val || 0);
       else if (p.key === 'travel') u.travelMul = p.val || 0;
-      else if (p.key === 'beacon') u.beacon = p.val || 0;
+      /* 奶骑 v5 三被动：道标镜像（beacon 目标动态挂）、狂热圣光（险境增益）、
+         牺牲光环（替队友挡刀）。神圣壁垒的受击回能走 resource.onHurt。 */
+      else if (p.key === 'beacon') u.beaconMul = p.val || 0;
+      else if (p.key === 'zeal') { u.zealHeal = p.heal || 0.25; u.zealSpd = p.spd || 0.15; u.zealAt = p.at || 0.50; }
+      else if (p.key === 'sacrifice') { u.sacMul = p.val || 0.05; u.sacR = p.radius || 30 * YARD; u.sacFloor = p.floor || 0.15; }
+      /* 奶骑 v5：道标不再是独立被动——震击（beaconGrant）奶友动态挂载，
+         镜像比例从 burst 上读（v5 设计：道标随震击滚动）。 */
+      if (cls.skills && cls.skills.burst && cls.skills.burst.beaconGrant) {
+        u.beaconMul = u.beaconMul || 0.5;
+      }
       else if (p.key === 'healTaken') u.healTaken = p.val || 0;
       else if (p.key === 'leech') u.leech = p.val || 0;
       else if (p.key === 'frostbite') u.frostbite = p.val || 0;
@@ -1022,12 +1038,15 @@ var Simulation = {
     u.ccT = 0; u.ccCount = 0; u.ccLastT = -99; u.ccImmuneT = 0; u.rootT = 0;
     u.cycloneT = 0;   // 旋风（恢复德）：吹上天期间无法行动/免伤/免治疗/不可锁定
     u.vengT = 0; u.reflectT = 0; u.reflectMul = 0;
+    u.sdCount = 0; u.sdArmed = false;   // 突然死亡：复活清零
+    u.rampTgt = 0; u.rampStack = 0;     // 摧枯拉朽：复活清零
     u.wrathT = 0; u.wrathCd = 0;   // wrathMul 是被动值，复活不清
     u.procT = 0; u.procMul = 1; u.silenceT = 0; u.fleeZone = null; u.fleeZoneUntil = 0;
     u.atoneT = 0; u.atoneBy = 0; u.dissolveT = 0;   // 牧师：救赎标记 / 消散自锁
     u.formStep = 0; u.formTgt = 0; u.formT = -99; u.formHits = 0; u.formBonus = 0;
     u.cloneT = 0; u.cloneStrikes = null; u.karmaT = 0; u.karmaPool = 0; u.disarmT = 0;
     u.attackCombo = null; u.swiftHealT = 0; u.backdraftT = 0;
+    u.beaconTgt = 0; u.beaconUntil = 0; u.sleepT = 0;   // 奶骑：道标挂载 / 忏悔软控复活清零
     u.mongooseT = 0; u.mongooseStacks = 0;
     u.mistT = 0; u.mistBy = 0; u.teaT = 0;
     if (u.castGuardCdVal) u.castGuardCd = 0;   // 星界沟通：复活后护读条可用
@@ -1198,7 +1217,7 @@ var Simulation = {
         if (slot === 'mobility' && ['charge', 'pull', 'leapstrike'].includes(skill.kind)) target = 'enemy';
         if (slot === 'attacks' || slot === 'burst') {
           target = skill.allyHeal ? 'either' : 'enemy';
-          if (skill.aura || skill.totem || skill.cloneT || skill.groupHot || skill.burstT && !skill.channel || skill.selfHeal) target = 'self';
+          if (skill.aura || skill.totem || skill.cloneT || skill.groupHot || skill.burstT && !skill.channel || skill.selfHeal || skill.radius) target = 'self';
         }
         if (skill.kind === 'typhoon' || skill.kind === 'leap' || skill.cone || skill.coneHeal) target = 'direction';
         return { id: skill.visualId || (slot === 'attacks' ? slot + ':' + skill.name : slot), slot, skill, target };
@@ -1231,7 +1250,7 @@ var Simulation = {
     const instant = this.t < unit.instantT || (slot === 'heal' && (this.t < unit.teaT || this.t < unit.swiftHealT))
       || this.quickAttack(unit, target, skill)
       || (skill.hotStreak && this.t < unit.hotStreakT && unit.hotStreakTgt === target?.id);
-    if (moving && skill.cast && !skill.moveCast && !instant) {
+    if (moving && skill.cast && !skill.moveCast && !skill.moveChannel && !instant) {
       return this.controlJumpActive(this.control) ? '落地后施放' : '松开方向键后施放';
     }
     if (entry.target === 'self' || entry.target === 'direction') return '';
@@ -1244,7 +1263,7 @@ var Simulation = {
     if (obstruction) return obstruction;
     if (skill.soulburn && !this.hasOwnDot(target, unit)) return '请先施加自己的持续伤害';
     if (skill.kind === 'kick' && !target.castKind) return '目标正在读条时才能打断';
-    if (['kick', 'cyclone'].includes(skill.kind) && (!this.canControl(target)
+    if (['kick', 'cyclone', 'sleep'].includes(skill.kind) && (!this.canControl(target)
       || this.t < target.immuneT || this.t < target.scaleT)) return '目标免疫此技能';
     return '';
   },
@@ -1317,6 +1336,18 @@ var Simulation = {
       const passive = u.role === 'ranged' ? 1 : this.passiveMul(u, null);
       const dmg = base * passive * this.rollProc(u) * (0.9 + Math.random() * 0.2);
       this.beginCast(u, 'attack', skill, slot === 'burst', null, null, dmg, manual);
+      return true;
+    }
+    if (skill.channel && (target === 'self' || !recipient)) {
+      /* 剑刃风暴：self 目标的引导形态技 —— 和 direction 分支同一套伤害结算，
+         引导由 beginCast(skill.channel) 接管，逐跳走 channelHit 的 radius 分支。 */
+      const cls = CLASSES[u.cls];
+      const tax = cls.hybrid || cls.skills.heal ? HYBRID_DMG_TAX : 1;
+      const burst = this.t < u.burstT ? u.burstMul || 1 : 1;
+      const base = u.atk * (this.t < u.dmgT ? CRATE_DMG : 1) * (skill.dmg || 1) * tax * burst;
+      const passive = u.role === 'ranged' ? 1 : this.passiveMul(u, null);
+      const dmg = base * passive * this.rollProc(u) * (0.9 + Math.random() * 0.2);
+      this.beginCast(u, 'attack', skill, true, null, null, dmg, manual);
       return true;
     }
     if (target === 'self') {
@@ -2176,7 +2207,8 @@ var Simulation = {
      理由一律写进战报，绝不静默不动。 */
   orderBlock(u, o) {
     if (this.t < (u.ccT || 0) || this.t < (u.blindT || 0)
-        || this.t < (u.cycloneT || 0) || this.t < (u.dissolveT || 0))
+        || this.t < (u.cycloneT || 0) || this.t < (u.dissolveT || 0)
+        || this.t < (u.sleepT || 0))
       return { text: '被控', retry: true };
     if (u.state === 'capture' || (u.capNode && u.capT > 0))
       return { text: '正在开旗', retry: true };
@@ -3315,7 +3347,7 @@ var Simulation = {
       }
       const moving = control.forward || control.right || this.controlJumpActive(control);
       if (moving || control.request) u.foodT = 0;
-      if (moving && u.castKind && !(u.castSkill && u.castSkill.moveCast)
+      if (moving && u.castKind && !(u.castSkill && (u.castSkill.moveCast || u.castSkill.moveChannel))
           && this.breakCast(u, u, 'movement')) {
         control.message = '移动取消施法';
       }
@@ -3324,8 +3356,9 @@ var Simulation = {
     /* 硬控：动不了、出不了手、开不了旗。DoT/HoT 在上面已经结算过，
        所以「晕住 = 无敌」不成立；冷却照常往前走（被控不是蓄力）。
        旋风例外：吹上天的人同时免疫伤害/治疗（hurt/heal 单独拦）。 */
-    if (this.t < u.ccT || this.t < (u.blindT || 0) || this.t < (u.cycloneT || 0)) {
+    if (this.t < u.ccT || this.t < (u.blindT || 0) || this.t < (u.cycloneT || 0) || this.t < (u.sleepT || 0)) {
       u.state = this.t < (u.cycloneT || 0) ? 'cyclone'
+        : this.t < (u.sleepT || 0) ? 'sleep'
         : this.t < u.ccT ? 'stun' : 'blind';
       u.moving = false;
       if (control?.request) this.updateControlled(u, dt);
@@ -3373,7 +3406,7 @@ var Simulation = {
         control.request = null;
         control.message = '正在施法';
       }
-      const moveCast = !!(u.castSkill && u.castSkill.moveCast);
+      const moveCast = !!(u.castSkill && (u.castSkill.moveCast || (u.castKind === 'channel' && u.castSkill.moveChannel)));
       /* 治疗锁定的队友在这 1.5~2 秒里可能跑出 40 码：全出界就别白站桩了 */
       const gone = u.manualCast
         ? !this.manualCastTargetValid(u, u.manualCast)
@@ -3684,6 +3717,7 @@ var Simulation = {
         * (this.t < u.hasteT ? 1 + (u.hasteMul || 0) : 1);
     return baseEff * ground * (riding ? EPIC_MOUNT_SPEED : travel) * boosted
       * (u.stealth ? this.stealthOf(u)?.speed ?? 1 : 1)
+      * (u.zealSpd && u.hp / u.maxHp < u.zealAt ? 1 + u.zealSpd : 1)   // 狂热圣光：险境移速 +15%
       * (this.t < u.slowT ? u.slowMul || 0.78 : 1);
   },
 
@@ -3866,6 +3900,27 @@ var Simulation = {
       if (prey) return prey;
     }
 
+    /* 武器战「强行转打奶」（Playbook 规则 2 加强版）：接战后若敌方治疗
+       存活且在猎杀半径内，直接把目标压成治疗——即使它超近战射程，
+       AI 会朝它走过去；够得着的瞬间评分块的 -90 自然接管，冲锋可达时
+       切奶冲锋兜底。SPEC_AI.warrior.huntHeal 是预留接口：后续集火
+       优先级（focusTarget）从这条注入转火目标，无需再改 pickEnemy。 */
+    if (u.cls === 'warrior' && SPEC_AI.warrior && SPEC_AI.warrior.huntHeal
+        && this.t < (u.lastFightT || 0) + 6) {
+      const hr = SPEC_AI.warrior.huntHeal.radius || 150;
+      let healT = null, healD = 1e9;
+      for (const o of this.units) {
+        if (o.dead || o.side === u.side) continue;
+        if (this.t < (o.feignT || 0) || this.isHidden(o, u)) continue;
+        const oc = CLASSES[o.cls] || CLASSES.warrior;
+        if (!oc.skills || !oc.skills.heal) continue;
+        const od = Math.hypot(o.x - u.x, o.y - u.y);
+        if (od > hr || od >= healD) continue;
+        healT = o; healD = od;
+      }
+      if (healT) return healT;
+    }
+
     /* 盗贼不恋战前排：目标是个没治疗能力的近战，就每帧重新挑，
        好让他一看到后排的治疗/远程就换过去。 */
     let huntBack = false;
@@ -3924,6 +3979,23 @@ var Simulation = {
         else if (o.role === 'ranged') score -= 60;
         else if (o.role === 'melee') score += 18;
         if (hpR < 0.5) score -= 45 * Math.pow((0.5 - hpR) / 0.5, 1.2);
+      }
+      /* 武器战 Playbook（样板间最佳打法规则 2/4/8 + 移动纪律·目标粘性）：
+         优先级 = 治疗 > 远程 DPS > 近战 DPS > 坦克（样板间拍板顺序）；
+         斩杀窗口（≤35%）内专注收割 —— 命中返怒、击杀冲锋+回血都在这条线上；
+         目标粘性：保持当前目标吃满摧枯拉朽层数（例外由续档/斩杀/减速转火承担）；
+         被减速且远程贴不到时转火近身目标（移动纪律·被减速 3s 转火）。 */
+      if (u.cls === 'warrior') {
+        const oc = CLASSES[o.cls] || CLASSES.warrior;
+        const isTank = o.role === 'melee' && oc.stat && oc.stat.hp >= 1.15;
+        if (oc.skills && oc.skills.heal) score -= 90;
+        else if (isTank) score += 25;
+        else if (o.role === 'ranged') score -= 30;
+        else score += 10;
+        if (hpR <= 0.35) score -= 70;
+        if (u.tgt === o) score -= 30;
+        if ((this.t < (u.slowT || 0) || this.t < (u.rootT || 0)) && o.role === 'ranged' && d > u.range + 16)
+          score += 45;
       }
       if (score < bd) { bd = score; best = o; }
     }
@@ -4113,7 +4185,8 @@ var Simulation = {
     const profile = !u.npc && SPEC_AI[u.cls];
     if (profile?.combat === 'mortalStrike' && t) {
       const mortalStrike = sk.attacks.find(skill => skill.healCut);
-      if (u.rage >= mortalStrike.cost && (u.atkCd[mortalStrike.name] || 0) <= this.t
+      /* 突然死亡亮着时致死打击免耗怒 —— 不再卡怒气门槛，直接打出去 */
+      if ((u.sdArmed || u.rage >= mortalStrike.cost) && (u.atkCd[mortalStrike.name] || 0) <= this.t
           && (t.healCutT <= this.t + 1 || t.healCutMul > mortalStrike.healCut)) {
         return { s: mortalStrike, burst: false };
       }
@@ -4133,6 +4206,23 @@ var Simulation = {
           if (this.distanceBetween(o, t) <= b.aoe) near++;
         }
         ok = near >= 2 || (b.breakCap && this.nearFlag(t));
+      }
+      /* 剑刃风暴三时机（原版 Wiki 战术）：①被减速/定身时开 —— 解控追杀，
+         这是它作为「免控形态技」的核心用法；②8 码内有敌方治疗 —— 引导期间
+         持续压制奶量（武器战的减疗压制打法）；③半径内扎堆 ≥2 人 —— AoE 收割。
+         三个都不满足就别浪费 30s CD。 */
+      if (ok && b.storm) {
+        const snared = this.t < (u.slowT || 0) || this.t < (u.rootT || 0);
+        let near = 0, healerNear = false;
+        for (const o of this.units) {
+          if (o.dead || o.side === u.side) continue;
+          if (dist(o.x, o.y, u.x, u.y) <= b.radius) {
+            near++;
+            if ((CLASSES[o.cls] || {}).role === 'healer') healerNear = true;
+          }
+        }
+        const tgtClose = t && !t.dead && dist(t.x, t.y, u.x, u.y) <= b.radius;
+        ok = !this.carriesObjective(u) && ((snared && tgtClose) || healerNear || near >= 2);
       }
       /* 性格挂钩（平衡德·星辰坠落）：防守型（稳重/死忠/死守）不裸开 ——
          等主目标周围扎堆 ≥2 人、或正在守点/抢旗时才开；进攻型（勇猛/游击/
@@ -4471,10 +4561,10 @@ var Simulation = {
         }
       }
     }
-    if (s.slow && !immune) t.slowT = this.t + this.ccDur(t, s.slow);
+    if (s.slow && !immune && !this.ccBlocked(t)) t.slowT = this.t + this.ccDur(t, s.slow);
     /* 风暴打击易伤：目标在 markT 内受到的伤害 +mark（增强萨招牌，复用猎人印记字段） */
     if (s.mark && !immune) { t.markT = this.t + (s.markT || 8); t.markDmg = s.mark; }
-    if (s.silence && !immune) {
+    if (s.silence && !immune && !this.ccBlocked(t)) {
       t.silenceT = Math.max(t.silenceT || 0, this.t + s.silence);
       this.breakCast(u, t, '沉默');
       this.pushEvent(cls.name + '·' + s.name + ' · 沉默 ' + s.silence + 's');
@@ -4518,12 +4608,12 @@ var Simulation = {
     /* 血魔之握：把人拽到面前 + 短定身。定身走 rootT（走位兜底那个字段），
        不占 stun 的递减窗口 —— 0.8 秒的定身不该把后面的真晕抗掉。 */
     if (s.pull && !immune) this.pullTo(u, t, s.pull);
-    if (s.root && !immune) {
+    if (s.root && !immune && !this.ccBlocked(t)) {
       this.mountCombat(t);
       t.rootT = Math.max(t.rootT || 0, this.t + s.root);
     }
     /* 缴械：能动能施法，但不能普攻。melee/shoot 出手前会检查 disarmT。 */
-    if (s.disarm && !immune) t.disarmT = this.t + s.disarm;
+    if (s.disarm && !immune && !this.ccBlocked(t)) t.disarmT = this.t + s.disarm;
     /* 禅院古训：虎掌/幻灭踢命中时，给带自己雾标记的最危险队友回血。
        和戒律牧救赎的区别是——必须预先挂雾，且回血量是固定百分比不吃伤害比例。 */
     if (s.mistHeal && u.mistDur > 0) {
@@ -4612,15 +4702,29 @@ var Simulation = {
     const amount = target.maxHp * skill.allyHeal * (u.hasLifeFlux && moving ? 1.15 : 1);
     const school = skill.style === 'holy' ? 'holy' : 'nature';
     this.recordSkillTravel(u, target, skill, school);
+    /* 圣光道标（v5）：被震击治疗过的友军成为道标——伤敌不挂、不刷新、
+       不转移（自然过期是设计内节奏）。 */
+    if (skill.beaconGrant) {
+      u.beaconTgt = target.id;
+      u.beaconUntil = this.t + skill.beaconGrant;
+    }
     this.heal(target, amount, u);
     if (skill.swiftHeal) u.swiftHealT = this.t + skill.swiftHeal;
     this.fx.push({ kind: 'heal', ...skillVisualEvent(u, skill), school, x: target.x, y: target.y - 14,
       ...this.mapPosition(target), worldY: target.y, t: 0, side: u.side });
   },
 
+  /* 剑刃风暴式引导免控：引导期间带 ccImmune 标记的技能让单位免疫所有
+     移动限制与失控效果（原版「immune to movement impairing and loss of
+     control effects」）。硬控/减速/定身/沉默/缴械/恐惧全部拦在入口。 */
+  ccBlocked(t) {
+    return !!(t && t.castKind === 'channel' && t.castSkill && t.castSkill.ccImmune);
+  },
+
   stun(t, dur, from) {
     if (!t || t.dead || !dur || !this.canControl(t)) return 0;
     if (this.t < (t.immuneT || 0)) return 0;
+    if (this.ccBlocked(t)) return 0;
     /* 狂野怒火（兽王猎）：12 秒内免疫眩晕/恐惧这类硬控，但减速照常吃 ——
        减速不走 stun()，所以这里只拦硬控入口，不影响 slowT。 */
     if (this.t < (t.frenzyT || 0)) return 0;
@@ -4692,7 +4796,8 @@ var Simulation = {
     /* 激活（恢复德功能槽）：目标 6 秒窗口内所有读条瞬发。
        在统一入口把读条时长抹成 0，攻击/治疗/带 cast 的战术技能一并覆盖；
        castDmg 的站桩加成随 dur=0 自然消失（和炎爆瞬发同一规则）。 */
-    const dur = (this.t < (u.instantT || 0)) ? 0 : (skill.cast || 0) * CAST_PACE;
+    /* paceless：剑刃风暴这类引导形态技，时长是玩法本体（可移动+免控），不吃 CAST_PACE。 */
+    const dur = (this.t < (u.instantT || 0)) ? 0 : (skill.cast || 0) * (skill.paceless ? 1 : CAST_PACE);
     if (skill.channel) kind = 'channel';   // 眼棱这类持续引导，逐跳结算
     if (u.stealth) this.breakStealth(u, 'attack');   // 起手施法即现形
     u.castKind = kind;
@@ -4748,6 +4853,22 @@ var Simulation = {
   channelHit(u) {
     const s = u.channelSkill;
     const t = u.castTgt;
+    /* 剑刃风暴这类以自身为中心的引导 AoE：不需要目标，每跳对 radius 内所有敌人
+       结算，并按 rageGain 产生怒气（原版「剑刃风暴回怒」）。 */
+    if (s.radius) {
+      let hits = 0;
+      for (const o of this.units) {
+        if (o.dead || o.side === u.side || !this.canAffect(u, o)) continue;
+        if (dist(o.x, o.y, u.x, u.y) > s.radius) continue;
+        this.emitSkillEffect(u, s, 'hit', o);
+        this.hurt(o, u.castDmg, u);
+        hits++;
+      }
+      if (s.rageGain) u.rage = Math.min(u.rageMax || 100, u.rage + s.rageGain);
+      this.fx.push({ kind: 'aoe', ...skillVisualEvent(u, s), school: s.fxSchool || s.style,
+        x: u.x, y: u.y - 10, ...this.mapPosition(u), t: 0, r: s.radius, color: (CLASSES[u.cls] || {}).color });
+      return;
+    }
     const direction = u.manualCast?.entry.target === 'direction' ? u.manualCast.yaw : undefined;
     if (!s || direction === undefined && (!t || t.dead || !this.canAffect(u, t))) return;
     const burstOn = this.t < (u.burstT || 0);
@@ -5047,6 +5168,32 @@ var Simulation = {
       if (manual && (!this.targetableForControl(u, o) || o !== u && !this.controlSight(u, o))) continue;
       friends.push(o);
     }
+    const shock = cls.skills.burst;
+    if (!manual && shock?.swiftHeal && this.t >= u.burstCd) {
+      /* 震击的道标账：奶友（挂/续道标）还是伤敌（攒能）——
+         有残血队友或当前无道标时倾向奶友；有道标且无人告急就留着伤敌，
+         道标自然过期是设计内节奏，不必为续而续。
+         无人掉血时也要能挂道标：从治疗范围内全体友军（含自己）里挑挂点，
+         优先贴脸的近战（承伤位，道标镜像收益最高）。 */
+      const top = friends[0]
+        || this.units.filter(o => !o.dead && o.side === u.side
+          && this.distanceBetween(u, o) <= (shock.allyRange || HEAL_RANGE))
+          .sort((a, b) => (a.id === u.id ? 1 : 0) - (b.id === u.id ? 1 : 0)
+            || a.hp / a.maxHp - b.hp / b.maxHp)[0];
+      if (top) {
+        const needAlly = top.hp / top.maxHp < 0.75
+          || !(u.beaconTgt && this.t < (u.beaconUntil || 0));
+        if (needAlly) {
+          this.dismount(u);
+          this.playSpellPose(u, shock, shock.style);
+          u.burstCd = this.t + shock.cd;
+          u.cd = ROLES[u.role].cd;
+          this.healWithAttack(u, top, shock);
+          this.stat.heals++;
+          return true;
+        }
+      }
+    }
     if (!friends.length) return false;
     if (manual && !friends.includes(manual.target)) return false;
     /* 恢复德：以 HoT 为主。和别的治疗「读到血线才奶一口」不同，它要在掉血
@@ -5091,16 +5238,6 @@ var Simulation = {
       friends.splice(friends.indexOf(manual.target), 1);
       friends.unshift(manual.target);
     }
-    const shock = cls.skills.burst;
-    if (!manual && shock?.swiftHeal && this.t >= u.burstCd) {
-      this.dismount(u);
-      this.playSpellPose(u, shock, shock.style);
-      u.burstCd = this.t + shock.cd;
-      u.cd = ROLES[u.role].cd;
-      this.healWithAttack(u, friends[0], shock);
-      this.stat.heals++;
-      return true;
-    }
     /* 治疗链要「一节一节贴着人跳」：第一跳 40 码内挑最该奶的，之后每跳只
        在上一个目标 jump（12.5 码）内找。以前是三个人各自只要离萨满 40 码就算，
        结果第二三跳最远能甩到 43 码外，链子横跨半个战场，跟链子没关系。 */
@@ -5129,9 +5266,21 @@ var Simulation = {
       hh = Object.assign({}, h, { cast: 0, pct: h.pct * (u.teaMul || 1.5) });
       u.teaT = 0;
     }
-    if (this.t < (u.swiftHealT || 0)) {
+    /* 奶骑闪现三态：满 3 圣能 → 神光术（瞬发 ×2，耗 3 能，优先级最高）；
+       震击触发窗 → 圣光术（瞬发 ×1.5）；都不满足 → 圣光闪现读条 12%。
+       形态升级连名字进化，战斗日志可直接看出奶骑当前处在哪个形态档。 */
+    if (hh.hp3 && (u.rage || 0) >= (hh.hp3.cost || 3)) {
+      hh = Object.assign({}, hh, { cast: 0, pct: hh.pct * hh.hp3.pctMul, name: hh.hp3.name, cost: hh.hp3.cost });
+      u.godLightCount = (u.godLightCount || 0) + 1;
+    } else if (this.t < (u.swiftHealT || 0) && hh.hp1) {
+      hh = Object.assign({}, hh, { cast: 0, pct: hh.pct * hh.hp1.pctMul, name: hh.hp1.name });
+      u.swiftHealT = 0;
+      u.holyLightCount = (u.holyLightCount || 0) + 1;
+    } else if (this.t < (u.swiftHealT || 0)) {
       hh = { ...hh, cast: 0 };
       u.swiftHealT = 0;
+    } else if (hh.hp3) {
+      u.flashReadCount = (u.flashReadCount || 0) + 1;   // 三态都未触发：读条闪现
     }
     if (hh.cost) u.rage -= hh.cost;
     if (hh.cd) u.atkCd[hh.name] = this.t + hh.cd;
@@ -5268,6 +5417,8 @@ var Simulation = {
   skillMul(u, t, s) {
     let m = 1;
     if (!s || !t) return m;
+    /* 突然死亡（武器战）：亮着时打致死打击 —— 这次伤害 +30%（免耗在 melee 结算） */
+    if (u.sdArmed && s.healCut) m *= u.sdBonus || 1.30;
     /* 生命之树形态（恢复德）：治疗提高的代价 —— 输出伤害 -15%（平砍与技能共用）。 */
     if (u.treeDmgMul) m *= 1 + u.treeDmgMul;
     /* 枭兽形态：法术伤害 +8%（带 style 的都是法术技能，物理平砍 style 为空） */
@@ -5824,6 +5975,12 @@ var Simulation = {
       this.recordSkillTravel(u, best, sp, sp.fxSchool || 'holy');
       best.drT = this.t + (sp.drT || 4);
       best.dr = 1 - (sp.dr || 0.30);
+      /* 神恩祝福（奶骑）：保护之手+圣疗术融合——减伤之外再回 50% 血。 */
+      if (sp.healPct) {
+        this.heal(best, best.maxHp * sp.healPct, u);
+        this.fx.push({ kind: 'heal', x: best.x, y: best.y - 14, ...this.mapPosition(best), t: 0, side: u.side, pct: sp.healPct });
+        if (u.side === 'p') this.pushEvent((CLASSES[u.cls] || {}).name + '·' + sp.name + ' → ' + ((CLASSES[best.cls] || {}).name || '?'));
+      }
       this.emitSkillEffect(u, sp, 'activate', best);
       u.suppCd = this.t + sp.cd;
       u.cd = Math.max(u.cd, 0.55);
@@ -5880,6 +6037,31 @@ var Simulation = {
        空余战术槽而永远拿不到打断。 */
     const it = sk.interrupt;
     if (it && this.t >= u.intCd) {
+      /* 忏悔（奶骑软控）：优先瘫痪正在读条的人（断读条价值最高）；
+         没有读条目标时找「正在追打己方残血队友」的敌人——落点选
+         还没被集火的关键人，受伤即醒的软控落在挨打堆里等于白给。 */
+      if (it.kind === 'sleep') {
+        let pick = this.pickKickTarget(u, it.range);
+        if (!pick) {
+          /* 没有读条目标时只找「正在追打己方残血队友」的敌人——
+             受伤即醒的软控落在挨打堆里等于白给，宁缺毋滥不空放。 */
+          let bd = 0;   // 门槛：score 必须 >0（真在打残血才值得交）
+          for (const o of this.units) {
+            if (o.dead || o.side === u.side || this.isHidden(o, u)) continue;
+            if (this.t < (o.immuneT || 0) || this.t < (o.scaleT || 0)) continue;
+            const od = this.distanceBetween(u, o);
+            if (od > (it.range || u.range)) continue;
+            const victim = (o.tgt && !o.tgt.dead && o.tgt.side === u.side) ? o.tgt : null;
+            const score = (victim && victim.hp / victim.maxHp < 0.6 ? 100 - od : 0);
+            if (score > bd) { bd = score; pick = o; }
+          }
+        }
+        if (pick) {
+          this.castTactical(u, pick, it);
+          u.intCd = this.t + it.cd;
+          return true;
+        }
+      } else
       /* 日光术：不是单体打断，而是在目标脚下丢一片 5 秒沉默区。
          有读条目标优先；没有就锁旗手/射程内最近敌人 —— 区域封锁本来
          就是守株待兔的打断，不必等对面起手才交。 */
@@ -5955,13 +6137,18 @@ var Simulation = {
          单体时也对旗手/残血生效。恐惧的 cc 时长走统一递减。 */
       if (tc.kind === 'stun' || tc.kind === 'fear') {
         const R = tc.range || u.range;
+        /* 武器战 Playbook：风暴之锤优先留给治疗读条中（治疗加权 30）——
+           断一口奶比断一口输出值钱；其余读条者次之。 */
         let castT = null, castD = 1e9;
         for (const o of this.units) {
           if (o.dead || o.side === u.side || !o.castKind) continue;
           if (this.isHidden(o, u)) continue;
           const od = Math.hypot(o.x - u.x, o.y - u.y);
-          if (od > R || od >= castD) continue;
-          castT = o; castD = od;
+          if (od > R) continue;
+          const oc = CLASSES[o.cls] || {};
+          const effD = od - (oc.skills && oc.skills.heal ? 30 : 0);
+          if (effD >= castD) continue;
+          castT = o; castD = effD;
         }
         if (castT) tct = castT;
         else if (d <= R && (this.capNodeOf(tgt) || tgt.hp / tgt.maxHp < 0.35)) tct = tgt;
@@ -6230,19 +6417,41 @@ var Simulation = {
       u.mobCd = this.t + (mb.cd || 12);
       return true;
     }
-    if (mb && mb.kind === 'charge' && this.t >= u.mobCd
-        && (manual || d > (mb.at || 62)) && d < 240) {
+    if (mb && mb.kind === 'charge' && this.t >= u.mobCd && d < 240) {
+      /* 武器战「切奶冲锋」：治疗站后排，近战攻击候选里根本没有它——
+         pickEnemy 评分给 -90 也够不着。冲锋是唯一能把它送进攻击范围的位移。
+         冲锋可达（距离 ≤ dash+攻击范围）且存在存活治疗时，冲锋目标直接切成治疗，
+         且不再要求「当前目标够远才冲」（接战后贴脸也允许起冲锋切奶）。
+         落地后 u.tgt 锁治疗，摧枯拉朽层数和减疗评分从第一击开始生效。 */
+      let chargeGate = manual || d > (mb.at || 62) * (TRAITS[u.trait] && TRAITS[u.trait].chargeAtMul || 1);
+      if (u.cls === 'warrior' && !(tgt && (CLASSES[tgt.cls] || {}).skills && (CLASSES[tgt.cls] || {}).skills.heal)) {
+        const reach = (mb.dash || 100) + (u.range || 30);
+        let healTgt = null, healD = 1e9;
+        for (const o of this.units) {
+          if (o.dead || o.side === u.side) continue;
+          const oc = CLASSES[o.cls] || CLASSES.warrior;
+          if (!oc.skills || !oc.skills.heal) continue;
+          if (this.isHidden(o, u)) continue;
+          const od = Math.hypot(o.x - u.x, o.y - u.y);
+          if (od <= u.range || od > reach || od >= healD) continue;
+          healTgt = o; healD = od;
+        }
+        if (healTgt) { tgt = healTgt; d = healD; u.tgt = healTgt; chargeGate = true; }
+      }
+      if (chargeGate) {
       const from = this.skillTravelPoint(u);
       const moved = this.chargeTo(u, tgt, mb.dash || 100);
       if (moved > 16 || manual && moved > 0) {
         this.recordSkillTravel(u, tgt, mb, mb.fxSchool || mb.style || 'physical', { from, style: 'slash' });
         this.emitSkillEffect(u, mb, 'activate');
         if (mb.slow) tgt.slowT = this.t + this.ccDur(tgt, mb.slow);
+        if (mb.rageGain) u.rage = Math.min(u.rageMax || 100, (u.rage || 0) + mb.rageGain);
         u.mobCd = this.t + mb.cd;
         u.cd = 0.35;
         u.face = tgt.x >= u.x ? 1 : -1;
         this.fx.push({ kind: 'skill', x: u.x, y: u.y - 18, ...this.mapPosition(u), t: 0, text: mb.name, color: (CLASSES[u.cls] || {}).color });
         return true;
+      }
       }
     }
     return false;
@@ -6333,7 +6542,7 @@ var Simulation = {
       u.hoverSlowT = this.t + (s.slowImmune || s.dur);
     }
     if (s.dodgeT) u.dodgeT = this.t + s.dodgeT;
-    if (s.fear && tgt && !tgt.dead && this.canControl(tgt) && this.t >= (tgt.immuneT || 0) && this.t >= (tgt.frenzyT || 0)) {
+    if (s.fear && tgt && !tgt.dead && this.canControl(tgt) && this.t >= (tgt.immuneT || 0) && this.t >= (tgt.frenzyT || 0) && !this.ccBlocked(tgt)) {
       this.mountCombat(tgt);
       tgt.blindT = this.t + s.fear;
       if (s.selfHealPct) this.heal(u, u.maxHp * s.selfHealPct, u);
@@ -6426,6 +6635,21 @@ var Simulation = {
     if (s.cleanseSlow) { u.slowT = 0; }
     if (s.reflect) { u.reflectT = this.t + (s.drT || 5); u.reflectMul = s.reflect; }
     if (s.leech) { u.leech = s.leech; u.leechT = this.t + (s.drT || 6); }
+    /* 忏悔（奶骑）：30 码瘫痪 3 秒——软控：受到任何伤害立即解除（hurt 入口）。
+       瘫痪期间锁读条（起不了新条）；不占眩晕递减，这是它和硬控的定位区别。 */
+    if (s.kind === 'sleep' && tgt && !tgt.dead && this.canControl(tgt)
+        && this.t >= (tgt.immuneT || 0) && this.t >= (tgt.scaleT || 0) && !this.ccBlocked(tgt)) {
+      this.recordSkillTravel(u, tgt, s, s.fxSchool || s.style || 'holy');
+      const had = !!tgt.castKind;
+      tgt.castKind = ''; tgt.castSkill = null; tgt.castTgt = null; tgt.castFriends = null;
+      tgt.sleepT = this.t + (s.cc || 3);
+      this.emitSkillEffect(u, s, 'hit', tgt);
+      tgt.cd = Math.max(tgt.cd, 0.3);
+      this.fx.push({ kind: 'stun', x: tgt.x, y: tgt.y - 18, ...this.mapPosition(tgt), t: 0, color: '#FFE9A8' });
+      this.pushEvent((CLASSES[u.cls] || {}).name + '·' + s.name + ' → ' + ((CLASSES[tgt.cls] || {}).name || '?') + (had ? ' · 掐断读条' : ''));
+      this.stat.skills = (this.stat.skills || 0) + 1;
+      return;
+    }
     /* 风剪：打断目标读条并锁系 2 秒。读条当场清空、进度作废；锁系期间起不了新条。 */
     if (s.kind === 'kick' && tgt && !tgt.dead && this.t >= (tgt.immuneT || 0) && this.t >= (tgt.scaleT || 0)) {
       if (!s.dmg) {
@@ -6586,6 +6810,24 @@ var Simulation = {
       return;
     }
     const mul = pick.s ? (pick.s.dmg || 1) : 1;
+    /* 突然死亡（武器战）：每 N 次出手亮一次。已亮着时不再重新计数，
+       直到这次强化致死打出去才熄灭 —— 欧非同权，每局触发次数可测。 */
+    if (u.sdEvery) {
+      u.sdCount = (u.sdCount || 0) + 1;
+      if (u.sdCount >= u.sdEvery && !u.sdArmed) {
+        u.sdCount = 0;
+        u.sdArmed = true;
+        this.fx.push({ kind: 'skill', soft: true, x: u.x, y: u.y - 22, ...this.mapPosition(u), t: 0, text: '突然死亡', color: cls.color });
+      }
+    }
+    /* 摧枯拉朽（武器战）：连续打同一个目标伤害递增，换目标清零。
+       首击无加成，第二击 +10%，第三击起满层 +20%…… 上限由数据层定。 */
+    let rampMul = 1;
+    if (u.rampVal && t && !t.dead) {
+      if (u.rampTgt === t.id) u.rampStack = Math.min(u.rampMax, u.rampStack + 1);
+      else { u.rampTgt = t.id; u.rampStack = 0; }
+      rampMul = 1 + u.rampVal * u.rampStack;
+    }
     // 瞬发攻击按读条平衡系数打折；读条技能走 beginCast，dmg 不打折
     const bal = pick.s && pick.s.cast ? 1 : INSTANT_BALANCE;
     // 混合职业税：能自愈的职业，输出比纯输出职业低一档
@@ -6619,6 +6861,7 @@ var Simulation = {
     const stealthMul = stealthed && pick.s && pick.s.stealthMul ? pick.s.stealthMul : 1;
     const dmg = u.atk * (this.t < u.dmgT ? CRATE_DMG : 1) * mul * bal * tax * pas
       * (1 + wrath) * dance * aura * (1 + (u.formBonus || 0)) * formMul * stealthMul
+      * rampMul
       * this.skillMul(u, t, pick.s) * this.rollProc(u) * (0.88 + Math.random() * 0.24);
     if (pick.s && pick.s.cast) {
       this.beginCast(u, 'attack', pick.s, pick.burst, t, null, dmg, pick.manual);
@@ -6628,9 +6871,12 @@ var Simulation = {
     u.swing = 1;
     /* 资源结算与真正出手同步：攒的加、耗的扣。打空（目标已死）不走这里，
        所以「挥空」不会白拿怒气。 */
-    /* 狂野怒火（兽王猎）：窗口内杀戮命令免消耗，其余技能照扣 */
-    if (pick.s && pick.s.cost && !(pick.s.petBite && this.t < (u.frenzyT || 0)))
-      u.rage = Math.max(0, u.rage - pick.s.cost);
+    /* 狂野怒火（兽王猎）：窗口内杀戮命令免消耗，其余技能照扣。
+       突然死亡（武器战）：亮着时打致死打击 —— 这次不扣怒，强化由 skillMul 结算。 */
+    if (pick.s && pick.s.cost && !(pick.s.petBite && this.t < (u.frenzyT || 0))) {
+      if (u.sdArmed && pick.s.healCut) { u.sdArmed = false; this.stat.sdProc++; }
+      else u.rage = Math.max(0, u.rage - pick.s.cost);
+    }
     if (pick.s && pick.s.gain) {
       /* 野性德撕碎：猛虎之怒窗口内每击 +burstGain(3) 星，加速凶猛撕咬循环。 */
       const g = (this.t < u.burstT && pick.s.burstGain) ? pick.s.burstGain : pick.s.gain;
@@ -6643,6 +6889,21 @@ var Simulation = {
     }
     this.recordAttackTravel(u, t, pick.s);
     this.applySkillHit(u, t, pick.s, dmg);
+    /* 乘胜追击（武器战）：命中斩杀线内（≤35%）目标 → 返还 20 怒；
+       若这一击击杀目标 → 冲锋 CD 清零 + 回复 20% 血量。
+       残局追击加速器 —— 敌人血量健康时这个分支根本不会进。 */
+    if (u.momGain && t && t.hp <= t.maxHp * u.momAt) {
+      u.rage = Math.min(u.rageMax, u.rage + u.momGain);
+      this.stat.momProc++;
+      if (t.dead && u.momKillPct) {
+        u.mobCd = 0;
+        this.heal(u, u.maxHp * u.momKillPct, u);
+        this.stat.momKill++;
+        this.fx.push({ kind: 'skill', soft: false, x: u.x, y: u.y - 26, ...this.mapPosition(u), t: 0, text: '乘胜追击', color: cls.color });
+      } else {
+        this.fx.push({ kind: 'skill', soft: true, x: u.x, y: u.y - 26, ...this.mapPosition(u), t: 0, text: '乘胜追击', color: cls.color });
+      }
+    }
     /* 风怒武器（增强萨）：确定性计数触发 —— 每 3 次出手追加一发 0.6 倍。
        和 rollProc 的随机追加区别开：这是「攒够次数必出」，节奏可预期。 */
     if (u.wfEvery > 0) {
@@ -6822,6 +7083,12 @@ var Simulation = {
       if (from.healMul) amount *= 1 + from.healMul;
       if (from.treeHealMul) amount *= 1 + from.treeHealMul;
       if (from === t && from.selfHealMul) amount *= 1 + from.selfHealMul;
+      /* 狂热圣光（奶骑）：HP <50% 的险境时段治疗 +25%。血量状态触发，
+         不挂任何主动技；和牺牲光环（HP>50% 生效）在时间上互补。 */
+      if (from.zealHeal && from.hp / from.maxHp < from.zealAt) {
+        amount *= 1 + from.zealHeal;
+        from.zealHits = (from.zealHits || 0) + 1;
+      }
     }
     if (from && from.highHealBonus && from.h === 'r') amount *= 1 + from.highHealBonus;
     amount *= 1 + (t.healTaken || 0);   // 亡者之韧：先放大再加减疗
@@ -6850,10 +7117,19 @@ var Simulation = {
         this.fx.push({ kind: 'heal', school: 'nature', x: eo.x, y: eo.y - 14, worldY: eo.y, t: 0, side: from.side });
       }
     }
-    /* 圣光道标：奶队友时把同一笔治疗的 50% 复制给自己。
-       走回 heal() 是为了让复制量也吃自己身上的减疗；from===t 不会递归。 */
-    if (from && from !== t && !from.dead && from.beacon > 0) {
-      this.heal(from, amount * from.beacon, from);
+    /* 圣光道标（v5 滚动版）：被震击治疗过的友军是道标——奶骑治疗任何人时
+       50% 镜像流向道标目标。道标跟着震击治疗走（打给谁谁就是道标），
+       6 秒自然过期；挂载方是自己时不再镜像（from===bo 防递归）。 */
+    if (from && from !== t && !from.dead && from.beaconMul > 0
+        && from.beaconTgt && this.t < (from.beaconUntil || 0)) {
+      const bo = this.units.find(o => o && o.id === from.beaconTgt && !o.dead && o !== t);
+      if (bo) {
+        /* 镜像量按名义值计（道标经济口径）：道标目标多半刚被震击奶过，
+           按实际回血算会因溢出而漏记。 */
+        const nominal = amount * from.beaconMul;
+        this.heal(bo, nominal, from);
+        from.mirrorHeal = (from.mirrorHeal || 0) + nominal;
+      }
     }
     return t.hp - before;
   },
@@ -6874,6 +7150,27 @@ var Simulation = {
     if (t.stealth) this.breakStealth(t, 'hit');
     /* 致盲：任何伤害立刻醒。放在减伤之前，哪怕这一刀被盾吃掉也算打破。 */
     if (this.t < (t.blindT || 0)) { t.blindT = 0; t.rootT = 0; }
+    /* 忏悔（奶骑软控）：受到任何伤害立即清醒——这是它和硬控的本质区别。 */
+    if (this.t < (t.sleepT || 0)) {
+      t.sleepT = 0;
+      this.fx.push({ kind: 'stun', x: t.x, y: t.y - 18, ...this.mapPosition(t), t: 0, color: '#FFE9A8' });
+    }
+    /* 牺牲光环（奶骑）：队友受伤时，30 码内 HP>50% 的牺牲光环骑士替其
+       承担 5%（队友少挨这 5%，骑士多挨这 5%）。骑士血量 <15% 自动停手；
+       _sacLock 防止转移来的伤害再触发别的骑士的光环（连环套）。
+       转移伤害照常走 hurt 入口 → 神圣壁垒的受击回能自然触发。 */
+    if (!this._sacLock && from && from !== t && dmg > 0 && t.side != null) {
+      const holder = (this.units || []).find(p => p && !p.dead && p !== t && p.side === t.side
+        && p.sacMul && p.hp / p.maxHp > p.sacFloor
+        && this.distanceBetween(p, t) <= p.sacR);
+      if (holder) {
+        const taken = dmg * holder.sacMul;
+        dmg -= taken;
+        holder.sacHits = (holder.sacHits || 0) + 1;
+        this._sacLock = true;
+        try { this.hurt(holder, taken, from, school); } finally { this._sacLock = false; }
+      }
+    }
     /* 常驻减伤（坚韧一家）：只有数据里填了 key:'pdr' 的被动才有值，
        没填的职业 pDr = 0，行为与改动前完全一致。 */
     if (t.pDr) dmg *= 1 - t.pDr;
