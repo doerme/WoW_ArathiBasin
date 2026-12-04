@@ -87,10 +87,9 @@ function buildHeadquarters(side) {
     walls.push({ ...edge(point(x, 316), point(x, 505), 34, tunnel * canyonYard), level: 1, kind: 'tunnel' });
   }
   const tunnelRoute = [point(600, 180, 2), branch.b, branch.a, ...tunnelPoints];
-  const hutBuff = (x, y, kind, name, color, attendantOffset) => ({
-    ...point(x, y), kind, name, color, height: hut * canyonYard,
+  const hutBuff = (x, y, kind, name, pickupName, color) => ({
+    ...point(x, y), kind, name, pickupName, color, height: hut * canyonYard,
     hut: rect(x - 34, x + 34, y - 26, y + 26),
-    attendant: point(x + attendantOffset, y + 35),
   });
 
   return {
@@ -118,8 +117,8 @@ function buildHeadquarters(side) {
       point(337, 313), point(337, 417), point(533, 313), point(533, 417)],
     buffs: [
       { ...point(tunnelX, 408), kind: 'spd', name: '隧道加速', color: '#7cc7ff', height: tunnel * canyonYard },
-      hutBuff(306, 534, 'heal', '恢复小屋', '#7be07b', 27),
-      hutBuff(970, 694, 'dmg', '狂暴小屋', '#ff9a5c', 24),
+      hutBuff(306, 534, 'heal', '恢复小屋', '恢复增益', '#7be07b'),
+      hutBuff(970, 694, 'dmg', '狂暴小屋', '狂暴增益', '#ff9a5c'),
     ].map(buff => ({ ...buff, id: side + '-' + buff.kind, side })),
   };
 }

@@ -304,11 +304,11 @@ var ARATHI_GRAVEYARDS = {
 };
 
 const ARATHI_SUPPLY_POINTS = {
-  mill: { x: 410, y: 788, attendant: { x: 383, y: 795 } },
-  mine: { x: 1073, y: 337, attendant: { x: 1083, y: 360 } },
-  bs:   { x: 799, y: 532, attendant: { x: 817, y: 522 } },
-  farm: { x: 1043, y: 788, attendant: { x: 1048, y: 760 } },
-  st:   { x: 477, y: 352, attendant: { x: 456, y: 356 } },
+  mill: { x: 410, y: 788 },
+  mine: { x: 1073, y: 337 },
+  bs:   { x: 799, y: 532 },
+  farm: { x: 1043, y: 788 },
+  st:   { x: 477, y: 352 },
 };
 
 // 东岸绕行路的两端接南北岸，西岸使用对应的镜像路。
@@ -952,10 +952,7 @@ const ArathiMap = (() => {
     graveyards: Object.fromEntries(Object.entries(ARATHI_GRAVEYARDS).map(([id, site]) => [
       id, worldPoint({ ...site, serviceId: 'arathi-grave-' + id }),
     ])),
-    supplies: Object.fromEntries(Object.entries(ARATHI_SUPPLY_POINTS).map(([id, { x, y }]) => [id, worldPoint({ x, y })])),
-    supplyAttendants: Object.fromEntries(Object.entries(ARATHI_SUPPLY_POINTS).map(([id, site]) => [
-      id, worldPoint(site.attendant),
-    ])),
+    supplies: Object.fromEntries(Object.entries(ARATHI_SUPPLY_POINTS).map(([id, site]) => [id, worldPoint(site)])),
     ramps: [...ramps.values()],
     bridges: [...bridges.values()],
     bridgeApproaches: BRIDGE_APPROACH.map(worldSegment),

@@ -13,14 +13,13 @@ const services = [
     },
   })),
   ...ArathiMap.nodes.map((node, index) => ({
-    ...ArathiMap.supplyAttendants[node.id], id: 'arathi-supply-' + node.id,
-    role: 'supply', name: node.name + ' · 补给员',
+    ...ArathiMap.supplies[node.id], id: 'arathi-supply-' + node.id,
+    role: 'supply', name: node.name + ' · 补给',
     status(sim) {
-      const crate = sim.crates.find(item => item.node === index);
-      if (!crate) return { detail: '准备物资' };
-      if (crate.taken) return { detail: '补给刷新 · ' + secondsUntil(sim, crate.respawnAt) + ' 秒' };
-      const kind = crateTypeOf(crate.kind);
-      return { detail: kind.name + ' · 可拾取', color: kind.color };
+      const point = sim.crates.find(item => item.node === index);
+      if (!point) return { detail: '准备物资' };
+      if (point.taken) return { point, detail: '补给刷新 · ' + secondsUntil(sim, point.respawnAt) + ' 秒' };
+      return { point, detail: crateNameOf(point.kind) + '物资箱' };
     },
   })),
 ];

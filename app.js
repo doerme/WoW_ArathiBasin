@@ -547,6 +547,9 @@ function buildObjectiveList() {
     button.dataset.cameraX = site.x;
     button.dataset.cameraY = site.y;
     button.dataset.cameraHeight = Sim.elevationAt(site.x, site.y, site);
+    button.dataset.cameraRange = site.role === 'revival' ? 1 : 1.6;
+    if (site.role === 'supply') button.dataset.supplyId = site.id;
+    if (site.cameraBuilding) button.dataset.cameraBuilding = site.cameraBuilding;
     button.title = '定位' + site.name;
     const name = document.createElement('span');
     name.textContent = site.name;
@@ -1252,12 +1255,17 @@ function bind() {
   $('node-list').addEventListener('click', e => {
     const button = e.target.closest('[data-camera-x]');
     if (button) {
-      const { cameraBuilding, cameraX, cameraY, cameraHeight, cameraRange } = button.dataset;
+      const { cameraBuilding, cameraX, cameraY, cameraHeight, cameraRange, supplyId } = button.dataset;
       const view = window.V3;
-      if (cameraBuilding && view?.focusBuilding(cameraBuilding)) return;
       const service = button.classList.contains('service-row');
-      const range = service ? 1.6 / (view?.map?.focusScale ?? 1) : Number(cameraRange);
-      view?.focusPoint(Number(cameraX), Number(cameraY), Number(cameraHeight), range);
+      if (!cameraBuilding || !view?.focusBuilding(cameraBuilding)) {
+        const supply = supplyId && mode.services.find(site => site.id === supplyId);
+        const point = supply ? supply.status(Sim).point : null;
+        const x = point?.x ?? Number(cameraX), y = point?.y ?? Number(cameraY);
+        const height = point ? Sim.elevationAt(x, y, point) : Number(cameraHeight);
+        const range = Number(cameraRange) / (service ? view?.map?.focusScale ?? 1 : 1);
+        view?.focusPoint(x, y, height, range);
+      }
       if (service) $('stage3d').scrollIntoView({ block: 'nearest' });
     }
   });

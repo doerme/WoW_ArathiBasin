@@ -8,18 +8,18 @@ const services = Object.values(headquarters).flatMap(camp => {
   const team = Canyon.teamNames[side];
   return [
     {
-      ...camp.altar, id: camp.grave.serviceId, role: 'revival', existingModel: true,
+      ...camp.altar, id: camp.grave.serviceId, role: 'revival', modelLift: 10.5,
       name: team + ' · 灵魂医者',
       status: sim => revivalService(sim, camp.grave.serviceId, side),
     },
     ...camp.buffs.filter(buff => buff.hut).map(buff => ({
-      ...buff.attendant, id: 'canyon-supply-' + buff.id, role: 'supply',
-      name: team + ' ' + buff.name + ' · 补给员',
+      ...buff, id: 'canyon-supply-' + buff.id, role: 'supply',
+      name: team + ' ' + buff.name, cameraBuilding: buff.id,
       status(sim) {
         const actual = sim.canyonBuffs.find(item => item.id === buff.id);
         if (!actual) return { detail: '准备物资' };
         const delay = secondsUntil(sim, actual.readyAt);
-        return { detail: delay ? '补给刷新 · ' + delay + ' 秒' : '增益 · 可拾取', color: actual.color };
+        return { detail: delay ? '补给刷新 · ' + delay + ' 秒' : buff.pickupName };
       },
     })),
   ];

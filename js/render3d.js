@@ -616,7 +616,7 @@ var V3 = {
       this.cameraOcclusion ??= new CameraOcclusion(this.mapRoot);
       this.battleCamera.updateChasePose(chasePose, control?.pitch, dt, this.cameraOcclusion);
     }
-    this.updateServices?.(sim, this.battleCamera.activeCamera, canSee);
+    this.updateServices?.(sim, this.battleCamera.activeCamera, canSee, now);
     const visibleLeg = chaseUnit ? leg => skillLegVisible(leg, chaseUnit, sim, canSee) : null;
     if (chaseUnit) {
       const camera = this.battleCamera.activeCamera;
