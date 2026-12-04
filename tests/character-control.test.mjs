@@ -399,7 +399,10 @@ test('飞弹补播保留起点和移动后的命中点，遮挡时取消，致�
   const attack = 'attacks:活化烈焰';
   const originX = actor.x;
   use(sim, actor, attack, enemy);
+  // 活化烈焰现在带读条（移动读条）：补播从读条完成、飞弹落地那刻算
   assert.equal(sim.fx.some(fx => fx.kind === 'skillTravel'), false);
+  sim.t = actor.castT;
+  sim.finishCast(actor);
   const shot = sim.shots.at(-1);
   actor.x -= 10;
   enemy.x += 3;
@@ -416,6 +419,8 @@ test('飞弹补播保留起点和移动后的命中点，遮挡时取消，致�
 
   const blocked = setup('preservation');
   use(blocked.sim, blocked.actor, attack, blocked.enemy);
+  blocked.sim.t = blocked.actor.castT;
+  blocked.sim.finishCast(blocked.actor);
   blocked.sim.projectileSight = () => false;
   blocked.sim.updateShots(1);
   assert.equal(blocked.sim.fx.some(fx => fx.kind === 'skillTravel'), false);
@@ -449,10 +454,14 @@ test('攻击、双用途技能与友方技能使用选中的阵营和单位', ()
   const attack = 'attacks:活化烈焰';
   const hp = ally.hp;
   use(sim, actor, attack, enemy);
+  sim.t = actor.castT;
+  sim.finishCast(actor);
   assert.equal(sim.shots.at(-1).tgt, enemy);
   assert.equal(ally.hp, hp);
   actor.cd = 0;
   use(sim, actor, attack, ally);
+  sim.t = actor.castT;
+  sim.finishCast(actor);
   assert.ok(ally.hp > hp);
   actor.cd = 0;
   use(sim, actor, 'heal', enemy);

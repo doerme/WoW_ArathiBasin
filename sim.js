@@ -1231,8 +1231,9 @@ var Simulation = {
         && this.t < unit.disarmT) return '缴械中';
     if (skill.vanish && this.carriesObjective(unit)) return '携带战场目标时无法消失';
     const instant = this.t < unit.instantT || (slot === 'heal' && (this.t < unit.teaT || this.t < unit.swiftHealT))
-      || this.quickAttack(unit, target, skill);
-    if (moving && skill.cast && !instant) {
+      || this.quickAttack(unit, target, skill)
+      || (skill.hotStreak && this.t < unit.hotStreakT && unit.hotStreakTgt === target?.id);
+    if (moving && skill.cast && !skill.moveCast && !instant) {
       return this.controlJumpActive(this.control) ? '落地后施放' : '松开方向键后施放';
     }
     if (entry.target === 'self' || entry.target === 'direction') return '';
@@ -3319,7 +3320,8 @@ var Simulation = {
       }
       const moving = control.forward || control.right || this.controlJumpActive(control);
       if (moving || control.request) u.foodT = 0;
-      if (moving && u.castKind && this.breakCast(u, u, 'movement')) {
+      if (moving && u.castKind && !(u.castSkill && u.castSkill.moveCast)
+          && this.breakCast(u, u, 'movement')) {
         control.message = '移动取消施法';
       }
     }
@@ -3368,12 +3370,15 @@ var Simulation = {
 
     /* 法系读条：起手先站桩，读满才真正出手/治疗。
        期间不移动、不吃喝；攻击目标死了或治疗对象都没了就取消。
-       CD 从起手时刻算（读条时长 + 一小段公共冷却），所以不能无 CD 连发。 */
+       CD 从起手时刻算（读条时长 + 一小段公共冷却），所以不能无 CD 连发。
+       例外：moveCast 技能（恩护·活化烈焰）读条期间照常移动 —— 不站桩、
+       不减速，完成/取消判定照走，只是落到下面的 act() 里继续走路。 */
     if (u.castKind) {
       if (control?.request) {
         control.request = null;
         control.message = '正在施法';
       }
+      const moveCast = !!(u.castSkill && u.castSkill.moveCast);
       /* 治疗锁定的队友在这 1.5~2 秒里可能跑出 40 码：全出界就别白站桩了 */
       const gone = u.manualCast
         ? !this.manualCastTargetValid(u, u.manualCast)
@@ -3398,14 +3403,14 @@ var Simulation = {
         if (this.t >= u.castT) {
           this.finishCast(u);
           return;
-        } else if (!this.inWater(u.x, u.y)) {
-          // 干地上才站桩读条
+        } else if (!moveCast && !this.inWater(u.x, u.y)) {
+          // 干地上才站桩读条（moveCast 的人不站桩，落到后面继续走）
           u.state = u.castKind === 'channel' ? 'channel' : 'cast';
           return;
         }
       }
-      // 泡在水里还定住两秒不动，看着就像「在崖边迷路了」：
-      // 读条照常推进，但人继续往前游，别杵在水面上。
+      // 落到这里的有两类人：泡在水里读条的（读条照常推进、人继续往前游），
+      // 和 moveCast 移动读条的 —— 都继续走 act()，别杵在原地。
     }
 
     // 手动骑乘和实际选择长途调动的 AI 都可使用坐骑速度。
@@ -4680,6 +4685,10 @@ var Simulation = {
 
   beginCast(u, kind, skill, burst, tgt, friends, dmg, manual = null) {
     const cls = CLASSES[u.cls] || CLASSES.warrior;
+    /* moveCast（恩护·活化烈焰这类移动读条）落地后，act() 在读条期间会持续
+       尝试新的攻击/治疗 —— 一律拒绝，读完这条为止。站桩读条本来就被
+       读条块的提前 return 挡住了，这里只拦移动读条漏进来的新请求。 */
+    if (u.castKind) return false;
     /* 窒息：沉默期间起不了新条，也不会偷偷把旧条读下去 */
     if (this.t < (u.silenceT || 0)) { u.cd = Math.max(u.cd, 0.6); return; }
     this.dismount(u);
@@ -4688,7 +4697,7 @@ var Simulation = {
     /* 激活（恢复德功能槽）：目标 6 秒窗口内所有读条瞬发。
        在统一入口把读条时长抹成 0，攻击/治疗/带 cast 的战术技能一并覆盖；
        castDmg 的站桩加成随 dur=0 自然消失（和炎爆瞬发同一规则）。 */
-    const dur = (this.t < (u.instantT || 0)) ? 0 : (skill.cast || 0);
+    const dur = (this.t < (u.instantT || 0)) ? 0 : (skill.cast || 0) * CAST_PACE;
     if (skill.channel) kind = 'channel';   // 眼棱这类持续引导，逐跳结算
     if (u.stealth) this.breakStealth(u, 'attack');   // 起手施法即现形
     u.castKind = kind;

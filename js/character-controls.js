@@ -389,7 +389,8 @@ export class CharacterControls {
       button.dataset.skill = index;
       button.setAttribute('aria-label', skill.name);
       button.setAttribute('aria-keyshortcuts', String(index + 1));
-      const timing = skill.cast ? `${skill.cast} 秒${skill.channel ? '引导' : '施法'}` : '瞬发';
+      const castSec = skill.cast ? Math.round(skill.cast * (typeof CAST_PACE === 'number' ? CAST_PACE : 1) * 10) / 10 : 0;
+      const timing = castSec ? `${castSec} 秒${skill.channel ? '引导' : '施法'}` : '瞬发';
       button.title = [TARGET_LABELS[target], timing, skill.desc].filter(Boolean).join(' · ');
       const key = this.doc.createElement('kbd');
       key.textContent = index + 1;
