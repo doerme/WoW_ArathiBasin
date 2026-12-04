@@ -725,7 +725,7 @@ export function mountCanyonScene(view, root) {
         }
         vertices.needsUpdate = true;
 
-        const elapsed = sim.t - sim.respawnPulse[side];
+        const elapsed = sim.t - (sim.revivalPulses.get(layout.grave.serviceId) ?? -Infinity);
         const burst = elapsed >= 0 && elapsed < 1.15 ? 1 - elapsed / 1.15 : 0;
         spirit.spirit.position.y = 27 + Math.sin(now / 390) * 2.3 + burst * 6;
         spirit.wings[0].rotation.y = 0.25 + Math.sin(now / 420) * 0.12 + burst * 0.72;

@@ -193,6 +193,7 @@ var Simulation = {
     this.units = []; this.shots = []; this.fx = []; this.events = [];
     this.zones = [];    // 日光术：定点沉默区域，逐帧给区内敌人续沉默
     this.crates = [];
+    this.revivalPulses = new Map();
     this.totems = [];   // 萨满图腾：独立实体，有位置/血量/范围效果，只吃单体与平砍
     this.pets = [];     // 兽王猎宠物：猎人的附属战斗单元，不进 units、不跑完整 AI
     this.gates = [];    // 恶魔之门：成对实体，A 进 B 出，友方有独立内置 CD
@@ -1067,6 +1068,7 @@ var Simulation = {
     /* 兽王猎：每次 spawn（含开局与复活）都重新召唤宠物。
        旧宠物实体在 kill 里已标记为 dead 等待召唤，这里挂一只新的。 */
     if ((CLASSES[u.cls] || {}).pet) this.summonPet(u);
+    return base;
   },
 
   alive(side) {
@@ -1430,8 +1432,11 @@ var Simulation = {
     if (this.t >= this.nextRespawn) {
       for (const u of this.units) {
         if (u.dead && u.respawnAt <= this.t + 0.001) {
-          this.spawn(u);
-          this.onRespawn(u);
+          const site = this.spawn(u);
+          if (site?.serviceId && this.revivalPulses.get(site.serviceId) !== this.t) {
+            this.revivalPulses.set(site.serviceId, this.t);
+          }
+          this.onRespawn(u, site);
           this.fx.push({ kind: 'rise', x: u.x, y: u.y, ...this.mapPosition(u), t: 0, side: u.side });
         }
       }

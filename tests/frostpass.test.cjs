@@ -851,6 +851,7 @@ test('波次复活选最近的友军安全营地，双方耗尽或限时按援�
   assert.equal(man.dead, true);
   sim.step(1);
   assert.equal(man.dead, false);
+  assert.deepEqual([...sim.revivalPulses], [[camp.serviceId, sim.t]]);
 
   sim.score = { p: 0, e: 0 };
   sim.checkEnd();
@@ -1216,6 +1217,7 @@ test('经典矿场单包生产，易手清库存，已取走矿料可接续回�
   assert.equal(sim.salvageDelivered.e, 4);
   assert.equal(sim.readiness.e, 1);
   assert.equal(sim.salvage.includes(cargo), false);
+  assert.deepEqual(mine.lastDelivery, { time: sim.t, side: 'e' });
   assert.deepEqual(sim.score, reserves);
 });
 

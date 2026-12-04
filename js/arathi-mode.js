@@ -1,4 +1,29 @@
 import { mountArathiScene } from './arathi-scene.js';
+import { revivalService, secondsUntil } from './battlefield-services.js';
+
+const baseNames = { p: '联盟营地', e: '部落营地' };
+const services = [
+  ...Object.entries(ArathiMap.graveyards).map(([key, point]) => ({
+    ...point, id: point.serviceId, role: 'revival',
+    name: (baseNames[key] || ArathiMap.nodes.find(node => node.id === key).name) + ' · 复活引导员',
+    status(sim) {
+      const node = sim.nodes.find(site => site.id === key);
+      const side = baseNames[key] ? key : node && !node.assaultBy ? node.owner : null;
+      return revivalService(sim, point.serviceId, side);
+    },
+  })),
+  ...ArathiMap.nodes.map((node, index) => ({
+    ...ArathiMap.supplyAttendants[node.id], id: 'arathi-supply-' + node.id,
+    role: 'supply', name: node.name + ' · 补给员',
+    status(sim) {
+      const crate = sim.crates.find(item => item.node === index);
+      if (!crate) return { detail: '准备物资' };
+      if (crate.taken) return { detail: '补给刷新 · ' + secondsUntil(sim, crate.respawnAt) + ' 秒' };
+      const kind = crateTypeOf(crate.kind);
+      return { detail: kind.name + ' · 可拾取', color: kind.color };
+    },
+  })),
+];
 
 export const arathiMode = {
   id: 'arathi',
@@ -13,6 +38,7 @@ export const arathiMode = {
   overviewOffset: [0, 900 * ARATHI_SCALE, (FIELD.h / 2 + 380) * ARATHI_SCALE],
   createSimulation: profile => createSimulation(createArathiRules(profile)),
   mountScene: mountArathiScene,
+  services,
   clock: remaining => remaining,
   lineupHint: kind => compModeOf(kind).hint,
   feed: sim => sim.events,

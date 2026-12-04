@@ -8,13 +8,16 @@ import { canWalk as frostCanWalk, forts, frostpassScale } from '../js/frostpass-
 
 const scripts = ['data.js', 'arathi-terrain.js', 'sim.js', 'arathi.js']
   .map(file => readFileSync(new URL('../' + file, import.meta.url), 'utf8'));
-const { ArathiMap, ArathiRules, createSimulation, ARATHI_SCALE } = new Function(
-  scripts.join('\n') + '\nreturn { ArathiMap, ArathiRules, createSimulation, ARATHI_SCALE };'
+const { ArathiMap, ArathiRules, createSimulation, ARATHI_BUILDINGS, ARATHI_SCALE } = new Function(
+  scripts.join('\n') + '\nreturn { ArathiMap, ArathiRules, createSimulation, ARATHI_BUILDINGS, ARATHI_SCALE };'
 )();
 
 const world = (x, y) => ({ x: x * ARATHI_SCALE, y: y * ARATHI_SCALE });
 const farm = ArathiMap.nodes.find(node => node.id === 'farm');
-const barnX = farm.x + 90 * ARATHI_SCALE, barnY = farm.y - 59 * ARATHI_SCALE;
+const barn = ARATHI_BUILDINGS.farm;
+const [, barnWidth, , barnDepth, barnOffsetX, , barnOffsetY] = barn.parts[0];
+const barnX = farm.x + (barn.x + barnOffsetX) * ARATHI_SCALE;
+const barnY = farm.y + (barn.z + barnOffsetY) * ARATHI_SCALE;
 const arathiWall = { x: barnX,
   left: { x: barnX - 55 * ARATHI_SCALE, y: barnY },
   right: { x: barnX + 55 * ARATHI_SCALE, y: barnY } };
@@ -156,7 +159,7 @@ test('峡谷墙面有厚度，阿拉希角色和宠物走到对侧需要绕过�
     for (const entity of [unit, pet]) {
       const dx = Math.abs(entity.x - barnX) / ARATHI_SCALE;
       const dy = Math.abs(entity.y - barnY) / ARATHI_SCALE;
-      assert.ok(dx > 69 / 2 || dy > 41 / 2);
+      assert.ok(dx > barnWidth / 2 || dy > barnDepth / 2);
     }
   }
   for (const entity of [unit, pet]) assert.ok(Math.hypot(entity.x - right.x, entity.y - right.y) < 2);

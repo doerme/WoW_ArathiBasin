@@ -20,6 +20,7 @@ import { createPixelSprite } from './pixel-animation.js';
 import { pixelEffectFor, projectileColors, sceneEffectFor, spellSchool } from './combat-fx.js';
 import { FREEZE_ZONE, SceneSpellEffects, TYPHOON_DURATION } from './scene-spell-fx.js';
 import { SkillTrails, skillLegVisible, skillPointVisible, skillTrailLeg } from './skill-trails.js';
+import { mountBattlefieldServices } from './battlefield-services.js';
 
 function disposeObjects(root, retainedGeometry) {
   const resources = new Set();
@@ -201,6 +202,7 @@ var V3 = {
       this.mapRoot.name = mode.id + '-map';
       this.scene.add(this.mapRoot);
       this.map = mode.mountScene(this, this.mapRoot);
+      this.updateServices = mountBattlefieldServices(this.mapRoot, mode.services || [], sim);
       this.updateOverviewZoomLimit();
     }
     this.map.reset?.(sim);
@@ -603,6 +605,7 @@ var V3 = {
       this.cameraOcclusion ??= new CameraOcclusion(this.mapRoot);
       this.battleCamera.updateChasePose(chasePose, control?.pitch, dt, this.cameraOcclusion);
     }
+    this.updateServices?.(sim, this.battleCamera.activeCamera, canSee);
     const visibleLeg = chaseUnit ? leg => skillLegVisible(leg, chaseUnit, sim, canSee) : null;
     if (chaseUnit) {
       const camera = this.battleCamera.activeCamera;

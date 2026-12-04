@@ -6,12 +6,12 @@ const { test } = require('node:test');
 const scripts = ['data.js', 'arathi-terrain.js', 'sim.js', 'arathi.js'].map(file => readFileSync(join(__dirname, '..', file), 'utf8'));
 const {
   ArathiMap, ARATHI_SCALE, ARATHI_HEIGHT_UNIT, Sim, waterOutline, firstDropHeight, fallDamageAtHeight, lineupForMode, makeSquad,
-  layoutNodes, layoutWaterLevel, bridgeDeck, createSimulation, createArathiRules,
+  layoutNodes, layoutWaterLevel, bridgeDeck, createSimulation, createArathiRules, startGates,
 } = new Function(scripts.join('\n') + `
   const Sim = createSimulation(ArathiRules);
   return {
     ArathiMap, ARATHI_SCALE, ARATHI_HEIGHT_UNIT, Sim, waterOutline,
-    layoutNodes: NODES, layoutWaterLevel: WATER_LEVEL, bridgeDeck: BRIDGE_DECK,
+    layoutNodes: NODES, layoutWaterLevel: WATER_LEVEL, bridgeDeck: BRIDGE_DECK, startGates: ARATHI_START_GATES,
     firstDropHeight, fallDamageAtHeight, lineupForMode, makeSquad, createSimulation, createArathiRules,
   };
 `)();
@@ -62,6 +62,22 @@ test('3.3.5a 参考规则分队结算占点档位，争夺中的据点暂停产�
   assert.equal(sim.score.p, 1600);
   sim.checkEnd();
   assert.equal(sim.winner, 'p');
+});
+
+test('两套阿拉希规则从同一对营门出发', () => {
+  const passages = Object.values(startGates).map(({ x, y, yaw }) => {
+    const dx = 16 * Math.sin(yaw), dy = 16 * Math.cos(yaw);
+    return [world(x - dx, y - dy), world(x + dx, y + dy)];
+  });
+  for (const profile of ['standard', 'wotlk']) {
+    const sim = createSimulation(createArathiRules(profile));
+    sim.reset();
+    assert.equal(sim.startGatesClosed, true);
+    for (const [a, b] of passages) assert.equal(sim.traceGround(a.x, a.y, b.x, b.y).block, 'wall');
+    sim.openStartGates();
+    assert.equal(sim.startGatesClosed, false);
+    for (const [a, b] of passages) assert.equal(sim.traceGround(a.x, a.y, b.x, b.y).block, null);
+  }
 });
 
 test('3.3.5a 补给使用可通行的固定位置和各自的刷新间隔', () => {
@@ -272,6 +288,7 @@ test('七处墓地均在可通行地面，复活波落在墓地中心周围', ()
         if (dx * dx + dy * dy > 400) continue;
         const x = graveyard.x + dx, y = graveyard.y + dy;
         assert.ok(!inRiver(x, y), id);
+        assert.ok(ArathiMap.canStand(x, y), id);
         assert.equal(heightAt(x, y), layer, id);
       }
     }
@@ -281,6 +298,7 @@ test('七处墓地均在可通行地面，复活波落在墓地中心周围', ()
     assert.equal(unit.dead, false);
     assert.equal(unit.respawnGraveyard, null);
     assert.equal(Sim.nextRespawn, 13);
+    assert.deepEqual([...Sim.revivalPulses], [[graveyard.serviceId, Sim.t]]);
     const rise = Sim.fx.find(effect => effect.kind === 'rise');
     assert.ok(rise, id);
     const distance = Math.hypot(rise.x - graveyard.x, rise.y - graveyard.y);
@@ -330,6 +348,7 @@ test('开旗完成时转移失守墓地的队列，确认占领后墓地才对�
   assert.ok([displaced, teammate, elsewhere].every(unit => !unit.dead));
   const rises = Sim.fx.filter(effect => effect.kind === 'rise');
   assert.equal(rises.length, 3);
+  assert.deepEqual([...Sim.revivalPulses], [[ARATHI_GRAVEYARDS.st.serviceId, Sim.t]]);
   for (const rise of rises) assert.ok(Math.hypot(rise.x - ARATHI_GRAVEYARDS.st.x, rise.y - ARATHI_GRAVEYARDS.st.y) <= 20 + 1e-9);
   assert.equal(Sim.nextRespawn, 13);
 
@@ -527,6 +546,24 @@ test('引桥和沙滩坡道的地形格边缘允许单位沿路离开', () => {
     }
     assert.ok(Math.hypot(unit.x - bs.x, unit.y - bs.y) <= bs.r);
   }
+  for (const ramp of RAMPS.filter(ramp => ramp.bay)) {
+    const start = { x: ramp.x2 + (ramp.x1 - ramp.x2) * 0.06, y: ramp.y2 };
+    const destination = node(ramp.x2 > WATER.cx ? 'farm' : 'st').flag;
+    assert.equal(heightAt(start.x, start.y), 'r');
+    const next = Sim.navTo({ ...start, side: 'p' }, destination.x, destination.y);
+    assert.equal(Math.sign(next.x - start.x), Math.sign(ramp.x1 - start.x));
+    walkTo('p', start, destination, destination.r);
+  }
+
+  Sim.reset();
+  const bridge = RAMPS.find(ramp => ramp.bridge && ramp.y1 > WATER.cy);
+  const edge = { x: bridge.x1 + bridge.half - 0.33, y: bridge.y2 - 112.11 };
+  const unit = unitAt('p', edge);
+  assert.equal(heightAt(unit.x, unit.y), 'r');
+  Sim.unstick(unit);
+  assert.equal(unit.escP?.x, bridge.x1);
+  Sim.moveTo(unit, unit.escP.x, unit.escP.y, dt, 1, true);
+  assert.ok(unit.x < edge.x);
 });
 
 test('摔伤按落差加重，滑翔和落水免伤，AI 拒绝会重伤的跳跃', () => {

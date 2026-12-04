@@ -43,7 +43,7 @@ export const forts = Object.fromEntries(Object.entries(layout.forts).map(([side,
     gate: worldPoint(fort.gate, { width: fort.gate.width * frostpassScale }),
     commander: worldPoint(fort.commander),
     approach: worldPoint(fort.approach),
-    spawn: worldPoint(fort.spawn, { spread: fort.spawn.spread * frostpassScale }),
+    spawn: worldPoint(fort.spawn, { spread: fort.spawn.spread * frostpassScale, serviceId: 'frostpass-base-' + side }),
     rally: worldPoint(fort.rally),
     supply: worldPoint(fort.supply, { radius: fort.supply.radius * frostpassScale }),
     guardPosts: fort.guardPosts.map(post => worldPoint(post, { range: post.range * frostpassScale })),
@@ -63,6 +63,7 @@ export const mineInteriors = Object.fromEntries(Object.entries(layout.mineInteri
   id, {
     floor: mine.floor,
     chamber: worldPoint(mine.chamber),
+    attendant: worldPoint(mine.attendant),
     path: mine.path.map(point => worldPoint(point)),
     portal: { id: mine.floor, a: worldPoint(mine.portal.a), b: worldPoint(mine.portal.b) },
   },
@@ -75,7 +76,10 @@ export const transitions = Object.fromEntries([
 ].map(transition => [transition.id, transition]));
 export const transitionFraction = layout.transitionFraction;
 
-export const objectives = layout.objectives.map(node => worldPoint(node, { radius: node.radius * frostpassScale }));
+export const objectives = layout.objectives.map(node => worldPoint(node, {
+  radius: node.radius * frostpassScale,
+  ...(node.kind === 'graveyard' && { serviceId: 'frostpass-grave-' + node.id }),
+}));
 export const captainPosts = Object.fromEntries(Object.entries(layout.captainPosts).map(([side, post]) => [
   side, worldPoint(post, { range: post.range * frostpassScale, bounds: worldBounds(post.bounds) }),
 ]));

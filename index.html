@@ -331,6 +331,13 @@
   .camera-controls button:focus-visible, .squad-sides button:focus-visible,
   button.nrow:focus-visible, button.srow:focus-visible{outline:1px solid var(--gold); outline-offset:-1px}
   .nrow:last-child{border-bottom:0}
+  #service-list{margin-top:8px; border-top:1px solid var(--line2)}
+  #service-list summary{padding:7px 3px; cursor:pointer; color:var(--gold)}
+  .service-items{max-height:min(245px, 32vh); overflow-y:auto}
+  #service-list .service-row{width:100%; justify-content:space-between; align-items:baseline; text-align:left}
+  .service-status{flex:0 1 auto; color:#a8b292; font-size:10px; text-align:right}
+  .service-status[data-side="p"]{color:#8ec4ef}
+  .service-status[data-side="e"]{color:#e39a80}
   .ndot{width:8px; height:8px; border-radius:50%; border:1.5px solid #5d6552; flex:0 0 auto}
   .ndot.p{background:var(--p); border-color:#a6d0f2; box-shadow:0 0 8px rgba(91,155,216,.7)}
   .ndot.e{background:var(--e); border-color:#efb09c; box-shadow:0 0 8px rgba(196,85,60,.7)}

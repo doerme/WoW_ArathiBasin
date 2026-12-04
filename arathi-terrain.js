@@ -83,7 +83,7 @@ var BRIDGES = [
   { x1: 760, y1: 250, x2: 760, y2: 430 },   // 正北 · 12 点，跨水主桥
   { x1: 760, y1: 710, x2: 760, y2: 890 },   // 正南 · 6 点，与北桥严格点对称
 ];
-var BRIDGE_HALF = 28;
+var BRIDGE_HALF = 32;
 /* 岸上的上桥栈道：绕岛心从正北/正南各偏 15°，两端严格点对称。
    (677,261) 朝马厩，(843,879) 朝农场，waterK≈1.10，都在干岸上。 */
 var BRIDGE_APPROACH = [
@@ -115,15 +115,15 @@ var TERRAIN = [
 
 /* z1 / z2 是两端的地形层，half 是半宽。坡道端点按地形及高差贴合。 */
 var RAMPS = [
-  { x1: 760,  y1: 470, z1: 1,  x2: 760,  y2: 395, z2: 0, half: 28, bridge: true },   // 铁匠铺 · 北桥引桥
-  { x1: 760,  y1: 670, z1: 1,  x2: 760,  y2: 745, z2: 0, half: 28, bridge: true },   // 铁匠铺 · 南桥引桥
+  { x1: 760,  y1: 470, z1: 1,  x2: 760,  y2: 395, z2: 0, half: BRIDGE_HALF, bridge: true },   // 铁匠铺 · 北桥引桥
+  { x1: 760,  y1: 670, z1: 1,  x2: 760,  y2: 745, z2: 0, half: BRIDGE_HALF, bridge: true },   // 铁匠铺 · 南桥引桥
   // 9 点 / 3 点的沙滩口：从水面走上来，再爬这段短坡上台地（两端会被 snapRamps 贴到崖线）
   { x1: 832,  y1: 570, z1: 1,  x2: 890,  y2: 570, z2: 0, half: 16, bay: true },   // 铁匠铺 · 东口（3 点）
   { x1: 688,  y1: 570, z1: 1,  x2: 630,  y2: 570, z2: 0, half: 16, bay: true },   // 铁匠铺 · 西口（9 点）
-  { x1: 1195, y1: 420, z1: -1, x2: 1195, y2: 595, z2: 0, half: 24 },   // 矿坑 · 南口（通农场、部落）
-  { x1: 1060, y1: 260, z1: -1, x2: 910,  y2: 250, z2: 0, half: 24 },   // 矿坑 · 西口（通马厩、北线）
-  { x1: 325,  y1: 720, z1: 1,  x2: 325,  y2: 545, z2: 0, half: 30 },   // 台地 · 北口（通马厩、联盟）
-  { x1: 460,  y1: 880, z1: 1,  x2: 610,  y2: 890, z2: 0, half: 30 },   // 台地 · 东口，正对农场
+  { x1: 1195, y1: 420, z1: -1, x2: 1195, y2: 595, z2: 0, half: 29 },   // 矿坑 · 南口（通农场、部落）
+  { x1: 1060, y1: 260, z1: -1, x2: 910,  y2: 250, z2: 0, half: 29 },   // 矿坑 · 西口（通马厩、北线）
+  { x1: 325,  y1: 720, z1: 1,  x2: 325,  y2: 545, z2: 0, half: 34 },   // 台地 · 北口（通马厩、联盟）
+  { x1: 460,  y1: 880, z1: 1,  x2: 610,  y2: 890, z2: 0, half: 34 },   // 台地 · 东口，正对农场
 ];
 
 /* ---------- 坡道自动贴合 ----------
@@ -201,24 +201,24 @@ snapRamps();
 
 // Wall and support dimensions are shared by the scene and ground movement.
 var ARATHI_BUILDINGS = {
-  mill: { x: -108, z: -48, parts: [
+  mill: { x: -105, z: 26, parts: [
     ['timber', 66, 26, 4, 0, 15, -17],
     ...[-32, 0, 32].map(x => ['darkWood', 5, 32, 6, x, 17, 17]),
     ...[-32, 32].map(x => ['timber', 5, 30, 29, x, 16, -5]),
   ] },
-  bs: { x: -67, z: -55, parts: [
+  bs: { x: -99, z: -73, parts: [
     ['stone', 62, 25, 34, 0, 12.5, -4],
     ...[-22, 6].map(x => ['darkWood', 4, 18, 4, x, 9, 28]),
     ['stone', 19, 12, 10, -8, 6, 17],
   ] },
-  farm: { x: 90, z: -59, parts: [['clay', 69, 28, 41, 0, 14, 0]] },
-  st: { x: -89, z: 47, parts: [
+  farm: { x: 110, z: 24, parts: [['clay', 69, 28, 41, 0, 14, 0]] },
+  st: { x: -110, z: -24, parts: [
     ['timber', 70, 26, 4, 0, 13, -18],
     ...[-33, -11, 11, 33].flatMap(x => [
       ['darkWood', 4, 27, 5, x, 13.5, 18], ['timber', 3, 10, 34, x, 5, 0],
     ]),
   ] },
-  mine: { x: 108, z: -68, parts: [
+  mine: { x: 100, z: -26, yaw: -0.62, parts: [
     ['facade', 48, 35, 2, 0, 0, 7],
     ...[-1, 1].map(side => ['wood', 6, 34, 7, side * 23, 17, 11, side * 0.12]),
   ] },
@@ -230,8 +230,16 @@ var ARATHI_BUILDINGS = {
   ] },
 };
 
-var ARATHI_WALLS = Object.entries(ARATHI_BUILDINGS).flatMap(([id, building]) => {
-  const site = BASES[id] || NODES.find(node => node.id === id);
+const ARATHI_START_GATES = Object.fromEntries(Object.entries(BASES).map(([side, base]) => {
+  const direction = side === 'p' ? 1 : -1;
+  return [side, {
+    x: base.x + direction * 45, y: base.y + direction * 38,
+    yaw: Math.PI / 4 + (side === 'e' ? Math.PI : 0),
+    halfWidth: 32, postWidth: 5, height: 24, leafDepth: 3, leafHeight: 18,
+  }];
+}));
+
+function buildingWalls(site, building) {
   const cos = Math.cos(building.yaw || 0), sin = Math.sin(building.yaw || 0);
   return building.parts.map(([, w, h, d, x, , z, tilt]) => {
     const halfX = w / 2 + (tilt ? Math.abs(Math.sin(tilt)) * h / 2 : 0) + 1;
@@ -242,7 +250,26 @@ var ARATHI_WALLS = Object.entries(ARATHI_BUILDINGS).flatMap(([id, building]) => 
     const extentY = Math.abs(sin) * halfX + Math.abs(cos) * halfY;
     return { centerX, centerY, cos, sin, halfX, halfY, extentX, extentY };
   });
+}
+
+const fixedArathiWalls = Object.entries(ARATHI_BUILDINGS).flatMap(([id, building]) =>
+  buildingWalls(BASES[id] || NODES.find(node => node.id === id), building));
+const gateWalls = closed => Object.values(ARATHI_START_GATES).flatMap(gate => {
+  const { halfWidth, postWidth, height, leafDepth, leafHeight, yaw } = gate;
+  return buildingWalls(gate, {
+    x: 0, z: 0, yaw,
+    parts: [-halfWidth, halfWidth].flatMap(offset => [
+      ['post', postWidth, height, postWidth, offset, height / 2, 0],
+      closed ? ['leaf', halfWidth, leafHeight, leafDepth, offset / 2, leafHeight / 2, 0]
+        : ['leaf', leafDepth, leafHeight, halfWidth, offset, leafHeight / 2, halfWidth / 2],
+    ]),
+  });
 });
+var ARATHI_WALLS = [
+  ...fixedArathiWalls,
+  ...gateWalls(false),
+];
+const ARATHI_PREP_WALLS = [...fixedArathiWalls, ...gateWalls(true)];
 
 function arathiWallHit(x, y, tx, ty, wall) {
   const { centerX, centerY, cos, sin, halfX, halfY, extentX, extentY } = wall;
@@ -277,11 +304,11 @@ var ARATHI_GRAVEYARDS = {
 };
 
 const ARATHI_SUPPLY_POINTS = {
-  mill: { x: 410, y: 788 },
-  mine: { x: 1073, y: 337 },
-  bs:   { x: 799, y: 532 },
-  farm: { x: 1043, y: 788 },
-  st:   { x: 477, y: 352 },
+  mill: { x: 410, y: 788, attendant: { x: 383, y: 795 } },
+  mine: { x: 1073, y: 337, attendant: { x: 1083, y: 360 } },
+  bs:   { x: 799, y: 532, attendant: { x: 817, y: 522 } },
+  farm: { x: 1043, y: 788, attendant: { x: 1048, y: 760 } },
+  st:   { x: 477, y: 352, attendant: { x: 456, y: 356 } },
 };
 
 // 东岸绕行路的两端接南北岸，西岸使用对应的镜像路。
@@ -784,11 +811,11 @@ function arathiGroundBlock(x, y, tx, ty, layer, nextLayer) {
   return arathiSteepGround(tx, ty) ? 'slope' : null;
 }
 
-function traceArathiGround(x, y, tx, ty) {
+function traceArathiGround(x, y, tx, ty, gatesClosed = false) {
   const dx = tx - x, dy = ty - y, length = Math.hypot(dx, dy);
   if (length === 0) return { x, y, block: null };
   let wallT = Infinity;
-  for (const wall of ARATHI_WALLS) {
+  for (const wall of gatesClosed ? ARATHI_PREP_WALLS : ARATHI_WALLS) {
     const entry = arathiWallHit(x, y, tx, ty, wall);
     if (entry !== null) wallT = Math.min(wallT, entry);
   }
@@ -905,7 +932,8 @@ const ArathiMap = (() => {
       y: WATER.cy + Math.sin(angle) * WATER.ib * radius };
   }).filter(point => inRiver(point.x, point.y) && arathiCanStand(point.x, point.y)).map(worldPoint);
 
-  const trace = sampleSegment(traceArathiGround);
+  const trace = (x, y, tx, ty, gatesClosed) =>
+    traceArathiGround(toLayout(x), toLayout(y), toLayout(tx), toLayout(ty), gatesClosed);
   const findDrop = sampleSegment(arathiDropLanding);
   const readBridgeRoute = sampleSegment(bridgeRoute);
   return {
@@ -921,8 +949,13 @@ const ArathiMap = (() => {
       };
     }),
     bases: { p: worldSite(BASES.p), e: worldSite(BASES.e) },
-    graveyards: Object.fromEntries(Object.entries(ARATHI_GRAVEYARDS).map(([id, site]) => [id, worldPoint(site)])),
-    supplies: Object.fromEntries(Object.entries(ARATHI_SUPPLY_POINTS).map(([id, site]) => [id, worldPoint(site)])),
+    graveyards: Object.fromEntries(Object.entries(ARATHI_GRAVEYARDS).map(([id, site]) => [
+      id, worldPoint({ ...site, serviceId: 'arathi-grave-' + id }),
+    ])),
+    supplies: Object.fromEntries(Object.entries(ARATHI_SUPPLY_POINTS).map(([id, { x, y }]) => [id, worldPoint({ x, y })])),
+    supplyAttendants: Object.fromEntries(Object.entries(ARATHI_SUPPLY_POINTS).map(([id, site]) => [
+      id, worldPoint(site.attendant),
+    ])),
     ramps: [...ramps.values()],
     bridges: [...bridges.values()],
     bridgeApproaches: BRIDGE_APPROACH.map(worldSegment),
@@ -960,7 +993,7 @@ const ArathiMap = (() => {
     },
     canStand: samplePoint(arathiCanStand),
     clearSegment: (a, b) => !trace(a.x, a.y, b.x, b.y).block,
-    traceGround: (x, y, tx, ty) => worldPoint(trace(x, y, tx, ty)),
+    traceGround: (x, y, tx, ty, gatesClosed) => worldPoint(trace(x, y, tx, ty, gatesClosed)),
     dropLanding(x, y, tx, ty) {
       const landing = findDrop(x, y, tx, ty);
       return landing && worldPoint(landing);

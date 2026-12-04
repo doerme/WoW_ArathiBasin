@@ -30,11 +30,11 @@ const waypoint = (x, y, elevation) => atGrade(point(x, y), elevation);
 // y, center x, half-width, and base elevation of each glacial valley section.
 const valleySections = [
   [0, 638, 234, 168], [205, 670, 260, 166], [330, 713, 268, 148],
-  [470, 755, 234, 119], [605, 779, 220, 78], [735, 789, 202, 48],
-  [855, 763, 220, 36], [955, 758, 222, 34], [1060, 746, 302, 24],
+  [470, 755, 234, 119], [605, 779, 220, 78], [735, 789, 224, 48],
+  [855, 763, 241, 36], [955, 758, 222, 34], [1060, 746, 302, 24],
   [1200, 762, 340, 20], [1320, 781, 355, 18], [1435, 785, 340, 21],
-  [1550, 815, 285, 30], [1640, 839, 233, 36], [1720, 854, 206, 39],
-  [1810, 842, 235, 30], [1940, 835, 278, 28], [2060, 822, 294, 35],
+  [1550, 815, 285, 30], [1640, 839, 233, 36], [1720, 854, 227, 39],
+  [1810, 842, 259, 30], [1940, 835, 278, 28], [2060, 822, 294, 35],
   [2140, 803, 292, 56], [2240, 822, 274, 111], [2320, 859, 261, 164],
   [2410, 903, 250, 200], [2600, 915, 233, 210],
 ];
@@ -173,8 +173,8 @@ function makeFort(side, name, x, y, direction, { width, depth, base }) {
     rally: at(140),
     supply: { ...at(162, 69 * direction), id: side + '-supply', name: name + '补给营', radius: 38 },
     guardPosts: [
-      { ...at(70, -21), id: side + '-gate-guard', name: '隘门卫长', range: 87 },
-      { ...at(-54, 34), id: side + '-hall-guard', name: '军帐副卫', range: 108, hall: true },
+      { ...at(82, -32), id: side + '-gate-guard', name: '隘门卫长', range: 87 },
+      { ...at(-28, 36), id: side + '-hall-guard', name: '军帐副卫', range: 108, hall: true },
     ],
   };
 }
@@ -203,7 +203,7 @@ function makeTower(id, name, side, x, y, { base, crownYards, supplyTower = false
   const roofRise = side === 'p' ? 12 : supplyTower ? 28 : 36;
   const crown = rise + upperHeight + 1 + roofRise + (side === 'p' ? 2 : 4);
   if (crownYards !== undefined) base = heightForYards(crownYards) - crown;
-  const door = { x, y: y + front * depth / 2, width: 32 * scaleX, front };
+  const door = { x, y: y + front * depth / 2, width: 40 * scaleX, front };
   return {
     id, name, side, x, y, base, bounds, door, platform, opening, bevel, platformBevel, rise, roofRise,
     crownElevation: base + crown, supplyTower,
@@ -214,7 +214,7 @@ function makeTower(id, name, side, x, y, { base, crownYards, supplyTower = false
     stair: { id, a: at(-26, 27), b: { ...at(-26, -24), floor: id }, width: 20 * scaleX },
     stairApproach: at(4, 29),
     landing: { ...at(2, -24), floor: id },
-    approach: at(0, front * 54),
+    approach: at(0, front * 58),
     entry: at(0, front * 25),
     bypass: [at(bypassSide * 54, -54), at(bypassSide * 54, 54)],
     sentry: { ...at(24, 12), floor: id, range: 52 },
@@ -255,8 +255,8 @@ function captainPost(side, name, x, y, elevation) {
 }
 
 export const captainPosts = {
-  p: captainPost('p', '白杉队长', 823, 811, 47),
-  e: captainPost('e', '玄石队长', 915, 1752, 38),
+  p: captainPost('p', '白杉队长', 814, 797, 48),
+  e: captainPost('e', '玄石队长', 922, 1771, 38),
 };
 
 const spruce = waypoint(997, 1100, 43), meltwater = waypoint(609, 1480, 38);
@@ -298,8 +298,11 @@ function makeMine(id, turns, chamber, halfWidth) {
   const cover = rectangle(bounds.minX - 6, bounds.minY - 7, bounds.maxX + 6, bounds.maxY + 7);
   const base = grades.get(site);
   const apron = at(-12, 0);
+  const loading = atGrade(at(-39, 0), base);
   return {
     id, name: site.name, entrance, floor, base, bounds, cover, mouth, room, spaces, path,
+    loading, loadingBounds: volume(-65, -32, -12, 32),
+    attendant: at(-55, entrance.facing * 15),
     height: 29, chamber: path.at(-1),
     portal: { id: floor, a: atGrade(apron, base), b: path[0] },
   };
@@ -422,7 +425,7 @@ for (const tower of Object.values(towerBuildings)) {
   const { approach, entry, bypass, stairApproach, stair, landing, flag, side } = tower;
   const front = bypass[side === 'p' ? 0 : 1];
   for (const location of [approach, ...bypass]) atGrade(location, tower.base);
-  addRoad(front, approach, 25);
+  addRoad(front, approach, 34);
   addFootpath(approach, entry);
   addFootpath(entry, stairApproach);
   addFootpath(stairApproach, stair.a);
@@ -432,7 +435,8 @@ for (const tower of Object.values(towerBuildings)) {
 }
 
 for (const mine of Object.values(mineInteriors)) {
-  addRoad(byId[mine.id], mine.portal.a, 35);
+  addRoad(byId[mine.id], mine.loading, 44);
+  addRoad(mine.loading, mine.portal.a, 38);
   addFootpath(mine.portal.a, mine.portal.b, { stair: true });
   for (let i = 1; i < mine.path.length; i++) addFootpath(mine.path[i - 1], mine.path[i]);
 }
@@ -449,7 +453,7 @@ const northFork = waypoint(813, 347, 151), northBend = waypoint(859, 545, 101);
 const northMouth = waypoint(727, 752, 47), mineJunction = waypoint(620, 514, 129);
 export const pineGorgeRoad = [northBend, pineGorge, waypoint(817, 635, 69)];
 addTrail([forts.p.spawn, northFork, waypoint(846, 448, 125), ...pineGorgeRoad,
-  northMouth, waypoint(714, 830, 41), waypoint(705, 900, 36), upper.p], 44);
+  northMouth, waypoint(714, 830, 41), waypoint(705, 900, 36), upper.p], 49);
 addTrail([northFork, waypoint(689, 401, 149), mineJunction, waypoint(615, 616, 97),
   waypoint(663, 691, 72), northMouth], 28);
 addTrail([northFork, byId['pine-camp']], 31);
@@ -482,7 +486,7 @@ const slopeFoot = waypoint(809, 2116, 49), slopeTurn = waypoint(727, 2353, 182);
 const mineBench = waypoint(1031, 2090, 54);
 addTrail([lower.e, southApproach, southFork, waypoint(841, 1939, 32), southMineFork,
   slopeFoot, waypoint(705, 2164, 69), waypoint(652, 2249, 116), waypoint(678, 2301, 153),
-  slopeTurn, forts.e.spawn], 44);
+  slopeTurn, forts.e.spawn], 49);
 addTrail([lower.p, waypoint(786, 1727, 43), ...slate.bypass, southFork], 32);
 addTrail([southApproach, captainPosts.e, byId['south-frontline'], southFork], 31);
 addTrail([byId['south-frontline'], waypoint(1003, 1837, 51), ridgeShelf], 27);
@@ -495,12 +499,16 @@ export const roadSegments = roads;
 
 const buildings = [...Object.values(forts), ...Object.values(towerBuildings)];
 const gradedPads = [
+  { location: northMouth, radius: 43 },
+  { location: southApproach, radius: 43 },
+  ...Object.values(towerBuildings).map(tower => ({ location: tower.approach, radius: 26 })),
+  ...Object.values(captainPosts).map(location => ({ location, radius: 22 })),
+  ...objectives.filter(node => node.kind === 'mine').map(location => ({ location, radius: 25 })),
+  ...Object.values(mineInteriors).map(mine => ({ location: mine.loading, radius: 59, shoulder: 40 })),
   ...objectives.filter(node => node.kind === 'graveyard').map(node => ({
     location: node, radius: node.owner ? node.radius * 0.62 : node.radius + 4,
   })),
-  ...Object.values(forts).map(fort => ({ location: fort.spawn, radius: 25 })),
-  ...Object.values(captainPosts).map(location => ({ location, radius: 22 })),
-  ...objectives.filter(node => node.kind === 'mine').map(location => ({ location, radius: 25 })),
+  ...Object.values(forts).map(fort => ({ location: fort.spawn, radius: 30 })),
 ];
 
 function roadGround(x, y, elevation) {
@@ -523,11 +531,11 @@ function roadGround(x, y, elevation) {
 
 function valleyGround(x, y) {
   let elevation = roadGround(x, y, valleyTerrain(x, y));
-  for (const { location, radius } of gradedPads) {
+  for (const { location, radius, shoulder = 22 } of gradedPads) {
     const gap = Math.hypot(x - location.x, y - location.y);
-    if (gap >= radius + 22) continue;
+    if (gap >= radius + shoulder) continue;
     const base = grades.get(location);
-    elevation = base + (elevation - base) * smooth((gap - radius) / 22);
+    elevation = base + (elevation - base) * smooth((gap - radius) / shoulder);
   }
   for (const { base, bounds } of buildings) {
     const edge = Math.max(bounds.minX - x, x - bounds.maxX, bounds.minY - y, y - bounds.maxY);
