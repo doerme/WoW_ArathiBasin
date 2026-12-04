@@ -16,10 +16,12 @@
 const ARATHI_SCALE = 2;
 const ARATHI_HEIGHT_UNIT = YARD;
 const ARATHI_FLAG_RADIUS = 14 * YARD;
-const ARATHI_REFERENCE_HEIGHTS = { bs: 0, mill: 56, mine: -66, st: 1, farm: 1, p: 2, e: 2 };
+// 五个据点的高程按 3.3.5a 旗点的 Z 坐标取整，以铁匠铺为零点。
+const ARATHI_REFERENCE_HEIGHTS = { bs: 0, mill: 56, mine: -66, st: -12, farm: -11, p: 2, e: 2 };
 const ARATHI_WATER_COST = 1.5;
 const layoutHeight = height => height * ARATHI_HEIGHT_UNIT / ARATHI_SCALE;
 const BASIN_FLOOR = layoutHeight(-2);
+const LAKE_BANK_HEIGHT = layoutHeight(-14);
 
 // 将两套坐标的相对点距适配到现有场地，保留双方对应的开局动线。
 var NODES = [
@@ -643,8 +645,9 @@ function rampAtHeightCell(x, y) {
 buildHeightGrid();
 
 /* 连续高度和逻辑层共享地形轮廓。网格的对角线与 Three.js PlaneGeometry 一致。 */
-var WATER_LEVEL = layoutHeight(-5);
+var WATER_LEVEL = LAKE_BANK_HEIGHT - layoutHeight(3);
 var BRIDGE_DECK = 4;
+const BRIDGE_DECK_TRANSITION = 64;
 
 /* 盆地边缘的山脊向内过渡成可通行的低坡，与湖岸、据点和桥头留出距离。 */
 function basinRimHeight(x, y) {
@@ -660,7 +663,12 @@ function basinRimHeight(x, y) {
 }
 
 function landElevation(x, y) {
-  const rim = BASIN_FLOOR + basinRimHeight(x, y);
+  // 湖岸和南北桥头随湖面下沉，往伐木场和矿洞方向平滑接回盆地地面。
+  const shoreBlend = 1 - smoothElevation((waterK(x, y) - 1.06) / 0.17);
+  const bridgeBlend = (1 - smoothElevation((Math.abs(x - WATER.cx) - 48) / 96))
+    * (1 - smoothElevation((Math.abs(y - WATER.cy) - 320) / 72));
+  const rim = BASIN_FLOOR + basinRimHeight(x, y)
+    + (LAKE_BANK_HEIGHT - BASIN_FLOOR) * Math.max(shoreBlend, bridgeBlend);
   for (const region of TERRAIN) {
     const k = terrainK(x, y, region);
     if (k >= 1) continue;
@@ -674,8 +682,11 @@ function landElevation(x, y) {
   let relief = rim;
   for (const [id, site] of lowlandSites) {
     const distance = Math.hypot(x - site.x, y - site.y);
-    const rise = layoutHeight(ARATHI_REFERENCE_HEIGHTS[id]) - BASIN_FLOOR;
-    relief = Math.max(relief, BASIN_FLOOR + rise * smoothElevation((150 - distance) / 80));
+    if (distance >= 150) continue;
+    const blend = smoothElevation((150 - distance) / 80);
+    const target = layoutHeight(ARATHI_REFERENCE_HEIGHTS[id]);
+    if (target < BASIN_FLOOR) relief += (target - relief) * blend;
+    else relief = Math.max(relief, BASIN_FLOOR + (target - BASIN_FLOOR) * blend);
   }
   return relief;
 }
@@ -745,7 +756,11 @@ function terrainElevationAt(x, y) {
 }
 
 function bridgeDeckAt(b, t) {
-  return terrainElevationAt(b.x1 + (b.x2 - b.x1) * t, b.y1 + (b.y2 - b.y1) * t) + BRIDGE_DECK;
+  const dx = b.x2 - b.x1, dy = b.y2 - b.y1;
+  const endDistance = Math.min(t, 1 - t) * Math.hypot(dx, dy);
+  // 木板两端逐步嵌入引桥，让桥板顶面和两端地面齐平。
+  const rise = BRIDGE_DECK * smoothElevation(endDistance / BRIDGE_DECK_TRANSITION);
+  return terrainElevationAt(b.x1 + dx * t, b.y1 + dy * t) + rise;
 }
 
 function surfaceElevationAt(x, y) {

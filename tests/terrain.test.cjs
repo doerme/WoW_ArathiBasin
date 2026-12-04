@@ -131,7 +131,9 @@ function walkTo(side, from, target, radius, hostileIsland = false) {
   if (hostileIsland) Sim.nodes.find(n => n.id === 'bs').owner = side === 'p' ? 'e' : 'p';
   const unit = Sim.add(side, 'melee', 'steady', null, 'warrior');
   Object.assign(unit, { x: from.x, y: from.y });
-  for (let tick = 1; tick <= 4800; tick++) {
+  // 外岸全程徒步还包含跨越两侧坡道，给对角绕行留出完整通行时间。
+  const timeLimit = hostileIsland ? 90 : 80;
+  for (let tick = 1; tick <= timeLimit / dt; tick++) {
     Sim.t = tick * dt;
     Sim.moveTo(unit, target.x, target.y, dt);
     assert.ok(!ArathiMap.deepWaterAt(unit.x, unit.y), 'AI 进入深水');
@@ -149,7 +151,7 @@ test('阿拉希保留双倍场地，以铁匠铺为零校准据点高程和桥�
   assert.deepEqual(Sim.field, { w: 3040, h: 2280 });
   assert.deepEqual(Sim.nodes.map(({ x, y, r }) => [x, y, r]),
     layoutNodes.map(({ x, y, r }) => [x * 2, y * 2, r * 2]));
-  assert.deepEqual(NODES.map(n => terrainElevationAt(n.x, n.y) / ARATHI_HEIGHT_UNIT), [56, -66, 0, 1, 1]);
+  assert.deepEqual(NODES.map(n => terrainElevationAt(n.x, n.y) / ARATHI_HEIGHT_UNIT), [56, -66, 0, -11, -12]);
   assert.ok(terrainElevationAt(BASES.p.x, BASES.p.y) > 0);
   assert.equal(terrainElevationAt(BASES.p.x, BASES.p.y), terrainElevationAt(BASES.e.x, BASES.e.y));
   const lake = world(985, 570), bridge = world(760, 340);
@@ -162,6 +164,26 @@ test('阿拉希保留双倍场地，以铁匠铺为零校准据点高程和桥�
   assert.equal(inRiver(mine.x, mine.y), false);
   for (const [left, right] of [[0, 1], [2, 3]]) {
     assert.equal(RAMPS[left].cost1To2, RAMPS[right].cost1To2);
+  }
+});
+
+test('南北木桥从外岸到铁匠铺连续上升，桥面两端与地面齐平', () => {
+  for (const bridge of ArathiMap.bridges) {
+    const north = bridge.y1 < WATER.cy;
+    const outer = north ? bridge.y1 : bridge.y2;
+    const inner = north ? bridge.y2 : bridge.y1;
+    const direction = north ? 1 : -1;
+    const x = bridge.x1;
+    for (const end of [outer, inner]) {
+      assert.equal(surfaceElevationAt(x, end), terrainElevationAt(x, end));
+    }
+    let last = surfaceElevationAt(x, outer - direction);
+    for (let y = outer; y !== WATER.cy + direction; y += direction) {
+      const elevation = surfaceElevationAt(x, y);
+      assert.ok(elevation >= last - 1e-6 && elevation - last < 0.25, `桥面高程跳变：${x}, ${y}`);
+      last = elevation;
+    }
+    assert.equal(last, terrainElevationAt(WATER.cx, WATER.cy));
   }
 });
 
