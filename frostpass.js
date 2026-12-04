@@ -544,6 +544,31 @@ function teamOrders(sim, side) {
   };
 }
 
+const groupRoles = ['defend', 'siege', 'assault', 'logistics', 'advance'];
+
+function assignGroups(sim, roster) {
+  const available = roster.slice();
+  const assigned = Array(roster.length).fill(null);
+  const take = (group, healerOnly = false) => {
+    let best = -1, score = -Infinity;
+    for (const [index, unit] of available.entries()) {
+      if (healerOnly && !sim.isHealer(unit)) continue;
+      const fit = sim.specRoleFit(unit, groupRoles[group]);
+      if (fit > score) { best = index; score = fit; }
+    }
+    return best < 0 ? null : available.splice(best, 1)[0];
+  };
+  // 先为有人驻扎的作战组各留一个治疗位，后勤和剩余作战位再按岗位适配排序。
+  for (const group of [1, 2, 4, 0]) {
+    const slot = group * 8;
+    if (slot < assigned.length) assigned[slot] = take(group, true);
+  }
+  for (let slot = 0; slot < assigned.length; slot++) {
+    assigned[slot] ??= take(Math.min(Math.floor(slot / 8), groupRoles.length - 1));
+  }
+  return assigned;
+}
+
 function formation(point, slot) {
   if (!point.radius) return point;
   const angle = slot * 2.39996;
@@ -574,12 +599,13 @@ function pickEnemy(sim, unit, sightRange, defensePoint, assaultHall) {
       && distance(taunter, unit) <= sightRange && sim.canHit(unit, taunter)) return taunter;
   let best = null, bestScore = Infinity;
   for (const target of sim.units) {
-    if (target.side === unit.side || target.dead || (assaultHall && !contains(assaultHall, target, 2))) continue;
+    if (target.side === unit.side || target.dead || target.feignT > sim.t
+        || (assaultHall && !contains(assaultHall, target, 2))) continue;
     const gap = distance(target, unit);
     if (gap > sightRange || (defensePoint && distance(defensePoint, target) > sightRange)
         || sim.isHidden(target, unit)) continue;
     const score = gap - (target.capNode ? 35 : 0) - (target.npc === 'commander' ? (assaultHall ? 48 : 24) : 0)
-      - (target.hp < target.maxHp * 0.3 ? 17 : 0);
+      - (target.hp < target.maxHp * 0.3 ? 17 : 0) - sim.specTargetBonus(unit, target);
     if (score < bestScore && sim.canHit(unit, target)) {
       best = target;
       bestScore = score;
@@ -728,6 +754,15 @@ export function createFrostpassRules(profile = 'standard') {
     respawnAtFor(unit) { return unit.npc ? Infinity : this.nextRespawn; },
     canControl(unit) { return unit.npc !== 'commander'; },
     carriesObjective(unit) { return !!unit.salvageCargo; },
+    battlefieldAllowsAlternateTarget(unit, primary, target) {
+      if (primary.npc === 'commander' || primary.npc === 'captain') return false;
+      const job = unit.frostOrder;
+      if (job?.salvage || job?.mine) return false;
+      if (job?.siegeFort) return contains(job.siegeFort.hall, target, 2);
+      const goal = job?.point;
+      const guarding = goal && (job.label?.startsWith('驻守') || job.label?.startsWith('死守')) && distance(unit, goal) < 195;
+      return !guarding || distance(goal, target) <= unit.range + 54;
+    },
 
     interruptObjective(unit, byHit) {
       if (!unit.capNode) return;
@@ -796,14 +831,13 @@ export function createFrostpassRules(profile = 'standard') {
         const { groups, split, reserve, support } = teamOrders(this, side);
         const homeMine = this.mines.find(mine => mine.homeSide === side);
         const reserved = new Set();
-        let i = 0;
+        const roster = [];
         for (const unit of this.units) {
           if (unit.side !== side) continue;
-          if (unit.npc === 'support') {
-            unit.frostOrder = support;
-            continue;
-          }
-          if (unit.npc) continue;
+          if (unit.npc === 'support') unit.frostOrder = support;
+          if (!unit.npc) roster.push(unit);
+        }
+        for (const [i, unit] of assignGroups(this, roster).entries()) {
           unit.frostSlot = i % 8;
           const group = Math.min(Math.floor(i / 8), groups.length - 1);
           unit.frostOrder = group === 3 && unit.frostSlot >= 4 && split ? split : groups[group];
@@ -831,7 +865,6 @@ export function createFrostpassRules(profile = 'standard') {
              与命令总线节奏对齐；玩家命令延迟 ≤2.8s 生效，同阿拉希体感） */
           const cmd = this.commandTask ? this.commandTask(unit) : null;
           if (cmd) unit.frostOrder = cmd;
-          i++;
         }
       }
     },
@@ -1183,7 +1216,7 @@ export function createFrostpassRules(profile = 'standard') {
         pet.x = x;
         pet.y = y;
       } else {
-        this.goTo(pet, anchor, dt, 260 / 84);
+        this.goTo(pet, anchor, dt, pet.speed ? 1 : 260 / 84);
       }
     },
   };

@@ -22,7 +22,9 @@ test('按专精保留四种德鲁伊形态、龙人和法袍', () => {
 });
 
 test('幽魂之狼仅影响施法者，其他加速和复活不会保留狼形', () => {
-  for (const cls of ['rstsham', 'elsham', 'ensham']) {
+  const shamans = ['rstsham', 'elsham', 'ensham'].filter(cls => CLASSES[cls].skills.mobility?.visualForm === 'wolf');
+  assert.ok(shamans.includes('rstsham'));
+  for (const cls of shamans) {
     Sim.reset();
     const shaman = Sim.add('p', CLASSES[cls].role, 'steady', null, cls);
     const ally = Sim.add('p', 'melee', 'steady', null, 'warrior');
@@ -45,4 +47,25 @@ test('幽魂之狼仅影响施法者，其他加速和复活不会保留狼形',
     assert.equal(shaman.ghostWolfUntil, 0);
     assert.equal(unitForm(shaman, Sim.t), original);
   }
+});
+
+test('复仇施放时进入恶魔形态，浩劫完成眼棱才变身，变身会到期并随复活清除', () => {
+  Sim.reset();
+  Sim.t = 5;
+  const tank = Sim.add('p', 'melee', 'steady', null, 'vengeance');
+  const havoc = Sim.add('p', 'scout', 'steady', null, 'havoc');
+  const target = Sim.add('e', 'melee', 'steady', null, 'warrior');
+  const eyeBeam = CLASSES.havoc.skills.burst;
+  Sim.applyCasterSkill(tank, CLASSES.vengeance.skills.burst);
+  assert.equal(unitForm(tank, Sim.t), 'demon');
+  assert.equal(unitForm(tank, tank.demonFormUntil), 'humanoid');
+  Sim.beginCast(havoc, 'attack', eyeBeam, true, target, null, 10);
+  Sim.breakCast(null, havoc, 'movement');
+  assert.equal(unitForm(havoc, Sim.t), 'humanoid');
+  Sim.beginCast(havoc, 'attack', eyeBeam, true, target, null, 10);
+  Sim.t = havoc.castT;
+  Sim.finishCast(havoc);
+  assert.equal(unitForm(havoc, Sim.t), 'demon');
+  Sim.spawn(havoc);
+  assert.equal(unitForm(havoc, Sim.t), 'humanoid');
 });

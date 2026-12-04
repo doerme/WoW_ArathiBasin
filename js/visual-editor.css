@@ -23,6 +23,10 @@ a:hover { text-decoration: underline; }
 main { padding: 24px 0 40px; }
 .toolbar { margin-bottom: 14px; }
 .toolbar nav, .actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.skill-model-links { margin-top: 12px; }
+.skill-combo, #summon-action { margin-bottom: 12px; }
+.skill-combo { border-left: 2px solid #696140; padding: 1px 10px; }
+.skill-combo strong { color: var(--gold); font-size: 13px; font-weight: 600; }
 .workspace { display: grid; grid-template-columns: minmax(290px, 355px) minmax(0, 1fr); gap: 18px; align-items: start; }
 .settings, .preview { min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
 .fields, .save-panel { padding: 18px; }

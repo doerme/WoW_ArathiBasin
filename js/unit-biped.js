@@ -82,20 +82,35 @@ export class BipedPose {
   }
 }
 
-function drawHumanCore(rig, batch, body, head, width, color, wearingHelmet, team) {
+function drawHumanCore(rig, batch, body, head, width, color, wearingHelmet, team, face = FACE) {
   rig.drawPart(batch, body, 'panel', color, 0, 19.4, 0, width, 7.7, 5.85, 0.06);
   rig.drawPart(batch, body, 'panel', color, 0, 21.65, 0.04, width * 1.04, 2.2, 4.94, 0.03);
   rig.drawPart(batch, body, 'panel', color, 0, 14.15, 0, width * 0.78, 4.0, 4.7, -0.06);
   rig.drawPart(batch, body, 'panel', LEATHER, 0, 11.9, 0, width * 0.81, 1.48, 5.25);
   rig.drawPart(batch, body, 'panel', team, 0, 12.04, 2.71, 1.62, 0.95, 0.36);
-  rig.drawPart(batch, body, 'taper', FACE, 0, 23.58, 0.17, 1.34, 2.3, 1.36);
-  rig.drawPart(batch, head, 'head', FACE, 0, 0, 0.10, 2.33, 2.67, 2.0);
-  rig.drawPart(batch, head, 'panel', FACE, 0, -0.84, 0.45, 3.25, 1.67, 3.0);
-  rig.drawPart(batch, head, 'head', FACE, 0, -0.06, 1.91, 0.54, 0.65, 0.58);
+  rig.drawPart(batch, body, 'taper', face, 0, 23.58, 0.17, 1.34, 2.3, 1.36);
+  rig.drawPart(batch, head, 'head', face, 0, 0, 0.10, 2.33, 2.67, 2.0);
+  rig.drawPart(batch, head, 'panel', face, 0, -0.84, 0.45, 3.25, 1.67, 3.0);
+  rig.drawPart(batch, head, 'head', face, 0, -0.06, 1.91, 0.54, 0.65, 0.58);
   for (const side of [-1, 1]) {
     rig.drawPart(batch, head, 'block', 0x3c332b, side * 0.83, 0.44, 1.58, 0.49, 0.2, 0.29);
   }
   if (!wearingHelmet) rig.drawPart(batch, head, 'head', LEATHER, 0, 0.77, -0.3, 2.37, 2.53, 2.06);
+}
+
+function drawDemonFeatures(rig, batch, head, stride, casting, color) {
+  const membrane = 0x34333f;
+  const horn = 0x544a5a;
+  for (const side of [-1, 1]) {
+    rig.drawPart(batch, head, 'taper', horn, side * 1.81, 3.22, -0.37, 1.48, 4.45, 1.4, -0.41, -side * 0.44);
+    rig.drawPart(batch, head, 'blade', color, side * 3.17, 5.75, -1.55, 1.05, 3.82, 0.74, -0.52, -side * 0.63);
+    rig.drawPart(batch, head, 'block', color, side * 0.83, 0.46, 1.73, 0.57, 0.26, 0.22);
+    const wing = rig.setPivot(side * 2.6, 20.5, -3.1, -0.34 - Number(casting) * 0.29, -side * (0.36 + stride * 0.07));
+    rig.drawPart(batch, wing, 'blade', membrane, side * 7.2, 2.7, -0.6, 8.3, 17.4, 1.2, 0.42, side * 0.75);
+    rig.drawPart(batch, wing, 'blade', membrane, side * 5.5, -3.1, -1.6, 6.5, 12.6, 1.1, 0.25, -side * 0.38);
+    rig.drawPart(batch, wing, 'taper', horn, side * 5.2, 5.6, 0.1, 1.3, 14, 1.2, 0.33, -side * 0.96);
+    rig.drawPart(batch, wing, 'taper', color, side * 10.2, 9.3, -0.6, 0.66, 4.2, 0.65, 0.14, -side * 1.04);
+  }
 }
 
 function drawRobe(rig, batch, root, side, width, item, clothing, stride, mounted, sitting) {
@@ -238,10 +253,11 @@ export function drawBiped(rig, batch, unit, form, stride, casting, loadout, moti
   const pose = rig.biped;
   const root = rig.root.matrix;
   const dragon = form === 'dracthyr';
+  const demon = form === 'demon';
   const robe = form === 'robe';
   const variant = unit.cls === 'devastation' ? 'red' : 'teal';
   const skin = dragon ? dracthyrSkin(variant, color) : null;
-  const width = dragon ? 6.55 : robe ? 8.25 : unit.role === 'melee' ? 9.55 : unit.role === 'scout' ? 7.9 : 8.65;
+  const width = dragon ? 6.55 : demon ? 10.8 : robe ? 8.25 : unit.role === 'melee' ? 9.55 : unit.role === 'scout' ? 7.9 : 8.65;
   const clothing = color ?? globalThis.CLASSES?.[unit.cls]?.color ?? 0x687582;
   const undershirt = outfit.chest ? pose.underlayer.set(outfit.chest.color).multiplyScalar(0.72) : clothing;
   const eatLift = eatingTime ? Math.max(0, Math.sin(eatingTime * 2.4 + unit.id * 0.9)) : 0;
@@ -249,7 +265,8 @@ export function drawBiped(rig, batch, unit, form, stride, casting, loadout, moti
     dragon ? 1.5 : 0.15, eatLift * 0.17);
 
   if (dragon) drawDracthyr(rig, batch, head, stride, casting, team, skin, outfit.chest);
-  else drawHumanCore(rig, batch, root, head, width, undershirt, outfit.head, team);
+  else drawHumanCore(rig, batch, root, head, width, undershirt, outfit.head || demon, team, demon ? 0x675a70 : FACE);
+  if (demon) drawDemonFeatures(rig, batch, head, stride, casting, clothing);
   if (outfit.head) drawHelmet(rig, batch, head, outfit.head, dragon);
   if (outfit.chest) drawChestArmor(rig, batch, root, outfit.chest, width, dragon);
   if (outfit.back && !dragon) {

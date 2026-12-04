@@ -6,24 +6,47 @@ import { TYPHOON_DURATION } from './scene-spell-fx.js';
 import { defaultEquipment } from './unit-figures.js';
 import { unitForm } from './unit-forms.js';
 import { isWearableForm } from './unit-biped.js';
+import { skillModelAppearance } from './visual-config.js';
 
 const $ = id => document.getElementById(id);
-const { catalog, files, forms, grips, weapons, equipment, limits, own, sceneModels, validate } = VISUAL_RULES;
+const { catalog, files, forms, grips, weapons, equipment, limits, own, sceneModels, skillModels,
+  skillModelKey, modelsFor, validate, read } = VISUAL_RULES;
 const skills = catalog(CLASS_ORDER, CLASSES);
+const skillModelLinks = {
+  'summon-models': 'manage-summon',
+  'transformation-models': 'manage-transformation',
+};
+const summonActions = {
+  pet: '自动撕咬，接到杀戮命令后扑向指定目标。',
+  fireele: '对视线内的敌人投射火焰箭。',
+  wolves: '两只狼魂各自贴近目标后扑咬。',
+  clones: '土灵与火灵跟随本体近战出手。',
+  link: '持续减伤，周期均衡范围内友军的生命百分比。',
+  spring: '周期治疗范围内生命比例最低的队友。',
+  portal: '为队友提供两点之间的传送。',
+};
+const skillModelItems = Object.fromEntries(Object.keys(skillModelLinks).map(type => [
+  type,
+  new Map([...skills].flatMap(([cls, entries]) => [...modelsFor(type, entries)].map(([id, names]) => [
+    cls + '/' + id, { cls, id, label: CLASSES[cls].name + ' · ' + names.join(' / ') },
+  ]))),
+]));
+const skillModelSelection = {};
 const endpoint = 'api/visual-config';
 const tabs = [...document.querySelectorAll('[data-type]')];
 const states = Object.fromEntries(Object.keys(files).map(key => [key, {
   draft: {}, saved: '{}', etag: null, status: '正在读取配置', error: false, busy: true, loading: true, recovery: null,
 }]));
 const outdatedService = '已从文件读取配置。本地服务需要重启，重启后可保留草稿并重试。';
-const stageNames = { castStart: '读条开始', hit: '命中', aoe: '范围', heal: '治疗', scene: '范围表现' };
+const stageNames = { castStart: '读条开始', activate: '施放生效', hit: '命中', aoe: '范围', heal: '治疗', scene: '范围表现' };
 const formNames = { humanoid: '人形', robe: '法袍', dracthyr: '龙人', bear: '熊', cat: '豹', moonkin: '枭兽', tree: '生命之树' };
 const gripNames = { fists: '徒手', staff: '法杖', bow: '弓', dual: '双持', twoHanded: '双手', shield: '单手与盾' };
 const weaponNames = { sword: '剑', axe: '斧', mace: '锤', dagger: '匕首', glaive: '战刃' };
 const weaponGrips = new Set(['dual', 'twoHanded', 'shield']);
 const slotNames = {
   attacks: '攻击', burst: '爆发', heal: '治疗', tactical: '战术', interrupt: '打断',
-  survival: '生存', support: '支援', mobility: '机动', taunt: '嘲讽', springTotem: '图腾',
+  survival: '生存', support: '支援', mobility: '机动', mitigate: '防护', taunt: '嘲讽',
+  breath: '吐息', fur: '防护', springTotem: '图腾',
 };
 const gearGroups = [
   ['gear-left', ['head', 'shoulder', 'chest']],
@@ -42,10 +65,13 @@ const ctx = pixelCanvas.getContext('2d');
 ctx.imageSmoothingEnabled = false;
 const isModel = () => type === 'spec-models';
 const isEquipment = () => type === 'spec-equipment';
-const usesModel = () => isModel() || isEquipment();
+const isSkillModel = () => Object.hasOwn(skillModelItems, type);
+const isSummon = () => type === 'summon-models';
+const usesModel = () => isModel() || isEquipment() || isSkillModel();
 const current = () => states[type];
 const bucket = () => own(current().draft, cls);
 const entry = () => skills.get(cls).get(skillId);
+const currentSkillModel = () => skillModelItems[type].get(skillModelSelection[type]);
 const hasLegacyRange = () => stage === 'scene' && own(own(bucket(), skillId), 'aoe') !== undefined;
 const presetIds = new Map();
 const presets = () => bucket() || [];
@@ -53,6 +79,10 @@ const currentPreset = () => presets().find(preset => preset.id === presetIds.get
 const currentTemplate = () => equipment.templateFor(CLASS_FAMILY[cls]);
 const settings = () => {
   if (isEquipment()) return currentPreset()?.slots;
+  if (isSkillModel()) {
+    const model = currentSkillModel();
+    return own(own(current().draft, model.cls), model.id);
+  }
   return isModel() ? bucket() : own(own(bucket(), skillId), stage);
 };
 
@@ -198,6 +228,7 @@ function applyRange(id, [min, max]) {
   $(id).max = max;
 }
 applyRange('model-scale', limits.modelScale);
+applyRange('skill-model-scale', limits.modelScale);
 applyRange('fx-scale', limits.fxScale);
 applyRange('fx-speed', limits.speed);
 
@@ -228,16 +259,40 @@ function previewEvent(kind = stage) {
     r: skill.aoe || skill.r || (skill.visualScene ? skill.range : undefined) };
 }
 
+function renderSkillModelFields() {
+  skillModelSelection[type] = options($('skill-model'),
+    [...skillModelItems[type]].map(([key, { label }]) => [key, label]), skillModelSelection[type]);
+  const { id } = currentSkillModel();
+  const defaults = skillModels[type][id];
+  const model = settings() || {};
+  $('skill-model-label').textContent = isSummon() ? '召唤来源' : '变身技能';
+  const action = isSummon() ? summonActions[id] : '';
+  $('summon-action').hidden = !action;
+  $('summon-action').textContent = action;
+  $('skill-model-scale').placeholder = defaults.scale;
+  $('skill-model-scale').value = model.scale ?? '';
+  $('skill-model-color').placeholder = defaults.color;
+  $('skill-model-color').value = model.color ?? '';
+  $('preview-name').textContent = defaults.name;
+}
+
 function renderFields() {
   $('effect-fields').hidden = usesModel();
+  $('skill-model-fields').hidden = !isSkillModel();
+  $('spec-field').hidden = isSkillModel();
   $('model-fields').hidden = !isModel();
   $('equipment-fields').hidden = !isEquipment();
   $('pixel-controls').hidden = usesModel();
   $('model-stage').hidden = $('model-view').hidden = $('model-controls').hidden = !usesModel();
   $('model-stage').classList.toggle('gear-stage', isEquipment());
+  $('pose-field').hidden = isSummon();
+  for (const option of $('pose').options) {
+    option.hidden = option.disabled = isSkillModel() && ['summon', 'ride'].includes(option.value);
+  }
+  if ($('pose').selectedOptions[0]?.disabled) $('pose').value = 'idle';
   $('gear-spec').hidden = !isEquipment();
   $('preview-name').hidden = isEquipment();
-  $('preview-title').textContent = isEquipment() ? '试穿预览' : '预览';
+  $('preview-title').textContent = isEquipment() ? '试穿预览' : isSummon() ? '召唤物预览' : isSkillModel() ? '变身预览' : '预览';
   const specHost = $(isEquipment() ? 'gear-spec' : 'configuration-fields');
   if ($('spec-field').parentElement !== specHost) specHost.prepend($('spec-field'));
   for (const [group] of gearGroups) $(group).hidden = !isEquipment();
@@ -246,7 +301,9 @@ function renderFields() {
   $('file-name').textContent = 'config/' + files[type];
   for (const tab of tabs) tab.setAttribute('aria-pressed', String(tab.dataset.type === type));
 
-  if (isEquipment()) {
+  if (isSkillModel()) {
+    renderSkillModelFields();
+  } else if (isEquipment()) {
     renderPresets();
     renderEquipmentFields();
   } else if (isModel()) {
@@ -269,12 +326,21 @@ function renderFields() {
     $('preview-name').textContent = CLASSES[cls].name + ' · ' + formNames[form];
   } else {
     const available = [...skills.get(cls)];
+    $('spec-combo').textContent = SPEC_COMBOS[cls];
     const skillItems = available.map(([id, { skill }]) => {
       const label = slotNames[id.split(':')[0]];
       return [id, skill.name + (label ? ' · ' + label : '')];
     });
     skillId = options($('skill'), skillItems, skillId);
     const currentSkill = entry();
+    let hasModel = false;
+    for (const [key, button] of Object.entries(skillModelLinks)) {
+      const id = skillModelKey(key, currentSkill.skill);
+      const exists = skillModelItems[key].has(cls + '/' + id);
+      $(button).hidden = !exists;
+      hasModel ||= exists;
+    }
+    $('skill-model-links').hidden = !hasModel;
     const allStages = currentSkill?.stages || [];
     const stages = allStages.includes('scene') ? ['scene', ...allStages.filter(key => key !== 'aoe' && key !== 'scene')] : allStages;
     stage = options($('stage'), stages.map(key => [key, stageNames[key]]), stage);
@@ -326,9 +392,11 @@ function updateActions() {
   const dirty = JSON.stringify(state.draft) !== state.saved;
   $('save').disabled = !canWrite || !state.etag || state.busy || state.recovery || !dirty || Boolean(error);
   $('restore').disabled = state.busy || (isEquipment() ? !Object.keys(settings() || {}).length : settings() === undefined && !hasLegacyRange());
-  $('stage-fields').disabled = $('model-fields').disabled = $('equipment-fields').disabled = state.loading;
+  $('stage-fields').disabled = $('model-fields').disabled = $('equipment-fields').disabled =
+    $('skill-model-fields').disabled = state.loading;
   $('restore').title = isEquipment() ? '清空当前预设的装备外观' :
-    isModel() ? '恢复当前专精模型的默认配置' : '恢复当前特效阶段的默认配置';
+    isSkillModel() ? '恢复当前模型的默认配置' :
+      isModel() ? '恢复当前专精模型的默认配置' : '恢复当前特效阶段的默认配置';
   $('reload').hidden = !state.recovery || state.busy;
   $('reload').textContent = dirty
     ? (state.recovery === 'conflict' ? '放弃草稿并重新读取' : '保留草稿并重试')
@@ -342,6 +410,16 @@ function updateModel(changes) {
   const updated = { ...bucket(), ...changes };
   for (const key of Object.keys(updated)) if (updated[key] === undefined) delete updated[key];
   if (Object.keys(updated).length) data[cls] = updated;
+  else delete data[cls];
+}
+
+function setSkillModel(value) {
+  const { cls, id } = currentSkillModel();
+  const data = current().draft;
+  const group = { ...own(data, cls) };
+  if (Object.keys(value).length) group[id] = value;
+  else delete group[id];
+  if (Object.keys(group).length) data[cls] = group;
   else delete data[cls];
 }
 
@@ -386,7 +464,12 @@ function updatePreview() {
       }
     }
     if (validationError()) return;
-    if (isEquipment()) {
+    if (isSkillModel()) {
+      const { cls, id } = currentSkillModel();
+      const model = skillModelAppearance(type, cls, id, current().draft);
+      if (isSummon()) modelPreview?.updateSummon(cls, id, model);
+      else modelPreview?.update(cls, { form: id, ...model }, $('pose').value);
+    } else if (isEquipment()) {
       const model = own(JSON.parse(states['spec-models'].saved), cls) || {};
       const form = unitForm({ cls }, 0, model);
       const hasEquipment = isWearableForm(form);
@@ -481,7 +564,7 @@ async function readConfig(key, url) {
     throw error;
   }
   return {
-    data: validate(key, await response.json(), skills, CLASS_FAMILY),
+    data: read(key, await response.json(), skills, CLASS_FAMILY),
     etag: response.headers.get('etag'),
   };
 }
@@ -582,12 +665,25 @@ for (const tab of tabs) {
 $('spec').addEventListener('change', event => {
   cls = event.target.value;
   skillId = undefined;
+  stage = undefined;
   gearNotice('');
   renderFields();
 });
 $('skill').addEventListener('change', event => {
   skillId = event.target.value;
-  if (entry()?.skill.visualScene) stage = 'scene';
+  stage = undefined;
+  renderFields();
+});
+for (const [key, button] of Object.entries(skillModelLinks)) {
+  $(button).addEventListener('click', () => {
+    skillModelSelection[key] = cls + '/' + skillModelKey(key, entry().skill);
+    type = key;
+    renderFields();
+    $('skill-model').focus();
+  });
+}
+$('skill-model').addEventListener('change', ({ target }) => {
+  skillModelSelection[type] = target.value;
   renderFields();
 });
 $('stage').addEventListener('change', event => { stage = event.target.value; renderFields(); });
@@ -597,6 +693,16 @@ $('effect').addEventListener('change', ({ target: { value } }) => {
   draftChanged(true);
 });
 const readNumber = input => input.value === '' ? (input.validity.badInput ? NaN : undefined) : Number(input.value);
+for (const [id, field] of [['skill-model-scale', 'scale'], ['skill-model-color', 'color']]) {
+  $(id).addEventListener('input', ({ target }) => {
+    const model = { ...settings() };
+    const value = field === 'scale' ? readNumber(target) : target.value.trim() || undefined;
+    if (value === undefined) delete model[field];
+    else model[field] = value;
+    setSkillModel(model);
+    draftChanged();
+  });
+}
 for (const [id, name] of [['fx-scale', 'scale'], ['fx-speed', 'speed'], ['palette', 'palette'], ['fx-color', 'color']]) {
   $(id).addEventListener('input', ({ target }) => {
     const updated = { ...settings() };
@@ -687,6 +793,7 @@ $('gear-choices').addEventListener('click', event => {
 $('gear-remove').addEventListener('click', () => changeGear());
 $('restore').addEventListener('click', () => {
   if (isEquipment()) currentPreset().slots = {};
+  else if (isSkillModel()) setSkillModel({});
   else if (isModel()) delete current().draft[cls];
   else setEffect(undefined);
   gearNotice('');

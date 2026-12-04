@@ -19,7 +19,50 @@ import * as Quake from '../lib/pixelfx/fx/nature/quake.js';
 import * as Roots from '../lib/pixelfx/fx/nature/root-snare.js';
 import * as Bloom from '../lib/pixelfx/fx/nature/healing-bloom.js';
 import * as Poof from '../lib/pixelfx/fx/spawn/poof.js';
+import * as BlinkIn from '../lib/pixelfx/fx/arcane/blink-in.js';
+import * as Portal from '../lib/pixelfx/fx/arcane/portal.js';
+import * as RuneCircle from '../lib/pixelfx/fx/arcane/rune-circle.js';
+import * as TimeStop from '../lib/pixelfx/fx/arcane/time-stop.js';
+import * as SmokeBomb from '../lib/pixelfx/fx/explosions/smoke-bomb.js';
+import * as FlamePillar from '../lib/pixelfx/fx/fire/flame-pillar.js';
+import * as SpiritFlame from '../lib/pixelfx/fx/fire/spirit-flame.js';
+import * as Blessing from '../lib/pixelfx/fx/holy/blessing.js';
+import * as DivineShield from '../lib/pixelfx/fx/holy/divine-shield.js';
+import * as Halo from '../lib/pixelfx/fx/holy/halo.js';
+import * as HolyPillar from '../lib/pixelfx/fx/holy/holy-pillar.js';
+import * as Freeze from '../lib/pixelfx/fx/ice/freeze.js';
+import * as FrostBreath from '../lib/pixelfx/fx/ice/frost-breath.js';
+import * as IceSpikes from '../lib/pixelfx/fx/ice/ice-spikes.js';
+import * as SnowflakeBurst from '../lib/pixelfx/fx/ice/snowflake-burst.js';
+import * as CritHit from '../lib/pixelfx/fx/impacts/crit-hit.js';
+import * as Parry from '../lib/pixelfx/fx/impacts/parry.js';
+import * as ShieldBlock from '../lib/pixelfx/fx/impacts/shield-block.js';
+import * as SparkArc from '../lib/pixelfx/fx/lightning/spark-arc.js';
+import * as ClawSwipe from '../lib/pixelfx/fx/melee/claw-swipe.js';
+import * as DaggerFlurry from '../lib/pixelfx/fx/melee/dagger-flurry.js';
+import * as DoubleSlash from '../lib/pixelfx/fx/melee/double-slash.js';
+import * as HammerSmash from '../lib/pixelfx/fx/melee/hammer-smash.js';
+import * as HeavyCleave from '../lib/pixelfx/fx/melee/heavy-cleave.js';
+import * as SpinSlash from '../lib/pixelfx/fx/melee/spin-slash.js';
+import * as Thrust from '../lib/pixelfx/fx/melee/thrust.js';
+import * as Uppercut from '../lib/pixelfx/fx/melee/uppercut.js';
+import * as AcidSplash from '../lib/pixelfx/fx/nature/acid-splash.js';
+import * as LeafStorm from '../lib/pixelfx/fx/nature/leaf-storm.js';
+import * as Thorns from '../lib/pixelfx/fx/nature/thorns.js';
+import * as Tornado from '../lib/pixelfx/fx/nature/tornado.js';
+import * as Curse from '../lib/pixelfx/fx/shadow/curse.js';
+import * as HexSigil from '../lib/pixelfx/fx/shadow/hex-sigil.js';
+import * as LifeSteal from '../lib/pixelfx/fx/shadow/life-steal.js';
+import * as ShadowFlames from '../lib/pixelfx/fx/shadow/shadow-flames.js';
+import * as ShadowTendrils from '../lib/pixelfx/fx/shadow/shadow-tendrils.js';
+import * as SummonRise from '../lib/pixelfx/fx/spawn/summon-rise.js';
+import * as Bleeding from '../lib/pixelfx/fx/status/bleeding.js';
+import * as Haste from '../lib/pixelfx/fx/status/haste.js';
+import * as Rage from '../lib/pixelfx/fx/status/rage.js';
+import * as Stunned from '../lib/pixelfx/fx/status/stunned.js';
+import * as Ripples from '../lib/pixelfx/fx/water/ripples.js';
 
+import { skillEffectDefaults } from './skill-effect-defaults.js';
 import { effectOverride } from './visual-config.js';
 
 export const pixelEffects = {
@@ -44,6 +87,48 @@ export const pixelEffects = {
   'nature/root-snare': Roots,
   'nature/healing-bloom': Bloom,
   'spawn/poof': Poof,
+  'arcane/blink-in': BlinkIn,
+  'arcane/portal': Portal,
+  'arcane/rune-circle': RuneCircle,
+  'arcane/time-stop': TimeStop,
+  'explosions/smoke-bomb': SmokeBomb,
+  'fire/flame-pillar': FlamePillar,
+  'fire/spirit-flame': SpiritFlame,
+  'holy/blessing': Blessing,
+  'holy/divine-shield': DivineShield,
+  'holy/halo': Halo,
+  'holy/holy-pillar': HolyPillar,
+  'ice/freeze': Freeze,
+  'ice/frost-breath': FrostBreath,
+  'ice/ice-spikes': IceSpikes,
+  'ice/snowflake-burst': SnowflakeBurst,
+  'impacts/crit-hit': CritHit,
+  'impacts/parry': Parry,
+  'impacts/shield-block': ShieldBlock,
+  'lightning/spark-arc': SparkArc,
+  'melee/claw-swipe': ClawSwipe,
+  'melee/dagger-flurry': DaggerFlurry,
+  'melee/double-slash': DoubleSlash,
+  'melee/hammer-smash': HammerSmash,
+  'melee/heavy-cleave': HeavyCleave,
+  'melee/spin-slash': SpinSlash,
+  'melee/thrust': Thrust,
+  'melee/uppercut': Uppercut,
+  'nature/acid-splash': AcidSplash,
+  'nature/leaf-storm': LeafStorm,
+  'nature/thorns': Thorns,
+  'nature/tornado': Tornado,
+  'shadow/curse': Curse,
+  'shadow/hex-sigil': HexSigil,
+  'shadow/life-steal': LifeSteal,
+  'shadow/shadow-flames': ShadowFlames,
+  'shadow/shadow-tendrils': ShadowTendrils,
+  'spawn/summon-rise': SummonRise,
+  'status/bleeding': Bleeding,
+  'status/haste': Haste,
+  'status/rage': Rage,
+  'status/stunned': Stunned,
+  'water/ripples': Ripples,
 };
 
 const fel = ['#152015', '#354819', '#557a22', '#85bf36', '#c9f576', '#f3ffd7'];
@@ -88,6 +173,7 @@ function defaultPixelEffect(event) {
   }
   if (event.kind === 'cast' && school === 'fire') return [SpellCharge, 0.41, 1.6, fireCharge, 0.52];
   if (event.kind === 'splash') return effects.hit.water;
+  if (event.kind === 'petBite') return [ClawSwipe, 0.31, 2.8];
   if (event.kind === 'drop') return effects.hit.earth;
   if (event.kind === 'cap') return [HealRing, 0.50, 2.5, { palette: capture[event.side] || capture.p }];
   if (event.kind === 'rise') return [HealRing, 0.45, 2.8];
@@ -109,7 +195,9 @@ export function pixelEffectFor(event, settings) {
   if (event.kind === 'aoe' && event.fxScene && effectOverride(event, settings, 'scene') !== undefined) return;
   const override = effectOverride(event, settings);
   if (override === null) return;
-  const base = defaultPixelEffect(event);
+  const fallback = defaultPixelEffect(event);
+  const preset = effectOverride(event, skillEffectDefaults);
+  const base = preset ? pixelOverride(preset, fallback) : fallback;
   return override === undefined ? base : pixelOverride(override, base);
 }
 

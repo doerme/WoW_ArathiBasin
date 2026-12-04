@@ -1,8 +1,13 @@
-const active = { 'skill-effects': {}, 'spec-models': {}, 'spec-equipment': {} };
+const active = { 'skill-effects': {}, 'spec-models': {}, 'spec-equipment': {}, 'summon-models': {}, 'transformation-models': {} };
 const own = (value, key) => value && Object.hasOwn(value, key) ? value[key] : undefined;
 
 export function modelOverride(cls) {
   return Object.hasOwn(active['spec-models'], cls) ? active['spec-models'][cls] : undefined;
+}
+
+export function skillModelAppearance(type, cls, id, settings = active[type]) {
+  const defaults = VISUAL_RULES.skillModels[type][id];
+  return { ...defaults, ...own(own(settings, cls), id) };
 }
 
 function randomPresetIndex(count) {
@@ -35,7 +40,7 @@ export async function loadVisualConfig() {
     try {
       const response = await fetch(new URL('../config/' + file, import.meta.url), { cache: 'no-store' });
       if (!response.ok) throw new Error('HTTP ' + response.status);
-      const data = VISUAL_RULES.validate(type, await response.json(), catalog, CLASS_FAMILY);
+      const data = VISUAL_RULES.read(type, await response.json(), catalog, CLASS_FAMILY);
       active[type] = type === 'spec-equipment'
         ? Object.fromEntries(Object.entries(data).map(([cls, presets]) => [cls,
           presets.map(preset => VISUAL_RULES.equipment.resolve(preset.slots)),

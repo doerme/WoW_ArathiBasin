@@ -132,7 +132,7 @@ export class CharacterControls {
     if (!this.canSelect() || event.target.closest?.(EDITABLE) || event.altKey || event.ctrlKey || event.metaKey) return;
     const direction = DIRECTIONS[event.code];
     const target = { Tab: 'enemy', KeyQ: 'ally', KeyF: 'self' }[event.code];
-    const number = /^(Digit|Numpad)([1-8])$/.exec(event.code);
+    const number = /^(Digit|Numpad)([1-6])$/.exec(event.code);
     const skill = number && (number[1] === 'Digit' || number[2] === event.key) ? Number(number[2]) - 1 : -1;
     if (!target && (!this.actor || !direction && skill < 0)) return;
     event.preventDefault();

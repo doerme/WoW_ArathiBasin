@@ -569,6 +569,11 @@ function heightAt(x, y) {
   return v === 9 ? 'r' : v;
 }
 
+function rampAtHeightCell(x, y) {
+  return onRampAt(x, y) || onRampAt((Math.floor(x / HG_CELL) + 0.5) * HG_CELL,
+    (Math.floor(y / HG_CELL) + 0.5) * HG_CELL);
+}
+
 buildHeightGrid();
 
 /* 连续高度和逻辑层共享地形轮廓。网格的对角线与 Three.js PlaneGeometry 一致。 */
@@ -703,7 +708,8 @@ function arathiSteepGround(x, y) {
   const col = Math.min(cols - 1, gx | 0), row = Math.min(rows - 1, gy | 0);
   const triangle = gx - col + gy - row <= 1 ? 1 : 2;
   if (!(ARATHI_STEEP_TRIANGLES[row * cols + col] & triangle)) return false;
-  if (onRampAt(x, y, HG_CELL) || onBridgeAt(x, y) || onBridgePad(x, y) || inRiver(x, y)) return false;
+  // 路线和碰撞都认同一格坡道，格缘上的短步才不会反复被判成陡坡。
+  if (heightAt(x, y) === 'r' || onRampAt(x, y, HG_CELL) || onBridgeAt(x, y) || onBridgePad(x, y) || inRiver(x, y)) return false;
   // The shoreline is a connection to the swim surface. Its submerged bank is
   // steeper in the height grid than the height the character actually walks.
   return !(terrainElevationAt(x, y) < WATER_LEVEL + 3 && heightAt(x, y) === 0

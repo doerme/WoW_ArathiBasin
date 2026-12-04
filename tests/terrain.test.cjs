@@ -230,6 +230,21 @@ test('引桥上追击同一条引桥上的目标时直接靠近', () => {
   assert.ok(Math.hypot(unit.x - target.x, unit.y - target.y) < before);
 });
 
+test('引桥和沙滩坡道的地形格边缘允许单位沿路离开', () => {
+  for (const start of [{ x: 788.58, y: 330.08 }, { x: 623.85, y: 553.56 }]) {
+    Sim.reset();
+    const unit = Sim.add('p', 'melee', 'steady', null, 'warrior');
+    Object.assign(unit, start);
+    const bs = Sim.nodes.find(n => n.id === 'bs');
+    assert.equal(heightAt(unit.x, unit.y), 'r');
+    for (let i = 0; i < 600 && Math.hypot(unit.x - bs.x, unit.y - bs.y) > bs.r; i++) {
+      Sim.t += dt;
+      Sim.moveTo(unit, bs.x, bs.y, dt, 1);
+    }
+    assert.ok(Math.hypot(unit.x - bs.x, unit.y - bs.y) <= bs.r);
+  }
+});
+
 test('摔伤按落差加重，滑翔和落水免伤，AI 拒绝会重伤的跳跃', () => {
   const height = firstDropHeight(330, 760, 480, 760, 1);
   assert.ok(height > 85 && height <= 96);

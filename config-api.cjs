@@ -52,7 +52,7 @@ async function handleConfig(req, res, pathname, host) {
   try {
     if (req.method === 'GET') {
       const { contents, etag } = currentFile(file);
-      const data = rules.validate(type, JSON.parse(contents.replace(/^\uFEFF/, '')), catalog, CLASS_FAMILY);
+      const data = rules.read(type, JSON.parse(contents.replace(/^\uFEFF/, '')), catalog, CLASS_FAMILY);
       respond(res, 200, data, { ETag: etag });
     } else if (req.method !== 'PUT') {
       respond(res, 405, { error: '请求方法无效。' }, { Allow: 'GET, PUT' });

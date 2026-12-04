@@ -231,14 +231,13 @@ const Canyon = {
     for (const side of this.sides) {
       const team = sim.units.filter(u => u.side === side);
       if (team.every(u => u.canyonRole)) continue;
-      /* 专精分工优先于速度排序（战歌传统）：
-         潜行职业（敏锐贼/猫德/浩劫）= 偷旗位，突击组前排；
-         治疗 = 护旗保人（最多 1 名跟突击组，其余跟守备组）；
-         其余按速度排：快的进突击组当护旗/拦截追兵，血厚的守家。 */
-      const bySpeed = list => list.slice().sort((a, b) => b.speed - a.speed || a.id - b.id);
-      const stealthers = bySpeed(team.filter(u => sim.stealthOf(u)));
-      const healers = bySpeed(team.filter(u => sim.isHealer(u)));
-      const others = bySpeed(team.filter(u => !stealthers.includes(u) && !healers.includes(u)));
+      // 先留偷旗和护送治疗名额，再按专精岗位适配、速度和承伤能力分配剩余位置。
+      const attackRank = unit => unit.speed + 5 * sim.specRoleFit(unit, 'attack');
+      const guardRank = unit => unit.maxHp + 6 * (sim.specRoleFit(unit, 'guard') - 0.5 * sim.specRoleFit(unit, 'intercept'));
+      const attackersFirst = team.slice().sort((a, b) => attackRank(b) - attackRank(a) || a.id - b.id);
+      const stealthers = attackersFirst.filter(unit => sim.stealthOf(unit));
+      const healers = attackersFirst.filter(unit => sim.isHealer(unit));
+      const others = attackersFirst.filter(unit => !stealthers.includes(unit) && !healers.includes(unit));
       const attackers = stealthers.slice(0, 2);
       for (const unit of others) {
         if (attackers.length === 4) break;
@@ -253,7 +252,7 @@ const Canyon = {
         attackers.push(next);
       }
       const defenders = team.filter(u => !attackers.includes(u))
-        .sort((a, b) => b.maxHp - a.maxHp || a.id - b.id);
+        .sort((a, b) => guardRank(b) - guardRank(a) || a.id - b.id);
       const camp = headquarters[side];
       const [ridgeLane, flankLane] = [camp.ridge, camp.flank]
         .map(branch => routes.findIndex(route => route.includes(branch.at(-1))));
@@ -445,15 +444,14 @@ const Canyon = {
       if (target.dead || target.side === unit.side || sim.t < (target.feignT || 0)) continue;
       const distance = dist(unit.x, unit.y, target.x, target.y);
       const priority = target === carrier;
-      const reach = priority ? (marching ? marchReach : 200)
-        : carrying ? 110 : marching ? marchReach : unit.range + 48;
+      const reach = carrying ? 110 : marching ? marchReach : priority ? 200 : unit.range + 48;
       if (distance > reach || (order.kind === 'guard'
           && (!onSameFloor(order.point, target) || dist(order.point.x, order.point.y, target.x, target.y) > 160))) continue;
       if (sim.isHidden(target, unit) || !sim.canHit(unit, target)) continue;
-      /* 控制纪律：旗手 > 治疗 > 残血 > 其他；别把火力浪费在无关前排上 */
-      const score = distance - (priority ? 150 : 0)
+      if (priority) return target;
+      const score = distance
         - (sim.isHealer(target) ? 45 : 0)
-        - (target.hp / target.maxHp < 0.4 ? 25 : 0);
+        - (target.hp / target.maxHp < 0.4 ? 25 : 0) - sim.specTargetBonus(unit, target);
       if (score >= bestScore) continue;
       best = target;
       bestScore = score;
@@ -500,6 +498,7 @@ export function createCanyonRules() {
       unit.route = null;
       unit.canyonJourney = null;
       unit.canyonOrder = null;
+      unit.canyonGoal = null;
       unit.riseUntil = 0;
       unit.face = unit.side === 'p' ? 1 : -1;
     },
@@ -523,6 +522,12 @@ export function createCanyonRules() {
       }
     },
     carriesObjective(unit) { return this.flags[Canyon.other(unit.side)].carrier === unit; },
+    battlefieldAllowsAlternateTarget(unit, primary, target) {
+      const goal = unit.canyonGoal;
+      if (this.orderActive(unit) && goal && distance(unit, goal) > 90) return false;
+      if (unit.canyonOrder === 'pursue' || unit.canyonOrder === 'recover' || unit.canyonOrder === 'return') return false;
+      return unit.canyonOrder !== 'guard' || !goal || (onSameFloor(goal, target) && distance(goal, target) <= 160);
+    },
     canMountAt,
     allocate() { Canyon.allocate(this); },
     objectiveTaskText(unit) { return Canyon.orderNames[unit.canyonOrder] || '就位'; },
@@ -558,6 +563,7 @@ export function createCanyonRules() {
       }
       const order = Canyon.order(this, unit);
       unit.canyonOrder = order.kind;
+      unit.canyonGoal = order.point;
       const target = Canyon.pickEnemy(this, unit, order);
       unit.tgt = target;
       if (target) this.dismount(unit);

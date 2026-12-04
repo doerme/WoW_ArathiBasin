@@ -1,5 +1,5 @@
 import { MathUtils } from '../lib/three/three.module.min.js';
-import { modelOverride } from './visual-config.js';
+import { modelOverride, skillModelAppearance } from './visual-config.js';
 import { drawSpecFormGear } from './spec-form-armor.js';
 
 const CLASS_FORMS = {
@@ -11,12 +11,13 @@ const CLASS_FORMS = {
   evoker: 'dracthyr', devastation: 'dracthyr', preservation: 'dracthyr',
 };
 
-const FORM_HEIGHT = { humanoid: 30, robe: 30, dracthyr: 33, bear: 22, cat: 17, moonkin: 35, tree: 39, wolf: 19 };
+const FORM_HEIGHT = { humanoid: 30, robe: 30, dracthyr: 33, bear: 22, cat: 17, moonkin: 35, tree: 39, wolf: 19, demon: 40 };
 const MOUNT_SADDLE_HEIGHT = 22;
 const RIDER_HIP_HEIGHT = 11.8;
 
 export function unitForm(unit, time, appearance = modelOverride(unit.cls)) {
   if (time < (unit.ghostWolfUntil || 0)) return 'wolf';
+  if (!unit.mounted && time < (unit.demonFormUntil || 0)) return 'demon';
   const form = appearance?.form ?? CLASS_FORMS[unit.cls] ?? 'humanoid';
   if (unit.mounted && !unit.dead && form !== 'humanoid' && form !== 'robe') {
     return unit.role === 'ranged' ? 'robe' : 'humanoid';
@@ -24,8 +25,14 @@ export function unitForm(unit, time, appearance = modelOverride(unit.cls)) {
   return form;
 }
 
+export function formAppearance(unit, form, appearance, settings) {
+  if ((form !== 'wolf' && form !== 'demon') || appearance?.form === form) return appearance;
+  return { form, ...skillModelAppearance('transformation-models', unit.cls, form, settings) };
+}
+
 export function modelScale(form, appearance) {
-  return form === 'wolf' ? 1 : appearance?.scale ?? 1;
+  if ((form === 'wolf' || form === 'demon') && appearance?.form !== form) return 1;
+  return appearance?.scale ?? 1;
 }
 
 export function formHeight(form, appearance) {
@@ -37,7 +44,8 @@ export function riderLift(form, appearance) {
 }
 
 export function unitModelHeight(unit, time, appearance = modelOverride(unit.cls), form = unitForm(unit, time, appearance)) {
-  return formHeight(form, appearance) + (unit.mounted && !unit.dead ? riderLift(form, appearance) : 0);
+  const active = formAppearance(unit, form, appearance);
+  return formHeight(form, active) + (unit.mounted && !unit.dead ? riderLift(form, active) : 0);
 }
 
 const ANIMALS = {

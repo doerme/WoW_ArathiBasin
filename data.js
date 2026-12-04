@@ -154,7 +154,7 @@ var CLASS_FAMILY = {
 var CLASSES = {
   /* 武器战：第一套「攒耗资源」的技能模型。
      循环层不再是「两招轮流用」，而是一招攒怒、一招耗怒：
-       英勇打击 0.65 / +20 怒   ←  没怒时的填充
+       压制攒 20 怒，并强化下一次致死打击
        致死打击 1.40 / −40 怒   ←  有怒就放，减疗只有 3 秒，要续就得一直投怒
      均值 (0.65×2 + 1.40)/3 = 0.90，和旧版 0.85/0.95 轮转等价，
      所以换模型本身不改总输出，改的是节奏：打不到人就攒不出怒。
@@ -171,7 +171,8 @@ var CLASSES = {
     skills: {
       resource: { name: '怒气', max: 100, start: 20, color: '#C69B6D' },
       attacks: [
-        { name: '英勇打击', dmg: 0.65, gain: 20 },
+        { name: '压制', dmg: 0.65, gain: 20, empowers: { skill: '致死打击', bonus: 0.18, duration: 6 },
+          desc: '积攒 20 怒，强化对该目标的下一次致死打击' },
         { name: '致死打击', dmg: 1.40, cost: 40, healCut: 0.5, healCutT: 3 },
       ],
       burst: { name: '剑刃风暴', cd: 25, dmg: 1.90, aoe: 80 },
@@ -244,7 +245,8 @@ var CLASSES = {
       attacks: [{ name: '十字军打击', dmg: 1.05 }],
       // 圣光闪现：16% × 117 血 / 1.5 秒读条 ≈ 11.5 hp/s，和另外四个治疗统一
       heal: { name: '圣光闪现', pct: 0.16, range: HEAL_RANGE, at: 0.80, cast: 1.5, selfAt: 0.55 },
-      burst: { name: '神圣震击', cd: 18, dmg: 0.90, heal: 0.15, style: 'holy' },
+      burst: { name: '神圣震击', cd: 18, dmg: 0.90, allyHeal: 0.15, allyRange: HEAL_RANGE, style: 'holy',
+        swiftHeal: 7, desc: '治疗友军或伤害敌人，随后一发圣光闪现可瞬发' },
       survival: { kind: 'dr', name: '圣盾术', handGlowSchool: 'holy', actionPose: 'spell', cd: 40, dr: 1, drT: 5, at: 0.45, cleanse: true, immune: true, desc: '解负面 + 免疫伤害 5 秒' },
       support: { name: '保护之手', cd: 40, range: HEAL_RANGE, dr: 0.30, drT: 4, allyAt: 0.60, selfAt: 0.45, desc: '给最危险的友军（也可自己）减伤 30% / 4 秒' },
       interrupt: { kind: 'kick', name: '责难', cd: 22, silence: 2, range: 20 * YARD, style: 'holy', desc: '打断目标读条并锁神圣/自然/暗影系 2 秒' },
@@ -269,11 +271,13 @@ var CLASSES = {
       attacks: [
         // 审判加 6 秒独立 CD：以前它和十字军都是 +1 圣能，资源分支永远选列表第一个，
         // 十字军打击一次都不会放。加了 CD 后审判进入冷却，攒气自然落到十字军身上。
-        { name: '审判', dmg: 0.85, gain: 1, heal: 0.025, style: 'holy', cd: 6 },
+        { name: '审判', dmg: 0.85, gain: 1, heal: 0.025, style: 'holy', cd: 6,
+          empowers: { skill: '裁决', bonus: 0.16, duration: 8 }, desc: '积攒 1 点圣能，强化对该目标的下一次裁决' },
         { name: '十字军打击', dmg: 0.95, gain: 1 },
         { name: '裁决', actionPose: 'weapon', dmg: 1.55, cost: 3, style: 'holy' },
       ],
-      burst: { name: '神圣风暴', actionPose: 'weapon', cd: 20, dmg: 1.60, aoe: 80, style: 'holy' },
+      burst: { name: '神圣风暴', actionPose: 'weapon', cd: 20, dmg: 1.60, cost: 3, aoe: 80, style: 'holy',
+        desc: '消耗 3 点圣能，对区域内的敌人造成神圣伤害' },
       tactical: { kind: 'stun', name: '制裁之锤', cd: 20, dmg: 0.45, cc: 1.2, range: 20 * YARD, style: 'holy', desc: '20 码内眩晕 1.2 秒' },
       survival: { kind: 'dr', name: '神圣护盾', handGlowSchool: 'holy', actionPose: 'spell', cd: 30, dr: 0.40, drT: 5, at: 0.45, desc: '减伤 40% 持续 5 秒' },
     },
@@ -307,7 +311,8 @@ var CLASSES = {
         { name: '奥术射击', actionPose: 'ranged', dmg: 1.15, style: 'arcane' },
         { name: '稳固射击', dmg: 0.85, style: 'arrow' },
       ],
-      burst: { name: '瞄准射击', fxSchool: 'physical', cd: 18, dmg: 2.30, style: 'arcane', finish: true, desc: '超远高伤，优先残血' },
+      burst: { name: '瞄准射击', fxSchool: 'physical', cd: 18, dmg: 2.30, style: 'arcane', finish: true,
+        empowers: { skill: '奥术射击', bonus: 0.30, duration: 6 }, desc: '超远高伤，并强化对该目标的下一次奥术射击' },
       survival: { kind: 'leap', name: '逃脱', cd: 30, at: 0.45, leap: 90, slow: 2, slowMul: 0.50, desc: '后跳 90 并减速追兵 50%/2s' },
       tactical: { kind: 'root', name: '冰冻陷阱', actionPose: 'other', cd: 20, dmg: 0.30, root: 1.5, range: 20 * YARD, style: 'frost', desc: '20 码内定身 1.5 秒' },
       support: { kind: 'mark', name: '猎人印记', cd: 14, dur: 6, dmgTaken: 0.08, range: 140, desc: '标记目标 6 秒，全队对其伤害 +8%' },
@@ -319,17 +324,22 @@ var CLASSES = {
     name: '生存猎', color: '#8FBC5A', role: 'melee',
     stat: { hp: 1.02, atk: 1.06, spd: 1.12 },
     fall: 0.7,   // 野外求生：跳落差伤害减轻
+    pet: { name: '狩猎伙伴', hp: 60, dmg: 0.32, atkSpd: 2.2, keep: 26, recallAt: 0.30, respawn: 15 },
     passive: [
       { key: 'exec', name: '致命', at: 0.35, val: 0.15, desc: '目标低于 35% 血时伤害 +15%' },
       { key: 'vision', name: '鹰眼', val: 0.20, desc: '视野 +20%，更早触发警报' },
       { key: 'food', name: '野外求生', val: 0.25, desc: '脱战吃喝恢复量 +25%' },
     ],
     skills: {
+      resource: { name: '集中值', max: 4, start: 2, color: '#F4D35E' },
       attacks: [
-        { name: '猛禽一击', dmg: 1.00 },
-        { name: '猫鼬撕咬', dmg: 0.90 },
+        { name: '野火炸弹', dmg: 0.70, gain: 1, aoe: 54, cd: 7, dot: 5, dotMul: 0.055, style: 'fire',
+          desc: '爆炸并使范围内的敌人灼烧，回复 1 点集中值' },
+        { name: '猫鼬撕咬', dmg: 1.20, cost: 2, mongoose: { duration: 8, bonus: 0.10, max: 3 },
+          desc: '消耗 2 点集中值，连用可叠加撕咬伤害，首口可承接杀戮命令的强化' },
       ],
-      burst: { name: '杀戮命令', actionPose: 'other', cd: 20, dmg: 1.80, desc: '一次高伤爆发' },
+      burst: { name: '杀戮命令', summonModel: 'pet', actionPose: 'other', cd: 8, dmg: 0.95, hitGain: 2, petBite: true, needsPet: true,
+        empowers: { skill: '猫鼬撕咬', bonus: 0.20, duration: 6 }, desc: '指挥宠物撕咬，回复 2 点集中值，并强化下一次猫鼬撕咬' },
       survival: { kind: 'feign', name: '假死', cd: 35, at: 0.55, dur: 1.5, desc: '清空仇恨 1.5 秒，敌人改打别人' },
       tactical: { kind: 'root', name: '蛛网', cd: 20, dmg: 0.30, root: 1.2, range: 20 * YARD, desc: '20 码内定身 1.2 秒' },
       mobility: { kind: 'pull', name: '鱼叉', cd: 14, at: 46, range: 120, pull: 90, dmg: 0.30, desc: '把 120 码内目标拉近 90' },
@@ -342,11 +352,7 @@ var CLASSES = {
   bmhunter: {
     name: '兽王猎', color: '#D2A679', role: 'ranged',
     stat: { hp: 0.98, atk: 1.08, spd: 1.02 },
-    /* 兽王猎的本质：宠物是主要伤害来源，宠物输出应高于本体。
-       dmg0.60 + 攻速1.8s + 被动野兽掌控 +25% + 倒刺标记 +30%，实测宠物占
-       总伤约 60%、本体技能约 40%，总输出 935/场（与踏风 926/武器战 690 同档）。
-       初版 dmg0.85/1.2s 输出 1767/场超模；二版 dmg0.30 被砍成「带宠物的射击猎」，
-       宠物仅占 31% 丢了职业本质。当前值在「宠物主导 + 总伤受控」之间取平衡。 */
+    // 宠物承担主要输出，倒刺射击提高其普通撕咬频率。
     pet: { name: '宠物', hp: 70, dmg: 0.60, atkSpd: 1.8, keep: 26,
       recallAt: 0.30, respawn: 15, color: '#D2A679' },
     passive: [
@@ -358,29 +364,23 @@ var CLASSES = {
     skills: {
       resource: { name: '集中值', max: 100, start: 0, color: '#F4D35E' },
       attacks: [
-        /* 本体三技能伤害刻意压低（宠物主导）：本体只负责攒资源/标记/致死窗口，
-           真正的伤害让宠物咬出来。数值砍半后总输出与踏风同档，不超模。 */
         { name: '眼镜蛇射击', dmg: 0.29, gain: 18, dot: 6, dotMul: 0.05,
           style: 'arrow', nearAvoid: true,
           desc: '瞬发攒 18 集中，挂 6 秒毒蛇钉刺；被贴脸时少放，优先拉开' },
-        { name: '杀戮命令', actionPose: 'other', dmg: 0.98, cost: 35, cd: 8, petBite: true, needsPet: true,
+        { name: '杀戮命令', summonModel: 'pet', actionPose: 'other', dmg: 0.98, cost: 35, cd: 8, petBite: true, needsPet: true,
           healCut: 0.30, healCutT: 6,
           desc: '消耗 35 集中，命令宠物撕咬并附加 30% 减疗 6 秒；宠物阵亡时不可用' },
-        { name: '倒刺射击', dmg: 0.31, cd: 12, gain: 6, petMark: 8, petMarkMul: 0.30,
-          style: 'arrow',
-          desc: '瞬发，标记目标 8 秒（宠物对其伤害 +30%），返还 6 集中' },
+        { name: '倒刺射击', dmg: 0.31, cd: 12, gain: 6, dot: 8, dotMul: 0.035, petHaste: { duration: 8, bonus: 0.30 },
+          style: 'arrow', desc: '使目标流血，回复 6 集中值，并让宠物 8 秒内攻击速度提高 30%' },
       ],
       /* 狂野怒火：借现有 burstT/burstMul 做猎人+宠物增伤窗口；frenzy 字段
          让 stun/fear 在这一段失效（减速照常吃），杀戮命令免消耗。 */
       burst: { name: '狂野怒火', cd: 75, burstT: 12, burstMul: 1.25, frenzy: true, dmg: 0.30,
         desc: '12 秒猎人+宠物增伤 25%，免疫眩晕/恐惧，杀戮命令不消耗集中' },
-      survival: { kind: 'healpet', name: '治疗宠物', cd: 20, heal: 0.30, at: 0.55,
+      survival: { kind: 'healpet', name: '治疗宠物', summonModel: 'pet', cd: 20, heal: 0.30, at: 0.55,
         desc: '宠物血量偏低且周围安全时，给宠物回 30% 血' },
-      tactical: { kind: 'intimidate', name: '胁迫', cd: 30, cc: 2, range: 20 * YARD,
+      tactical: { kind: 'intimidate', name: '胁迫', summonModel: 'pet', cd: 30, cc: 2, range: 20 * YARD,
         desc: '命令宠物攻击并眩晕目标 2 秒，抓单/断旗专用' },
-      support: { kind: 'freezetrap', name: '冰冻陷阱', cd: 30, range: 20 * YARD,
-        r: 12 * YARD, dur: 4, life: 15,
-        desc: '在目标位置布置陷阱，踩中冻结 4 秒，受伤即破冻；守点神器' },
     },
   },
   rogue: {
@@ -460,16 +460,17 @@ var CLASSES = {
     skills: {
       resource: { name: '连击点', max: 5, start: 0, color: '#FFF468' },
       attacks: [
-        /* 背刺 0.85→0.95：双敏锐裸打惩戒骑 10 局输 1 局、还有 1 局 180s 磨不死，
-           平伤全近战最低连击点又没终结技可花，续航磨不动骑士的减伤+自愈。 */
         { name: '背刺', dmg: 0.95, gain: 1 },
         { name: '出血', dmg: 0.70, gain: 1, dot: 8, dotMul: 0.045 },
+        { name: '刺骨', dmg: 1.45, cost: 3, desc: '消耗 3 个连击点，对单个目标造成伤害' },
       ],
       /* 暗影之舞：无 dmg 字段，靠 burstT/burstMul 给自己开增伤窗口。
          CD 25s / 窗口 6s ≈ 24% 覆盖率，不能常驻。 */
-      burst: { name: '暗影之舞', cd: 25, burstT: 6, burstMul: 2.20 },
+      burst: { name: '暗影之舞', cd: 25, burstT: 6, burstMul: 2.20, aiResource: 3,
+        desc: '6 秒内提高伤害，可留到连击点足够时接刺骨' },
       survival: { kind: 'dr', name: '消失', cd: 35, vanish: true, dr: 0.30, drT: 2, at: 0.30 },
-      tactical: { kind: 'stun', name: '偷袭', cd: 20, dmg: 0.45, cc: 1.2, range: 20 * YARD, stealthHold: true, desc: '潜行中眩晕 2 秒' },
+      tactical: { kind: 'stun', name: '偷袭', cd: 20, dmg: 0.45, cc: 1.2, range: 20 * YARD, stealthHold: true,
+        desc: '眩晕目标 1.2 秒，可用来打断读条或为刺骨创造窗口' },
     },
   },
   /* 旧牧师模型：只留数据供老存档读取（LEGACY_CLASS.priest → discpriest），不再上场。 */
@@ -497,7 +498,6 @@ var CLASSES = {
     skills: {
       attacks: [
         { name: '惩击', dmg: 0.85, style: 'holy', cast: 1.5 },
-        { name: '暗言术：痛', dmg: 0.55, dot: 6, dotMul: 0.075, style: 'shadow', cast: 1.5 },
       ],
       // 直接治疗效率低于纯治疗（旧牧师 32%/2s≈11.5），这里 16%/1.5s≈8.1；缺口靠救赎
       heal: { name: '快速治疗', pct: 0.16, range: HEAL_RANGE, at: 0.82, cast: 1.5, selfAt: 0.60 },
@@ -506,7 +506,6 @@ var CLASSES = {
       support: { kind: 'shield', name: '真言术：盾', cd: 12, shield: 0.15, shieldT: 8, range: HEAL_RANGE, allyAt: 0.92, selfAt: 0.55, desc: '队友护盾 15% 生命，并给其续上救赎标记' },
       survival: { kind: 'guard', name: '痛苦压制', cd: 40, at: 0.70, dr: 0.50, drT: 6, range: HEAL_RANGE, allyAt: 0.55, selfAt: 0.40, desc: '最危险队友减伤 50%/6s，自己也能用' },
       tactical: { kind: 'fear', name: '心灵尖啸', cd: 22, dmg: 0.30, cc: 1.3, aoe: 120, range: 120, style: 'shadow', desc: '范围恐惧 1.3 秒' },
-      interrupt: { kind: 'kick', name: '法术封锁', cd: 24, silence: 2.5, range: 20 * YARD, style: 'shadow', desc: '打断目标读条并锁系 2.5 秒' },
     },
   },
   /* 暗牧：远程 DoT 职业。精神鞭笞带短 DoT、暗言术：痛挂长 DoT， dotboost 放大两跳。
@@ -519,17 +518,17 @@ var CLASSES = {
       { key: 'leech', name: '吸血鬼之触', val: 0.10, desc: '造成伤害的 10% 回自身生命' },
     ],
     skills: {
+      resource: { name: '狂乱', max: 5, start: 0, color: '#bb80ef' },
       attacks: [
-        { name: '精神鞭笞', dmg: 0.92, dot: 2, dotMul: 0.07, style: 'shadow', cast: 2 },
-        { name: '暗言术：痛', dmg: 0.85, dot: 6, dotMul: 0.085, style: 'shadow', cast: 1.5 },
+        { name: '精神鞭笞', dmg: 0.92, gain: 1, dot: 2, dotMul: 0.07, style: 'shadow', cast: 2 },
+        { name: '暗言术：痛', dmg: 0.85, dot: 6, dotMul: 0.085, dotPriority: true, style: 'shadow', cast: 1.5 },
+        { name: '噬灵疫病', dmg: 0.78, cost: 4, dot: 6, dotMul: 0.13, style: 'shadow',
+          desc: '消耗 4 点狂乱，释放一轮暗影持续伤害' },
       ],
-      burst: { name: '心灵震爆', cd: 18, dmg: 1.80, style: 'shadow', cast: 1.5 },
+      burst: { name: '心灵震爆', cd: 18, dmg: 1.80, gain: 2, style: 'shadow', cast: 1.5 },
       // 消散：低血时开，减伤 40%/4s 但完全不能行动（沉睡式自锁）
       survival: { kind: 'dissolve', name: '消散', handGlowSchool: 'shadow', actionPose: 'spell', cd: 40, at: 0.32, dr: 0.40, drT: 4, desc: '减伤 40%/4s，期间无法行动' },
       tactical: { kind: 'silence', name: '沉默', handGlowSchool: 'shadow', actionPose: 'spell', cd: 22, silence: 2, range: 130, desc: '让目标 2 秒无法施法' },
-      // 心灵之火：自身伤害 +10%/8s，复用 burst 窗口字段
-      support: { kind: 'innerfire', name: '心灵之火', cd: 15, burstT: 8, burstMul: 1.10, desc: '自身伤害 +10%/8s' },
-      interrupt: { kind: 'kick', name: '缄默', cd: 24, silence: 2.5, range: 20 * YARD, style: 'shadow', desc: '打断目标读条并锁系 2.5 秒' },
     },
   },
   /* 旧萨满模型：只留数据供老存档读取（LEGACY_CLASS.shaman → rstsham），不再上场。 */
@@ -544,10 +543,8 @@ var CLASSES = {
       burst: { name: '地震术', fxSchool: 'earth', cd: 18, dmg: 1.30, aoe: 80, breakCap: true, style: 'bolt', cast: 1.5 },
     },
   },
-  /* 恢复萨（rstsham）：近战治疗，靠治疗链团刷 + 三根真实体图腾。
-     核心差异是「图腾」——治疗之泉周期单抬、灵魂链接全队血量平均化、
-     战栗图腾解控。激流带 8 秒 CD 的瞬发治疗 + 12 秒小 HoT，不会刷屏。
-     风剪是短 CD 打断，只对正在读条的人生效（读条职业的反制手段）。 */
+  /* 恢复萨：治疗链和激流维持血线，治疗之泉周期单抬，灵魂链接均摊队友血量。
+     用风剪打断读条，化为幽魂之狼转场。 */
   rstsham: {
     name: '恢复萨', color: '#3BABF0', role: 'melee', hybrid: true,
     stat: { hp: 0.98, atk: 0.92, spd: 1.00 },
@@ -556,19 +553,18 @@ var CLASSES = {
       { key: 'castGuard', name: '潮汐', cd: 20, desc: '每 20 秒一次，读条不被打断' },
     ],
     skills: {
-      attacks: [{ name: '闪电箭', dmg: 0.90, style: 'bolt', cast: 1.5 }],
-      heal: { name: '治疗链', fxSchool: 'water', pct: 0.17, targets: 3, falloff: 0.5, jump: 12.5 * YARD, range: HEAL_RANGE, at: 0.80, cast: 2, selfAt: 0.60 },
-      burst: { name: '灵魂链接图腾', handGlowSchool: 'nature', cd: 40, totem: { kind: 'link', name: '灵魂链接', hp: 55, dur: 6, effect: 'aura', val: 0.15, link: true, r: 100 } },
+      heal: { name: '治疗链', fxSchool: 'water', pct: 0.17, targets: 3, falloff: 0.5, jump: 12.5 * YARD, range: HEAL_RANGE, at: 0.80, cast: 2, selfAt: 0.60,
+        hotCombo: { key: 'riptide', bonus: 0.22 }, desc: '从第一名友军向附近队友弹跳。第一目标带有自己的激流时，整条治疗链增强' },
+      burst: { name: '灵魂链接图腾', handGlowSchool: 'nature', cd: 40, totem: { kind: 'link', name: '灵魂链接', hp: 55, dur: 6, effect: 'aura', val: 0.15, link: true, tick: 1, r: 100 } },
       tactical: { kind: 'kick', name: '风剪', cd: 12, dmg: 0.20, range: 20 * YARD, style: 'storm', desc: '打断读条并锁系 2 秒' },
-      survival: { kind: 'tremor', name: '战栗图腾', cd: 40, at: 0.55, ccImmune: 3, desc: '解除自身控制并 3 秒免控' },
-      support: { kind: 'riptide', name: '激流', fxSchool: 'water', cd: 8, pct: 0.10, hot: { key: 'riptide', dur: 12, tick: 3, total: 0.10 }, range: HEAL_RANGE, allyAt: 0.90, selfAt: 0.60, desc: '瞬发治疗 + 12 秒持续' },
+      support: { kind: 'riptide', name: '激流', fxSchool: 'water', cd: 8, pct: 0.10, hot: { key: 'riptide', dur: 12, tick: 3, total: 0.10, perCaster: true }, range: HEAL_RANGE, allyAt: 0.90, selfAt: 0.60, desc: '瞬发治疗 + 12 秒持续' },
       mobility: { kind: 'haste', name: '幽魂之狼', visualForm: 'wolf', cd: 14, groupHaste: 0.30, hasteT: 4, desc: '自身加速 30% / 4 秒' },
       springTotem: { kind: 'spring', name: '治疗之泉图腾', cd: 20, totem: { kind: 'spring', name: '治疗之泉', hp: 40, dur: 20, effect: 'heal', val: 0.06, tick: 2, r: 90 } },
     },
   },
   /* 元素萨（elsham）：远程炮台，漩涡资源「攒满 5 点换一发大闪电链」。
      烈焰震击瞬发挂长 DoT（6 秒 CD），漩涡满了打闪电链；招牌图腾是火元素（周期自动攻击），
-     雷霆风暴近身击退+减速自保，风剪打断对面读条。 */
+     熔岩爆裂追加烈焰震击伤害，雷霆风暴提供近身击退。 */
   elsham: {
     name: '元素萨', color: '#2E9BE6', role: 'ranged',
     stat: { hp: 0.90, atk: 1.10, spd: 0.98 },
@@ -580,19 +576,19 @@ var CLASSES = {
       resource: { name: '漩涡', max: 5, start: 0, color: '#2E9BE6' },
       attacks: [
         { name: '闪电箭', dmg: 1.00, gain: 1, style: 'bolt', cast: 1.5 },
-        { name: '烈焰震击', dmg: 0.55, gain: 1, dot: 18, dotMul: 0.045, style: 'fire', cd: 6 },
+        { name: '烈焰震击', dmg: 0.55, gain: 1, dot: 18, dotMul: 0.045, style: 'fire', cd: 6, dotPriority: true },
+        { name: '熔岩爆裂', dmg: 1.20, gain: 1, cast: 1.5, cd: 9, style: 'fire', dotBonusName: '烈焰震击', dotDmgBonus: 0.35,
+          desc: '对带有自身烈焰震击的目标造成额外伤害' },
         { name: '闪电链', dmg: 1.90, cost: 5, style: 'bolt', aoe: 60, chain: true },
       ],
-      burst: { name: '火元素图腾', handGlowSchool: 'fire', cd: 20, totem: { kind: 'fireele', name: '火元素', hp: 45, dur: 12, effect: 'damage', val: 0.55, tick: 2, r: 130 } },
-      tactical: { kind: 'kick', name: '风剪', cd: 12, dmg: 0.20, range: 20 * YARD, style: 'storm', desc: '打断读条并锁系 2 秒' },
-      survival: { kind: 'dr', name: '星界转移', handGlowSchool: 'nature', actionPose: 'spell', cd: 40, dr: 0.40, drT: 8, at: 0.45, desc: '减伤 40% 持续 8 秒' },
+      burst: { name: '火元素图腾', handGlowSchool: 'fire', cd: 20, totem: { kind: 'fireele', name: '火元素', hp: 45, dur: 12, effect: 'damage', val: 0.55, tick: 2, r: 130,
+        attack: { name: '火焰箭', school: 'fire', projectileSpeed: 170 } } },
       support: { kind: 'stormburst', name: '雷霆风暴', fxSchool: 'lightning', cd: 30, r: 10 * YARD, knock: 48, slow: 4, slowMul: 0.50, desc: '以自身为圆心击退敌人并减速 50%/4s' },
-      mobility: { kind: 'haste', name: '幽魂之狼', visualForm: 'wolf', cd: 14, groupHaste: 0.30, hasteT: 4, desc: '自身加速 30% / 4 秒' },
     },
   },
   /* 增强萨（ensham）：近战爆发，风怒「每 3 次出手必追加一发」是确定性触发
-     （区别于游侠的随机追加），漩涡满了打瞬发闪电箭。招牌图腾是野性狼魂
-     （两只狼周期自动攻击）与风怒图腾（全队伤害光环）。控场用冰霜震击定身。 */
+     （区别于游侠的随机追加），漩涡满了打瞬发闪电箭。野性狼魂周期攻击，
+     冰霜震击负责定身。 */
   ensham: {
     name: '增强萨', color: '#1E7FC4', role: 'melee',
     stat: { hp: 1.00, atk: 1.04, spd: 1.02 },
@@ -607,11 +603,10 @@ var CLASSES = {
         { name: '熔岩猛击', actionPose: 'weapon', dmg: 0.95, gain: 1, style: 'fire' },
         { name: '闪电箭', dmg: 1.30, cost: 5, style: 'bolt' },
       ],
-      burst: { name: '野性狼魂', handGlowSchool: 'nature', cd: 20, totem: { kind: 'wolves', name: '野性狼魂', hp: 50, dur: 12, effect: 'damage', val: 0.40, tick: 1.5, r: 100 } },
+      burst: { name: '野性狼魂', handGlowSchool: 'nature', cd: 20, totem: { kind: 'wolves', name: '野性狼魂', hp: 50, dur: 12, effect: 'damage', val: 0.40, tick: 1.5, r: 100,
+        attack: { name: '狼魂扑咬', school: 'physical', count: 2, speed: 190, range: 37 } } },
       tactical: { kind: 'root', name: '冰霜震击', cd: 20, dmg: 0.30, root: 1.5, range: 20 * YARD, style: 'frost', desc: '定身 1.5 秒' },
       survival: { kind: 'dr', name: '萨满之怒', handGlowSchool: 'lightning', actionPose: 'spell', cd: 40, dr: 0.30, drT: 6, at: 0.45, leech: 0.30, desc: '减伤 30% + 吸血 30% / 6 秒' },
-      support: { name: '风怒图腾', cd: 18, totem: { kind: 'windfury', name: '风怒', hp: 40, dur: 20, effect: 'aura', val: 0.15, r: 90 } },
-      mobility: { kind: 'haste', name: '幽魂之狼', visualForm: 'wolf', cd: 14, groupHaste: 0.30, hasteT: 4, desc: '自身加速 30% / 4 秒' },
     },
   },
   mage: {
@@ -676,13 +671,11 @@ var CLASSES = {
         { name: '幻灭踢', dmg: 0.95, gain: 1 },
         { name: '旭日东升踢', dmg: 1.30, cost: 3, aoe: 50 },
       ],
-      burst: { name: '风火雷电', handGlowSchool: 'nature', actionPose: 'spell', cd: 20, dmg: 1.00, cloneT: 8, cloneMul: 0.30,
-        desc: '8 秒内每次出手追加一次 0.3 倍分身攻击（额外伤害按瞬发折算）' },
+      burst: { name: '风火雷电', summonModel: 'clones', handGlowSchool: 'nature', actionPose: 'spell', cd: 20, dmg: 1.00, cloneT: 8, cloneMul: 0.30,
+        desc: '召唤两名分身，在 8 秒内追击本体命中的目标' },
       survival: { kind: 'karma', name: '业报之触', cd: 40, at: 0.45,
         karmaKeep: 0.50, karmaT: 6, karmaBack: 0.80, range: 15 * YARD,
         desc: '6 秒内受伤 50% 入池、自己只承 50%；到期把池子 80% 弹给周围敌人' },
-      tactical: { kind: 'disarm', name: '平心之环', handGlowSchool: 'nature', actionPose: 'spell', cd: 22, dmg: 0.30, disarm: 3, aoe: 70,
-        range: 70, desc: 'aoe70 缴械 3 秒：能动能施法，不能普攻' },
       mobility: { kind: 'charge', name: '翔龙在天', cd: 10, dash: 90, at: 58,
         desc: '向目标飞掠 90 码（沿地面，不穿水不跨层）' },
     },
@@ -758,11 +751,8 @@ var CLASSES = {
       taunt: { name: '嘲讽', cd: 8, range: 40, lock: 2.5, allyAt: 0.55, desc: '强制一名敌人打自己 2.5 秒' },
     },
   },
-  /* 野性德：潜行刺客位。连击点循环——撕碎攒星、凶猛撕咬耗星做终结技：
-     目标没流血就挂流血，已在流血则不再挂、改打一大发直接伤害（两合一）。
-     猛虎之怒开窗期间撕碎每击给 3 星、伤害 +40%，爆发期一夜连放咬。
-     疾奔跑位、割碎自己定人。和敏锐贼的区别：靠短窗稳定爆发+自己定人，
-     和刺杀贼的区别：单体起手更重、不靠刀扇多线。 */
+  /* 野性德：撕碎攒连击点，撕扯铺流血，凶猛撕咬在流血期间获得加成。
+     猛虎之怒加快连击点循环，疾奔帮助转火。 */
   fdruid: {
     name: '野性德', color: '#FF9A2E', role: 'melee',
     stat: { hp: 1.02, atk: 1.05, spd: 1.14 },
@@ -783,13 +773,14 @@ var CLASSES = {
       attacks: [
         { name: '撕碎', dmg: 1.00, gain: 1, stealthMul: 1.5, burstGain: 3,
           desc: '单体伤害并攒 1 星；潜行中释放伤害 ×1.5；猛虎之怒期间每击 +3 星' },
-        { name: '凶猛撕咬', dmg: 0.85, cost: 3, dot: 8, dotMul: 0.09, execOnDot: 1.0,
-          desc: '耗 3 星的终结技：目标未流血 → 挂 8 秒流血（每秒 9% 攻击力）；已流血 → 不再挂流血，改打 0.85+1.0=1.85 倍大伤害' },
+        { name: '撕扯', dmg: 0.45, cost: 3, dot: 8, dotMul: 0.095, dotPriority: true,
+          desc: '消耗 3 个连击点，施加持续流血' },
+        { name: '凶猛撕咬', dmg: 1.15, cost: 3, dotBonusName: '撕扯', dotDmgBonus: 0.38,
+          desc: '消耗 3 个连击点，对带有自身撕扯的目标造成额外伤害' },
       ],
       burst: { name: '猛虎之怒', cd: 18, burstT: 8, burstMul: 1.40,
         desc: '8 秒内伤害 +40%，期间撕碎每击 +3 星' },
       survival: { kind: 'dr', name: '生存本能', cd: 40, dr: 0.40, drT: 4, at: 0.45, desc: '减伤 40% 持续 4 秒' },
-      tactical: { kind: 'root', name: '割碎', cd: 20, dmg: 0.40, root: 1.2, range: 20 * YARD, stealthHold: true, desc: '20 码内定身 1.2 秒，潜行中留手、出手后再补控' },
       mobility: { kind: 'haste', name: '疾奔', cd: 12, haste: 0.50, hasteT: 4, desc: '移速 +50% 持续 4 秒' },
     },
   },
@@ -797,7 +788,7 @@ var CLASSES = {
      它先在目标身上铺一层层 HoT（生命绽放叠 3 层 + 回春 15s + 愈合小 HoT），
      治疗量主要来自之后十几秒的持续跳；野性成长是范围群 HoT，激活点名
      友军 6 秒全瞬发。即时部分刻意压到 4%，避免退化成「换皮的圣光闪现」。
-     控场双件套：旋风单体吹上天（暂停一人 4 秒）、群体缠绕 30 码钉一片；
+     旋风暂停一名敌人 4 秒；
      生命之树形态三被动把治疗量抬上去，代价是输出伤害 -15%。 */
   rdruid: {
     name: '恢复德', color: '#7CFF6B', role: 'melee',
@@ -826,11 +817,6 @@ var CLASSES = {
       burst: { name: '野性成长', handGlowSchool: 'nature', actionPose: 'spell', cd: 20, groupHot: { dur: 8, tick: 4, total: 0.12 }, healRange: 100 },
       survival: { kind: 'guard', name: '铁树皮术', cd: 40, range: HEAL_RANGE, dr: 0.35, drT: 5, allyAt: 0.60, selfAt: 0.45, desc: '给最危险的友军减伤 35% 持续 5 秒（治疗生存槽给别人）' },
       support: { kind: 'activate', name: '激活', cd: 45, range: HEAL_RANGE, dur: 6, desc: '点名一名友军，6 秒内其所有技能瞬发' },
-      /* 群体缠绕（替代狂奔怒吼）：30 码群体定身 3 秒 —— 团战把冲进来的
-         近战钉住，锁走位不打断读条（rootT 机制），范围内 ≥2 人才放。
-         保留 mobility 槽位但 classTags 排除 mobile 标签，避免分岗误判。 */
-      mobility: { kind: 'rootaoe', name: '群体缠绕', cd: 24, range: 30 * YARD, root: 3,
-        desc: '30 码内敌人群体定身 3 秒（锁走位不打断读条），≥2 人才放' },
       /* 旋风（替代割碎，官方 Cyclone）：单体硬控 —— 吹上天 4 秒无法行动、
          免疫一切伤害、无法被治疗/上增益，正在读条的当场掐断。
          吃控制递减的技能 AI 一场放不了几次，不做递减。 */
@@ -842,8 +828,7 @@ var CLASSES = {
      否则会变成全场最脆的远程。星界能量循环：星火读条攒 20、月火每跳 10%
      回 5，满 100 甩瞬发星涌（50% 晕 1.5 秒，没晕则减速保底）。
      星辰坠落瞬发、60 秒 CD、10 秒自身 40 码光环，每跳概率自动补月火但每目标
-     本次只补一次（防批量刷 DoT）。月神铠甲是护盾流自保：吸收 + 月火增伤
-     + 减控减击退 + 结束 AoE。蚀星回响把月火和星火/星涌串成一条联动链。 */
+     本次只补一次（防批量刷 DoT）。台风击退，日光术封锁范围内的施法。 */
   bdruid: {
     name: '平衡德', color: '#9D7BD8', role: 'ranged',
     stat: { hp: 1.42, atk: 1.12, spd: 0.96 },
@@ -877,9 +862,6 @@ var CLASSES = {
       burst: { name: '星辰坠落', handGlowSchool: 'arcane', actionPose: 'spell', visualScene: 'model/starfall', cd: 60, dmg: 0.30, aura: 10, auraDps: 0.13,
         r: 40 * YARD, auraMoonfire: 0.10, burstT: 10, burstMul: 1.0,
         desc: '瞬发；10 秒星辰坠落：自身 40 码每秒 AOE，每跳 10% 概率补月火（每目标本次仅一次）' },
-      survival: { kind: 'moonarmor', name: '月神铠甲', cd: 45, dur: 6, at: 0.55,
-        shield: 0.18, moonDotBoost: 0.25, endAoe: 8 * YARD, endDmg: 0.30, endSlow: 2, endSlowMul: 0.70,
-        desc: '6 秒月光护盾吸收 18% 最大生命；期间月火 DoT 伤害 +25%、受减速/击退时长减半；结束对周围 8 码造成小额伤害并减速' },
       tactical: { kind: 'typhoon', name: '台风', handGlowSchool: 'nature', actionPose: 'spell', visualScene: 'model/typhoon', cd: 20, dmg: 0.35, range: 30 * YARD,
         knock: 20 * YARD, slow: 3, slowMul: 0.60,
         desc: '前方 30 码锥形击退 20 码并减速 40% 持续 3 秒' },
@@ -919,10 +901,10 @@ var CLASSES = {
       { key: 'frostbite', name: '冰霜之咬', val: 1.5, desc: '每次攻击附带 1.5 秒减速' },
     ],
     skills: {
-      resource: { name: '符文', max: 6, start: 3, color: '#80D0E0' },
+      resource: { name: '符文能量', max: 6, start: 3, color: '#80D0E0' },
       attacks: [
-        { name: '冰霜打击', dmg: 0.92, gain: 1, slow: 1.5 },
-        { name: '湮没', dmg: 1.15, cost: 2 },
+        { name: '湮没', dmg: 0.92, gain: 1, desc: '积攒 1 点符文能量' },
+        { name: '冰霜打击', dmg: 1.15, cost: 2, slow: 1.5, desc: '消耗 2 点符文能量，造成冰霜伤害和减速' },
       ],
       burst: { name: '冰霜巨龙之怒', handGlowSchool: 'frost', actionPose: 'spell', cd: 20, dmg: 1.90, aoe: 80 },
       survival: { kind: 'dr', name: '冰封之韧', handGlowSchool: 'frost', actionPose: 'spell', cd: 40, dr: 0.30, drT: 6, at: 0.45, cleanseSlow: true, desc: '减伤 30% 持续 6 秒并解除减速' },
@@ -995,7 +977,8 @@ var CLASSES = {
     skills: {
       attacks: [
         { name: '火球术', dmg: 1.12, style: 'fire', cast: 2, ignite: true },
-        { name: '灼烧', dmg: 0.85, style: 'fire', ignite: true },
+        { name: '火焰冲击', dmg: 0.85, cd: 8, style: 'fire', ignite: true, heatFinisher: true,
+          desc: '瞬发，可接在火球术后凑成炽热连击，让下一次炎爆术瞬发' },
       ],
       burst: { name: '炎爆术', cd: 18, dmg: 1.90, aoe: 60, style: 'fire', cast: 2, hotStreak: true },
       survival: { kind: 'dr', name: '炙灼', handGlowSchool: 'fire', actionPose: 'spell', cd: 40, selfHeal: 0.25, dr: 0.25, drT: 4, at: 0.30 },
@@ -1013,15 +996,16 @@ var CLASSES = {
       { key: 'castBonus', name: '奥术智慧', val: 0.10, desc: '读条伤害 +10%' },
     ],
     skills: {
+      resource: { name: '冰刺', max: 5, start: 0, color: '#8fe8ff' },
       attacks: [
-        { name: '寒冰箭', dmg: 1.05, style: 'frost', cast: 2, slow: 2, slowMul: 0.78, frostFinger: true },
+        { name: '寒冰箭', dmg: 1.05, style: 'frost', cast: 2, slow: 2, slowMul: 0.78, frostFinger: true, hitGain: 1 },
         { name: '冰枪术', dmg: 0.80, style: 'frost', iceLance: true },
       ],
-      burst: { name: '冰川尖刺', cd: 18, dmg: 2.00, style: 'frost', cast: 2, shatter: true },
+      burst: { name: '冰川尖刺', cd: 18, dmg: 2.00, cost: 5, style: 'frost', cast: 2, shatter: true,
+        desc: '消耗 5 枚寒冰箭命中积攒的冰刺，对被定身的目标伤害更高' },
       survival: { kind: 'dr', name: '寒冰屏障', handGlowSchool: 'frost', actionPose: 'spell', cd: 45, immune: true, dissolve: true, drT: 3, at: 0.30 },
       tactical: { kind: 'root', name: '冰霜新星', cd: 22, dmg: 0.20, aoe: 70, root: 1.5, range: 20 * YARD, style: 'frost' },
       interrupt: { kind: 'kick', name: '法术反制', cd: 22, dmg: 0.20, range: 20 * YARD, silence: 2.5, style: 'arcane' },
-      support: { kind: 'stormburst', name: '冰霜之环', cd: 18, r: 10 * YARD, slow: 4, slowMul: 0.50, style: 'frost', desc: '自身为圆心减速 50% / 4 秒，无击退' },
     },
   },
   /* 痛苦术：多 DoT 并行；灵魂燃烧提前收割，恶魔之门是全队转场工具。 */
@@ -1035,24 +1019,19 @@ var CLASSES = {
     ],
     skills: {
       attacks: [
-        { name: '腐蚀术', dmg: 0.45, dot: 8, dotMul: 0.17, style: 'shadow', seed: true },
-        { name: '痛苦无常', dmg: 0.40, dot: 6, dotMul: 0.19, style: 'shadow', cast: 1.5 },
+        { name: '腐蚀术', dmg: 0.45, dot: 8, dotMul: 0.17, style: 'shadow', seed: true, dotPriority: true },
+        { name: '痛苦无常', dmg: 0.40, dot: 6, dotMul: 0.19, style: 'shadow', cast: 1.5, dotPriority: true },
       ],
-      burst: { name: '灵魂燃烧', cd: 20, style: 'shadow', soulburn: true },
+      burst: { name: '灵魂燃烧', cd: 20, style: 'shadow', soulburn: true,
+        desc: '提前收割自己施加的持续伤害，可在腐蚀术与痛苦无常齐备后释放' },
       survival: { kind: 'dr', name: '黑暗契约', handGlowSchool: 'shadow', actionPose: 'spell', cd: 40, selfCost: 0.15, shield: 0.30, shieldT: 6, at: 0.45 },
       tactical: { kind: 'fear', name: '死亡缠绕', cd: 22, dmg: 0.45, fear: 1.3, range: 20 * YARD, selfHealPct: 0.15, style: 'shadow' },
-      interrupt: { kind: 'kick', name: '法术封锁', cd: 24, dmg: 0.20, range: 20 * YARD, silence: 2, style: 'shadow' },
-      support: { kind: 'portal', name: '恶魔之门', cd: 20, dur: 20, maxDist: 100, allyCd: 60 },
+      support: { kind: 'portal', name: '恶魔之门', summonModel: 'portal', cd: 20, dur: 20, maxDist: 100, allyCd: 60 },
     },
   },
   /* 毁灭术：献祭作为增伤灯，混乱之箭吃掉献祭并穿透减伤，爆燃让烧尽瞬发。 */
   deswarlock: {
     name: '毁灭术', color: '#6B4FD8', role: 'ranged',
-    /* 团战平衡：初版输出 83/局，全场最低，只有火法 203 的四成。
-       根因是三技能全读条（献祭1.5+烧尽1.5+暗影箭2.0），团战里读条
-       频繁被打断，实际输出窗口远低于纸面。调整：献祭改瞬发（保留
-       增伤灯定位，只是不再吃读条），烧尽/暗影箭倍率上调，让它追上
-       火法/冰法同档 140~170，同时保留"读条职业"的身份（另两个仍读条）。 */
     stat: { hp: 0.92, atk: 1.10, spd: 0.96 },
     passive: [
       { key: 'backdraft', name: '爆燃', dur: 4, desc: '混乱之箭后 4 秒烧尽瞬发' },
@@ -1062,13 +1041,11 @@ var CLASSES = {
     skills: {
       resource: { name: '灰烬', max: 4, start: 0, color: '#B57BFF' },
       attacks: [
-        { name: '献祭', dmg: 0.50, dot: 8, dotMul: 0.08, style: 'fire', gain: 1, immolate: true },
+        { name: '献祭', dmg: 0.50, dot: 8, dotMul: 0.08, style: 'fire', gain: 1, dotPriority: true },
         { name: '烧尽', dmg: 1.35, style: 'fire', cast: 1.5, gain: 1, immolateBonus: 0.15 },
-        { name: '暗影箭', dmg: 1.50, style: 'shadow', cast: 2, gain: 1 },
       ],
-      burst: { name: '混乱之箭', cd: 20, dmg: 2.30, cost: 4, style: 'shadow', cast: 2, pierce: true, consumeImmolate: 0.30 },
+      burst: { name: '混乱之箭', cd: 20, dmg: 2.30, cost: 4, style: 'shadow', fxSchool: 'fel', cast: 2, pierce: true, consumeImmolate: 0.30 },
       survival: { kind: 'shield', name: '灵魂榨取', handGlowSchool: 'shadow', actionPose: 'spell', cd: 40, shieldLeech: 0.30, shieldT: 6, at: 0.45 },
-      tactical: { kind: 'stun', name: '暗影之怒', cd: 22, dmg: 0.20, aoe: 70, cc: 1.0, style: 'shadow' },
       interrupt: { kind: 'kick', name: '法术封锁', cd: 24, dmg: 0.20, range: 20 * YARD, silence: 2, style: 'shadow' },
       mobility: { kind: 'homestep', name: '恶魔法阵', handGlowSchool: 'shadow', actionPose: 'spell', cd: 18, dash: 100, cleanseSlow: true },
     },
@@ -1086,12 +1063,12 @@ var CLASSES = {
     skills: {
       resource: { name: '恶魔之怒', max: 100, start: 30, color: '#A330C9' },
       attacks: [
-        { name: '混乱打击', dmg: 1.10, gain: 25, purgeCount: true },
-        { name: '刃舞', dmg: 0.85, aoe: 70, cost: 30 },
+        { name: '混乱打击', dmg: 1.12, cost: 25, purgeCount: true },
+        { name: '恶魔之咬', dmg: 0.80, gain: 25, desc: '积攒 25 点恶魔之怒' },
+        { name: '刃舞', dmg: 0.85, aoe: 70, cost: 30, cd: 8 },
       ],
-      burst: { name: '眼棱', cd: 20, cost: 50, cast: 2, channel: 2, tick: 0.4, dmg: 0.45, cone: 20 * YARD, targets: 5, triggerBurst: true, burstT: 8, burstMul: 1.30, style: 'fel', hud: 'beam' },
+      burst: { name: '眼棱', visualForm: 'demon', cd: 20, cost: 50, cast: 2, channel: 2, tick: 0.4, dmg: 0.45, cone: 20 * YARD, targets: 5, triggerBurst: true, burstT: 8, burstMul: 1.30, style: 'fel', hud: 'beam' },
       survival: { kind: 'dr', name: '恶魔之血', handGlowSchool: 'fel', actionPose: 'spell', cd: 40, dr: 0.30, drT: 5, haste: 0.20, hasteT: 5, at: 0.45 },
-      tactical: { kind: 'stun', name: '监禁', cd: 20, dmg: 0.20, cc: 2, range: 20 * YARD, style: 'fel' },
       mobility: { kind: 'leap', name: '疾影冲刺', cd: 12, leap: 120, dodgeT: 2 },
     },
   },
@@ -1112,13 +1089,13 @@ var CLASSES = {
     skills: {
       resource: { name: '灵魂碎片', max: 5, start: 0, color: '#D8B4FE' },
       attacks: [
-        { name: '恶魔尖刺', actionPose: 'other', dmg: 0.95, gain: 1, dr: 0.05, drT: 3 },
-        { name: '灵魂切削', dmg: 0.72, aoe: 50, gain: 1 },
+        { name: '裂魂', actionPose: 'other', dmg: 0.95, gain: 1, desc: '击碎目标的灵魂，积攒 1 枚灵魂碎片' },
+        { name: '灵魂切削', dmg: 0.85, aoe: 50, cost: 3, heal: 0.045, desc: '消耗 3 枚灵魂碎片进行范围斩击并回复生命' },
         { name: '献祭光环', dmg: 0.15, cd: 18, aura: 6, r: 8 * YARD, gain: 2, tickGain: 1, style: 'fire' },
       ],
-      burst: { name: '恶魔变形', handGlowSchool: 'fel', actionPose: 'spell', cd: 25, burstT: 10, burstMul: 1.20, maxHp: 0.25 },
-      survival: { kind: 'dr', name: '虚空之刃', handGlowSchool: 'fel', actionPose: 'spell', cd: 40, dr: 0.35, drT: 5, at: 0.60 },
-      tactical: { kind: 'fear', name: '恐惧符文', cd: 22, dmg: 0.20, aoe: 70, fear: 1.0, style: 'shadow' },
+      burst: { name: '恶魔变形', visualForm: 'demon', handGlowSchool: 'fel', actionPose: 'spell', cd: 25, burstT: 10, burstMul: 1.20, maxHp: 0.25 },
+      survival: { kind: 'dr', name: '恶魔尖刺', actionPose: 'other', cd: 18, dr: 0.24, drT: 5, at: 0.65,
+        desc: '5 秒内降低所受伤害' },
       mobility: { kind: 'leapstrike', name: '恶魔大跳', cd: 15, leap: 120, aoe: 70, dmg: 0.60, slow: 3, slowMul: 0.50 },
     },
   },
@@ -1143,9 +1120,9 @@ var CLASSES = {
         { name: '裂解', dmg: 0.34, cost: 3, cast: 3, channel: true, tick: 0.5, dur: 3, splash: 4 * YARD, splashTargets: 3, style: 'shadow' },
         { name: '火焰吐息', dmg: 0.55, cd: 25, cost: 2, cast: 1.5, charge: true, chargeTime: 1.5, cone: 18 * YARD, essReduce: 6, style: 'fire', fxSchool: 'fire' },
       ],
-      burst: { name: '永恒之涌', handGlowSchool: 'arcane', actionPose: 'spell', cd: 120, dmg: 0.25, burstT: 5, burstMul: 1.25, eternal: true },
+      burst: { name: '龙怒', handGlowSchool: 'fire', actionPose: 'spell', cd: 120, dmg: 0.25, burstT: 5, burstMul: 1.25, eternal: true,
+        desc: '在 5 秒爆发窗内让火焰吐息满蓄力，裂解溅射附近敌人' },
       survival: { kind: 'dr', name: '熔鳞护壳', handGlowSchool: 'fire', actionPose: 'spell', cd: 38, dr: 0.30, drT: 5, reflect: 0.25, reflectT: 5, cleanseSlow: true, at: 0.55 },
-      interrupt: { kind: 'kick', name: '瓦解冲击', cd: 16, dmg: 0.30, range: 25 * YARD, silence: 2, stun: 1.2, style: 'frost' },
       mobility: { kind: 'leapstrike', name: '深呼吸', handGlowSchool: 'fire', actionPose: 'spell', cd: 45, leap: 130, aoe: 70, dmg: 0.85, dragonSwift: true },
     },
   },
@@ -1173,8 +1150,6 @@ var CLASSES = {
         hot: { key: 'dream', dur: 5, tick: 1, total: 0.10 } },
       burst: { name: '时光停滞', handGlowSchool: 'arcane', actionPose: 'spell', cd: 120, dmg: 0.15, burstT: 6, burstMul: 1, timeStop: true },
       survival: { kind: 'scaleshield', name: '鳞片屏障', cd: 35, shield: 0.30, shieldT: 8, at: 0.50 },
-      tactical: { kind: 'root', name: '翡翠之缚', fxSchool: 'nature', cd: 18, dmg: 0.15, root: 4,
-        range: 25 * YARD, style: 'nature' },
       mobility: { kind: 'hover', name: '振翅滑翔', cd: 28, dur: 8, slowImmune: 8, dragonSwift: true },
     },
   },
@@ -1193,6 +1168,73 @@ for (const cls of CLASS_ORDER) {
     }
   }
 }
+
+var SPEC_COMBOS = {
+  warrior: '压制攒怒，接致死打击，对同一目标追加伤害和减疗。',
+  pwar: '用盾牌猛击和雷霆一击攒怒，转为无视苦痛的护盾。',
+  hpal: '神圣震击可攻可奶，接一发瞬发圣光闪现。',
+  retpal: '审判和十字军打击攒圣能。单体用裁决，敌人扎堆时用神圣风暴。',
+  markhunter: '猎人印记提高集火伤害，瞄准射击强化对同一目标的奥术射击。',
+  survhunter: '杀戮命令命中后回集中值，接猫鼬撕咬。连续撕咬可以叠伤。',
+  bmhunter: '倒刺射击加快宠物撕咬，狂野怒火窗口内免费下达杀戮命令。',
+  assassin: '毁伤攒连击点，敌人扎堆时用刀扇，攒够后用毒伤施毒。',
+  subtlety: '背刺和出血攒连击点，暗影之舞期间接偷袭和刺骨。',
+  discpriest: '先用真言术：盾标记救赎，再以惩击或苦修转化伤害为治疗。',
+  shadowpriest: '暗言术：痛维持续伤，用心灵震爆和精神鞭笞攒狂乱，再放噬灵疫病。',
+  rstsham: '先给队友挂激流，从该队友起跳的治疗链会增强。',
+  elsham: '烈焰震击强化熔岩爆裂，积攒漩涡后用闪电链打多个目标。',
+  ensham: '风暴打击给目标挂易伤，接熔岩猛击攒漩涡，再放瞬发闪电箭。',
+  firemage: '对同一目标打出火球术和火焰冲击，接瞬发炎爆术。',
+  frostmage: '寒冰箭命中攒冰刺并触发寒冰指。冰枪吃减速和寒冰指，五枚冰刺可换冰川尖刺。',
+  affwarlock: '先挂腐蚀术和痛苦无常，再用灵魂燃烧提前结算自己的持续伤害。',
+  deswarlock: '先用献祭和烧尽攒灰烬，混乱之箭消耗献祭后触发瞬发烧尽。',
+  wwmonk: '同一目标按猛虎掌、幻灭踢、旭日东升踢连打。风火雷电期间分身一起追击。',
+  mwmonk: '铺复苏之雾后用虎掌和幻灭踢触发治疗，旭日东升踢续雾。',
+  gdruid: '裂伤和痛击攒怒叠铁鬃，血量偏低时用狂暴回复。',
+  fdruid: '猛虎之怒期间用撕碎加快攒点，给目标挂撕扯，再用凶猛撕咬。',
+  rdruid: '用生命绽放叠持续治疗，团战用野性成长铺开，铁树皮术保护被集火的队友。',
+  bdruid: '月火术起手，星火术攒星界能量，再对带月火的目标使用星涌术。',
+  fdk: '湮没攒符文能量，再用冰霜打击消耗能量并减速目标。',
+  bdk: '心脏打击和血液沸腾攒符文，用灵界打击把符文转为伤害与自疗。',
+  havoc: '恶魔之咬攒怒，引导眼棱完成变形，趁爆发窗口接混乱打击或刃舞。',
+  vengeance: '裂魂和献祭光环攒灵魂碎片，用灵魂切削打群体伤害并回血。',
+  devastation: '用碧蓝打击补精华，龙怒窗口内接满蓄火焰吐息或带溅射的裂解。',
+  preservation: '回响标记一名队友，随后治疗另一名队友时，给标记目标复制一份治疗。',
+};
+
+// 交战侧重与各战场的主、备岗位。技能顺序和资源条件沿用各专精的技能表。
+var SPEC_AI = {
+  warrior:      { combat: 'mortalStrike', arathi: ['teamfight', 'reinforce'], canyon: ['intercept', 'attack'], frostpass: ['assault', 'advance'] },
+  pwar:         { combat: 'peel',         arathi: ['defend', 'reinforce'],    canyon: ['guard', 'intercept'],  frostpass: ['defend', 'siege'] },
+  hpal:         { combat: 'peel',         arathi: ['teamfight', 'reinforce'], canyon: ['attack', 'guard'],     frostpass: ['assault', 'siege'] },
+  retpal:       { combat: 'focus',        arathi: ['teamfight', 'skirmish'],  canyon: ['attack', 'intercept'], frostpass: ['assault', 'siege'] },
+  markhunter:   { combat: 'finish',       arathi: ['defend', 'reinforce'],    canyon: ['intercept', 'guard'],  frostpass: ['defend', 'advance'] },
+  survhunter:   { combat: 'focus',        arathi: ['skirmish', 'flank'],     canyon: ['attack', 'intercept'], frostpass: ['logistics', 'advance'] },
+  bmhunter:     { combat: 'focus',        arathi: ['defend', 'skirmish'],    canyon: ['guard', 'intercept'],  frostpass: ['logistics', 'defend'] },
+  assassin:     { combat: 'backline',     arathi: ['skirmish', 'flank'],     canyon: ['attack', 'intercept'], frostpass: ['advance', 'siege'] },
+  subtlety:     { combat: 'backline',     arathi: ['flank', 'skirmish'],     canyon: ['attack', 'intercept'], frostpass: ['logistics', 'advance'] },
+  discpriest:   { combat: 'peel',         arathi: ['teamfight', 'reinforce'], canyon: ['attack', 'intercept'], frostpass: ['siege', 'assault'] },
+  shadowpriest: { combat: 'focus',        arathi: ['teamfight', 'reinforce'], canyon: ['intercept', 'guard'],  frostpass: ['advance', 'siege'] },
+  rstsham:      { combat: 'peel',         arathi: ['teamfight', 'reinforce'], canyon: ['attack', 'guard'],     frostpass: ['siege', 'defend'] },
+  elsham:       { combat: 'focus',        arathi: ['teamfight', 'defend'],   canyon: ['intercept', 'guard'],  frostpass: ['siege', 'advance'] },
+  ensham:       { combat: 'focus',        arathi: ['skirmish', 'teamfight'], canyon: ['intercept', 'attack'], frostpass: ['siege', 'assault'] },
+  firemage:     { combat: 'focus',        arathi: ['teamfight', 'reinforce'], canyon: ['intercept', 'attack'], frostpass: ['siege', 'assault'] },
+  frostmage:    { combat: 'control',      arathi: ['defend', 'reinforce'],    canyon: ['guard', 'intercept'],  frostpass: ['defend', 'siege'] },
+  affwarlock:   { combat: 'spread',       arathi: ['teamfight', 'reinforce'], canyon: ['intercept', 'guard'],  frostpass: ['siege', 'advance'], spread: ['腐蚀术', '痛苦无常'] },
+  deswarlock:   { combat: 'focus',        arathi: ['teamfight', 'skirmish'], canyon: ['intercept', 'attack'], frostpass: ['assault', 'siege'] },
+  wwmonk:       { combat: 'focus',        arathi: ['skirmish', 'teamfight'], canyon: ['intercept', 'attack'], frostpass: ['assault', 'advance'] },
+  mwmonk:       { combat: 'peel',         arathi: ['teamfight', 'skirmish'], canyon: ['attack', 'intercept'], frostpass: ['advance', 'assault'] },
+  gdruid:       { combat: 'peel',         arathi: ['defend', 'skirmish'],    canyon: ['guard', 'attack'],     frostpass: ['defend', 'logistics'] },
+  fdruid:       { combat: 'backline',     arathi: ['flank', 'skirmish'],     canyon: ['attack', 'intercept'], frostpass: ['logistics', 'advance'] },
+  rdruid:       { combat: 'peel',         arathi: ['teamfight', 'reinforce'], canyon: ['attack', 'guard'],     frostpass: ['advance', 'siege'] },
+  bdruid:       { combat: 'spread',       arathi: ['teamfight', 'defend'],   canyon: ['intercept', 'guard'],  frostpass: ['siege', 'defend'], spread: ['月火术'] },
+  fdk:          { combat: 'control',      arathi: ['reinforce', 'teamfight'], canyon: ['intercept', 'guard'],  frostpass: ['defend', 'assault'] },
+  bdk:          { combat: 'peel',         arathi: ['defend', 'teamfight'],   canyon: ['guard', 'intercept'],  frostpass: ['defend', 'assault'] },
+  havoc:        { combat: 'backline',     arathi: ['flank', 'skirmish'],     canyon: ['attack', 'intercept'], frostpass: ['advance', 'logistics'] },
+  vengeance:    { combat: 'peel',         arathi: ['defend', 'reinforce'],    canyon: ['attack', 'guard'],     frostpass: ['assault', 'defend'] },
+  devastation:  { combat: 'focus',        arathi: ['teamfight', 'reinforce'], canyon: ['intercept', 'attack'], frostpass: ['siege', 'assault'] },
+  preservation: { combat: 'peel',         arathi: ['teamfight', 'reinforce'], canyon: ['attack', 'intercept'], frostpass: ['advance', 'assault'] },
+};
 
 /* ---------- 跳落差（落到硬地）伤害 ----------
    基础摔掉 50% 最大生命，按职业减免：

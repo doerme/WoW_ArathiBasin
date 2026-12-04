@@ -74,8 +74,8 @@ test('瞬发施法、引导和召唤坐骑会结束旧挥击，并保留双持�
   assert.equal(attacker.weaponStrike.hand, -1);
   assert.equal(attacker.spellPoseUntil, 0);
 
-  const scorch = Sim.controlSkills(mage).find(entry => entry.skill.name === '灼烧');
-  assert.equal(Sim.castControlled(mage, scorch, target, 0), true);
+  const fireBlast = Sim.controlSkills(mage).find(entry => entry.skill.name === '火焰冲击');
+  assert.equal(Sim.castControlled(mage, fireBlast, target, 0), true);
   assert.equal(mage.spellPoseUntil, Sim.t + 0.3);
   assert.equal(mage.handGlowSchool, 'fire');
   assert.equal(mage.castKind, '');

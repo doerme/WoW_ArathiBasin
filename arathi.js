@@ -25,7 +25,7 @@ var RESPAWN_WAVE = 10;   // 复活波间隔：6 秒抢不回铁匠铺，拉长�
 
 function walkingSpeedFactor(x, y, dx, dy, layer) {
   if (inRiver(x, y)) return WATER_SPEED;
-  const ramp = layer === 'r' && onRampAt(x, y);
+  const ramp = layer === 'r' && rampAtHeightCell(x, y);
   if (ramp) return ramp.speedFactor;
   const length = Math.hypot(dx, dy);
   if (length === 0) return 1;
@@ -644,7 +644,9 @@ var ArathiRules = {
        但离基地近、常年打遭遇战，用 w 判断会把它们误当远点让刺杀贼去单偷。 */
     const small = s.n.id === 'mill' || s.n.id === 'mine';
     const underAttack = s.foeIn > 0 || s.foeCapping || s.alarm;
-    let sc = 0;
+    const job = s.own === u.side ? (underAttack ? 'reinforce' : 'defend')
+      : isBS ? 'teamfight' : small && !s.foeIn && !s.foeCapping ? 'flank' : 'skirmish';
+    let sc = this.specRoleFit(u, job) * 6;
 
     if (s.own === u.side) {
       /* 守自家点 = 岗哨，不是决战：坦克能扛、治疗能续航、雷达职业报警早。
@@ -1483,12 +1485,14 @@ var ArathiRules = {
           u.blob = { x: blob.x, y: blob.y, t: this.t + 2 };   // 移动/喝水层共用
         } else {
           const engageR = Math.max(u.range + 60, 110 + 70 * tr.chase);
-          let near = null, nd = 1e9;
+          let near = null, bestScore = Infinity;
           for (const o of vis) {
             const d = dist(o.x, o.y, u.x, u.y);
-            if (d < nd) { nd = d; near = o; }
+            if (d > engageR || this.t < u.dropT && u.dropId === o.id) continue;
+            const score = d - this.specTargetBonus(u, o);
+            if (score < bestScore) { bestScore = score; near = o; }
           }
-          if (near && nd <= engageR && !(this.t < (u.dropT || 0) && u.dropId === near.id)) {
+          if (near) {
             /* 受令赶路不接战：正在执行玩家/指挥官命令、人还没到目标圈时，
                视野里的零散敌人不当回事 —— 命令优先级高于顺手收割
                （矿洞奉命去伐木场，半路在铁匠铺跟人缠上，就是典型死法）。
@@ -1558,7 +1562,7 @@ var ArathiRules = {
       if (this.isHidden(o, u) || !this.canHit(u, o)) continue;
 
       const hpR = o.hp / o.maxHp;
-      let score = d - (hpR < 0.4 ? 30 : 0);   // 普通职业保持原样，不折腾
+      let score = d - (hpR < 0.4 ? 30 : 0) - this.specTargetBonus(u, o);
       /* 目标粘性：正咬着的人 -45 —— 新目标必须「明显更值钱」才值得换。
          两个敌人距离接近时逐帧重选，就会 A 打两步换 B、再换回 A，
          每次换向都是一次大调头（徘徊检测实测：战斗中 30~50 次/局）。 */
@@ -1578,6 +1582,14 @@ var ArathiRules = {
       if (score < bd) { bd = score; best = o; }
     }
     return best;
+  },
+
+  battlefieldAllowsAlternateTarget(unit, primary, target) {
+    const goal = this.nodes[unit.task];
+    if (!goal) return true;
+    const atPost = Math.hypot(unit.x - goal.x, unit.y - goal.y) <= goal.r + 75;
+    if (!atPost) return !this.orderActive(unit);
+    return Math.hypot(target.x - goal.x, target.y - goal.y) <= goal.r + 90;
   },
 
   /* 补刀名单：几秒内打得死、且人就在附近（离自己点位也不远）的敌人。
@@ -1823,7 +1835,7 @@ var ArathiRules = {
        一脚踩出坡道区就会被判回台地/坑内，然后在坡道口来回拉锯。
        规矩是——中段就沿坡道走，走到头再按那一头的层重新规划。 */
     if (h0 === 'r') {
-      const rp = onRampAt(u.x, u.y);
+      const rp = rampAtHeightCell(u.x, u.y);
 
       /* 桥上的引桥单独一套规矩。
          引桥一头踩在岛上的高台，一头接到桥面，方向只可能是「上山」或「下桥」：
@@ -1833,7 +1845,7 @@ var ArathiRules = {
          而不是沿着北桥再爬回北岸兜一大圈。 */
       if (rp && rp.bridge) {
         // 目标也在同一条引桥上时直接靠近，避免追击和进岛任务把单位拉向相反方向。
-        if (h1 === 'r' && onRampAt(tx, ty) === rp) return { x: tx, y: ty, water: false, ramp: true };
+        if (h1 === 'r' && rampAtHeightCell(tx, ty) === rp) return { x: tx, y: ty, water: false, ramp: true };
         const top = rp.z1 === 1 ? { x: rp.x1, y: rp.y1 } : { x: rp.x2, y: rp.y2 };
         const out = rp.z1 === 0 ? { x: rp.x1, y: rp.y1 } : { x: rp.x2, y: rp.y2 };
         const bridgeIsSouth = Math.max(rp.y1, rp.y2) > WATER.cy;
@@ -2030,7 +2042,7 @@ var ArathiRules = {
 
     const h0 = heightAt(u.x, u.y);
     if (h0 === 'r') {
-      const ramp = onRampAt(u.x, u.y);
+      const ramp = rampAtHeightCell(u.x, u.y);
       if (ramp) u.lastRamp = ramp;
     }
     const sp = this.movementSpeed(u, u.speed ?? 260) * (mul || 1)

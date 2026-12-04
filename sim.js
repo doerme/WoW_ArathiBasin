@@ -154,6 +154,7 @@ var Simulation = {
   mountCastTime: 3,
   layerAt() { return 0; },
   canAffect() { return true; },
+  battlefieldAllowsAlternateTarget() { return true; },
   distanceBetween(a, b) { return dist(a.x, a.y, b.x, b.y); },
   mapPosition() { return {}; },
   petSpawnPoint(unit) {
@@ -340,7 +341,6 @@ var Simulation = {
       markT: 0, markDmg: 0, feignT: 0,
       /* ---- 兽王猎：宠物引用（轻量实体在 Sim.pets）、狂野怒火免控窗口 ---- */
       pet: null, frenzyT: 0, petSummonCd: 0,
-      petMarkT: 0, petMarkMul: 0, petMarkBy: 0,
       /* ---- 牧师：救赎（伤害转治疗）/ 消散（自锁减伤） ----
          atonePct 是施法者身上的转化率，atoneT/atoneBy 是队友身上的标记，
          dissolveT 是消散自锁到期时刻。 */
@@ -400,12 +400,11 @@ var Simulation = {
          ignitePool/T 是火法点燃池；hotStreakT 是炎爆瞬发窗口；
          frostCount 是寒冰指计数；dragonMarkT 是湮灭印记；
          chargeTier 是蓄力档位；echoT 是回响复制标记；
-         immolateT 是献祭光环到期；gate 是恶魔之门意图。 */
+         backdraftT 是爆燃窗口；gate 是恶魔之门意图。 */
       igniteT: 0, ignitePool: 0, igniteBy: 0,
       hotStreakT: 0, hotStreakHits: 0, hotStreakTgt: 0,
       frostCount: 0, fingerT: 0,
       dragonMarkT: 0, dragonMarkBy: 0,
-      immolateT: 0, immolateNext: 0, immolateBy: 0,
       essenceTickT: 0, chargeTier: 1,
       timeStopT: 0, echoTgt: 0, echoTgtUntil: 0, essenceFlashT: 0, chargeBreakT: 0, slowRes: 0,
       echoT: 0, echoBy: 0, echoMul: 0,
@@ -498,7 +497,7 @@ var Simulation = {
       u.mistMul = hm.mul || 0.35;
       u.mistMax = hm.max || 3;
     }
-    this.spawn(u);   // 兽王猎宠物由 spawn 末尾统一召唤（开局与复活同一入口）
+    this.spawn(u);   // 猎人的战斗宠物随角色入场和复活。
     this.units.push(u);
     return u;
   },
@@ -516,26 +515,37 @@ var Simulation = {
       x: u.x, y: u.y, ...this.mapPosition(u), hp: cfg.hp || 40, maxHp: cfg.hp || 40,
       r: cfg.r || 90, until: this.t + (cfg.dur || 20),
       effect: cfg.effect || '', val: cfg.val || 0, tick: cfg.tick || 2,
-      nextTick: this.t + (cfg.tick || 2), color: (CLASSES[u.cls] || {}).color || '#0070DE',
+      nextTick: this.t + (cfg.tick || 2), attack: cfg.attack, skill,
+      color: (CLASSES[u.cls] || {}).color || '#0070DE',
     };
-    this.totems.push(totem);
-    this.fx.push({ kind: 'totem', x: totem.x, y: totem.y, ...this.mapPosition(totem), t: 0, side: u.side, color: totem.color });
-    if (cfg.link) {
-      /* 灵魂链接：落地瞬间把半径内所有友军的血量拉平（总量守恒），
-         并在图腾存在期间给范围减伤（见 updateTotems 的 aura 分支）。 */
-      const allies = [];
-      for (const a of this.units) {
-        if (a.dead || a.side !== u.side) continue;
-        if (this.distanceBetween(totem, a) <= totem.r) allies.push(a);
-      }
-      if (allies.length > 1) {
-        const sum = allies.reduce((s, a) => s + a.hp, 0);
-        const avg = sum / allies.length;
-        for (const a of allies) a.hp = Math.min(a.maxHp, avg);
-        this.fx.push({ kind: 'aoe', fxClass: totem.fxClass, fxSkill: totem.fxSkill, school: 'water', x: totem.x, y: totem.y, ...this.mapPosition(totem), t: 0, r: totem.r, color: totem.color });
-      }
+    if (cfg.attack?.count) {
+      totem.members = Array.from({ length: cfg.attack.count }, (_, index) => ({
+        ...this.petSpawnPoint({ ...u, side: index % 2 ? 'e' : 'p' }),
+        id: this.uid++, side: u.side, speed: cfg.attack.speed, yaw: u.manualYaw ?? (u.side === 'p' ? 0.96 : 0.96 - Math.PI),
+      }));
     }
+    this.totems.push(totem);
+    this.emitSkillEffect(u, skill, 'activate', totem);
+    this.fx.push({ kind: 'totem', x: totem.x, y: totem.y, ...this.mapPosition(totem), t: 0, side: u.side, color: totem.color });
+    if (cfg.link) this.pulseSpiritLink(totem, u, this.totemAllies(totem));
     return totem;
+  },
+
+  totemAllies(totem) {
+    return this.units.filter(ally => !ally.dead && ally.side === totem.side && this.t >= (ally.cycloneT || 0)
+      && this.distanceBetween(totem, ally) <= totem.r && this.controlSight(totem, ally));
+  },
+
+  pulseSpiritLink(totem, owner, allies) {
+    if (allies.length < 2) return;
+    const hp = allies.reduce((total, ally) => total + ally.hp, 0);
+    const maxHp = allies.reduce((total, ally) => total + ally.maxHp, 0);
+    for (const ally of allies) {
+      ally.hp = ally.maxHp * hp / maxHp;
+      this.recordSkillTravel(owner, ally, totem.skill, 'water', { from: this.skillTravelPoint(totem, 20), summon: true });
+    }
+    this.fx.push({ kind: 'aoe', ...skillVisualEvent(owner, totem.skill), school: 'water', x: totem.x, y: totem.y,
+      ...this.mapPosition(totem), t: 0, r: totem.r, color: '#6ddfc3' });
   },
 
   /* 图腾受击：只有直接单体命中（平砍/单体技能）才调用，AOE 溅射不调用。
@@ -547,7 +557,7 @@ var Simulation = {
        跟着吃这份伤害；自己人的攻击绝不拆自己的图腾。 */
     if (!from) return;
     for (const o of this.totems) {
-      if (!o) continue;
+      if (!o || o.hp <= 0) continue;
       if (from.side === o.side) continue;             // 自己人不拆自己的图腾
       if (this.distanceBetween(o, tgt) > (o.r + 30)) continue;
       o.hp -= dmg;
@@ -591,47 +601,29 @@ var Simulation = {
     }
   },
 
-  /* 图腾逐帧效果：治疗之泉（周期群疗）、火元素/狼魂（周期伤害）、
-     地缚（范围减速）、风怒（友军伤害光环）、灵魂链接（范围减伤）。 */
+  /* 图腾在场期间持续支援或驱动召唤物攻击。 */
   updateTotems(dt) {
-    for (let i = this.totems.length - 1; i >= 0; i--) {
-      const o = this.totems[i];
-      /* 本帧可能已被「伤害→击杀萨满→killUnit 清图腾」重入摘掉，i 会越过
-         新数组末尾；跳过空位即可，绝不能在这里读 o.hp。 */
-      if (!o) continue;
-      if (o.hp <= 0 || this.t >= o.until) { this.totems.splice(i, 1); continue; }
+    if (!this.totems.length) return;
+    this.totems = this.totems.filter(o => o.hp > 0 && this.t < o.until);
+    // 狼魂受反伤时可能导致施法者阵亡，清除其图腾。
+    for (const o of this.totems.slice().reverse()) {
       const owner = this.unitById(o.owner);
+      if (!owner || owner.dead || o.hp <= 0) continue;
+      if (o.attack) {
+        this.updateSummonAttack(o, owner, dt);
+        continue;
+      }
       if (o.effect === 'heal') {
-        /* 治疗之泉：每 tick 给半径内血最低的友军跳一口，不刷新已有 HoT */
         while (this.t >= o.nextTick && o.nextTick <= o.until) {
-          let best = null, worst = 2;
-          for (const a of this.units) {
-            if (a.dead || a.side !== o.side) continue;
-            if (this.distanceBetween(o, a) > o.r) continue;
+          let best = null, worst = 0.98;
+          for (const a of this.totemAllies(o)) {
             const rr = a.hp / a.maxHp;
             if (rr < worst) { worst = rr; best = a; }
           }
-          if (best && worst < 0.98) {
-            this.heal(best, best.maxHp * o.val, owner || best);
-            this.fx.push({ kind: 'heal', fxClass: o.fxClass, fxSkill: o.fxSkill, school: 'water', x: best.x, y: best.y - 14, ...this.mapPosition(best), worldY: best.y, t: 0, side: o.side, pct: o.val });
-          }
-          o.nextTick += o.tick;
-        }
-      } else if (o.effect === 'damage') {
-        /* 火元素图腾 / 野性狼魂：每 tick 打半径内最近的敌人 */
-        while (this.t >= o.nextTick && o.nextTick <= o.until) {
-          let best = null, bd = 1e9;
-          for (const e of this.units) {
-            if (e.dead || e.side === o.side) continue;
-            const d = this.distanceBetween(o, e);
-            if (d > o.r || d >= bd) continue;
-            bd = d; best = e;
-          }
           if (best) {
-            const src = owner || o;
-            this.hurt(best, (src.atk || 1) * o.val * INSTANT_BALANCE, src,
-              o.kind === 'wolves' ? undefined : 'fire');
-            this.fx.push({ kind: 'hit', fxClass: o.fxClass, fxSkill: o.fxSkill, x: best.x, y: best.y - 8, ...this.mapPosition(best), worldY: best.y, t: 0, style: o.kind === 'wolves' ? 'slash' : 'fire' });
+            this.heal(best, best.maxHp * o.val, owner);
+            this.recordSkillTravel(owner, best, o.skill, 'water', { from: this.skillTravelPoint(o, 19), summon: true });
+            this.fx.push({ kind: 'heal', fxClass: o.fxClass, fxSkill: o.fxSkill, school: 'water', x: best.x, y: best.y - 14, ...this.mapPosition(best), worldY: best.y, t: 0, side: o.side, pct: o.val });
           }
           o.nextTick += o.tick;
         }
@@ -644,30 +636,123 @@ var Simulation = {
           e.slowMul = Math.min(e.slowMul || 0.78, 1 - o.val);
         }
       } else if (o.effect === 'aura') {
-        /* 风怒图腾 / 灵魂链接：半径内友军吃饭店 buff，写在单位上供攻击结算读取 */
-        for (const a of this.units) {
-          if (a.dead || a.side !== o.side) continue;
-          if (this.distanceBetween(o, a) > o.r) continue;
+        const allies = this.totemAllies(o);
+        for (const a of allies) {
           if (o.kind === 'windfury') a.totemDmgT = this.t + 0.25, a.totemDmg = o.val;
           else if (o.kind === 'link') a.totemDrT = this.t + 0.25, a.totemDr = o.val;
+        }
+        if (o.kind === 'link' && this.t >= o.nextTick) {
+          this.pulseSpiritLink(o, owner, allies);
+          o.nextTick = this.t + o.tick;
         }
       }
     }
   },
 
-  /* ---------------- 兽王猎宠物（猎人附属战斗单元） ----------------
-     宠物不是独立单位：不进 units、不参与分岗/索敌/开旗/吃喝，也「不跑完整
-     性格」。它只跟随猎人的性格与锁定目标，状态机四态：
-       follow 跟随 / attack 攻击 / recall 残血召回 / dead 阵亡等待召唤。
-     伤害、致死、标记、回能都复用现有 hurt/healCut/dots 钩子，不开新战场。 */
+  updateSummonAttack(summon, owner, dt) {
+    const { attack, skill, members } = summon;
+    if (!members && this.t < summon.nextTick) return;
+    const damage = owner.atk * summon.val * INSTANT_BALANCE;
+    const anchor = members ? owner : summon;
+    const inRange = enemy => !enemy.dead && enemy.side !== owner.side && this.t >= (enemy.feignT || 0) && !this.isHidden(enemy, owner)
+      && Math.hypot(enemy.x - anchor.x, enemy.y - anchor.y) <= summon.r;
+    if (members) {
+      const target = owner.tgt && inRange(owner.tgt) ? owner.tgt : this.summonTarget(owner, inRange, false);
+      for (const wolf of members) {
+        const anchor = target && !target.dead ? target : owner;
+        const gap = wolf === members[0] ? 17 : 26;
+        this.moveCompanion(wolf, anchor, dt, gap);
+        if (anchor !== owner && this.t >= (wolf.nextAtk ?? summon.nextTick)
+            && this.companionInReach(wolf, anchor, attack.range)) {
+          wolf.nextAtk = this.t + summon.tick;
+          this.companionStrike(owner, wolf, anchor, skill, attack.school);
+          this.hurt(anchor, damage / members.length, owner, attack.school);
+          this.emitSkillEffect(owner, skill, 'hit', anchor);
+        }
+        if (owner.dead) break;
+      }
+      return;
+    }
+    summon.nextTick = this.t + summon.tick;
+    const target = this.summonTarget(summon, inRange);
+    if (!target) return;
+    const origin = this.skillTravelPoint(summon, 18);
+    const shot = {
+      x: origin.x, y: origin.y - 6, tgt: target, targetDeaths: target.deaths, dmg: damage,
+      originX: origin.x, originY: origin.y, origin: this.mapPosition(summon), originHeight: origin.height,
+      side: owner.side, sp: attack.projectileSpeed, kind: 'arrow', from: owner, source: summon,
+      style: attack.school, school: attack.school, ...skillVisualEvent(owner, skill),
+    };
+    if (!this.projectileSight(shot, target)) return;
+    summon.strike = { time: this.t, yaw: Math.atan2(target.x - summon.x, target.y - summon.y) };
+    this.shots.push(shot);
+  },
+
+  summonTarget(summon, eligible, requireSight = true) {
+    let target = null, nearest = Infinity;
+    for (const enemy of this.units) {
+      if (!eligible(enemy)) continue;
+      const gap = Math.hypot(enemy.x - summon.x, enemy.y - summon.y);
+      if (gap >= nearest || requireSight && !this.controlSight(summon, enemy)) continue;
+      target = enemy;
+      nearest = gap;
+    }
+    return target;
+  },
+
+  moveCompanion(companion, anchor, dt, keep) {
+    const dx = anchor.x - companion.x, dy = anchor.y - companion.y;
+    const distance = Math.hypot(dx, dy);
+    if (distance > 0.1) companion.yaw = Math.atan2(dx, dy);
+    if (distance <= keep && this.controlSight(companion, anchor)) {
+      companion.moving = false;
+      return;
+    }
+    const remaining = distance > keep ? distance - keep : distance;
+    const step = Math.min(companion.speed * dt, remaining) / (distance || 1);
+    const { x, y } = companion;
+    this.movePet(companion, anchor, x + dx * step, y + dy * step, dt);
+    companion.moving = Math.hypot(companion.x - x, companion.y - y) > 0.1;
+  },
+
+  companionInReach(companion, target, range) {
+    return Math.hypot(target.x - companion.x, target.y - companion.y) <= range && this.controlSight(companion, target);
+  },
+
+  companionStrike(owner, companion, target, skill, school = 'physical') {
+    const yaw = Math.atan2(target.x - companion.x, target.y - companion.y);
+    companion.strike = { time: this.t, yaw };
+    this.recordSkillTravel(owner, target, skill, school, { from: this.skillTravelPoint(companion, 12), style: 'slash', summon: true });
+  },
+
+  mirrorMonkStrike(unit, target, damage) {
+    const skill = CLASSES[unit.cls].skills.burst;
+    const yaw = Math.atan2(target.x - unit.x, target.y - unit.y);
+    unit.cloneStrikes = [-1, 1].map(side => ({ side: unit.side, yaw,
+      x: unit.x + Math.cos(yaw) * side * 13 - Math.sin(yaw) * 6,
+      y: unit.y - Math.sin(yaw) * side * 13 - Math.cos(yaw) * 6,
+      ...this.mapPosition(unit),
+    }));
+    for (const [index, clone] of unit.cloneStrikes.entries()) {
+      if (target.dead || unit.dead) break;
+      if (!this.controlSight(unit, clone) || !this.companionInReach(clone, target, unit.range + 24)) continue;
+      const school = index === 0 ? 'earth' : 'fire';
+      this.companionStrike(unit, clone, target, skill, school);
+      this.hurt(target, damage * unit.cloneMul * INSTANT_BALANCE / unit.cloneStrikes.length, unit, 'physical');
+      this.fx.push({ kind: 'hit', ...skillVisualEvent(unit, skill), school, x: target.x, y: target.y,
+        ...this.mapPosition(target), t: 0, flip: clone.x > target.x });
+    }
+  },
+
+  /* 猎人的战斗宠物会跟随、攻击、残血召回和阵亡后重新召唤。 */
   summonPet(u) {
-    const pc = (CLASSES[u.cls] || {}).pet;
-    if (!pc || !u || u.dead) return null;
+    const pc = CLASSES[u.cls]?.pet;
+    if (!pc || u.dead) return null;
     const p = {
       id: this.uid++, owner: u.id, side: u.side, ownerCls: u.cls,
       ...this.petSpawnPoint(u),
       hp: pc.hp, maxHp: pc.hp, state: 'follow', tgt: null,
-      nextAtk: 0, respawnAt: 0, color: pc.color || '#D2A679',
+      nextAtk: 0, respawnAt: 0, speed: 260, commands: [], color: pc.color || '#D2A679',
     };
     this.pets.push(p);
     u.pet = p;
@@ -675,23 +760,30 @@ var Simulation = {
     return p;
   },
 
-  /* 宠物攻击：伤害记在猎人名下（from=u），所以致死/回能/统计都走猎人。
-     野兽掌控的两件效果在这里结算：宠物增伤 + 命中概率返还集中值。 */
+  canCommandPet(u) {
+    return u.pet && u.pet.state !== 'dead' && u.pet.state !== 'recall'
+      && u.pet.hp >= u.pet.maxHp * CLASSES[u.cls].pet.recallAt;
+  },
+
+  commandPet(u, target, skill, damage = 0) {
+    if (!this.canCommandPet(u) || !target || target.dead) return;
+    u.pet.commands.push({ target, deaths: target.deaths, skill, damage: damage * (1 + (u.petDmgMul || 0)), until: this.t + 2.5 });
+    this.fx.push({ kind: 'skill', x: u.x, y: u.y - 18, ...this.mapPosition(u),
+      t: 0, text: skill.name, color: CLASSES[u.cls].color });
+  },
+
+  /* 普通撕咬造成物理伤害，野兽掌控按概率返还集中值。 */
   petBite(u, p, tgt) {
-    if (!tgt || tgt.dead) return;
     this.mountCombat(u);
-    const pc = (CLASSES[u.cls] || {}).pet || {};
+    const pc = CLASSES[u.cls].pet;
     const frenzy = this.t < (u.frenzyT || 0);
     const dance = this.t < (u.burstT || 0) ? (u.burstMul || 1) : 1;
-    /* 倒刺标记：目标带猎人的 petMark 标记时宠物伤害提高 */
-    const marked = tgt.petMarkBy === u.id && this.t < (tgt.petMarkT || 0);
-    const dmg = u.atk * (pc.dmg || 0.85) * INSTANT_BALANCE
-      * (1 + (u.petDmgMul || 0)) * dance * (marked ? 1 + (tgt.petMarkMul || 0) : 1)
+    const dmg = u.atk * pc.dmg * INSTANT_BALANCE * (1 + (u.petDmgMul || 0)) * dance
       * (frenzy ? 1.25 : 1) * (0.9 + Math.random() * 0.2);
-    this.hurt(tgt, dmg, u);
+    this.companionStrike(u, p, tgt);
+    this.hurt(tgt, dmg, u, 'physical');
     if (Math.random() < (u.petRetChance || 0)) u.rage = Math.min(u.rageMax, u.rage + (u.petRetGain || 0));
-    this.fx.push({ kind: 'slash', x: (p.x + tgt.x) / 2, y: (p.y + tgt.y) / 2 - 4, t: 0,
-      ang: Math.atan2(tgt.y - p.y, tgt.x - p.x) });
+    this.fx.push({ kind: 'petBite', x: tgt.x, y: tgt.y, ...this.mapPosition(tgt), t: 0, flip: p.x > tgt.x });
     this.stat.skills = (this.stat.skills || 0) + 1;
   },
 
@@ -702,56 +794,53 @@ var Simulation = {
     if (!p || p.state === 'dead' || dmg <= 0) return;
     p.hp -= dmg * 0.45;
     if (p.hp <= 0) {
-      p.hp = 0; p.state = 'dead'; p.tgt = null; p.respawnAt = this.t + 15;
-      u.petSummonCd = this.t + 15;
+      p.hp = 0; p.state = 'dead'; p.tgt = null; p.respawnAt = this.t + CLASSES[u.cls].pet.respawn;
+      p.commands.length = 0;
+      u.petSummonCd = p.respawnAt;
       this.fx.push({ kind: 'totemDown', x: p.x, y: p.y, ...this.mapPosition(p), t: 0, color: p.color });
       this.pushEvent((CLASSES[u.cls] || {}).name + '·宠物阵亡 · 等待召唤');
     }
   },
 
-  /* 宠物逐帧：四态 + 跟随猎人目标。性格只通过猎人的 kite/守点行为间接体现，
-     宠物本身不读性格权重 —— 这是用户要求的「行为跟随猎人性格」。 */
   updatePets(dt) {
-    const pc = { follow: 60, speed: 260 };
     for (const p of this.pets) {
       const u = this.unitById(p.owner);
       if (!u || u.dead) continue;
-      /* 阵亡：到点自动重新召唤（召唤带 15 秒冷却，写在 respawnAt 上） */
+      const pc = CLASSES[u.cls].pet;
       if (p.state === 'dead') {
-        if (this.t >= p.respawnAt) { p.state = 'follow'; p.hp = p.maxHp; p.tgt = null; u.petSummonCd = 0; }
+        if (this.t >= p.respawnAt) {
+          Object.assign(p, this.petSpawnPoint(u), { state: 'follow', hp: p.maxHp, nextAtk: 0,
+            hasteUntil: 0, moving: false, strike: null, route: null, frostRoute: null, transit: null, arathiDetour: null });
+          u.petSummonCd = 0;
+        }
         continue;
       }
-      /* 目标跟随猎人：猎人锁谁宠物咬谁；猎人没有目标就回到跟随。 */
-      let tgt = u.tgt && !u.tgt.dead ? u.tgt : null;
-      if (tgt && this.t < (tgt.feignT || 0)) tgt = null;
-      /* 残血召回：低于阈值就跑回主人身边、不攻击；回到安全血量再恢复攻击。 */
-      const at = (CLASSES[u.cls].pet || {}).recallAt || 0.30;
-      if (p.state === 'recall') {
-        if (p.hp >= p.maxHp * 0.7) p.state = 'follow';
-        tgt = null;
-      } else if (p.hp < p.maxHp * at) {
-        p.state = 'recall'; tgt = null;
-      } else if (tgt) {
-        p.state = 'attack';
-      } else {
-        p.state = 'follow';
-      }
-      /* 移动：攻击态贴目标，其余态贴主人。用简单位移即可，不需要寻路。 */
-      const anchor = (p.state === 'attack' && tgt) ? tgt : u;
-      const dx = anchor.x - p.x, dy = anchor.y - p.y;
-      const d = Math.hypot(dx, dy) || 1;
-      const keep = (p.state === 'attack' && tgt) ? 22 : ((CLASSES[u.cls].pet || {}).keep || 26);
-      if (d > keep || !this.canAffect(p, anchor)) {
-        const step = Math.max(0, Math.min(pc.speed * dt, d - keep));
-        this.movePet(p, anchor, p.x + dx / d * step, p.y + dy / d * step, dt);
-      }
-      /* 召回时缓慢自愈（脱战恢复），避免必须人工奶一口才能再用 */
-      if (p.state === 'recall') p.hp = Math.min(p.maxHp, p.hp + p.maxHp * 0.04 * dt);
-      /* 攻击：贴到近战距离后按攻速咬一口 */
-      if (p.state === 'attack' && tgt && d <= 38 && this.canAffect(p, tgt) && this.t >= p.nextAtk) {
-        this.petBite(u, p, tgt);
-        const aspd = (CLASSES[u.cls].pet || {}).atkSpd || 1.2;
-        p.nextAtk = this.t + aspd;
+      const recall = p.hp < p.maxHp * (p.state === 'recall' ? 0.7 : pc.recallAt);
+      const valid = target => target && !target.dead && this.t >= (target.feignT || 0) && !this.isHidden(target, u);
+      p.commands = recall ? [] : p.commands.filter(order => this.t < order.until
+        && valid(order.target) && order.deaths === order.target.deaths);
+      const order = p.commands[0];
+      const target = !recall ? order?.target || (valid(u.tgt) ? u.tgt : null) : null;
+      p.state = recall ? 'recall' : target ? 'attack' : 'follow';
+      p.tgt = target?.id ?? null;
+      this.moveCompanion(p, target || u, dt, target ? 22 : pc.keep);
+      if (recall) p.hp = Math.min(p.maxHp, p.hp + p.maxHp * 0.04 * dt);
+      if (!target || !this.companionInReach(p, target, 38)) continue;
+
+      if (order) {
+        p.commands.shift();
+        this.companionStrike(u, p, target, order.skill);
+        if (order.skill.kind === 'intimidate') {
+          this.emitSkillEffect(u, order.skill, 'hit', target);
+          this.stun(target, order.skill.cc, u);
+          this.stat.skills++;
+        } else {
+          this.applySkillHit(u, target, order.skill, order.damage, p);
+        }
+      } else if (this.t >= p.nextAtk) {
+        this.petBite(u, p, target);
+        const haste = this.t < (p.hasteUntil || 0) ? p.haste : 0;
+        p.nextAtk = this.t + pc.atkSpd / (1 + haste);
       }
     }
   },
@@ -771,7 +860,7 @@ var Simulation = {
       y: clamp(u.y + dy / d * reach, 26, this.field.h - 26), ...this.mapPosition(u),
     };
     const pair = {
-      id: this.uid++, side: u.side, owner: u.id, a, b,
+      id: this.uid++, side: u.side, owner: u.id, ownerCls: u.cls, a, b,
       until: this.t + (cfg.dur || 20), allyCd: cfg.allyCd || 60,
       color: (CLASSES[u.cls] || {}).color || '#8B4AE0',
     };
@@ -804,6 +893,10 @@ var Simulation = {
   /* 技能 DoT：按技能名分槽。同技能刷新时长与伤害，不同技能并存。
      以前所有 DoT 共用一个 dotT，痛苦术两条长 DoT 互相覆盖，
      「主打 DoT」实际只有半条在跳；这里和 HoT 用同一套并存规则。 */
+  hasOwnDot(target, owner, key) {
+    return target?.dots?.some(dot => dot.from === owner && dot.until > this.t && (!key || dot.key === key)) || false;
+  },
+
   addDot(t, s, from) {
     if (!t || t.dead || !s || !s.dot || !s.dotMul) return;
     const key = s.name || 'dot';
@@ -815,7 +908,7 @@ var Simulation = {
     const dps = from.atk * s.dotMul * (1 + (from.dotBoost || 0)) * moonBoost
       * (s.style ? 1 + (from.spellBonus || 0) : 1);
     let d = null;
-    for (const x of t.dots) if (x.key === key) { d = x; break; }
+    for (const x of t.dots) if (x.key === key && x.from === from) { d = x; break; }
     if (d) {
       d.until = this.t + s.dot;
       d.dps = dps;
@@ -851,27 +944,27 @@ var Simulation = {
     }
   },
 
-  /* 灵魂燃烧：把目标身上所有还在跳的 DoT 提前结清，和点燃「等到期」相反。 */
+  /* 灵魂燃烧提前结清施法者留在目标身上的持续伤害。 */
   soulburn(t, from, skill) {
     if (!t || t.dead) return;
     this.recordSkillTravel(from, t, skill, 'shadow');
     let pay = 0;
-    if (this.t < t.dotT && t.dotDps > 0 && t.dotFrom && t.dotFrom.side === from.side) {
+    if (this.t < t.dotT && t.dotDps > 0 && t.dotFrom === from) {
       pay += t.dotDps * (t.dotT - this.t);
       t.dotT = 0; t.dotDps = 0;
     }
-    /* 多 DoT 全部提前结清：痛苦术的灵魂燃烧要一次收割腐蚀术 + 痛苦无常，
-       以前只结清共用槽，隔壁那条 DoT 会继续白跳。 */
     for (let i = t.dots.length - 1; i >= 0; i--) {
       const d = t.dots[i];
-      if (d.from && d.from.side === from.side && d.until > this.t) {
-        pay += d.dps * (d.until - this.t);
-      }
+      if (d.from !== from || d.until <= this.t) continue;
+      pay += d.dps * (d.until - this.t);
       t.dots.splice(i, 1);
     }
-    if (t.igniteT > this.t && t.igniteBy && t.igniteBy.side === from.side) {
-      pay += t.ignitePool * 0.5;
-      t.igniteT = 0; t.ignitePool = 0;
+    if (t.seedBy === from) {
+      const seed = t.dots.find(dot => dot.seed && dot.until > this.t && !dot.from.dead);
+      const seedSkill = seed && CLASSES[seed.from.cls]?.skills?.attacks?.find(attack => attack.name === seed.key);
+      t.seedT = seed?.until || 0;
+      t.seedBy = seed?.from || 0;
+      t.seedVisual = seedSkill ? skillVisualEvent(seed.from, seedSkill) : null;
     }
     if (pay > 0) {
       this.hurt(t, pay, from, 'shadow');
@@ -912,6 +1005,7 @@ var Simulation = {
     u.lastFightT = 0; u.dmgT = 0; u.spdT = 0; u.healT = 0;
     u.hasteT = 0; u.hasteMul = 0;
     u.ghostWolfUntil = 0;
+    u.demonFormUntil = 0;
     u.buffKind = ''; u.buffColor = '#f4ce6e'; u.crate = null; u.crateT = 0;
     u.skillCd = 0; u.healCutT = 0; u.atkCd = {};
     u.burstCd = 0; u.atkIdx = 0;
@@ -922,8 +1016,7 @@ var Simulation = {
     u.hots = []; u.hotT = 0; u.hotDps = 0;
     u.drT = 0; u.dr = 1; u.immuneT = 0; u.dodgeT = 0; u.slowT = 0; u.slowMul = 0.78;
     u.markT = 0; u.markDmg = 0; u.feignT = 0;
-    u.pet = null; u.frenzyT = 0; u.petSummonCd = 0;   // 兽王猎：复活后宠物需重新召唤
-    u.petMarkT = 0; u.petMarkMul = 0; u.petMarkBy = 0;
+    u.pet = null; u.frenzyT = 0; u.petSummonCd = 0;
     u.rage = u.rageMax ? Math.min(u.rageMax, u.rageStart || 0) : 0;
     u.furStacks = []; u.furAt = 0;
     u.ccT = 0; u.ccCount = 0; u.ccLastT = -99; u.ccImmuneT = 0; u.rootT = 0;
@@ -933,7 +1026,9 @@ var Simulation = {
     u.procT = 0; u.procMul = 1; u.silenceT = 0; u.fleeZone = null; u.fleeZoneUntil = 0;
     u.atoneT = 0; u.atoneBy = 0; u.dissolveT = 0;   // 牧师：救赎标记 / 消散自锁
     u.formStep = 0; u.formTgt = 0; u.formT = -99; u.formHits = 0; u.formBonus = 0;
-    u.cloneT = 0; u.karmaT = 0; u.karmaPool = 0; u.disarmT = 0;
+    u.cloneT = 0; u.cloneStrikes = null; u.karmaT = 0; u.karmaPool = 0; u.disarmT = 0;
+    u.attackCombo = null; u.swiftHealT = 0; u.backdraftT = 0;
+    u.mongooseT = 0; u.mongooseStacks = 0;
     u.mistT = 0; u.mistBy = 0; u.teaT = 0;
     if (u.castGuardCdVal) u.castGuardCd = 0;   // 星界沟通：复活后护读条可用
     u.burstT = 0; u.burstMul = 1; u.burstName = '';
@@ -951,9 +1046,8 @@ var Simulation = {
     u.castDmg = 0; u.castBurst = false;
     u.instantT = 0;   // 激活窗口不跨复活
     u.igniteT = 0; u.ignitePool = 0; u.igniteBy = 0; u.igniteVisual = null;
-    u.hotStreakT = 0; u.hotStreakHits = 0; u.hotStreakTgt = 0;
+    u.hotStreakT = 0; u.hotStreakHits = 0; u.hotStreakTgt = 0; u.hotStreakDeaths = 0;
     u.frostCount = 0; u.fingerT = 0; u.dragonMarkT = 0; u.dragonMarkBy = 0;
-    u.immolateT = 0; u.immolateNext = 0; u.immolateBy = 0;
     u.essenceTickT = 0; u.chargeTier = 1;
     u.timeStopT = 0; u.echoTgt = 0; u.echoTgtUntil = 0; u.essenceFlashT = 0; u.chargeBreakT = 0;
     u.echoT = 0; u.echoBy = 0; u.echoMul = 0;
@@ -1104,7 +1198,7 @@ var Simulation = {
         if (slot === 'mobility' && ['charge', 'pull', 'leapstrike'].includes(skill.kind)) target = 'enemy';
         if (slot === 'attacks' || slot === 'burst') {
           target = skill.allyHeal ? 'either' : 'enemy';
-          if (skill.aura || skill.totem || skill.groupHot || skill.burstT && !skill.channel || skill.selfHeal) target = 'self';
+          if (skill.aura || skill.totem || skill.cloneT || skill.groupHot || skill.burstT && !skill.channel || skill.selfHeal) target = 'self';
         }
         if (skill.kind === 'typhoon' || skill.kind === 'leap' || skill.cone || skill.coneHeal) target = 'direction';
         return { id: skill.visualId || (slot === 'attacks' ? slot + ':' + skill.name : slot), slot, skill, target };
@@ -1127,15 +1221,15 @@ var Simulation = {
     if (!cleanse && this.t < unit.silenceT && spell) return '沉默中';
     if (unit.castKind) return '正在施法';
     if (this.controlCooldown(unit, entry) > 0) return '技能冷却中';
-    if ((skill.needsPet || skill.kind === 'healpet' || skill.kind === 'intimidate')
-        && (!unit.pet || unit.pet.state === 'dead')) return '没有可用的宠物';
+    if ((skill.needsPet || skill.kind === 'intimidate') && !this.canCommandPet(unit)) return '没有可参战的宠物';
+    if (skill.kind === 'healpet' && (!unit.pet || unit.pet.state === 'dead')) return '没有可治疗的宠物';
     const freeBite = skill.petBite && this.t < unit.frenzyT;
     if (skill.cost && !freeBite && unit.rage < skill.cost) return '资源不足';
     if ((entry.target === 'enemy' || entry.target === 'either') && (slot === 'attacks' || slot === 'burst')
         && this.t < unit.disarmT) return '缴械中';
     if (skill.vanish && this.carriesObjective(unit)) return '携带战场目标时无法消失';
-    const instant = this.t < unit.instantT || (slot === 'heal' && this.t < unit.teaT)
-      || (skill.hotStreak && this.t < unit.hotStreakT && unit.hotStreakTgt === target?.id);
+    const instant = this.t < unit.instantT || (slot === 'heal' && (this.t < unit.teaT || this.t < unit.swiftHealT))
+      || this.quickAttack(unit, target, skill);
     if (moving && skill.cast && !instant) {
       return this.controlJumpActive(this.control) ? '落地后施放' : '松开方向键后施放';
     }
@@ -1147,6 +1241,7 @@ var Simulation = {
     if (skill.kind === 'activate' && target === unit) return '请选择另一名队友';
     const obstruction = this.controlTargetError(unit, entry, target);
     if (obstruction) return obstruction;
+    if (skill.soulburn && !this.hasOwnDot(target, unit)) return '请先施加自己的持续伤害';
     if (skill.kind === 'kick' && !target.castKind) return '目标正在读条时才能打断';
     if (['kick', 'cyclone'].includes(skill.kind) && (!this.canControl(target)
       || this.t < target.immuneT || this.t < target.scaleT)) return '目标免疫此技能';
@@ -1210,10 +1305,6 @@ var Simulation = {
     }
 
     if (slot === 'burst') u.burstCd = this.t + skill.cd;
-    if (skill.hotStreak && this.t < u.hotStreakT && u.hotStreakTgt === recipient?.id) {
-      skill = { ...skill, cast: 0 };
-      u.hotStreakT = u.hotStreakHits = 0;
-    }
     const manual = { entry, target: recipient, deaths: recipient?.deaths, yaw };
     if (target === 'direction') {
       const cls = CLASSES[u.cls];
@@ -1227,15 +1318,14 @@ var Simulation = {
       this.beginCast(u, 'attack', skill, slot === 'burst', null, null, dmg, manual);
       return true;
     }
-    if (target === 'self' || skill.allyHeal && recipient.side === u.side) {
+    if (target === 'self') {
+      this.castSelfAttack(u, skill);
+      return true;
+    }
+    if (skill.allyHeal && recipient.side === u.side) {
       this.mountCombat(u);
-      if (target === 'self') {
-        this.playSkillPose(u, skill);
-        this.applyCasterSkill(u, skill);
-      } else {
-        this.playSpellPose(u, skill, 'fire');
-        this.livingFlameHeal(u, recipient, skill);
-      }
+      this.playSpellPose(u, skill, skill.style || 'holy');
+      this.healWithAttack(u, recipient, skill);
       if (skill.cost) u.rage -= skill.cost;
       if (skill.gain) u.rage = Math.min(u.rageMax, u.rage + skill.gain);
       if (skill.cd) u.atkCd[skill.name] = this.t + skill.cd;
@@ -3907,23 +3997,127 @@ var Simulation = {
     return (u._classTags = t);
   },
 
+  quickAttack(u, target, skill) {
+    return Boolean(skill && ((skill.hotStreak && this.t < u.hotStreakT && u.hotStreakTgt === target?.id && u.hotStreakDeaths === target.deaths)
+      || (skill.immolateBonus && this.t < (u.backdraftT || 0))));
+  },
+
+  prepareAttack(u, target, skill) {
+    if (!this.quickAttack(u, target, skill)) return skill;
+    if (skill.hotStreak) u.hotStreakT = u.hotStreakHits = 0;
+    if (skill.immolateBonus) u.backdraftT = 0;
+    return { ...skill, cast: 0 };
+  },
+
+  specRoleFit(unit, job) {
+    const roles = SPEC_AI[unit.cls]?.[this.battlefield];
+    if (!roles || unit.npc) return 0;
+    const rank = roles.indexOf(job);
+    const fit = rank < 0 ? 0 : roles.length - rank;
+    const trait = TRAITS[unit.trait] || TRAITS.steady;
+    const tendency = job === 'defend' || job === 'guard' ? trait.hold
+      : job === 'reinforce' || job === 'intercept' ? trait.recall
+      : job === 'flank' || job === 'logistics' ? trait.sneak + 0.5 * trait.kite
+      : trait.push;
+    return fit + (tendency - 1) * 0.3;
+  },
+
+  specTargetBonus(unit, target) {
+    const combat = SPEC_AI[unit.cls]?.combat;
+    if (!combat || unit.npc) return 0;
+    const trait = TRAITS[unit.trait] || TRAITS.steady;
+    const hp = target.hp / target.maxHp;
+    const active = target === unit.tgt ? 6 + trait.hold * 3 : 0;
+    const combo = unit.attackCombo;
+    const followUp = combo?.target === target && combo.deaths === target.deaths && combo.until > this.t ? 13 : 0;
+    if (combat === 'mortalStrike') {
+      const receivingHeals = target.hots?.some(hot => hot.until > this.t) || target.castKind === 'heal';
+      return active * 1.4 + followUp + (receivingHeals || this.isHealer(target) ? 14 : 0);
+    }
+    if (combat === 'backline') return followUp + (this.isHealer(target) ? 16 : target.role === 'ranged' ? 10 : 0);
+    if (combat === 'finish') return followUp + Math.max(0, 0.6 - hp) * (30 + trait.chase * 12);
+    if (combat === 'peel' || combat === 'control') {
+      const ally = target.tgt;
+      const needsHelp = ally && ally !== unit && ally.side === unit.side && !ally.dead
+        && (ally.hp / ally.maxHp < 0.6 || this.isHealer(ally) || this.carriesObjective(ally));
+      const slowed = combat === 'control' && (target.slowT > this.t || target.rootT > this.t);
+      return active * 0.5 + (needsHelp ? 16 + 4 * trait.recall : 0) + (slowed ? 7 : 0);
+    }
+    if (combat === 'spread') return active;
+    const inSequence = unit.formStep > 0 && unit.formTgt === target.id;
+    const inStreak = unit.hotStreakTgt === target.id && unit.hotStreakDeaths === target.deaths
+      && (unit.hotStreakHits > 0 || unit.hotStreakT > this.t);
+    return active + followUp + (inSequence || inStreak ? 12 : 0);
+  },
+
+  mayRedirectAttack(unit, primary) {
+    return primary && !unit.npc && !unit.capNode && !primary.capNode
+      && !this.carriesObjective(unit) && !this.carriesObjective(primary)
+      && !(unit.tauntT > this.t && unit.tauntBy === primary.id)
+      && this.battlefieldAllowsAlternateTarget(unit, primary, primary);
+  },
+
+  pendingDot(target, from, name) {
+    return this.shots.some(shot => !shot.done && shot.tgt === target && shot.from === from && shot.skill?.name === name);
+  },
+
+  chooseDotSpread(unit, primary, ready, [first, second]) {
+    if (!this.mayRedirectAttack(unit, primary) || ready.some(skill => skill.cost && !skill.dotPriority)) return;
+    const setup = ready.find(skill => skill.name === first);
+    const follow = ready.find(skill => skill.name === second);
+    if (!setup && !follow) return;
+
+    const trait = TRAITS[unit.trait] || TRAITS.steady;
+    const limit = trait.hold >= TRAITS.steady.hold ? 2 : 3;
+    const spreadRange = 40 + trait.kite * 58;
+    const covered = (target, name) => this.hasOwnDot(target, unit, name) || this.pendingDot(target, unit, name);
+    let count = Number(covered(primary, first));
+    let newTarget = null, newGap = Infinity;
+    let followTarget = null, followGap = Infinity;
+    for (const other of this.units) {
+      if (other === primary || other.side === unit.side || other.dead || other.hp < other.maxHp * 0.25
+          || this.t < other.feignT || this.t < other.blindT || this.t < other.immuneT) continue;
+      const gap = Math.hypot(other.x - unit.x, other.y - unit.y);
+      if (gap > unit.range || Math.hypot(other.x - primary.x, other.y - primary.y) > spreadRange
+          || this.isHidden(other, unit) || !this.canHit(unit, other)
+          || !this.battlefieldAllowsAlternateTarget(unit, primary, other)) continue;
+
+      if (covered(other, first)) {
+        count++;
+        if (follow && gap < followGap && !covered(other, second)) {
+          followTarget = other;
+          followGap = gap;
+        }
+      } else if (gap < newGap) {
+        newTarget = other;
+        newGap = gap;
+      }
+    }
+    if (setup && newTarget && count < limit) return { s: setup, target: newTarget, burst: false };
+    if (followTarget) return { s: follow, target: followTarget, burst: false };
+  },
+
   chooseSkill(u, t) {
     const cls = CLASSES[u.cls] || CLASSES.warrior;
     const sk = cls.skills;
     if (!sk) return { s: null, burst: false };
+    const profile = !u.npc && SPEC_AI[u.cls];
+    if (profile?.combat === 'mortalStrike' && t) {
+      const mortalStrike = sk.attacks.find(skill => skill.healCut);
+      if (u.rage >= mortalStrike.cost && (u.atkCd[mortalStrike.name] || 0) <= this.t
+          && (t.healCutT <= this.t + 1 || t.healCutMul > mortalStrike.healCut)) {
+        return { s: mortalStrike, burst: false };
+      }
+    }
     if (sk.burst && this.t >= u.burstCd) {
       const b = sk.burst;
-      let ok = true;
-      /* 耗资源的爆发（混乱箭/眼棱）必须先攒够，避免 CD 好了就空放。 */
-      if (b.cost && u.rage < b.cost) ok = false;
-      /* 炽热连击：窗口内对同一个目标直接甩瞬发炎爆，不再读 2 秒条。 */
-      if (ok && b.hotStreak && this.t < u.hotStreakT && t && t.id === u.hotStreakTgt) {
-        const s = Object.assign({}, b, { cast: 0, hotStreak: true });
-        u.hotStreakT = 0; u.hotStreakHits = 0;
-        u.burstCd = this.t + b.cd;
-        return { s, burst: true, hotStreak: true };
-      }
-      if (b.aoe >= 80) {
+      let ok = u.rage >= (b.cost || b.aiResource || 0)
+        && (!b.needsPet || this.canCommandPet(u))
+        && (!b.soulburn || sk.attacks.every(a => this.hasOwnDot(t, u, a.name)))
+        && (!b.consumeImmolate || this.hasOwnDot(t, u, '献祭'))
+        && (!b.selfHeal || u.hp < u.maxHp * 0.80);
+      if (ok && b.hotStreak && !this.quickAttack(u, t, b)) ok = false;
+      if (ok && b.aoe >= 80) {
         let near = 0;
         for (const o of this.units) {
           if (o.dead || o.side === u.side) continue;
@@ -3978,76 +4172,95 @@ var Simulation = {
       u.formT = this.t;
       return { s, burst: false, formChained: chained, formBroken: broken, formLast: idx === list.length - 1 };
     }
-    /* 资源职业：够了就放耗资源那一下，不够就攒。
-       判断只有一条「怒 ≥ 消耗」，因为攒耗比是 2:1 的整数倍；
-       挑 cost 最高的可行项，以后有 20/40/60 三档时也不用改这里。 */
+    const fury = this.t < (u.frenzyT || 0);
+    const costOf = skill => fury && skill.petBite ? 0 : skill.cost || 0;
+    const ready = list.filter(a => u.rage >= costOf(a) && this.t >= (u.atkCd[a.name] || 0)
+      && (!a.needsPet || this.canCommandPet(u)));
+    if (!ready.length) return { s: null, burst: false };
+    const combo = u.attackCombo;
+    const followUp = ready.find(a => this.quickAttack(u, t, a) ||
+      (combo?.skill === a.name && combo.target === t && combo.deaths === t.deaths && combo.until > this.t) ||
+      (a.iceLance && this.t < u.fingerT));
+    if (followUp) return { s: followUp, burst: false };
+
+    const missingDot = ready.find(a => a.dotPriority && t && !this.hasOwnDot(t, u, a.name)
+      && (!profile?.spread || !this.pendingDot(t, u, a.name)));
+    if (missingDot) {
+      // 等远程命中再重判，避免弹丸尚在飞行时重复起手。
+      if (!profile?.spread && !missingDot.cd && (missingDot.cast || u.role === 'ranged')) u.atkCd[missingDot.name] = this.t + 1;
+      return { s: missingDot, burst: false };
+    }
+    if (profile?.spread) {
+      const spread = this.chooseDotSpread(u, t, ready, profile.spread);
+      if (spread) return spread;
+    }
+    const specialty = ready.find(a =>
+      (a.heatFinisher && u.hotStreakHits > 0 && u.hotStreakTgt === t?.id && u.hotStreakDeaths === t.deaths) ||
+      (a.petHaste && u.pet && u.pet.state !== 'dead' && this.t >= (u.pet.hasteUntil || 0)) ||
+      (a.dotBonusName && !a.cost && this.hasOwnDot(t, u, a.dotBonusName)) ||
+      (a.charge && this.t < u.burstT));
+    if (specialty) return { s: specialty, burst: false };
+
     if (sk.resource) {
-      /* 修改点：月火术这类「不攒资源、但必须维持 DoT」的技能，
-         目标身上没它的 DoT 时优先打一次；否则 fills 只按 gain 排序，
-         星火术（+20）会把月火术永远挤掉，8 秒分跳回能就废了。
-         短 CD 防止弹丸在飞的这几帧重复选同一招。 */
-      for (const a of list) {
-        if (!a.dotPriority || !a.dot || !t) continue;
-        if (this.t < (u.atkCd[a.name] || 0)) continue;
-        if (t.dots && t.dots.some(d => d.key === a.name && d.until > this.t)) continue;
-        u.atkCd[a.name] = this.t + Math.max(2, a.dot - 2);
-        return { s: a, burst: false };
-      }
       /* 眼棱要 50 怒，刃舞 30 怒：没有保留线的话，一攒到 30 就被刃舞花掉，
          爆发整场都开不出来。爆发 CD 快好（或已经好了）时，普通耗怒招
          不能把怒气压到爆发阈值以下，让位给攒怒填充招。 */
-      const reserve = sk.burst && sk.burst.cost && this.t >= (u.burstCd || 0) - 3
+      const reserve = sk.burst?.cost && !sk.burst.aoe && this.t >= (u.burstCd || 0) - 3
         ? sk.burst.cost : 0;
       /* 兽王猎两处特化（都是「技能能不能放」的前置判断，不是新分支）：
          ①杀戮命令需要宠物活着 —— 宠物阵亡期间这个技能直接不能用；
          ②狂野怒火窗口内杀戮命令免消耗 —— 消耗视为 0，和攒资源招并列。 */
-      const frenzy = this.t < (u.frenzyT || 0);
-      const canPay = (a) => {
-        if (a.needsPet && (!u.pet || u.pet.state === 'dead')) return false;
-        const cost = (frenzy && a.petBite) ? 0 : (a.cost || 0);
-        if (u.rage < cost) return false;
-        if (u.rage - cost < reserve) return false;
-        return true;
-      };
       let spend = null;
-      for (const a of list) {
-        if (!a.cost || !canPay(a)) continue;
+      for (const a of ready) {
+        if (!a.cost || a.dotPriority || u.rage - costOf(a) < reserve) continue;
         if (!spend || a.cost > spend.cost) spend = a;
       }
       if (spend) return { s: spend, burst: false };
       /* 填充技的选择：带 aoe 的那条在圈里挤了两个人以上时优先，
          否则挑攒得最多的。坦克靠这一条才会在混战里改成雷霆一击 ——
          只按 gain 排序的话，雷霆一击永远排在盾牌猛击后面，一次都不会用。 */
-      const fills = [];
       /* 眼镜蛇射击 nearAvoid：被近战贴脸时不再无脑攒资源，让位给后撤/控制；
          但仍保留在列表里 —— 周围没别的攒气招时不能把自己饿死。 */
       const faceNear = t && this.distanceBetween(u, t) < 60;
-      for (const a of list) {
-        if (!a.gain) continue;
-        if (a.cd && this.t < (u.atkCd[a.name] || 0)) continue;   // 攒气技自带 CD（审判）：冷却中不选，落到下一个
-        if (a.aoe && this.foesNear(u, a.aoe) >= 2) return { s: a, burst: false };
-        if (faceNear && a.nearAvoid) continue;
-        fills.push(a);
-      }
-      if (!fills.length && faceNear) for (const a of list) if (a.nearAvoid && a.gain) fills.push(a);
-      /* 攒气技按 gain 从高到低，同 gain 轮转：元素萨闪电箭/烈焰震击都是 +1，
-         轮转才两个都放（DoT 挂得上、每种漩涡都涨）。以前只挑第一个，
-         烈焰震击永远不放。武器战只有一条 gain 时轮转退化为固定招。 */
+      const builders = ready.filter(a => !a.cost && (a.gain || a.hitGain) && !a.dotPriority && !a.petHaste);
+      const aoeBuilder = builders.find(a => a.aoe && this.foesNear(u, a.aoe) >= 2);
+      if (aoeBuilder) return { s: aoeBuilder, burst: false };
+      const safe = builders.filter(a => !faceNear || !a.nearAvoid);
+      const fills = safe.length ? safe : builders;
       if (fills.length) {
-        const bestGain = Math.max(...fills.map(a => a.gain));
-        const top = fills.filter(a => a.gain === bestGain);
-        let s = top[u.atkIdx % top.length];
+        const gain = a => a.gain || a.hitGain;
+        const bestGain = Math.max(...fills.map(gain));
+        const top = fills.filter(a => gain(a) === bestGain);
+        const s = top[u.atkIdx % top.length];
         u.atkIdx = (u.atkIdx + 1) % top.length;
-        /* 爆燃：混乱之箭吃掉献祭后，下一发烧尽瞬发。 */
-        if (s.immolateBonus && this.t < (u.backdraftT || 0)) s = Object.assign({}, s, { cast: 0 });
         return { s, burst: false };
       }
-      for (const a of list) if (!a.cd || this.t >= (u.atkCd[a.name] || 0)) return { s: a, burst: false };
-      return { s: list[0], burst: false };
+      return { s: ready.find(a => !a.cost) || null, burst: false };
     }
-    const s = list[u.atkIdx % list.length];
-    u.atkIdx = (u.atkIdx + 1) % list.length;
+    const routine = ready.filter(a => !a.heatFinisher);
+    const options = routine.length ? routine : ready;
+    const s = options[u.atkIdx % options.length];
+    u.atkIdx = (u.atkIdx + 1) % options.length;
     return { s, burst: false };
+  },
+
+  emitSkillEffect(u, skill, kind, target = u) {
+    const visual = skillVisualEvent(u, skill);
+    if (!visual) return;
+    this.fx.push({ kind, ...visual, school: skill.fxSchool || skill.style || skill.handGlowSchool,
+      x: target.x, y: target.y, ...this.mapPosition(target), t: 0 });
+  },
+
+  castSelfAttack(u, skill) {
+    this.mountCombat(u);
+    this.playSkillPose(u, skill);
+    this.applyCasterSkill(u, skill);
+    u.rage = clamp(u.rage + (skill.gain || 0) - (skill.cost || 0), 0, u.rageMax);
+    if (skill.cd) u.atkCd[skill.name] = this.t + skill.cd;
+    u.cd = ROLES[u.role].cd;
+    this.fx.push({ kind: 'skill', ...skillVisualEvent(u, skill), x: u.x, y: u.y - 18, ...this.mapPosition(u),
+      t: 0, text: skill.name, color: CLASSES[u.cls].color });
+    this.stat.skills++;
   },
 
   /* 技能命中效果：DoT、减疗、减速、范围、嘲讽、震退、闪避、自我治疗、冲刺 */
@@ -4060,7 +4273,7 @@ var Simulation = {
         if (this.distanceBetween(u, o) > R) continue;
         this.heal(o, o.maxHp * s.groupHeal, u);
         this.fx.push({
-          kind: 'heal', x: o.x, y: o.y - 14, ...this.mapPosition(o), t: 0, side: u.side,
+          kind: 'heal', x: o.x, y: o.y - 14, worldY: o.y, ...this.mapPosition(o), t: 0, side: u.side,
           fromX: u.x, fromY: u.y - 10, ally: o.id !== u.id, pct: s.groupHeal, ...skillVisualEvent(u, s),
         });
       }
@@ -4083,6 +4296,10 @@ var Simulation = {
       u.auraTickGain = s.tickGain || 0;
       u.auraMoonfire = s.auraMoonfire || 0;   // 星辰坠落：每跳 10% 自动补月火
       this.fx.push({ kind: 'aura', x: u.x, y: u.y, ...this.mapPosition(u), t: 0, r: u.auraR, color: '#FF7A29' });
+      if (!s.visualScene) {
+        this.fx.push({ kind: 'aoe', ...u.auraVisual, school: s.fxSchool || s.style,
+          x: u.x, y: u.y, ...this.mapPosition(u), t: 0, r: u.auraR, color: cls.color });
+      }
     }
     if (s.groupHot) {
       const R = s.healRange || 100;
@@ -4094,7 +4311,7 @@ var Simulation = {
           key: 'wild', allowRefresh: true,
         });
         this.addHot(o, cfg, u);
-        this.fx.push({ kind: 'heal', x: o.x, y: o.y - 14, ...this.mapPosition(o), t: 0, side: u.side,
+        this.fx.push({ kind: 'heal', x: o.x, y: o.y - 14, worldY: o.y, ...this.mapPosition(o), t: 0, side: u.side,
                        fromX: u.x, fromY: u.y - 10, ally: o.id !== u.id, pct: s.groupHot.total, ...skillVisualEvent(u, s) });
         hit++;
       }
@@ -4107,11 +4324,12 @@ var Simulation = {
     if (s.burstT) {
       u.burstT = this.t + s.burstT; u.burstMul = s.burstMul || 1;
       u.burstName = s.name || '爆发';
-      /* 永恒之涌：窗口内蓄力直接视为满蓄力、不可打断，裂解自动溅射（channelHit 读 burstT） */
+      if (s.visualForm === 'demon') u.demonFormUntil = u.burstT;
+      /* 龙怒期间满蓄力，裂解自动溅射。 */
       if (s.eternal) {
         u.chargeTier = 3;
-        this.fx.push({ kind: 'aura', x: u.x, y: u.y, t: 0.8, r: 46, color: '#7C5CFF' });
-        this.pushEvent((CLASSES[u.cls] || {}).name + '·永恒之涌 · 满蓄必发 5 秒');
+        this.fx.push({ kind: 'aura', x: u.x, y: u.y, ...this.mapPosition(u), t: 0.8, r: 46, color: '#ff7b40' });
+        this.pushEvent(cls.name + '·' + s.name + ' · 满蓄必发');
       }
       /* 时光停滞：窗口内回响/梦境吐息双倍目标，所有治疗附带时光回溯护盾 */
       if (s.timeStop) {
@@ -4133,32 +4351,57 @@ var Simulation = {
       u.maxHp += u.burstMaxHp;
       u.hp += u.burstMaxHp;
     }
-    if (s.cloneT) { u.cloneT = this.t + s.cloneT; u.cloneMul = s.cloneMul || 0.6; }
+    if (s.cloneT) { u.cloneT = this.t + s.cloneT; u.cloneMul = s.cloneMul; u.cloneStrikes = null; }
     if (s.heal) this.heal(u, u.maxHp * s.heal, u);
     if (s.selfHeal) this.heal(u, u.maxHp * s.selfHeal, u);
+    if (!s.aura && !s.totem && (s.burstT || s.selfHeal || s.cloneT)) this.emitSkillEffect(u, s, 'activate');
   },
 
   applySkillHit(u, t, s, dmg, origin = u, shot) {
     if (!this.canAffect(origin, t)) return false;
     const school = s?.fxSchool || s?.style || (u.role === 'ranged' ? 'physical' : 'slash');
-    if (!s?.aoe) this.fx.push({ kind: 'hit', ...skillVisualEvent(u, s), school, x: t.x, y: t.y, ...this.mapPosition(t), t: 0, flip: u.x > t.x });
-    /* 恩护·活化烈焰：瞬发填充技 —— 25 码内有掉血队友时改为治疗那名队友 */
+    /* 双用途技能优先照顾射程内的伤员。 */
     if (s && s.allyHeal) {
       let best = null, worst = 0.9;
       for (const o of this.units) {
         if (o.dead || o.side !== u.side) continue;
-        if (dist(u.x, u.y, o.x, o.y) > (s.allyRange || 25 * YARD)) continue;
+        if (this.distanceBetween(u, o) > (s.allyRange || 25 * YARD) || !this.controlSight(u, o)) continue;
         const r = o.hp / o.maxHp;
         if (r < worst) { worst = r; best = o; }
       }
       if (best) {
-        this.livingFlameHeal(u, best, s);
+        this.healWithAttack(u, best, s);
         return false;
       }
     }
+    if (!s?.aoe) this.fx.push({ kind: 'hit', ...skillVisualEvent(u, s), school, x: t.x, y: t.y, ...this.mapPosition(t), t: 0, flip: origin.x > t.x });
     if (!s) { this.hitTotems(t, dmg, u); this.hurt(t, dmg, u, school); return; }
     const cls = CLASSES[u.cls] || CLASSES.warrior;
     const immune = this.t < (t.immuneT || 0);   // 圣盾术期间负面效果一律不挂
+    const combo = u.attackCombo;
+    if (!immune && combo?.skill === s.name && combo.target === t && combo.deaths === t.deaths && combo.until > this.t) {
+      dmg *= 1 + combo.bonus;
+      u.attackCombo = null;
+    }
+    if (!immune && s.empowers) {
+      u.attackCombo = { ...s.empowers, target: t, deaths: t.deaths, until: this.t + s.empowers.duration };
+    }
+    if (!immune && s.swiftHeal) u.swiftHealT = this.t + s.swiftHeal;
+    if (!immune && s.hitGain) u.rage = Math.min(u.rageMax, u.rage + s.hitGain);
+    if (!immune && s.mongoose) {
+      if (this.t >= u.mongooseT) {
+        u.mongooseT = this.t + s.mongoose.duration;
+        u.mongooseStacks = 0;
+      }
+      u.mongooseStacks = Math.min(s.mongoose.max, u.mongooseStacks + 1);
+    }
+    if (!immune && s.petHaste && u.pet && u.pet.state !== 'dead') {
+      const pet = u.pet;
+      const previous = this.t < (pet.hasteUntil || 0) ? pet.haste : 0;
+      pet.hasteUntil = this.t + s.petHaste.duration;
+      pet.haste = s.petHaste.bonus;
+      if (pet.nextAtk > this.t) pet.nextAtk = this.t + (pet.nextAtk - this.t) * (1 + previous) / (1 + pet.haste);
+    }
     /* 烙印被动：恶魔猎手命中 → 目标挂「魔法烙印」（受法术伤害 +5%）；
        武僧命中 → 挂「物理烙印」（受物理伤害 +5%）。
        永久存在，只有目标死亡或开圣盾术才清除；圣盾期间不挂新的。 */
@@ -4173,16 +4416,7 @@ var Simulation = {
       }
     }
     if (u.frostbite && !t.dead && !immune) t.slowT = Math.max(t.slowT || 0, this.t + u.frostbite);
-    /* 凶猛撕咬：二选一终结技。对「已经流血」的目标不再挂流血、改打一大发
-       直接伤害；只有未流血的目标才挂流血。判定必须在挂本次 DoT 之前 ——
-       否则刚挂上的流血会让自己永远满足条件，永远走「斩」分支。
-       目标身上有任意活跃 DoT 即算流血（不限来源，符合「对流血目标」的语义）。 */
-    const bleedTarget = s.execOnDot && t && !t.dead
-      && t.dots.some(d => d.until > this.t);
-    /* DoT 不覆盖仍在跳的旧 DoT（和 HoT 同一条规则）：暗牧的精神鞭笞 2 秒短
-       流血和暗言术：痛 6 秒长流血若互相覆盖，长 DoT 永远跳不满，输出直接掉一档。
-       凶猛撕咬打已流血目标时上面已判定走「斩」分支，这里连挂都不挂。 */
-    if (s.dot && !bleedTarget && !immune) this.addDot(t, s, u);
+    if (s.dot && !immune) this.addDot(t, s, u);
     /* 火法点燃：火系命中把这一发的伤害存进目标身上的池子，到期再爆。
        累计不清零，所以连续火球会滚成一个大数字。 */
     if (s.ignite && !immune && u.igniteDur) {
@@ -4192,8 +4426,12 @@ var Simulation = {
       t.igniteT = this.t + (u.igniteDur || 4);
     }
     /* 炽热连击：同一目标连续命中两次才开窗，换目标清零。 */
-    if (s.ignite && u.hotStreakNeed && !t.dead) {
-      if (u.hotStreakTgt !== t.id) { u.hotStreakHits = 0; u.hotStreakTgt = t.id; }
+    if (s.ignite && u.hotStreakNeed && !t.dead && !immune) {
+      if (u.hotStreakTgt !== t.id || u.hotStreakDeaths !== t.deaths) {
+        u.hotStreakHits = u.hotStreakT = 0;
+        u.hotStreakTgt = t.id;
+        u.hotStreakDeaths = t.deaths;
+      }
       u.hotStreakHits++;
       if (u.hotStreakHits >= (u.hotStreakNeed || 2)) {
         u.hotStreakT = this.t + (u.hotStreakDur || 6);
@@ -4202,13 +4440,12 @@ var Simulation = {
       }
     }
     /* 寒冰指：每 N 次寒冰箭命中后，下一发冰枪拿到确定性强化窗口。 */
-    if (s.frostFinger && !t.dead) {
+    if (s.frostFinger && !t.dead && !immune) {
       u.frostCount = (u.frostCount || 0) + 1;
       if (u.frostCount >= (u.frostEvery || 3)) { u.frostCount = 0; u.fingerT = this.t + 6; }
     }
-    /* 湮灭印记 / 毁灭献祭：都落在目标身上，由下一发引爆。 */
+    /* 湮灭印记落在目标身上，由下一发裂解引爆。 */
     if (s.dragonMark && !immune) { t.dragonMarkT = this.t + s.dragonMark; t.dragonMarkBy = u; }
-    if (s.immolate && !immune) t.immolateT = this.t + (s.dot || 8);
     /* 吞噬魔法：每 3 次混乱打击拆掉目标一个增益并回 20 怒。 */
     if (s.purgeCount && u.purgeEvery) {
       u.purgeCount = (u.purgeCount || 0) + 1;
@@ -4228,8 +4465,6 @@ var Simulation = {
     if (s.slow && !immune) t.slowT = this.t + this.ccDur(t, s.slow);
     /* 风暴打击易伤：目标在 markT 内受到的伤害 +mark（增强萨招牌，复用猎人印记字段） */
     if (s.mark && !immune) { t.markT = this.t + (s.markT || 8); t.markDmg = s.mark; }
-    /* 倒刺射击标记：只放大该猎人宠物对目标的伤害，按 owner id 认领防串台 */
-    if (s.petMark && !immune) { t.petMarkT = this.t + s.petMark; t.petMarkMul = s.petMarkMul || 0.30; t.petMarkBy = u.id; }
     if (s.silence && !immune) {
       t.silenceT = Math.max(t.silenceT || 0, this.t + s.silence);
       this.breakCast(u, t, '沉默');
@@ -4300,7 +4535,7 @@ var Simulation = {
         if (this.t >= o.mistT) continue;
         o.mistT += s.extendMist;
         this.heal(o, o.maxHp * 0.05, u);
-        this.fx.push({ kind: 'heal', x: o.x, y: o.y - 14, ...this.mapPosition(o), t: 0, side: u.side, pct: 0.05, ...skillVisualEvent(u, s) });
+        this.fx.push({ kind: 'heal', x: o.x, y: o.y - 14, worldY: o.y, ...this.mapPosition(o), t: 0, side: u.side, pct: 0.05, ...skillVisualEvent(u, s) });
       }
     }
     if (s.dash) {
@@ -4345,21 +4580,13 @@ var Simulation = {
     if (!s.aoe) this.hitTotems(t, dmg, u);
     if (s.pierce) u.pierceNext = true;   // 混乱之箭：这一发无视减伤
     this.hurt(t, dmg, u, school);
-    /* 凶猛撕咬斩流血：目标出手前已在流血 → 本发不挂流血（上面已跳过），
-       改打 1.0 倍大伤害，相当于把挂流血和斩两个终结技捏成一个。
-       走 hurt 吃同样的减伤/护甲，但不再带 DoT/追加字段，杜绝递归。 */
-    if (bleedTarget && !t.dead) {
-      this.hurt(t, dmg * s.execOnDot, u, school);
-      this.fx.push({ kind: 'hit', ...skillVisualEvent(u, s), x: t.x, y: t.y - 12, ...this.mapPosition(t), t: 0, dmg: dmg * s.execOnDot, crit: false, color: cls.color });
-    }
     /* 消耗型标记在真正命中后才清，没打中（目标已死）不消耗 */
     if (s.iceLance) u.fingerT = 0;
     if (s.markBonus && this.t < t.dragonMarkT) { t.dragonMarkT = 0; t.dragonMarkBy = 0; }
-    if (s.consumeImmolate && this.t < t.immolateT) {
-      t.immolateT = 0;
+    if (!immune && s.consumeImmolate && this.hasOwnDot(t, u, '献祭')) {
+      t.dots = t.dots.filter(dot => dot.from !== u || dot.key !== '献祭');
       u.backdraftT = this.t + (u.backdraftDur || 4);   // 爆燃：下一发烧尽瞬发
     }
-    if (s.immolateBonus && this.t < (u.backdraftT || 0)) u.backdraftT = 0;
     if (s.name) this.stat.skills++;
     return true;
   },
@@ -4371,12 +4598,14 @@ var Simulation = {
      不设递减的话，三个近战轮流按就能让一个治疗永远读不出条；
      但递减也不能设太长，否则正常打断每次都被算进去，技能等于废了。
      8 秒是一局（约 62 秒）的八分之一：错开轮按防得住，正常节奏不受影响。 */
-  livingFlameHeal(u, target, skill) {
+  healWithAttack(u, target, skill) {
     const moving = u.manualYaw === undefined ? u.nav : this.control?.unit === u && (this.control.forward || this.control.right);
     const amount = target.maxHp * skill.allyHeal * (u.hasLifeFlux && moving ? 1.15 : 1);
-    this.recordSkillTravel(u, target, skill, 'nature');
+    const school = skill.style === 'holy' ? 'holy' : 'nature';
+    this.recordSkillTravel(u, target, skill, school);
     this.heal(target, amount, u);
-    this.fx.push({ kind: 'heal', ...skillVisualEvent(u, skill), school: 'nature', x: target.x, y: target.y - 14,
+    if (skill.swiftHeal) u.swiftHealT = this.t + skill.swiftHeal;
+    this.fx.push({ kind: 'heal', ...skillVisualEvent(u, skill), school, x: target.x, y: target.y - 14,
       ...this.mapPosition(target), worldY: target.y, t: 0, side: u.side });
   },
 
@@ -4535,7 +4764,10 @@ var Simulation = {
       travelPoints: s.cone ? null : [this.skillTravelPoint(u), this.skillTravelPoint(tip)],
       t: 0, color: (CLASSES[u.cls] || {}).color || '#A330C9',
     });
-    for (const h of picked) this.hurt(h.o, u.castDmg, u);
+    for (const h of picked) {
+      this.emitSkillEffect(u, s, 'hit', h.o);
+      this.hurt(h.o, u.castDmg, u);
+    }
     /* 精华迸发溅射：裂解在精华满仓 / 大招窗口时，向目标周围溅射 */
     if (s.splash && (u.rage >= u.rageMax || burstOn)) {
       const maxS = burstOn ? (s.splashTargets || 3) : 3;
@@ -4545,7 +4777,7 @@ var Simulation = {
         if (dist(o.x, o.y, t.x, t.y) > s.splash) continue;
         if (++n > maxS) break;
         this.hurt(o, u.castDmg * 0.4, u);
-        this.fx.push({ kind: 'hit', school: s.fxSchool || s.style, x: o.x, y: o.y, t: 0 });
+        this.emitSkillEffect(u, s, 'hit', o);
       }
       if (n) {
         u.essenceFlashT = this.t + 0.8;
@@ -4580,6 +4812,8 @@ var Simulation = {
         u.burstT = this.t + (s.burstT || 8);
         u.burstMul = s.burstMul || 1.30;
         u.burstName = '恶魔变形';
+        if (s.visualForm === 'demon') u.demonFormUntil = u.burstT;
+        this.emitSkillEffect(u, s, 'activate');
         this.fx.push({ kind: 'skill', x: u.x, y: u.y - 22, ...this.mapPosition(u), t: 0, text: '恶魔变形', color: cls.color });
         this.pushEvent(cls.name + '·眼棱 · 恶魔变形');
       }
@@ -4619,10 +4853,13 @@ var Simulation = {
       /* 时光停滞：回响 / 梦境吐息同时作用双倍目标 */
       if (this.t < (u.timeStopT || 0)) cnt = Math.min(cnt * 2, friends.length);
       const chainHit = [];
+      const hotCombo = s.hotCombo;
+      const comboMul = hotCombo && friends[0].hots?.some(hot =>
+        hot.key === hotCombo.key && hot.from === u && hot.until > this.t) ? 1 + hotCombo.bonus : 1;
       for (let i = 0; i < cnt; i++) {
         const o = friends[i];
         const tierMul = s.chargeHeal ? [0.6, 1, 1.5][Math.min(3, Math.max(1, u.chargeTier || 1)) - 1] : 1;
-        const pct = s.pct * Math.pow(s.falloff || 1, i) * tierMul;
+        const pct = s.pct * Math.pow(s.falloff || 1, i) * tierMul * comboMul;
         if (!s.coneHeal && !(s.targets > 1)) this.recordSkillTravel(u, o, s, s.fxSchool || 'holy');
         this.heal(o, o.maxHp * pct, u);
         if (s.echoMark) { u.echoTgt = o.id; u.echoTgtUntil = this.t + 15;
@@ -4821,6 +5058,7 @@ var Simulation = {
       this.recordSkillTravel(u, t, h, h.fxSchool || 'nature');
       if (h.pct) this.heal(t, t.maxHp * h.pct, u);
       for (const cfg of h.hots) this.addHot(t, cfg, u, h);
+      this.emitSkillEffect(u, h, 'heal', t);
       u.cd = Math.max(ROLES[u.role].cd * (0.9 + Math.random() * 0.2), h.cd || 0);
       this.stat.heals++;
       this.fx.push({ kind: 'skill', x: u.x, y: u.y - 18, ...this.mapPosition(u), t: 0, text: h.name, color: cls.color });
@@ -4839,6 +5077,16 @@ var Simulation = {
     if (manual) {
       friends.splice(friends.indexOf(manual.target), 1);
       friends.unshift(manual.target);
+    }
+    const shock = cls.skills.burst;
+    if (!manual && shock?.swiftHeal && this.t >= u.burstCd) {
+      this.dismount(u);
+      this.playSpellPose(u, shock, shock.style);
+      u.burstCd = this.t + shock.cd;
+      u.cd = ROLES[u.role].cd;
+      this.healWithAttack(u, friends[0], shock);
+      this.stat.heals++;
+      return true;
     }
     /* 治疗链要「一节一节贴着人跳」：第一跳 40 码内挑最该奶的，之后每跳只
        在上一个目标 jump（12.5 码）内找。以前是三个人各自只要离萨满 40 码就算，
@@ -4867,6 +5115,10 @@ var Simulation = {
     if (this.t < (u.teaT || 0)) {
       hh = Object.assign({}, h, { cast: 0, pct: h.pct * (u.teaMul || 1.5) });
       u.teaT = 0;
+    }
+    if (this.t < (u.swiftHealT || 0)) {
+      hh = { ...hh, cast: 0 };
+      u.swiftHealT = 0;
     }
     if (hh.cost) u.rage -= hh.cost;
     if (hh.cd) u.atkCd[hh.name] = this.t + hh.cd;
@@ -5007,21 +5259,20 @@ var Simulation = {
     if (u.treeDmgMul) m *= 1 + u.treeDmgMul;
     /* 枭兽形态：法术伤害 +8%（带 style 的都是法术技能，物理平砍 style 为空） */
     if (s.style && u.spellBonus) m *= 1 + u.spellBonus;
-    /* 蚀星回响：星涌术打「已挂月火」的目标伤害 +15%。月火 DoT 在目标
-       dots 里按 key 查，未过期才算 —— 和凶猛撕咬的流血判定同一套。 */
-    if (s.dotDmgBonus && t.dots && t.dots.some(d => d.key === '月火术' && d.until > this.t))
+    if (s.dotDmgBonus && this.hasOwnDot(t, u, s.dotBonusName || '月火术'))
       m *= 1 + s.dotDmgBonus;
     const rooted = this.t < (t.rootT || 0) || this.t < (t.ccT || 0);
-    if (s.hotStreak) m *= (u.hotStreakMul || 1.30);
+    if (s.hotStreak && s.cast === 0) m *= (u.hotStreakMul || 1.30);
     if (s.iceLance) {
       if (this.t < (t.slowT || 0)) m *= 1.60;
       if (this.t < (u.fingerT || 0)) m *= (u.fingerMul || 1.60);
       if (rooted) m *= 1 + (u.shatterVal || 0.30);
     }
     if (s.shatter && rooted) m *= 1 + (u.shatterVal || 0.30);
-    if (s.immolateBonus && this.t < (t.immolateT || 0)) m *= 1 + (s.immolateBonus || 0.15);
+    if (s.immolateBonus && this.hasOwnDot(t, u, '献祭')) m *= 1 + s.immolateBonus;
+    if (s.mongoose && this.t < u.mongooseT) m *= 1 + s.mongoose.bonus * u.mongooseStacks;
     if (s.markBonus && this.t < (t.dragonMarkT || 0) && t.dragonMarkBy === u) m *= 1 + (s.markBonus || 0.40);
-    if (s.consumeImmolate && this.t < (t.immolateT || 0)) m *= 1 + (s.consumeImmolate || 0.30);
+    if (s.consumeImmolate && this.hasOwnDot(t, u, '献祭')) m *= 1 + s.consumeImmolate;
     if (s.charge || s.chargeHeal) {
       /* 通用蓄力档位：低 60% / 中 100% / 满 150%（beginCast 按安全程度定档，
          大招窗口内强制满蓄）。范围、持续时间、数值全部按倍率同步。 */
@@ -5052,6 +5303,7 @@ var Simulation = {
     u.rage -= cost;
     u.furStacks.push(this.t + dur);
     u.furAt = this.t + 0.4;
+    this.emitSkillEffect(u, fur, 'activate');
     this.stat.skills = (this.stat.skills || 0) + 1;
     this.fx.push({ kind: 'skill', x: u.x, y: u.y - 18, ...this.mapPosition(u), t: 0, text: fur.name, color: (CLASSES[u.cls] || {}).color });
     return true;
@@ -5070,7 +5322,7 @@ var Simulation = {
       this.recordSkillTravel(u, p, sv, 'nature', { to: this.skillTravelPoint(p, 6) });
       p.hp = Math.min(p.maxHp, p.hp + p.maxHp * (sv.heal || 0.30));
       u.survCd = this.t + sv.cd;
-      this.fx.push({ kind: 'heal', x: p.x, y: p.y - 12, ...this.mapPosition(p), t: 0, side: u.side, ...skillVisualEvent(u, sv), pct: sv.heal || 0.30 });
+      this.fx.push({ kind: 'heal', x: p.x, y: p.y - 12, worldY: p.y, ...this.mapPosition(p), t: 0, side: u.side, ...skillVisualEvent(u, sv), pct: sv.heal || 0.30 });
       this.pushEvent((CLASSES[u.cls] || {}).name + '·治疗宠物');
       this.stat.skills = (this.stat.skills || 0) + 1;
       return true;
@@ -5111,6 +5363,7 @@ var Simulation = {
       u.karmaPool = 0;
       u.karmaBack = sv.karmaBack || 0.8;
       u.karmaRange = sv.range || 80;
+      this.emitSkillEffect(u, sv, 'activate');
       u.survCd = this.t + sv.cd;
       u.cd = Math.max(u.cd, 0.55);
       u.lastFightT = this.t;
@@ -5153,7 +5406,7 @@ var Simulation = {
           o.ccT = 0; o.ccCount = 0; o.ccLastT = -99;
           o.rootT = 0; o.silenceT = 0; o.slowT = 0; o.blindT = 0;
         }
-        this.fx.push({ kind: 'heal', x: o.x, y: o.y - 14, ...this.mapPosition(o), t: 0, side: u.side, ...skillVisualEvent(u, sv), pct: sv.groupHeal });
+        this.fx.push({ kind: 'heal', x: o.x, y: o.y - 14, worldY: o.y, ...this.mapPosition(o), t: 0, side: u.side, ...skillVisualEvent(u, sv), pct: sv.groupHeal });
       }
       u.survCd = this.t + sv.cd;
       u.cd = Math.max(u.cd, 0.55);
@@ -5181,6 +5434,7 @@ var Simulation = {
       this.playSpellPose(u, sv, 'nature');
       u.shieldHp = Math.max(u.shieldHp, u.maxHp * (sv.shield || 0.30));
       u.shieldT = this.t + (sv.shieldT || 8);
+      this.emitSkillEffect(u, sv, 'activate');
       u.survCd = this.t + sv.cd;
       u.cd = Math.max(u.cd, 0.55);
       u.lastFightT = this.t;
@@ -5203,6 +5457,7 @@ var Simulation = {
       this.recordSkillTravel(u, best, sv, u.cls === 'rdruid' ? 'nature' : 'holy');
       best.drT = this.t + (sv.drT || 6);
       best.dr = 1 - (sv.dr || 0.50);
+      this.emitSkillEffect(u, sv, 'activate', best);
       u.survCd = this.t + sv.cd;
       u.cd = Math.max(u.cd, 0.55);
       u.lastFightT = this.t;
@@ -5293,6 +5548,8 @@ var Simulation = {
       if (assigned) {
         u.suppCd = this.t + sp.cd;
         u.lastFightT = this.t;
+        this.emitSkillEffect(u, sp, 'activate', pair.a);
+        this.emitSkillEffect(u, sp, 'activate', pair.b);
         this.fx.push({ kind: 'skill', x: u.x, y: u.y - 18, ...this.mapPosition(u), t: 0, text: sp.name, color: (CLASSES[u.cls] || {}).color });
         return true;
       }
@@ -5406,6 +5663,7 @@ var Simulation = {
       if (hurt || manual) {
         u.teaT = this.t + (sp.teaT || 8);
         u.teaMul = sp.teaMul || 1.5;
+        this.emitSkillEffect(u, sp, 'activate');
         u.suppCd = this.t + sp.cd;
         u.lastFightT = this.t;
         this.stat.skills = (this.stat.skills || 0) + 1;
@@ -5422,6 +5680,7 @@ var Simulation = {
       u.burstName = sp.name || '爆发';
       u.suppCd = this.t + sp.cd;
       u.lastFightT = this.t;
+      this.emitSkillEffect(u, sp, 'activate');
       this.stat.skills = (this.stat.skills || 0) + 1;
       this.fx.push({ kind: 'skill', x: u.x, y: u.y - 18, ...this.mapPosition(u), t: 0, text: sp.name, color: (CLASSES[u.cls] || {}).color });
       return true;
@@ -5437,6 +5696,7 @@ var Simulation = {
       }
       if (!manual && mates < 2) return false;
       const until = this.t + (sp.hasteT || 4);
+      this.emitSkillEffect(u, sp, 'activate');
       for (const o of this.units) {
         if (o.dead || o.side !== u.side) continue;
         if (this.distanceBetween(u, o) > (sp.range || HEAL_RANGE)) continue;
@@ -5466,6 +5726,7 @@ var Simulation = {
         this.recordSkillTravel(u, pick, sp, sp.fxSchool || 'physical');
         pick.markT = this.t + (sp.dur || 6);
         pick.markDmg = sp.dmgTaken || 0.08;
+        this.emitSkillEffect(u, sp, 'activate', pick);
         u.suppCd = this.t + sp.cd;
         u.cd = Math.max(u.cd, 0.55);
         u.lastFightT = this.t;
@@ -5494,6 +5755,7 @@ var Simulation = {
         const capHp = best.maxHp * (sp.shield || 0.15);
         best.shieldHp = Math.max(best.shieldHp, capHp);
         best.shieldT = this.t + (sp.shieldT || 8);
+        this.emitSkillEffect(u, sp, 'activate', best);
         if (u.atonePct > 0) { best.atoneT = this.t + u.atoneDur; best.atoneBy = u.id; }
         u.suppCd = this.t + sp.cd;
         u.cd = Math.max(u.cd, 0.55);
@@ -5522,6 +5784,7 @@ var Simulation = {
       if (pick) {
         this.playSpellPose(u, sp, 'nature');
         pick.instantT = this.t + (sp.dur || 6);
+        this.emitSkillEffect(u, sp, 'activate', pick);
         u.suppCd = this.t + sp.cd;
         u.cd = Math.max(u.cd, 0.55);
         u.lastFightT = this.t;
@@ -5548,6 +5811,7 @@ var Simulation = {
       this.recordSkillTravel(u, best, sp, sp.fxSchool || 'holy');
       best.drT = this.t + (sp.drT || 4);
       best.dr = 1 - (sp.dr || 0.30);
+      this.emitSkillEffect(u, sp, 'activate', best);
       u.suppCd = this.t + sp.cd;
       u.cd = Math.max(u.cd, 0.55);
       u.lastFightT = this.t;
@@ -5568,6 +5832,7 @@ var Simulation = {
         u.rage -= mg.cost;
         u.shieldHp = Math.min(capHp, cur + amt);
         u.shieldT = this.t + (mg.shieldT || 8);
+        this.emitSkillEffect(u, mg, 'activate');
         u.cd = Math.max(u.cd, 0.55);      // 占一次出手：加盾的代价就是不输出
         this.stat.skills = (this.stat.skills || 0) + 1;
         this.fx.push({ kind: 'skill', x: u.x, y: u.y - 18, ...this.mapPosition(u), t: 0, text: mg.name, color: (CLASSES[u.cls] || {}).color });
@@ -5583,6 +5848,7 @@ var Simulation = {
     pick.tauntBy = u.id;
     pick.tauntT = this.t + (tt.lock || 2.5);
     pick.tgt = u;
+    this.emitSkillEffect(u, tt, 'activate', pick);
     u.tauntCd = this.t + tt.cd;
     u.cd = Math.max(u.cd, 0.55);
     u.face = pick.x >= u.x ? 1 : -1;
@@ -5646,8 +5912,7 @@ var Simulation = {
        而该断的是旁边正在读条的治疗/法师。所以自己在射程内找一个
        正在读条的人，找不到再退回「旗手 / 残血」这两种值得控的情况。 */
     const tc = sk.tactical;
-    /* 潜行职业的控制技：潜行中先别用 —— 偷袭/致盲会当场破潜，
-       把「摸到敌后一套」变成「正面开打」。等摸到目标出手（已现形）再补控。 */
+    // 盗贼接战后再用控制，避免在接近时提前破潜。
     if (tc && this.t >= u.tacCd && !(tc.stealthHold && u.stealth)) {
       let tct = null;
       /* 台风：前方锥形，圈里有人就吹（击退能把人推离旗圈/推下坡）。
@@ -5786,7 +6051,7 @@ var Simulation = {
       /* 胁迫（兽王猎）：命令宠物扑上去眩晕 —— 抓单/断旗专用。
          优先开旗手和落单目标（周围自己人少），找不到值得控的就别放。 */
       if (tc.kind === 'intimidate') {
-        const petOK = u.pet && u.pet.state !== 'dead';
+        const petOK = this.canCommandPet(u);
         const R = tc.range || u.range;
         let pick = null, score = -1e9;
         if (petOK) for (const o of this.units) {
@@ -5958,6 +6223,7 @@ var Simulation = {
       const moved = this.chargeTo(u, tgt, mb.dash || 100);
       if (moved > 16 || manual && moved > 0) {
         this.recordSkillTravel(u, tgt, mb, mb.fxSchool || mb.style || 'physical', { from, style: 'slash' });
+        this.emitSkillEffect(u, mb, 'activate');
         if (mb.slow) tgt.slowT = this.t + this.ccDur(tgt, mb.slow);
         u.mobCd = this.t + mb.cd;
         u.cd = 0.35;
@@ -6149,7 +6415,10 @@ var Simulation = {
     if (s.leech) { u.leech = s.leech; u.leechT = this.t + (s.drT || 6); }
     /* 风剪：打断目标读条并锁系 2 秒。读条当场清空、进度作废；锁系期间起不了新条。 */
     if (s.kind === 'kick' && tgt && !tgt.dead && this.t >= (tgt.immuneT || 0) && this.t >= (tgt.scaleT || 0)) {
-      if (!s.dmg) this.recordSkillTravel(u, tgt, s, s.fxSchool || s.style || 'physical');
+      if (!s.dmg) {
+        this.recordSkillTravel(u, tgt, s, s.fxSchool || s.style || 'physical');
+        this.emitSkillEffect(u, s, 'hit', tgt);
+      }
       const had = !!tgt.castKind;
       tgt.castKind = ''; tgt.castSkill = null; tgt.castTgt = null; tgt.castFriends = null;
       tgt.cd = Math.max(tgt.cd, 0.3);
@@ -6174,6 +6443,7 @@ var Simulation = {
       tgt.castKind = ''; tgt.castSkill = null; tgt.castTgt = null; tgt.castFriends = null;
       this.mountCombat(tgt);
       tgt.cycloneT = this.t + (s.dur || 4);
+      this.emitSkillEffect(u, s, 'hit', tgt);
       tgt.cd = Math.max(tgt.cd, 0.3);
       if (had) this.fx.push({ kind: 'kick', x: tgt.x, y: tgt.y - 22, ...this.mapPosition(tgt), t: 0 });
       this.fx.push({ kind: 'stun', x: tgt.x, y: tgt.y - 18, ...this.mapPosition(tgt), t: 0, color: '#BFE8FF' });
@@ -6181,16 +6451,8 @@ var Simulation = {
       this.stat.skills = (this.stat.skills || 0) + 1;
       return;
     }
-    /* 胁迫（兽王猎）：宠物扑向目标并眩晕 2 秒（走 stun 统一递减）。
-       宠物不进 units，这里只是把它的攻击目标钉到 tgt 上。 */
-    if (s.kind === 'intimidate' && tgt && !tgt.dead && u.pet && u.pet.state !== 'dead') {
-      const p = u.pet;
-      this.recordSkillTravel(u, tgt, s, 'physical');
-      p.tgt = tgt.id; p.state = 'attack';
-      this.stun(tgt, s.cc || 2, u);
-      this.fx.push({ kind: 'stun', x: tgt.x, y: tgt.y - 18, ...this.mapPosition(tgt), t: 0, color: '#D2A679' });
-      this.pushEvent((CLASSES[u.cls] || {}).name + '·胁迫 · 宠物扑咬');
-      this.stat.skills = (this.stat.skills || 0) + 1;
+    if (s.kind === 'intimidate') {
+      this.commandPet(u, tgt, s);
       return;
     }
     if (s.dmg && tgt && !tgt.dead) {
@@ -6204,6 +6466,9 @@ var Simulation = {
       this.recordSkillTravel(u, tgt, s, s.fxSchool || s.style || 'shadow');
       tgt.silenceT = Math.max(tgt.silenceT || 0, this.t + s.silence);
       this.breakCast(u, tgt, 'silence');
+      this.emitSkillEffect(u, s, 'hit', tgt);
+    } else if (!s.dmg && !['kick', 'silence', 'cyclone', 'intimidate', 'silencezone'].includes(s.kind)) {
+      this.emitSkillEffect(u, s, 'activate');
     }
     this.fx.push({ kind: 'skill', x: u.x, y: u.y - 18, ...this.mapPosition(u), t: 0, text: s.name, color: cls.color });
     if (!s.dmg) this.stat.skills = (this.stat.skills || 0) + 1;   // 有伤害的由 applySkillHit 记
@@ -6296,9 +6561,11 @@ var Simulation = {
     const opening = u.stealth && this.isHidden(u, t);   // 潜行中且没被察觉 = 真偷袭
     const stealthed = !!u.stealth;                       // 出手前是否在潜行（野性德撕碎：潜行中释放 ×1.5）
     if (u.stealth) this.breakStealth(u, 'attack');   // 出手即现形
-    const pick = requested || this.chooseSkill(u, t);
+    const pick = { ...(requested || this.chooseSkill(u, t)) };
+    pick.s = this.prepareAttack(u, t, pick.s);
+    if (pick.s?.totem || pick.s?.cloneT) { this.castSelfAttack(u, pick.s); return; }
     this.playSkillPose(u, pick.s, t, 'weapon');
-    /* 灵魂燃烧不是一次伤害，而是把目标身上所有 DoT 提前结清 */
+    /* 灵魂燃烧提前结清施法者自己的持续伤害。 */
     if (pick.s && pick.s.soulburn && t && !t.dead) {
       this.soulburn(t, u, pick.s);
       u.cd = ROLES[u.role].cd * (0.92 + Math.random() * 0.16);
@@ -6357,6 +6624,10 @@ var Simulation = {
       u.rage = Math.min(u.rageMax, u.rage + g);
     }
     if (pick.s && pick.s.cd) u.atkCd[pick.s.name] = this.t + pick.s.cd;
+    if (pick.s?.petBite) {
+      this.commandPet(u, t, pick.s, dmg);
+      return;
+    }
     this.recordAttackTravel(u, t, pick.s);
     this.applySkillHit(u, t, pick.s, dmg);
     /* 风怒武器（增强萨）：确定性计数触发 —— 每 3 次出手追加一发 0.6 倍。
@@ -6369,17 +6640,7 @@ var Simulation = {
         this.fx.push({ kind: 'slash', x: (u.x + t.x) / 2, y: (u.y + t.y) / 2 - 4, ...this.mapPosition(u), t: 0, ang: Math.atan2(t.y - u.y, t.x - u.x) });
       }
     }
-    /* 风火雷电：分身追击。在 applySkillHit 之后补一发，走 hurt 而不是
-       applySkillHit —— 分身只是单纯追加伤害，不再触发 DoT/控制/群疗，
-       也不会递归开出第二个分身。 */
-    if (this.t < (u.cloneT || 0) && t && !t.dead && dmg > 0) {
-      /* 分身是额外一发，不占出手间隔，所以按瞬发系数再打一次折
-         （否则等于凭空多 60% 输出，踏风一场 430 远超武器战 293）。 */
-      const cd = dmg * (u.cloneMul || 0.3) * INSTANT_BALANCE;
-      this.hurt(t, cd, u);
-      this.fx.push({ kind: 'slash', x: (u.x + t.x) / 2, y: (u.y + t.y) / 2 - 6, ...this.mapPosition(u), t: 0, ang: Math.atan2(t.y - u.y, t.x - u.x) });
-      this.fx.push({ kind: 'skill', soft: true, x: u.x + 14, y: u.y - 24, ...this.mapPosition(u), t: 0, text: '分身', color: cls.color });
-    }
+    if (!u.dead && this.t < u.cloneT && !t.dead && dmg > 0) this.mirrorMonkStrike(u, t, dmg);
     this.fx.push({ kind: 'slash', x: (u.x + t.x) / 2, y: (u.y + t.y) / 2 - 8, ...this.mapPosition(u), t: 0, ang: Math.atan2(t.y - u.y, t.x - u.x) });
     // 每次出手都是技能：无 CD 的小字淡显，大招醒目，别让人看着像在普攻
     if (pick.s) this.fx.push({ kind: 'skill', soft: !pick.burst, x: u.x, y: u.y - 18, ...this.mapPosition(u), t: 0, text: pick.s.name, color: cls.color });
@@ -6399,21 +6660,25 @@ var Simulation = {
     /* 瞄准射击：大招就绪时改打射程内血比例最低的人。只在大招那一发生效，
        不干扰平时的索敌，也不把人从岗位上钓走。 */
     const bs = cls.skills && cls.skills.burst;
-    if (!requested && t && bs && bs.finish && this.t >= u.burstCd) {
+    if (!requested && bs?.finish && this.t >= u.burstCd && this.mayRedirectAttack(u, t)) {
       let best = t, low = t.hp / t.maxHp;
       for (const o of this.units) {
         if (o.dead || o.side === u.side || o === t) continue;
-        if (!this.canHit(u, o) || this.isHidden(o, u)) continue;
+        if (this.isHidden(o, u) || this.t < o.feignT || !this.canHit(u, o)
+            || !this.battlefieldAllowsAlternateTarget(u, t, o)) continue;
         if (this.distanceBetween(u, o) > u.range + 40) continue;
         const r = o.hp / o.maxHp;
         if (r < low) { low = r; best = o; }
       }
       t = best;
     }
-    const pick = requested || this.chooseSkill(u, t);
+    const pick = { ...(requested || this.chooseSkill(u, t)) };
+    if (pick.target) t = pick.target;
+    pick.s = this.prepareAttack(u, t, pick.s);
+    if (pick.s?.totem || pick.s?.cloneT) { this.castSelfAttack(u, pick.s); return; }
     const hunter = u.cls === 'hunter' || CLASS_FAMILY[u.cls] === '猎人';
     this.playSkillPose(u, pick.s, t, hunter ? 'ranged' : 'spell');
-    /* 灵魂燃烧不是一次伤害，而是把目标身上所有 DoT 提前结清 */
+    /* 灵魂燃烧提前结清施法者自己的持续伤害。 */
     if (pick.s && pick.s.soulburn && t && !t.dead) {
       this.soulburn(t, u, pick.s);
       u.cd = ROLES[u.role].cd * (0.92 + Math.random() * 0.16);
@@ -6443,6 +6708,10 @@ var Simulation = {
       u.rage = Math.min(u.rageMax, u.rage + g);
     }
     if (pick.s && pick.s.cd) u.atkCd[pick.s.name] = this.t + pick.s.cd;
+    if (pick.s?.petBite) {
+      this.commandPet(u, t, pick.s, dmg);
+      return;
+    }
     this.shots.push({
       x: u.x, y: u.y - 6, tgt: t, dmg,
       originX: u.x, originY: u.y, origin: this.mapPosition(u), originHeight: this.elevationAt(u.x, u.y, u) + 12,
@@ -6465,7 +6734,7 @@ var Simulation = {
   addHot(t, cfg, from, skill) {
     if (!t || t.dead || !cfg) return;
     let h = null;
-    for (const x of t.hots) if (x.key === cfg.key) { h = x; break; }
+    for (const x of t.hots) if (x.key === cfg.key && (!cfg.perCaster || x.from === from)) { h = x; break; }
     const dur = cfg.dur || 5;
     const tick = cfg.tick || 2;
     const jumps = Math.max(1, Math.floor(dur / tick));
@@ -6910,16 +7179,16 @@ var Simulation = {
       height: this.elevationAt(unit.x, unit.y, unit) + lift, unit };
   },
 
-  recordSkillTravel(u, target, skill, school, { from, to, style = 'light', shot } = {}) {
-    if (!target || target === u || target.dead && !to) return;
-    const event = { kind: 'skillTravel', ...skillVisualEvent(u, skill), school, travelStyle: style, shot,
+  recordSkillTravel(u, target, skill, school, { from, to, style = 'light', shot, summon = false } = {}) {
+    if (!target || (target === u && !from) || target.dead && !to) return;
+    const event = { kind: 'skillTravel', ...skillVisualEvent(u, skill), school, travelStyle: style, shot, summon,
       from: from || this.skillTravelPoint(u), to: to || this.skillTravelPoint(target), t: 0 };
     this.fx.push(event);
     return event;
   },
 
   shotTravelOrigin(shot) {
-    return { ...shot.origin, x: shot.originX, y: shot.originY, height: shot.originHeight, unit: shot.from };
+    return { ...shot.origin, x: shot.originX, y: shot.originY, height: shot.originHeight, unit: shot.source || shot.from };
   },
 
   recordAttackTravel(u, target, skill, shot, impact) {
@@ -6938,7 +7207,10 @@ var Simulation = {
     for (const s of this.shots) {
       if (s.done) continue;
       const t = s.tgt;
-      if (!t || t.dead) { s.done = true; continue; }
+      if (!t || t.dead || s.source && (t.deaths !== s.targetDeaths || s.from.dead || s.source.hp <= 0)) {
+        s.done = true;
+        continue;
+      }
       // 从发射位置重新检查移动目标，穿过崖壁的弹道作废。
       if (!this.projectileSight(s, t)) { s.done = true; continue; }
       const dx = t.x - s.x, dy = (t.y - 8) - s.y;
@@ -6951,9 +7223,13 @@ var Simulation = {
           const landed = this.applySkillHit(s.from, t, s.skill, s.dmg, { x: s.originX, y: s.originY, ...s.origin }, s);
           if (landed) this.recordAttackTravel(s.from, t, s.skill, s, impact);
         } else {
-          this.hitTotems(t, s.dmg, s.from || null);
+          if (!s.source) this.hitTotems(t, s.dmg, s.from || null);
+          if (s.source) this.recordSkillTravel(s.from, t, s.source.skill, s.school, {
+            from: this.shotTravelOrigin(s), shot: s, style: 'missile', summon: true,
+          });
           this.hurt(t, s.dmg, s.from || null, s.school);
-          this.fx.push({ kind: 'hit', school: s.school || s.style, x: t.x, y: t.y, ...this.mapPosition(t), t: 0 });
+          this.fx.push({ kind: 'hit', fxClass: s.fxClass, fxSkill: s.fxSkill, school: s.school || s.style,
+            x: t.x, y: t.y, ...this.mapPosition(t), t: 0 });
         }
         s.done = true;
         // 命中飘出实际掉血数字：以前只有个 2~6px 的小圆点，敌人血条

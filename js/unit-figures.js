@@ -1,13 +1,14 @@
 import * as THREE from '../lib/three/three.module.min.js';
 import { projectileColors, spellSchool } from './combat-fx.js';
-import { drawMoonkin, drawQuadruped, drawTree, formHeight, modelScale, riderLift, unitForm, unitModelHeight } from './unit-forms.js';
+import { drawMoonkin, drawQuadruped, drawTree, formAppearance, formHeight, modelScale, riderLift, unitForm, unitModelHeight } from './unit-forms.js';
 import { meleeLoadout, strikeMotion } from './melee-loadouts.js';
 import { BipedPose, drawBiped, isWearableForm } from './unit-biped.js';
 import { hasDetailedEquipment } from './unit-wearables.js';
 import { hasSpecFormGear } from './spec-form-armor.js';
 import { EquipmentDetail } from './equipment-detail.js';
+import { companionLunge } from './summon-models.js';
 
-import { modelOverride } from './visual-config.js';
+import { modelOverride, skillModelAppearance } from './visual-config.js';
 
 const HUNTERS = new Set(['hunter', 'markhunter', 'survhunter', 'bmhunter']);
 const TEAM = { p: 0x73c3f5, e: 0xf08361 };
@@ -19,7 +20,7 @@ const MAX_PARTS = {
 const BODY_SHAPES = Object.keys(MAX_PARTS).filter(shape => shape !== 'ring');
 const EYE_HEIGHT = {
   humanoid: 27.1, robe: 27.1, dracthyr: 28.2, bear: 15.8,
-  cat: 13, wolf: 14.4, moonkin: 28.4, tree: 27.9,
+  cat: 13, wolf: 14.4, moonkin: 28.4, tree: 27.9, demon: 27.1,
 };
 const STEED_COATS = {
   p: { coat: 0x926749, mane: 0x4a3028, muzzle: 0xc69a70, metal: 0xe9b54d },
@@ -303,9 +304,10 @@ export function defaultEquipment(unit, form) {
 }
 
 export class UnitFigures {
-  constructor(scene, capacity, { modelFor = modelOverride, equipmentFor, showIndicators = true, forceEquipmentDetail = false } = {}) {
+  constructor(scene, capacity, { modelFor = modelOverride, equipmentFor, summonFor, showIndicators = true, forceEquipmentDetail = false } = {}) {
     this.modelFor = modelFor;
     this.equipmentFor = equipmentFor;
+    this.summonFor = summonFor ?? ((cls, id) => skillModelAppearance('summon-models', cls, id));
     this.forceEquipmentDetail = forceEquipmentDetail;
     this.gearDetail = new EquipmentDetail();
     this.showIndicators = showIndicators;
@@ -365,6 +367,7 @@ export class UnitFigures {
       mesh.name = `unit-figure-${label}-${shape}`;
       mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       mesh.count = 0;
+      mesh.visible = false;
       mesh.frustumCulled = false;
       mesh.castShadow = material === this.opaqueMaterial;
       mesh.receiveShadow = shape !== 'ring';
@@ -457,7 +460,7 @@ export class UnitFigures {
     if (unit.dead && unit.deadT >= 1.6) return;
     const team = TEAM[unit.side];
     const form = state.form;
-    const batch = unit.stealth && !unit.dead ? this.stealth : form === 'wolf' ? this.spirit : this.solid;
+    const batch = unit.illusion || unit.stealth && !unit.dead ? this.stealth : form === 'wolf' ? this.spirit : this.solid;
     const fall = unit.dead ? THREE.MathUtils.smoothstep(unit.deadT, 0, 0.38) : 0;
     const revive = THREE.MathUtils.smoothstep(time - state.revivedAt, 0, 0.22);
     const stride = unit.dead ? 0 : Math.sin(state.stride) * state.gait;
@@ -472,7 +475,7 @@ export class UnitFigures {
        任何战斗/位移/开旗都会让 unit.state 变掉，姿态下一帧自动切走。 */
     const eating = !unit.dead && unit.state === 'food';
     const loadout = (isWearableForm(form) && (outfit?.weaponLoadout || appearance?.equipment)) || defaultEquipment(unit, form);
-    const color = form === 'wolf' ? undefined : appearance?.color;
+    const color = appearance?.color;
     const strike = unit.dead || casting || release || mounting || mounted || eating ? null : unit.weaponStrike;
     const motion = strikeMotion(strike, time, loadout.grip);
     this.hitFlash = !unit.dead && unit.hitFlash > 0 ? 0.63 : 0;
@@ -517,7 +520,7 @@ export class UnitFigures {
         break;
       default:
         drawBiped(this, batch, unit, form, mounted ? 0 : stride, casting, loadout, motion, team,
-          color, outfit, mounted, eating ? time : 0, mounting, handGlow, release);
+          color, form === 'demon' ? undefined : outfit, mounted, eating ? time : 0, mounting, handGlow, release);
     }
     if (chase) {
       const top = this.root.position.y + formHeight(form, appearance) * rise;
@@ -594,23 +597,56 @@ export class UnitFigures {
     }
   }
 
-  drawWolfPack(totem, time, elevationAt) {    this.hitFlash = 0;
+  drawWolfPack(totem, time, elevationAt, canSee) {
+    const { color, scale } = this.summonFor(totem.ownerCls, 'wolves');
+    this.hitFlash = 0;
     this.shade = 1;
-    for (const side of [-1, 1]) {
-      const phase = time * 4.5 + side;
-      const x = totem.x + side * 9.5 + Math.sin(phase) * 1.6;
-      const z = totem.y + side * 3.7 + Math.cos(phase) * 2.2;
-      this.root.position.set(x, elevationAt(x, z, totem), z);
-      this.root.rotation.set(0, (totem.side === 'p' ? 0.96 : 0.96 - Math.PI) + side * 0.24, 0);
-      this.root.scale.setScalar(0.75);
+    for (const wolf of totem.members) {
+      if (canSee && !canSee(wolf)) continue;
+      const phase = time * 15 + wolf.id;
+      const lunge = companionLunge(time - wolf.strike?.time);
+      const yaw = lunge ? wolf.strike.yaw : wolf.yaw;
+      const x = wolf.x + Math.sin(yaw) * lunge * 5;
+      const z = wolf.y + Math.cos(yaw) * lunge * 5;
+      this.root.position.set(x, elevationAt(wolf.x, wolf.y, wolf) + lunge * 3 + Math.sin(phase * 0.22) * 0.7, z);
+      this.root.rotation.set(-lunge * 0.16, yaw, 0, 'YXZ');
+      this.root.scale.setScalar(scale ?? 0.75);
       this.root.updateMatrix();
-      drawQuadruped(this, this.spirit, 'wolf', Math.sin(phase) * 0.46, TEAM[totem.side]);
+      drawQuadruped(this, this.spirit, 'wolf', wolf.moving ? Math.sin(phase) : 0, TEAM[totem.side], lunge, color);
+      for (let i = 0; i < 2; i++) {
+        const wisp = (time * 2 + wolf.id + i / 2) % 1;
+        this.drawPart(this.spirit, this.root.matrix, 'taper', color ?? 0x76c8e6,
+          (i ? 1 : -1) * (1.5 + wisp * 3), 6 + wisp * 4, -11 - wisp * 11, 0.9, 3.2 - wisp * 2, 0.8, -0.8);
+      }
+    }
+  }
+
+  drawClones(unit, state, time, elevationAt, outfit) {
+    const { color, scale } = this.summonFor(unit.cls, 'clones');
+    const fire = new THREE.Color(color ?? '#75d4b0').lerp(new THREE.Color('#ff9b66'), 0.68);
+    const idleYaw = unit.manualYaw ?? state.yaw;
+    const clone = { ...unit, mounted: false, illusion: true, castKind: '', spellPoseUntil: 0 };
+    for (const [index, side] of [-1, 1].entries()) {
+      const echo = unit.cloneStrikes?.[index];
+      const strike = echo?.strike ?? (unit.cloneT === Infinity ? unit.weaponStrike : null);
+      const lunge = companionLunge(time - strike?.time);
+      const yaw = lunge ? strike.yaw : idleYaw;
+      const origin = lunge && echo ? echo : unit;
+      const x = origin.x + (origin === unit ? Math.cos(yaw) * side * 13 - Math.sin(yaw) * 6 : 0) + Math.sin(yaw) * lunge * 6;
+      const y = origin.y - (origin === unit ? Math.sin(yaw) * side * 13 + Math.cos(yaw) * 6 : 0) + Math.cos(yaw) * lunge * 6;
+      clone.x = x;
+      clone.y = y;
+      clone.manualYaw = yaw;
+      clone.weaponStrike = lunge ? { ...strike, hand: side } : null;
+      this.drawUnit(clone, state, time, elevationAt(x, y, origin) + lunge * 2,
+        { color: index ? fire : color, scale }, outfit, false, false);
     }
   }
 
   sync(units, time, elevationAt, totems = [], chaseUnit = null, chaseLift = 0, detailView) {
     const wolfPacks = totems.filter(totem => totem.kind === 'wolves' && totem.hp > 0 && time < totem.until);
-    const capacity = units.length + wolfPacks.length * 2;
+    const cloneCount = units.filter(unit => !unit.dead && time < unit.cloneT).length;
+    const capacity = units.length + (wolfPacks.length + cloneCount) * 2;
     if (capacity > this.capacity) this.configureBatches(Math.max(capacity, this.capacity * 2));
     for (const mesh of this.meshes) mesh.count = 0;
     const active = new Set(units);
@@ -669,11 +705,14 @@ export class UnitFigures {
       }
       const floor = elevationAt(unit.x, unit.y, unit);
       this.updatePose(unit, view.state, time);
-      const appearance = this.modelFor(unit.cls);
-      if (!unit.dead || !view.state.form) view.state.form = unitForm(unit, time, appearance);
+      const base = this.modelFor(unit.cls);
+      if (!unit.dead || !view.state.form) view.state.form = unitForm(unit, time, base);
+      const appearance = formAppearance(unit, view.state.form, base);
       const chase = unit === chaseUnit;
+      const outfit = this.equipmentFor?.(unit);
       const pose = this.drawUnit(unit, view.state, time, floor + (chase ? chaseLift : 0),
-        appearance, this.equipmentFor?.(unit), chase, this.forceEquipmentDetail || detailUnits.has(unit));
+        appearance, outfit, chase, this.forceEquipmentDetail || detailUnits.has(unit));
+      if (!unit.dead && time < unit.cloneT) this.drawClones(unit, view.state, time, elevationAt, outfit);
       if (chase) chasePose = pose;
       if (!this.showIndicators) continue;
       const height = unitModelHeight(unit, time, appearance, view.state.form);
@@ -692,9 +731,10 @@ export class UnitFigures {
       updateChargeBar(view.chargeBar, unit, floor, height);
       this.updateRangeRings(view, unit, floor, time);
     }
-    for (const pack of wolfPacks) this.drawWolfPack(pack, time, elevationAt);
+    for (const pack of wolfPacks) this.drawWolfPack(pack, time, elevationAt, detailView?.canSee);
     for (const mesh of this.meshes) {
-      if (mesh.count === 0) continue;
+      mesh.visible = mesh.count > 0;
+      if (!mesh.visible) continue;
       mesh.instanceMatrix.needsUpdate = true;
       mesh.instanceColor.needsUpdate = true;
     }

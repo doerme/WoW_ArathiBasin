@@ -4,10 +4,13 @@ import { test } from 'node:test';
 import classic from '../js/classic-equipment.js';
 import rules from '../js/visual-rules.js';
 import { pixelEffectFor, pixelEffects, sceneEffectFor } from '../js/combat-fx.js';
+import { skillEffectDefaults } from '../js/skill-effect-defaults.js';
+import { createFrame, clearFrame, createFx } from '../lib/pixelfx/core/fx.js';
 import { Group } from '../lib/three/three.module.min.js';
 import { SceneSpellEffects, TYPHOON_DURATION } from '../js/scene-spell-fx.js';
-import { formHeight, unitForm } from '../js/unit-forms.js';
-import { assignEquipment } from '../js/visual-config.js';
+import { formAppearance, formHeight, unitForm } from '../js/unit-forms.js';
+import { assignEquipment, skillModelAppearance } from '../js/visual-config.js';
+import { createGatePortal, createPetModel, createTotemModel, disposeSummonModel } from '../js/summon-models.js';
 
 const scripts = ['data.js', 'arathi-terrain.js', 'sim.js', 'arathi.js']
   .map(file => readFileSync(new URL('../' + file, import.meta.url), 'utf8'));
@@ -17,6 +20,7 @@ const { CLASSES, CLASS_ORDER, CLASS_FAMILY, createSimulation, ArathiRules } = ne
 const catalog = rules.catalog(CLASS_ORDER, CLASSES);
 const { equipment } = rules;
 const validateOutfit = data => rules.validate('spec-equipment', data, catalog, CLASS_FAMILY);
+globalThis.VISUAL_RULES = rules;
 
 function setup(cls) {
   const sim = createSimulation(ArathiRules);
@@ -42,7 +46,7 @@ test('读条、弹丸命中和瞬发炎爆范围按原技能归属', () => {
   const [fireball] = skills.attacks;
   sim.beginCast(source, 'attack', fireball, false, target, null, 10);
   const cast = eventFor(sim, 'castStart', source, fireball);
-  assert.equal(pixelEffectFor(cast), undefined);
+  assert.equal(pixelEffectFor(cast)[0], pixelEffects['arcane/spell-charge']);
   sim.finishCast(source);
   sim.updateShots(1);
   const hit = eventFor(sim, 'hit', source, fireball);
@@ -102,10 +106,70 @@ test('特效覆盖按专精、技能和阶段匹配，且保留素材默认配�
   const palette = ['#221199', '#ff1133'];
   const config = { warrior: { [skill.visualId]: { hit: { effect: 'melee/sword-slash', speed: 3, palette } } } };
   rules.validate('skill-effects', config, catalog);
-  assert.deepEqual(pixelEffectFor(event, config), [pixelEffects['melee/sword-slash'], 0.44, 3, { palette }, undefined]);
-  assert.deepEqual(pixelEffectFor({ ...event, fxClass: 'pwar' }, config), pixelEffectFor(event, {}));
+  assert.deepEqual(pixelEffectFor(event, config), [pixelEffects['melee/sword-slash'], 0.42, 3, { palette }, undefined]);
+  const otherSpec = { ...event, fxClass: 'pwar' };
+  assert.deepEqual(pixelEffectFor(otherSpec, config), pixelEffectFor(otherSpec, {}));
   assert.throws(() => rules.validate('skill-effects', { warrior: { [skill.visualId]: { castStart: null } } }, catalog));
   assert.throws(() => rules.validate('spec-models', { warrior: { equipment: { grip: 'bow', weapon: 'axe' } } }, catalog));
+});
+
+test('六技能的默认特效均通过配置校验并可绘制，旧覆盖读取时只清除退役技能', () => {
+  assert.equal(rules.validate('skill-effects', skillEffectDefaults, catalog), skillEffectDefaults);
+  for (const [cls, entries] of catalog) {
+    assert.equal(entries.size, 6, cls);
+    for (const [id, { skill }] of entries) {
+      const stages = skillEffectDefaults[cls]?.[id];
+      assert.ok(stages || skill.visualScene, cls + '/' + id);
+      for (const [kind, preset] of Object.entries(stages || {})) {
+        const event = { kind, fxClass: cls, fxSkill: id, fxScene: skill.visualScene };
+        const [asset, , , options] = pixelEffectFor(event, {});
+        assert.equal(asset, pixelEffects[preset.effect]);
+        const frame = createFrame(...asset.meta.size);
+        const [x, y] = asset.meta.origin;
+        const fx = createFx(asset, { x, y, seed: 12, ...options });
+        for (let step = 0; step < 12; step++) {
+          fx.update(asset.meta.duration / 12);
+          clearFrame(frame);
+          fx.draw(frame);
+        }
+      }
+    }
+  }
+  const old = { discpriest: { 'attacks:暗言术：痛': { hit: null }, interrupt: { hit: null }, burst: { hit: null } } };
+  assert.deepEqual(rules.read('skill-effects', old, catalog), { discpriest: { burst: { hit: null } } });
+  assert.equal(old.discpriest.interrupt.hit, null);
+  assert.throws(() => rules.validate('skill-effects', old, catalog), /技能无效/);
+});
+
+test('召唤和变身配置按专精和模型校验，预览与战场模型使用所选比例和颜色', () => {
+  const summons = { bmhunter: { pet: { color: '#a2606c', scale: 1.3 } } };
+  const forms = { havoc: { demon: { color: '#458bd8', scale: 1.45 } } };
+  assert.equal(rules.validate('summon-models', summons, catalog), summons);
+  assert.equal(rules.validate('transformation-models', forms, catalog), forms);
+  assert.throws(() => rules.validate('summon-models', { rstsham: summons.bmhunter }, catalog), /rstsham\.pet/);
+  assert.throws(() => rules.validate('transformation-models', { havoc: { demon: { scale: 2 } } }, catalog), /demon\.scale/);
+  assert.throws(() => rules.validate('transformation-models', { havoc: { demon: { color: 'blue' } } }, catalog), /demon\.color/);
+  assert.deepEqual(rules.modelsFor('summon-models', catalog.get('bmhunter')).get('pet'), ['杀戮命令', '治疗宠物', '胁迫']);
+
+  const pet = createPetModel(skillModelAppearance('summon-models', 'bmhunter', 'pet', summons));
+  assert.equal(pet.grp.scale.x, 1.3);
+  assert.equal(pet.mats[0].color.getHexString(), 'a2606c');
+  disposeSummonModel(pet);
+  const elemental = createTotemModel('fireele', { scale: 1.25, color: '#ef8d43' });
+  elemental.animate(750);
+  assert.equal(elemental.grp.scale.x, 1.25);
+  assert.ok(elemental.grp.children.length > 1);
+  const gate = createGatePortal('#6bd9fd', 0.8);
+  assert.equal(gate.grp.scale.x, 0.8);
+  disposeSummonModel(elemental);
+  disposeSummonModel(gate);
+
+  const unit = { cls: 'havoc', demonFormUntil: 10 };
+  const base = { form: 'robe', color: '#123456' };
+  const appearance = formAppearance(unit, unitForm(unit, 7, base), base, forms);
+  assert.equal(appearance.color, '#458bd8');
+  assert.equal(formHeight('demon', appearance), 40 * 1.45);
+  assert.equal(formAppearance(unit, unitForm(unit, 10, base), base, forms), base);
 });
 
 test('三个平衡德技能都能使用任一场景素材，材质和像素参数分别校验', () => {
@@ -126,7 +190,7 @@ test('三个平衡德技能都能使用任一场景素材，材质和像素参�
   assert.throws(() => validateScene({ effect: ['model/typhoon'] }), /scene\.effect/);
   assert.throws(() => validateScene({ effect: 'fire/fire-ring', color: '#ffffff' }), /scene\.color/);
   assert.throws(() => rules.validate('skill-effects', { bdruid: { burst: { aoe: { effect: 'model/typhoon' } } } }, catalog), /aoe\.effect/);
-  assert.throws(() => rules.validate('skill-effects', { bdruid: { survival: { scene: null } } }, catalog), /survival\.scene/);
+  assert.throws(() => rules.validate('skill-effects', { bdruid: { 'attacks:月火术': { scene: null } } }, catalog), /月火术\.scene/);
 });
 
 test('整组关闭和替换优先于旧范围设置，独立命中仍使用原阶段', () => {
@@ -145,7 +209,7 @@ test('整组关闭和替换优先于旧范围设置，独立命中仍使用原�
   stages.scene = null;
   assert.equal(sceneEffectFor(event, config), undefined);
   assert.equal(pixelEffectFor(event, config), undefined);
-  assert.equal(pixelEffectFor({ ...event, kind: 'hit' }, config)[0], pixelEffects['explosions/small-explosion']);
+  assert.equal(pixelEffectFor({ ...event, kind: 'hit' }, config)[0], pixelEffects['arcane/mana-burst']);
 
   stages.scene = { effect: 'model/solar-beam', speed: 2 };
   assert.deepEqual(sceneEffectFor(event, config), stages.scene);

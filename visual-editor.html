@@ -31,6 +31,8 @@
     <div class="toolbar">
       <nav aria-label="配置类型">
         <button type="button" class="tab" data-type="skill-effects" aria-pressed="true" disabled>技能特效</button>
+        <button type="button" class="tab" data-type="summon-models" aria-pressed="false" disabled>召唤物管理</button>
+        <button type="button" class="tab" data-type="transformation-models" aria-pressed="false" disabled>变身管理</button>
         <button type="button" class="tab" data-type="spec-models" aria-pressed="false" disabled>专精模型</button>
         <button type="button" class="tab" data-type="spec-equipment" aria-pressed="false" disabled>装备管理</button>
       </nav>
@@ -41,6 +43,7 @@
         <div class="fields" id="configuration-fields">
           <label class="field" id="spec-field">职业专精<select id="spec"></select></label>
           <div id="effect-fields">
+            <div class="skill-combo"><strong>核心连招</strong><p id="spec-combo" class="help"></p></div>
             <label class="field">技能<select id="skill"></select></label>
             <p id="no-stage" class="help" hidden>该技能没有可配置的特效阶段。</p>
             <fieldset id="stage-fields">
@@ -60,7 +63,19 @@
                 <label class="field" id="fx-color-field" hidden>颜色<input id="fx-color" type="text" spellcheck="false" autocomplete="off" placeholder="#RRGGBB"></label>
               </div>
             </fieldset>
+            <div class="actions skill-model-links" id="skill-model-links" hidden>
+              <button type="button" id="manage-summon" hidden>管理召唤物</button>
+              <button type="button" id="manage-transformation" hidden>管理变身</button>
+            </div>
           </div>
+          <fieldset id="skill-model-fields" hidden>
+            <label class="field"><span id="skill-model-label"></span><select id="skill-model"></select></label>
+            <p id="summon-action" class="help" hidden></p>
+            <div class="paired">
+              <label class="field">整体比例<input id="skill-model-scale" type="number" step="0.01" inputmode="decimal"></label>
+              <label class="field">主体颜色<input id="skill-model-color" type="text" spellcheck="false" autocomplete="off" placeholder="#RRGGBB"></label>
+            </div>
+          </fieldset>
           <fieldset id="model-fields" hidden>
             <legend>模型外观</legend>
             <label class="field">常驻形态<select id="form"></select></label>
@@ -139,7 +154,7 @@
           <label class="pose" id="gear-form-field" hidden>形态<select id="gear-form">
             <option value="battle">战场形态</option><option value="fitting">人形试穿</option>
           </select></label>
-          <label class="pose">动作<select id="pose">
+          <label class="pose" id="pose-field">动作<select id="pose">
             <option value="idle">站立</option><option value="walk">行走</option>
             <option value="cast">施法</option><option value="instant">瞬发施法</option><option value="strike">攻击</option>
             <option value="summon">召唤坐骑</option><option value="ride">骑乘</option>
