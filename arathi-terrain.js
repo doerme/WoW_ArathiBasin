@@ -15,6 +15,7 @@
 
 const ARATHI_SCALE = 2;
 const ARATHI_HEIGHT_UNIT = YARD;
+const ARATHI_FLAG_RADIUS = 14 * YARD;
 const ARATHI_REFERENCE_HEIGHTS = { bs: 0, mill: 56, mine: -66, st: 1, farm: 1, p: 2, e: 2 };
 const ARATHI_WATER_COST = 1.5;
 const layoutHeight = height => height * ARATHI_HEIGHT_UNIT / ARATHI_SCALE;
@@ -902,7 +903,15 @@ const ArathiMap = (() => {
   return {
     field: { w: toWorld(FIELD.w), h: toWorld(FIELD.h) },
     heightCell: toWorld(HG_CELL),
-    nodes: NODES.map(worldSite),
+    nodes: NODES.map(site => {
+      const x = site.x + site.r * 0.45;
+      // 铁匠铺的旗杆与南北桥等距，避免开局竞速偏向一侧。
+      const y = site.id === 'bs' ? site.y : site.y - site.r * 0.45;
+      return {
+        ...worldSite(site),
+        flag: { ...worldPoint({ x, y }), r: ARATHI_FLAG_RADIUS, layer: heightAt(x, y) },
+      };
+    }),
     bases: { p: worldSite(BASES.p), e: worldSite(BASES.e) },
     graveyards: Object.fromEntries(Object.entries(ARATHI_GRAVEYARDS).map(([id, site]) => [id, worldPoint(site)])),
     ramps: [...ramps.values()],

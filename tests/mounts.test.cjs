@@ -278,7 +278,7 @@ test('右斜坡宽度内可以骑乘上下，路肩到谷底连续降高', () =>
 test('开旗、拾旗和归还己旗的结算会先取消坐骑', () => {
   const arathi = start(ArathiRules);
   const node = arathi.nodes.find(n => n.id === 'st');
-  const capper = soldier(arathi, node);
+  const capper = soldier(arathi, node.flag);
   capper.mounted = true;
   arathi.beginCap(node, capper);
   assert.equal(capper.capNode, node);

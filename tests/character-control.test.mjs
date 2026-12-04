@@ -641,9 +641,10 @@ test('入局角色跟随改派的墓地，连续阵亡和同帧复活均可恢�
 test('接管单位可在阿拉希站定开旗，移动后取消', () => {
   const { sim, actor } = setup();
   const node = sim.nodes.find(node => node.owner !== 'p');
-  Object.assign(actor, { x: node.x, y: node.y, task: -1 });
+  Object.assign(actor, { x: node.flag.x, y: node.flag.y, task: -1 });
   sim.updateUnit(actor, 1 / 60);
   assert.equal(actor.capNode, node);
+  sim.t += 1 / 60;
   sim.updateNodes(1 / 60);
   assert.ok(actor.capT > 0);
   sim.setControlInput(1, 0);
@@ -715,7 +716,7 @@ test('起跳取消读条或开旗，落地后能再次开旗', () => {
   advanceControlled(sim, actor, 0.5);
 
   const node = sim.nodes.find(node => node.owner !== 'p');
-  Object.assign(actor, { x: node.x, y: node.y, task: -1 });
+  Object.assign(actor, { x: node.flag.x, y: node.flag.y, task: -1 });
   advanceControlled(sim, actor, 0.05);
   assert.equal(actor.capNode, node);
   sim.queueControlJump();

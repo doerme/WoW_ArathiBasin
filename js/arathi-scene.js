@@ -341,7 +341,7 @@ const ArathiScene = {
 
     /* 旗帜：每据点一根旗杆，旗面颜色随 owner 变 */
     const poleMat = new THREE.MeshLambertMaterial({ color: 0x2c2618 });
-    for (const n of NODES) {
+    for (const { id, flag: site } of ArathiMap.nodes) {
       const g = new THREE.Group();
       const pole = new THREE.Mesh(new THREE.CylinderGeometry(1.2, 1.6, 58, 6), poleMat);
       pole.position.y = 29;
@@ -350,10 +350,10 @@ const ArathiScene = {
       const flag = new THREE.Mesh(new THREE.PlaneGeometry(20, 12), flagMat);
       flag.position.set(10, 50, 0);
       g.add(flag);
-      const x = n.x + n.r * 0.55, z = n.y - n.r * 0.55;
+      const x = site.x / ARATHI_SCALE, z = site.y / ARATHI_SCALE;
       g.position.set(x, this.groundY(x, z), z);
       this.landscape.add(g);
-      this.flagMeshes.set(n.id, { group: g, flag, mat: flagMat });
+      this.flagMeshes.set(id, { group: g, flag, mat: flagMat });
     }
 
     /* 双方营地：地面圈 + 大旗 */
@@ -386,8 +386,7 @@ const ArathiScene = {
   update(sim, now) {
     for (const n of sim.nodes) {
       const fm = this.flagMeshes.get(n.id);
-      /* 占领确认期：旗已经被突袭方开走但还没守满，旗面先换成突袭方的颜色，
-         和 2D 版 draw.js 的「旗已易手、守 N 秒」是同一套语义。 */
+      // 确认期间旗帜显示突袭方，反夺成功后恢复原守方的颜色。
       const shown = n.assaultBy || n.owner;
       if (fm && fm.mat.userData.owner !== shown) {
         fm.mat.userData.owner = shown;
@@ -419,14 +418,14 @@ const ArathiScene = {
         );
         this.placeGroundRing(ring, n.x, n.y);
         grp.add(ring);
-        const inner = new THREE.Mesh(
-          new THREE.RingGeometry(n.r * 0.72, n.r * 0.75, 112),
-          new THREE.MeshBasicMaterial({ color: 0xf0c96a, transparent: true, opacity: 0.0, side: THREE.DoubleSide })
+        const capture = new THREE.Mesh(
+          new THREE.RingGeometry(n.flag.r * 0.9, n.flag.r, 96),
+          new THREE.MeshBasicMaterial({ color: 0xf0c96a, transparent: true, opacity: 0.82, side: THREE.DoubleSide })
         );
-        this.placeGroundRing(inner, n.x, n.y);
-        grp.add(inner);
+        this.placeGroundRing(capture, n.flag.x, n.flag.y);
+        grp.add(capture);
         this.mapRoot.add(grp);
-        this.nodeRings.set(n.id, { grp, ring, inner });
+        this.nodeRings.set(n.id, { ring, capture });
       }
     }
     const t = now / 1000;
@@ -437,14 +436,11 @@ const ArathiScene = {
       const shown = n.assaultBy || n.owner;
       const c = shown === 'p' ? 0x5b9bd8 : shown === 'e' ? 0xc4553c : 0xd0ba84;
       nr.ring.material.color.set(c);
-      nr.ring.material.opacity = shown ? 0.55 : 0.42;
-      // 争夺中 / 守旗确认期：内环闪
       const contested = n.pIn > 0 && n.eIn > 0;
       const confirming = !!n.assaultBy && n.assaultUntil > sim.t;
-      nr.inner.material.color.set(c);
-      nr.inner.material.opacity = contested
-        ? 0.3 + 0.3 * Math.sin(t * 7)
-        : (confirming ? 0.22 + 0.3 * Math.sin(t * 11) : 0);
+      nr.ring.material.opacity = contested ? 0.42 + 0.12 * Math.sin(t * 7) : 0.28;
+      nr.capture.material.color.set(n.capSide === 'p' ? 0x8ec4ef : n.capSide === 'e' ? 0xe39a80 : 0xf0c96a);
+      nr.capture.material.opacity = confirming ? 0.78 + 0.15 * Math.sin(t * 9) : 0.82;
     }
   },
 

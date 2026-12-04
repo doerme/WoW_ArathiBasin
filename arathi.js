@@ -1,17 +1,12 @@
 /* ==========================================================
    模拟器：15 v 15 开旗战（规则对齐经典阿拉希盆地，时间尺度约 1:5）
 
-   据点不是「站圈里慢慢涨」，而是真的要有人站在旗边把旗开出来：
-     · 开旗要连续读条，中途被打就断，进度掉一半
-     · 点里只要有敌人站着，旗就开不了，必须先清场
-     · 开完旗并非立刻易主：进入「占领确认期」（真实 60 秒 → 12 秒），
-       期间不出产资源；原守方在期内重新开旗可把旗「还原」，
-       确认期守满才算完全占领、开始产出 —— 突袭的成果要守得住才算数
-   资源：真实阿拉希 2000 获胜、每 5 秒按「点数 × 5」跳一跳，点与点等价；
-   本图压缩成每秒一跳、每点每跳 5。占不满三个点就攒不到 2000 ——
-   「三点是生命线」是机制保证的，不是口号。
-   复活：10 秒一波。阵亡者前往最近的己方据点墓地等待，没有可用据点时回基地墓地。
-   据点被突袭时墓地立即停用，等待复活的单位转去另一处墓地，沿用同一波倒计时。
+   旗杆 14 码内同层站定可开旗。每个人独立读条，受伤或离开范围后进度清零。
+   开旗后有 12 秒确认期，其间暂停产分和墓地服务。原守方可读条反夺，
+   成功后立即恢复控制。确认期结束后，突袭方取得据点。
+   各稳定占领的据点每秒产出 5 点资源。
+   复活每 10 秒一波。基地和稳定占领的墓地按到阵亡处的通行代价比较。
+   墓地失守时，等待队列统一从原墓地改派，沿用同一波倒计时。
    行军沿桥或外岸小道进行，浅水减速，深水阻挡移动。
    ========================================================== */
 
@@ -115,6 +110,79 @@ function arathiObstacleRoute(unit, goal, waypoints, avoidLake = false) {
   return [];
 }
 
+// 把徒步路线换算成等效平地距离，坡道和浅水沿用行军代价。
+function arathiGroundCost(from, to) {
+  if (!ArathiMap.clearSegment(from, to)) return Infinity;
+  const dx = to.x - from.x, dy = to.y - from.y;
+  const length = Math.hypot(dx, dy);
+  if (!length) return 0;
+  const steps = Math.ceil(length / ArathiMap.heightCell);
+  let cost = 0;
+  for (let i = 0; i < steps; i++) {
+    const t = (i + 0.5) / steps;
+    const point = { x: from.x + dx * t, y: from.y + dy * t };
+    cost += (length / steps) / walkingSpeedFactor(point, dx / steps, dy / steps,
+      ArathiMap.layerAt(point.x, point.y));
+  }
+  return cost;
+}
+
+let arathiGraveyardRoutes;
+function buildArathiGraveyardRoutes() {
+  const { graveyards, detourPoints, bridges, islandShallows } = ArathiMap;
+  const points = [...new Map([
+    ...Object.values(graveyards), ...detourPoints, ...islandShallows,
+    ...bridges.flatMap(b => [{ x: b.x1, y: b.y1 }, { x: b.x2, y: b.y2 }]),
+  ].map(point => [point.x + ',' + point.y, point])).values()];
+  const links = points.map(() => []);
+  // 桥头、坡口、外岸路点及墙角均来自地图。长途利用相连的短路段。
+  for (let from = 0; from < points.length; from++) {
+    for (let to = from + 1; to < points.length; to++) {
+      const a = points[from], b = points[to];
+      if (dist(a.x, a.y, b.x, b.y) > 320 * ARATHI_SCALE) continue;
+      const forward = arathiGroundCost(a, b);
+      if (Number.isFinite(forward)) links[from].push({ to, cost: forward });
+      const reverse = arathiGroundCost(b, a);
+      if (Number.isFinite(reverse)) links[to].push({ to: from, cost: reverse });
+    }
+  }
+  const fromGraveyard = Object.fromEntries(Object.entries(graveyards).map(([id, graveyard]) => {
+    const origin = points.findIndex(point => point.x === graveyard.x && point.y === graveyard.y);
+    const costs = points.map(() => Infinity);
+    const visited = points.map(() => false);
+    costs[origin] = 0;
+    for (let step = 0; step < points.length; step++) {
+      let next = -1, best = Infinity;
+      for (let i = 0; i < points.length; i++) {
+        if (!visited[i] && costs[i] < best) { next = i; best = costs[i]; }
+      }
+      if (next === -1) break;
+      visited[next] = true;
+      for (const { to, cost } of links[next]) {
+        costs[to] = Math.min(costs[to], best + cost);
+      }
+    }
+    return [id, costs];
+  }));
+  return { points, fromGraveyard };
+}
+
+function closestArathiGraveyard(ids, destination) {
+  if (ids.length === 1) return ids[0];
+  const { points, fromGraveyard } = arathiGraveyardRoutes;
+  let closest = ids[0], best = Infinity;
+  for (let i = 0; i < points.length; i++) {
+    let id = closest, approach = best;
+    for (const candidate of ids) {
+      const cost = fromGraveyard[candidate][i];
+      if (cost < approach) { id = candidate; approach = cost; }
+    }
+    if (approach >= best) continue;
+    const total = approach + arathiGroundCost(points[i], destination);
+    if (total < best) { closest = id; best = total; }
+  }
+  return closest;
+}
 
 var ArathiRules = {
   battlefield: 'arathi',
@@ -139,12 +207,8 @@ var ArathiRules = {
       unit.state = 'capture';
       return true;
     }
-    const node = this.nodes.find(n => Math.hypot(unit.x - n.x, (unit.y - n.y) / 0.86) <= n.r * 0.95
-      && this.canCapture(unit, n));
-    if (!node) return false;
-    unit.state = 'capture';
-    this.beginCap(node, unit);
-    return true;
+    const node = this.nodes.find(n => this.canCapture(unit, n));
+    return node ? this.beginCap(node, unit) : false;
   },
   prepareKnockback(source, target, distance) {
     return this.knockOff(source, target, distance) ? { x: target.x, y: target.y } : null;
@@ -200,17 +264,17 @@ var ArathiRules = {
   beforeProjectiles(dt) { this.updateNodes(dt); },
 
   resetObjectives() {
+    arathiGraveyardRoutes ??= buildArathiGraveyardRoutes();
     this.flags = null;
     this.resTick = 0.5;
     this.nodes = ArathiMap.nodes.map((n, i) => ({
-      i, id: n.id, name: n.name, x: n.x, y: n.y, r: n.r, w: n.w,
+      i, ...n,
       owner: null,
       /* capBy / capT / capNeed 现在只是「领先者聚合」，给 AI 和侧栏看；
          真正的进度在每个人的 u.capT 上。capCount 是同时读条的人数。 */
       capT: 0, capNeed: CAP_NEUTRAL, capBy: null, capSide: null, capCount: 0,
       capP: 0, capE: 0,     // 双方各自有多少人正在读条（竞速时多个人同时读）
-      // 占领确认期：旗已被人开走但还没守满确认期。assaultBy 是突袭方，
-      // 确认期内禁止任何人再开旗，到期才真正易主、开始产出资源
+      // 确认期间保留原归属，原守方可以反夺，双方都停用该点墓地。
       assaultBy: null, assaultUntil: 0,
       lockT: 0, failT: 0, doneT: 0, capAt: -99,
       pIn: 0, eIn: 0, pHidden: 0, eHidden: 0, stall: 0, v: 0,
@@ -226,26 +290,16 @@ var ArathiRules = {
   },
 
   graveyardAt(side, dx, dy) {
-    let closestId = side;
-    let closestDistance = Infinity;
-    for (const n of this.nodes) {
-      if (n.owner !== side || n.assaultBy) continue;
-      const graveyard = ArathiMap.graveyards[n.id];
-      const distance = dist(dx, dy, graveyard.x, graveyard.y);
-      if (distance < closestDistance) {
-        closestDistance = distance;
-        closestId = n.id;
-      }
-    }
-    return closestId;
+    const available = [side, ...this.nodes.filter(n => n.owner === side && !n.assaultBy).map(n => n.id)];
+    return closestArathiGraveyard(available, { x: dx, y: dy });
   },
 
   relocateGraveyardQueue(node) {
+    const waiting = this.units.filter(u => u.dead && u.respawnGraveyard === node.id);
+    if (!waiting.length) return;
     const { x, y } = ArathiMap.graveyards[node.id];
     const destination = this.graveyardAt(node.owner, x, y);
-    for (const u of this.units) {
-      if (u.dead && u.respawnGraveyard === node.id) u.respawnGraveyard = destination;
-    }
+    for (const u of waiting) u.respawnGraveyard = destination;
   },
 
   /* 换岗登记：所有 task 赋值走这里，留下「上次岗位 + 换岗时间」，
@@ -280,20 +334,17 @@ var ArathiRules = {
       // 潜行的人对敌方「看不见」：不算进回防人数，也不暴露开旗进度
       foeIn: Math.max(0, side === 'p' ? n.eIn - n.eHidden : n.pIn - n.pHidden),
       capping: (side === 'p' ? n.capP : n.capE) > 0,
-      foeCapping: (side === 'p' ? n.capE : n.capP) > 0
-        || (n.owner === side && n.assaultBy === foe),   // 确认期被突袭 = 旗正被人抢
-      frac: n.assaultBy ? 1 : n.capT / n.capNeed,
+      foeCapping: (side === 'p' ? n.capE : n.capP) > 0,
+      retakers: n.owner === side && n.assaultBy === foe
+        ? new Set(all.filter(u => u.manualYaw === undefined && this.canRetakeInTime(u, n))) : null,
+      frac: n.capT / n.capNeed,
       alarm: n.alarm[side] > this.t,
       alarmN: n.alarmN[side],
     }));
 
-    /* 钉岗：正在开旗的人不动；还在往湖心岛路上的进攻承诺也先钉住
-       （湖心岛来回二十多秒，两秒一重排的话人永远在半路上）。
-       但点一旦打下来，承诺当场失效 —— 这就是「开完旗瞬间分流」：
-       只按守点表留人，其余全部转机动，绝不原地蹲到变色。
-       （确认期不需要全员钉死：敌方确认期内开不了旗，期满必易主，
-       留护旗的两个人就够，其余继续推进 —— 全钉死就退回「等占领」了。） */
-    const urgent = st.some(s => s.own === side && (s.foeIn > 0 || s.foeCapping || s.alarm));
+    /* 正在开旗和正在进岛的单位留在当前岗位。确认期由来得及的原守方回防，
+       突袭方留人护旗。 */
+    const urgent = st.some(s => s.own === side && (s.foeIn > 0 || s.foeCapping || s.alarm || s.retakers?.size));
     const bsMine = st[NODE_BS].own === side;
     const locked = [];
     const list = [];
@@ -322,11 +373,12 @@ var ArathiRules = {
       const s = st[u.task];
       const n = this.nodes[u.task];
       if (!n || !s || s.own !== side || u.hp / u.maxHp <= 0.35) continue;
+      if (s.retakers && !s.retakers.has(u)) continue;
       let foeNear = false;
       for (const o of this.units) {
         if (!o.dead && o.side !== side && Math.hypot(o.x - n.x, o.y - n.y) < 240) { foeNear = true; break; }
       }
-      if (!(s.foeIn > 0 || s.foeCapping || s.alarm || foeNear)) continue;
+      if (!(s.retakers || s.foeIn > 0 || s.foeCapping || s.alarm || foeNear)) continue;
       const dcap = (NODE_DEF[n.id] || {}).max || 0;
       if (pinned[u.task] >= dcap + 2) continue;
       pinned[u.task] += 1;
@@ -343,7 +395,7 @@ var ArathiRules = {
        进攻 —— 这是修「全员死蹲到变色」的根。 */
     const defBase = this.nodes.map((n, i) => {
       const d = NODE_DEF[n.id];
-      if (!d || st[i].own !== side || d.max <= 0) return 0;
+      if (!d || st[i].own !== side || st[i].retakers || d.max <= 0) return 0;
       let need = d.min;
       // 铁匠铺是全图枢纽：中盘以后（或人手够、已经打起来）常驻 2 人
       if (n.id === 'bs' && (this.t > 30 || all.length >= 12 || st[i].foeIn > 0)) need = d.max;
@@ -362,7 +414,9 @@ var ArathiRules = {
       || (this.reinLvl[side] = this.nodes.map(() => ({ lvl: 0, upT: -999, dnT: -999, pend: 0 })));
     const defTotal = this.nodes.map((n, i) => {
       const d = NODE_DEF[n.id];
-      if (!d || st[i].own !== side) { rs[i].lvl = 0; rs[i].upT = -999; rs[i].dnT = -999; return 0; }
+      if (!d || st[i].own !== side || st[i].retakers) {
+        rs[i].lvl = 0; rs[i].upT = -999; rs[i].dnT = -999; return 0;
+      }
       let raw = 0;
       if (st[i].foeCapping) raw += 1;
       if (st[i].foeIn >= 2) raw += 1;
@@ -388,15 +442,12 @@ var ArathiRules = {
       if (defTotal[i] > quota[i]) quota[i] = defTotal[i];
     }
 
-    /* 4) 我方正在开的点（敌方点 / 确认期）—— 至少两个人护旗。
-       不只看 capBy：旗手一被打断 capBy 就清空，但进度还留着，
-       这时候正是最需要护旗、一口气按完的时候。
-       自家点不在这里堆人 —— 那里归守点表管。 */
+    /* 开旗和确认期间留人护旗。原守方的反夺岗位只分给来得及赶到的人。 */
     for (const s of st) {
+      if (s.retakers) quota[s.i] = Math.max(quota[s.i], Math.min(2, s.retakers.size));
       if (s.own === side) continue;
-      const opening = s.capping || (s.n.capSide === side && s.n.capT > 0.4)
-        || s.n.assaultBy === side;
-      if (opening) quota[s.i] = Math.max(quota[s.i], 2);
+      if (s.n.assaultBy === side) quota[s.i] = Math.max(quota[s.i], Math.min(4, 2 + s.foeIn));
+      else if (s.capping) quota[s.i] = Math.max(quota[s.i], 2);
     }
 
     /* 开局部署：别让家门口的近点把主力全吸走。
@@ -422,7 +473,7 @@ var ArathiRules = {
       /* 开局阵型同样服从守点表：已经开下来的点只留固定守军，
          其余人立刻去压下一个点，不许蹲在旗下等人来。 */
       for (let i = 0; i < open.length; i++) {
-        if (st[i].own === side) open[i] = Math.min(open[i], defTotal[i]);
+        if (st[i].own === side && !st[i].retakers) open[i] = Math.min(open[i], defTotal[i]);
       }
       let sum = open.reduce((a, b) => a + b, 0);
       if (sum > all.length) {
@@ -437,9 +488,7 @@ var ArathiRules = {
     }
 
     // 5) 剩下的全去抢点：挑两个最值得打的，主力压一个
-    // 修正「等据点完全占领」：确认期（assaultBy = 我方）的点已经开完旗、
-    // 谁也不能再开，守满 12 秒自动易主 —— 那里只需要守点表留的 2 个护旗手，
-    // 机动部队必须去下一个目标，不能再把主力压在旗下干等变色。
+    const reservePosts = st.filter(s => !s.retakers);
     let rest = all.length - quota.reduce((a, b) => a + b, 0);
     let cand = [];
     if (rest > 0) {
@@ -453,8 +502,7 @@ var ArathiRules = {
            主力被整批抽走，旗卡在半路。现在占优的点反过来加权，僵持惩罚
            只在「我方没占到人数优势」时才生效。 */
         const net = s.myIn - s.foeIn;
-        const opening = s.capping || (s.n.capSide === side && s.n.capT > 0.4)
-          || s.n.assaultBy === side;   // 确认期内：把旗守满才算拿下，继续压人
+        const opening = s.capping || (s.n.capSide === side && s.n.capT > 0.4);
         const sc = s.n.w * 36               // 点越肥越想打（铁匠铺是硬通货）
           - Math.max(0, -net) * 4.6         // 真以少打多才换软柿子
           + Math.min(3, Math.max(0, net)) * 6 // 人数占优的点压上打完
@@ -475,7 +523,7 @@ var ArathiRules = {
            每个点最多再放 4 个，多的往第三个点摊。守点表本身不变：
            常驻还是 1–2 人，不会退化成全员死蹲。 */
         const eb = ArathiMap.bases[foe];
-        const order = st.slice().sort((a, b) =>
+        const order = reservePosts.slice().sort((a, b) =>
           Math.hypot(a.n.x - eb.x, a.n.y - eb.y) - Math.hypot(b.n.x - eb.x, b.n.y - eb.y));
         for (const s2 of order) {
           if (rest <= 0) break;
@@ -484,7 +532,7 @@ var ArathiRules = {
           quota[s2.i] += take;
           rest -= take;
         }
-        if (rest > 0) quota[order[0].i] += rest;
+        if (rest > 0 && order.length) quota[order[0].i] += rest;
         rest = 0;
       } else {
         /* 主攻点粘性：第一名与上一轮主攻分差 < 10 时沿用旧目标。
@@ -538,6 +586,7 @@ var ArathiRules = {
     for (const u of list) {
       for (let i = 0; i < this.nodes.length; i++) {
         if (quota[i] <= assigned[i]) continue;
+        if (st[i].retakers && !st[i].retakers.has(u)) continue;
         pairs.push({ u, i, sc: this.postScore(u, st[i], hasHome) });
       }
     }
@@ -564,7 +613,9 @@ var ArathiRules = {
       for (let b = a + 1; b < moved.length; b++) {
         const u1 = moved[a], u2 = moved[b];
         if (!u1 || !u2) continue;
-        if (prevTask.get(u1.id) === u2.task && prevTask.get(u2.id) === u1.task) {
+        const before1 = prevTask.get(u1.id), before2 = prevTask.get(u2.id);
+        if (before1 === u2.task && before2 === u1.task
+            && (st[before1]?.retakers?.has(u1) ?? true) && (st[before2]?.retakers?.has(u2) ?? true)) {
           u1.task = prevTask.get(u1.id);
           u2.task = prevTask.get(u2.id);
           moved[a] = null; moved[b] = null;
@@ -577,7 +628,7 @@ var ArathiRules = {
        空点，单走型（敏锐贼 / 野德）优先；只在他原岗位还有别人时才抽，
        别把主攻点抽空。 */
     if (this.t >= 10) {
-      const spots = st.filter(s => s.own !== side && s.foeIn === 0)
+      const spots = st.filter(s => s.own !== side && !s.n.assaultBy && s.foeIn === 0)
         .sort((a, b) => b.n.w - a.n.w);
       const stealthers = list.filter(u => this.stealthOf(u))
         .sort((a, b) => {
@@ -606,9 +657,9 @@ var ArathiRules = {
     }
 
     // 还有没安排的人，一律补到主攻点
-    const extra = cand.length ? cand[0].s.i : NODE_BS;
+    const extra = cand[0]?.s.i ?? reservePosts.find(s => s.i === NODE_BS)?.i ?? reservePosts[0]?.i;
     for (const u of list) {
-      if (taken[u.id]) continue;
+      if (taken[u.id] || extra === undefined) continue;
       this.setTask(u, extra);
       commitBS(u, extra);
       taken[u.id] = 1;
@@ -768,6 +819,7 @@ var ArathiRules = {
 
     if (mine) {
       sc += 11 * tr.hold;
+      if (s.retakers) sc += 80;
       // 铁匠铺是湖心岛：刚打下来时人就在岛上，先让这几位守住旗，
       // 别在两秒一次的重排里一窝蜂散去别的点，留新兵在半路上赶
       if (s.i === NODE_BS && d < s.n.r * 2.4 && this.t - s.n.capAt < 16) sc += 30;
@@ -850,7 +902,7 @@ var ArathiRules = {
   /* ---------------- 单兵行为 ----------------
      打架优先于开旗：身边有敌人、或者刚被人打着，先还手解决掉；
      周围没威胁才轮到「离旗最近的那一个」去读条，其余人打掩护。
-     开旗的人挨打会被打断，掉一半进度，解决完敌人再接着开。 */
+     开旗的人挨打会被打断并清空进度。 */
   act(u, dt) {
     /* 泡水计时：走水路的时间要算在每一帧上，而不只是移动时。
        光记「泡了多久」不够 —— 从岸边游到湖心岛的沙滩要七八秒，
@@ -904,9 +956,9 @@ var ArathiRules = {
        chase 追杀 —— 谁动手就追出去弄死他。
        以前所有人都是「有敌人就先打完」，于是混战里旗永远开不动。 */
     const capStyle = (TRAITS[u.trait] || TRAITS.steady).cap || 'drive';
-    /* 这面旗值不值得我开：不是我的点，或者我的点正被敌人突袭（还原旗）。 */
-    const needCap = n.owner !== u.side || !!(n.assaultBy && n.assaultBy !== u.side);
-    const inCapRing = dc <= n.r * 0.95 && needCap;
+    const needCap = this.shouldOpenFlag(u, n);
+    const inCapRing = needCap && this.inFlagRange(u, n);
+    if (needCap && n.assaultBy) u.crate = null;
     if (!inCapRing && this.t - (u.capBreakT || 0) > 12) u.capBreak = 0;  // 离开旗圈一阵就把账清了
     let danger = false;
     if (tgt) {
@@ -970,7 +1022,7 @@ var ArathiRules = {
     }
 
     /* 混合职业：队友掉到阈值以下就补一口，但旗已经快开了就先开完——
-       读条治疗会把 capture 状态顶掉，进度直接断掉一半多。 */
+       读条治疗会中断开旗并清空进度。 */
     const capNow = u.state === 'capture' ? this.capNodeOf(u) : null;
     const capFrac = (capNow && u.capNeed) ? u.capT / u.capNeed : 0;
     /* 旗手站在待开旗圈里、身边没有贴脸威胁时，先把旗按完再谈治疗。
@@ -979,22 +1031,19 @@ var ArathiRules = {
        站在旗圈里无限读条，旗卡在半路没人推；指挥官一看「有人守 + 僵持」
        就把 2v1 占优的人抽去软柿子点 —— 伐木场开不下旗就跑农场是这个死循环。
        濒死（<35%）例外：命都快没了先保命。 */
-    const onFlag = !danger && dc <= n.r * 0.85 && needCap
-      && this.isCapper(u, n) && this.canCapture(u, n);
+    const onFlag = !danger && inCapRing && this.isCapper(u, n)
+      && (u.capNode === n || this.canCapture(u, n));
     const flagFirst = onFlag && u.hp / u.maxHp >= 0.35;
     /* 保命先于读条：治疗职业低血时以前会一直刷自己的圣光闪现，
        生存技能一次都放不出来。这里先给一次机会，不开才去读治疗。 */
     if (u.cd <= 0 && tgt && this.trySurvival(u, tgt, Math.hypot(tgt.x - u.x, tgt.y - u.y))) return;
     if (u.cd <= 0 && !flagFirst && capFrac < 0.3 && !this.healerKiteOrHeal(u, dt) && this.castHeal(u)) return;
 
-    if (!danger && this.t >= (u.fightHoldT || 0)
-        && dc <= n.r * 0.85 && needCap && this.canCapture(u, n) && this.isCapper(u, n)) {
+    if (onFlag && this.t >= (u.fightHoldT || 0)) {
       this.dismount(u);
-      if (u.state !== 'capture') u.capSince = this.t;
       u.state = 'capture';
       u.tgt = null;
-      u.face = u.x > n.x ? -1 : 1;
-      if (dc > n.r * 0.34) this.moveTo(u, n.x, n.y, dt, 0.7, true);
+      u.face = u.x > n.flag.x ? -1 : 1;
       return;
     }
 
@@ -1095,16 +1144,19 @@ var ArathiRules = {
       }    }
 
     const st = this.playerStyle(u);
-    if (dc > n.r * 0.6) {
+    const goal = this.flagDestination(u, n, needCap);
+    const arrived = goal === n.flag ? this.inFlagRange(u, n) : dc <= n.r * 0.6;
+    if (!arrived) {
       u.state = 'move';
       /* 修改点（硬安全规则·大团规避）：敌方大团挡在去任务点的路上时
          不强行穿团接战，横向绕到人少的另一侧；没挡路就照常直达。 */
-      const det = this.detourTo(u, n.x, n.y);
-      if (!tgt && this.prepareMount(u, dc - n.r * 0.85)) return;
+      const det = this.detourTo(u, goal.x, goal.y);
+      const remaining = goal === n.flag ? dist(u.x, u.y, goal.x, goal.y) - goal.r : dc - n.r * 0.85;
+      if (this.prepareMount(u, remaining)) return;
       this.moveTo(u, det.x, det.y, dt, st ? st.moveMul : 1);      u.wx = det.x; u.wy = det.y;
     } else {
       u.state = 'hold';
-      this.wander(u, n, dt, st ? st.hold : 1);
+      this.wander(u, goal, dt, st ? st.hold : 1);
     }
   },
 
@@ -1170,24 +1222,66 @@ var ArathiRules = {
     if (u.capNode === n) return true;          // 已经在读，继续读自己的
     if (!this.isHealer(u)) return true;
     for (const o of this.units) {
-      if (o === u || o.dead || o.side !== u.side || o.task !== n.i) continue;
-      if (Math.hypot(o.x - n.x, o.y - n.y) <= n.r * 0.95) return false;
+      if (o.side !== u.side || o.task !== n.i || this.isHealer(o)) continue;
+      if (o.capNode === n || this.canCapture(o, n)) return false;
     }
     return true;
   },
 
-  /* 能不能开这个旗
-     参与条件只有三条：进圈、活着、没有硬控（硬控在 updateNodes 里挡）。
-     不再比较双方人数 —— 人少也可以硬抢，被不被打算它自己的事。 */
+  inFlagRange(u, n) {
+    const flag = n.flag;
+    return dist(u.x, u.y, flag.x, flag.y) <= flag.r + 1e-9
+      && ArathiMap.layerAt(u.x, u.y) === flag.layer
+      && ArathiMap.clearSegment(u, flag);
+  },
+
+  flagOpenTo(n, side) {
+    return n.assaultBy ? n.owner === side : n.owner !== side;
+  },
+
+  flagControlUntil(u) {
+    return Math.max(u.ccT || 0, u.cycloneT || 0, u.blindT || 0, u.dissolveT || 0);
+  },
+
   canCapture(u, n) {
-    /* 旗刚被开完：确认期（旗帜重置）内谁也不能再开，双方一起等重置。
-       以前原守方能在期内回开还原，现在按竞速规则统一禁止。 */
-    if (n.assaultBy) return false;
-    if (n.owner === u.side) return false;          // 已经是我方的点
-    if (n.lockT > 0) return false;                 // 刚开完的短暂冷却
-    if (u.capLockT > this.t) return false;         // 自己刚被打断，短暂不能再开
-    if (ArathiMap.layerAt(u.x, u.y) !== ArathiMap.layerAt(n.x, n.y)) return false;  // 不在同一层，够不着旗
-    return true;
+    return !u.dead && !u.castKind && this.t >= this.flagControlUntil(u)
+      && n.lockT <= 0 && !(u.capLockT > this.t)
+      && this.flagOpenTo(n, u.side) && (!n.assaultBy || this.t < n.assaultUntil)
+      && this.inFlagRange(u, n);
+  },
+
+  canRetakeInTime(u, n, delay = 0) {
+    if (u.dead || !n.assaultBy || n.owner !== u.side) return false;
+    const channel = (u.capNode === n ? u.capNeed - u.capT : CAP_ENEMY) / (u.capBoost || 1);
+    const ready = Math.max(this.t + delay, this.flagControlUntil(u), u.castKind ? u.castT : 0);
+    const latestStart = n.assaultUntil - channel;
+    if (Math.max(ready, u.capLockT || 0) > latestStart + 1e-9) return false;
+    if (this.inFlagRange(u, n)) return true;
+    const { x, y, r } = n.flag;
+    const distance = dist(u.x, u.y, x, y);
+    const speed = u.speed * FOOT_SPEED;
+    const travelTime = latestStart - Math.max(ready, u.rootT || 0);
+    if (Math.max(0, distance - r) > travelTime * speed) return false;
+    const fraction = distance > r ? (distance - r + 1) / distance : 1;
+    const edge = { x: u.x + (x - u.x) * fraction, y: u.y + (y - u.y) * fraction };
+    const goal = ArathiMap.layerAt(edge.x, edge.y) === n.flag.layer ? edge : n.flag;
+    return arathiGroundCost(u, goal) <= travelTime * speed;
+  },
+
+  shouldOpenFlag(u, n) {
+    return u.capNode === n || (this.flagOpenTo(n, u.side)
+      && (!n.assaultBy || this.canRetakeInTime(u, n)));
+  },
+
+  flagDestination(u, n, opening = this.shouldOpenFlag(u, n)) {
+    return opening || n.assaultBy === u.side || (!n.assaultBy && this.isDefender(u, n)) ? n.flag : n;
+  },
+
+  lineTarget(u) {
+    const target = Simulation.lineTarget.call(this, u);
+    const n = target && this.nodes[target.node];
+    if (!n || this.flagDestination(u, n) !== n.flag) return target;
+    return { ...target, x: n.flag.x, y: n.flag.y, r: n.flag.r };
   },
 
   hotZone(u) {
@@ -1420,8 +1514,7 @@ var ArathiRules = {
        圈里的人赶出去（或顶着挨）就回去接着开，绝不追出圈外。
        追杀型不受这个限制 —— 谁动手就追谁。 */
     let ringR = 0;
-    if ((tr.cap || 'drive') !== 'chase' && n.owner !== u.side
-        && Math.hypot(u.x - n.x, u.y - n.y) <= n.r * 0.95 && this.canCapture(u, n)) {
+    if ((tr.cap || 'drive') !== 'chase' && this.canCapture(u, n)) {
       ringR = n.r + 14;
     }
 
@@ -1447,7 +1540,7 @@ var ArathiRules = {
     }
 
     /* 视野里有人在开旗（不管是哪个点），先打他。
-       打断一次进度掉一半多，比在原地多砍两下前排有价值得多；
+       打断可以清空对方的开旗进度。
        以前只认「自己任务点的那面旗」，所以路过看到别人开旗基本不理会。 */
     const opener = ringR ? null : this.flagOpenerNear(u);
     if (opener) return opener;
@@ -2453,12 +2546,11 @@ var ArathiRules = {
   updateNodes(dt) {
     for (const n of this.nodes) {
       let pIn = 0, eIn = 0, pHidden = 0, eHidden = 0;
+      const groundLayer = ArathiMap.layerAt(n.x, n.y);
       for (const u of this.units) {
-        if (u.dead) continue;
-        if (Math.hypot(u.x - n.x, (u.y - n.y) / 0.86) <= n.r) {
-          if (u.side === 'p') { pIn++; if (!this.seenBySide(u, 'e')) pHidden++; }
-          else { eIn++; if (!this.seenBySide(u, 'p')) eHidden++; }
-        }
+        if (u.dead || dist(u.x, u.y, n.x, n.y) > n.r || ArathiMap.layerAt(u.x, u.y) !== groundLayer) continue;
+        if (u.side === 'p') { pIn++; if (!this.seenBySide(u, 'e')) pHidden++; }
+        else { eIn++; if (!this.seenBySide(u, 'p')) eHidden++; }
       }
       n.pIn = pIn; n.eIn = eIn; n.pHidden = pHidden; n.eHidden = eHidden;
 
@@ -2470,65 +2562,38 @@ var ArathiRules = {
       if (n.failT > 0) n.failT -= dt;
       if (n.doneT > 0) n.doneT -= dt;
 
-      // 占领确认期守满：完全占领，开始产出资源
-      if (n.assaultBy && this.t >= n.assaultUntil) {
-        const w = n.assaultBy;
-        n.owner = w;
+      // 结算到截止时刻，刚好读完的反夺有效。
+      const capEnd = n.assaultBy ? Math.min(this.t, n.assaultUntil) : this.t;
+      for (const u of this.units) {
+        if (u.capNode !== n) continue;
+        if (u.dead || u.castKind || this.t < this.flagControlUntil(u) || u.state !== 'capture'
+            || (u.manualYaw === undefined && u.task !== n.i)
+            || !this.flagOpenTo(n, u.side) || !this.inFlagRange(u, n)) {
+          this.cancelUnitCap(u, false);
+          continue;
+        }
+        const elapsed = Math.max(0, capEnd - Math.max(this.t - dt, u.capSince));
+        u.capT += elapsed * (u.capBoost || 1);
+        if (u.capT + 1e-9 >= u.capNeed) {
+          this.finishCap(n, u);
+          break;
+        }
+      }
+
+      if (n.assaultBy && this.t + 1e-9 >= n.assaultUntil) {
+        this.cancelCap(n, false);
+        n.owner = n.assaultBy;
         n.assaultBy = null; n.assaultUntil = 0;
         n.capAt = this.t;
-        this.allocTimer = 0;   // 新点到手：按守点表留人，其余转机动
-        this.pushEvent((w === 'p' ? '联盟' : '部落') + '完全占领 · ' + n.name);
+        this.allocTimer = 0;
+        this.pushEvent((n.owner === 'p' ? '联盟' : '部落') + '完全占领 · ' + n.name);
       }
 
-      /* 开旗竞速：每个人读自己的一条进度，同阵营/敌方同时在读、互不共享。
-         谁先读完谁拿旗，其余人的读条立刻清空。 */
-      if (n.assaultBy) {
-        /* 确认期（旗帜重置中）：谁都别开，把还挂在旗上的读条全部清掉 */
-        for (const u of this.units) if (u.capNode === n) this.cancelUnitCap(u, false);
-      } else {
-        let lead = null, leadT = -1, cnt = 0, np = 0, ne = 0, finished = false;
-        for (const u of this.units) {
-          if (u.capNode !== n) continue;
-          if (u.dead) { this.cancelUnitCap(u, false); continue; }
-          const inRing = Math.hypot(u.x - n.x, (u.y - n.y) / 0.86) <= n.r;
-          const hardCC = this.t < (u.ccT || 0) || this.t < (u.cycloneT || 0)
-            || this.t < (u.blindT || 0);
-          /* 中断：离开旗圈 / 硬控 / 不再执行开旗 —— 只断自己这一条，
-             旁边的人继续读（敌人站在圈里本身不会打断谁）。 */
-          if (!inRing || hardCC || u.state !== 'capture' || (u.manualYaw === undefined && u.task !== n.i)) {
-            this.cancelUnitCap(u, false);
-            continue;
-          }
-          u.capT += dt * (u.capBoost || 1);
-          cnt++;
-          if (u.side === 'p') np++; else ne++;
-          if (u.capT > leadT) { leadT = u.capT; lead = u; }
-          if (u.capT >= u.capNeed) { this.finishCap(n, u); finished = true; break; }
-        }
-        if (!finished) {
-          n.capCount = cnt;
-          n.capP = np; n.capE = ne;
-          n.capBy = lead ? lead.id : null;
-          n.capSide = lead ? lead.side : null;
-          n.capT = lead ? lead.capT : 0;
-          n.capNeed = lead ? lead.capNeed : CAP_NEUTRAL;
-
-          /* 新的人随时可以加入竞速（不排他）：条件满足就起自己的一条 */
-          if (n.lockT <= 0) {
-            for (const u of this.units) {
-              if (u.dead || u.capNode || u.manualYaw !== undefined || u.state !== 'capture' || u.task !== n.i) continue;
-              if (u.capLockT > this.t) continue;
-              if (Math.hypot(u.x - n.x, (u.y - n.y) / 0.86) > n.r * 0.95) continue;
-              if (this.t < (u.ccT || 0) || this.t < (u.cycloneT || 0) || this.t < (u.blindT || 0)) continue;
-              if (this.canCapture(u, n)) this.beginCap(n, u);
-            }
-          }
-        }
+      for (const u of this.units) {
+        if (u.manualYaw !== undefined || u.state !== 'capture' || u.task !== n.i) continue;
+        this.beginCap(n, u);
       }
-
-      // 兼容旧的进度显示：v > 0 联盟在推，v < 0 部落在推（取领先者）
-      const frac = n.capBy ? Math.min(1, n.capT / n.capNeed) : 0;
-      n.v = n.capSide === 'p' ? frac : n.capSide === 'e' ? -frac : 0;
+      this.refreshCapLead(n);
     }
 
     /* 资源结算：真实阿拉希每 5 秒按「点数 × 5」跳一跳，点与点等价
@@ -2547,20 +2612,16 @@ var ArathiRules = {
   /* 起一条自己的开旗读条。固定时长（中立/敌方旗同样 3.6 秒），
      不受同圈人数影响、也不和别人的进度共享；capBoost 是职业被动。 */
   beginCap(n, u) {
-    if (!u || u.dead || u.capNode) return;
-    if (n.assaultBy || n.lockT > 0) return;
-    if (n.owner === u.side) return;
+    if (!u || u.capNode || !this.canCapture(u, n)) return false;
     this.dismount(u);
     if (u.stealth) this.breakStealth(u, 'cap');   // 开旗当场现形
+    u.state = 'capture';
     u.capNode = n;
     u.capT = 0;
     u.capNeed = n.owner === null ? CAP_NEUTRAL : CAP_ENEMY;
     u.capSince = this.t;
-    /* 节点聚合先跟上，UI / AI 立刻能看到这条进度 */
-    if (!n.capBy) {
-      n.capBy = u.id; n.capSide = u.side; n.capT = 0; n.capNeed = u.capNeed;
-    }
-    n.capCount = Math.max(n.capCount || 0, 1);
+    this.refreshCapLead(n);
+    return true;
   },
 
   /* 中断某个人的开旗：自己的进度清零、头顶条消失，其他人照常继续。 */
@@ -2577,7 +2638,7 @@ var ArathiRules = {
     this.refreshCapLead(n);
     if (byHit) {
       n.failT = 0.9;   // 2D 旗点红圈闪一下：这条被打断了
-      this.fx.push({ kind: 'break', x: n.x, y: n.y - 30, t: 0 });
+      this.fx.push({ kind: 'break', x: n.flag.x, y: n.flag.y - 30, t: 0 });
       if (frac > 0.28) this.pushEvent('开旗被打断 · ' + n.name);
     }
   },
@@ -2597,6 +2658,8 @@ var ArathiRules = {
     n.capSide = lead ? lead.side : null;
     n.capT = lead ? lead.capT : 0;
     n.capNeed = lead ? lead.capNeed : CAP_NEUTRAL;
+    const frac = Math.min(1, n.capT / n.capNeed);
+    n.v = n.capSide === 'p' ? frac : n.capSide === 'e' ? -frac : 0;
   },
 
   /* 兼容旧接口：打断这面旗上的所有人（技能/旧调用仍可用） */
@@ -2609,8 +2672,7 @@ var ArathiRules = {
     for (const u of this.units) if (u.capNode === n) this.cancelUnitCap(u, !!byHit);
   },
 
-  /* 有人读完了：旗立刻归他的阵营，其他所有人的读条全部终止、头顶条清空。
-     仍保留占领确认期（旗帜重置）：期间谁都不能再开，守满才真正易主并产出。 */
+  // 开旗成功后等待确认。原守方反夺成功时直接恢复控制。
   finishCap(n, winner) {
     const side = winner ? winner.side : n.capSide;
     if (!side) return;
@@ -2619,22 +2681,22 @@ var ArathiRules = {
       if (u.capNode !== n) continue;
       u.capNode = null; u.capT = 0; u.capNeed = 0;
     }
-    n.capT = 0; n.capSide = null; n.capBy = null; n.capNeed = CAP_NEUTRAL;
-    n.capCount = 0; n.capP = 0; n.capE = 0; n.capStealth = false;
-    n.lockT = 1.6; n.doneT = 1.6; n.capAt = this.t;
-    this.allocTimer = 0;    // 开完旗当帧重排：只留守点表的人，其余立刻转机动
+    this.refreshCapLead(n);
+    n.capStealth = false;
+    n.doneT = 1.6; n.capAt = this.t;
+    this.allocTimer = 0;
+    this.fx.push({ kind: 'cap', x: n.flag.x, y: n.flag.y, t: 0, side, r: n.flag.r });
     if (n.owner === side) {
-      /* 理论上 canCapture 已经拦住「开自己的旗」，这里只做兜底 */
       n.assaultBy = null; n.assaultUntil = 0;
-      this.fx.push({ kind: 'cap', x: n.x, y: n.y, t: 0, side, r: n.r });
-      this.pushEvent((side === 'p' ? '联盟' : '部落') + '守住' + n.name);
+      n.lockT = 1.6;
+      this.pushEvent((side === 'p' ? '联盟' : '部落') + '成功反夺 · ' + n.name);
     } else {
-      /* 开旗成功 ≠ 完全占领：进入占领确认期，不出产资源。
-         确认期内双方都不能再开，守满 ASSAULT_WINDOW 才真正易主。 */
       n.assaultBy = side;
       n.assaultUntil = this.t + ASSAULT_WINDOW;
-      if (n.owner) this.relocateGraveyardQueue(n);
-      this.fx.push({ kind: 'cap', x: n.x, y: n.y, t: 0, side, r: n.r });
+      if (n.owner) {
+        this.relocateGraveyardQueue(n);
+        this.cmdThinkT[n.owner] = this.t;
+      }
       this.pushEvent((side === 'p' ? '联盟' : '部落') + '率先开旗 · ' + n.name
         + '，' + ASSAULT_WINDOW + ' 秒内守住才算数');
     }
@@ -2644,7 +2706,10 @@ var ArathiRules = {
     const n = this.nodes[u.task] || this.nodes[NODE_BS];
     if (u.side !== 'p') return '';
 
-    if (u.capNode) return '开旗 ' + Math.round(100 * Math.min(1, u.capT / u.capNeed)) + '%';
+    if (u.capNode) {
+      const action = u.capNode.assaultBy ? '反夺 ' : '开旗 ';
+      return action + Math.round(100 * Math.min(1, u.capT / u.capNeed)) + '%';
+    }
     if (u.stealth) return '潜行 · ' + n.name;
     if (u.state === 'capture') return '就位 ' + n.name;
     if (u.kiting) return '风筝 · 边打边退';

@@ -25,6 +25,19 @@ const WATER_LEVEL = layoutWaterLevel * ARATHI_SCALE;
 const world = (x, y) => ({ x: x * ARATHI_SCALE, y: y * ARATHI_SCALE });
 const dt = 1 / 60;
 const node = id => NODES.find(n => n.id === id);
+const objective = id => Sim.nodes.find(n => n.id === id);
+
+function advanceObjectives(seconds) {
+  Sim.t += seconds;
+  Sim.updateNodes(seconds);
+}
+
+function unitAt(side, point, task) {
+  const unit = Sim.add(side, 'melee', 'steady', null, 'warrior');
+  Object.assign(unit, { x: point.x, y: point.y });
+  if (task !== undefined) unit.task = task;
+  return unit;
+}
 
 function walkTo(side, from, target, radius, hostileIsland = false) {
   Sim.reset();
@@ -103,9 +116,9 @@ test('河湾按新岸线判定水深和退水点，盆地外缘山坡参与实�
 
 test('镜像出生点到各自近点和铁匠铺的用时差不超过 1.5 秒', () => {
   for (const [alliance, horde] of [['st', 'farm'], ['mill', 'mine'], ['bs', 'bs']]) {
-    const first = node(alliance), second = node(horde);
-    const p = walkTo('p', BASES.p, first, first.r * 0.85);
-    const e = walkTo('e', BASES.e, second, second.r * 0.85);
+    const first = node(alliance).flag, second = node(horde).flag;
+    const p = walkTo('p', BASES.p, first, first.r);
+    const e = walkTo('e', BASES.e, second, second.r);
     assert.ok(Math.abs(p - e) <= 1.5, `${alliance}/${horde} 耗时为 ${p}/${e} 秒`);
   }
   for (const [from, to] of [['mill', 'st'], ['mine', 'farm'], ['bs', 'st'], ['bs', 'farm']]) {
@@ -146,21 +159,24 @@ test('伐木场上下坡、矿洞坡口和浅水采用对应的移动代价', ()
   }
 });
 
-test('开局从基地出生，阵亡时按己方墓地坐标选择最近据点', () => {
+test('开局从基地出生，阵亡按通行路线选择可用墓地，基地参与比较', () => {
   Sim.reset();
-  const blacksmith = Sim.nodes.find(n => n.id === 'bs');
-  const stables = Sim.nodes.find(n => n.id === 'st');
-  blacksmith.owner = stables.owner = 'p';
+  objective('bs').owner = objective('mine').owner = 'p';
   const unit = Sim.add('p', 'melee', 'steady', null, 'warrior');
   assert.ok(Math.hypot(unit.x - BASES.p.x, unit.y - BASES.p.y) <= 50);
-  Object.assign(unit, world(715, 250));
-  assert.ok(Math.hypot(unit.x - stables.x, unit.y - stables.y) <
-    Math.hypot(unit.x - blacksmith.x, unit.y - blacksmith.y));
+  Object.assign(unit, world(1087, 485));
+  const { bs, mine, p, e } = ARATHI_GRAVEYARDS;
+  assert.ok(Math.hypot(unit.x - bs.x, unit.y - bs.y) < Math.hypot(unit.x - mine.x, unit.y - mine.y));
   Sim.kill(unit, null);
-  assert.equal(unit.respawnGraveyard, 'bs');
+  assert.equal(unit.respawnGraveyard, 'mine');
+  objective('mine').assaultBy = 'e';
+  assert.equal(Sim.graveyardAt('p', unit.x, unit.y), 'bs');
 
-  const { bs, st } = ARATHI_GRAVEYARDS;
-  assert.equal(Sim.graveyardAt('p', (bs.x + st.x) / 2, (bs.y + st.y) / 2), 'bs');
+  objective('bs').owner = objective('mine').owner = null;
+  objective('farm').owner = 'p';
+  objective('st').owner = 'e';
+  assert.equal(Sim.graveyardAt('p', p.x, p.y), 'p');
+  assert.equal(Sim.graveyardAt('e', e.x, e.y), 'e');
 });
 
 test('七处墓地均在可通行地面，复活波落在墓地中心周围', () => {
@@ -221,20 +237,19 @@ test('开旗完成时转移失守墓地的队列，确认占领后墓地才对�
   const displaced = killAt('p', westOfSmith.x, westOfSmith.y);
   const teammate = killAt('p', blacksmith.x, blacksmith.y);
   const elsewhere = killAt('p', stables.x, stables.y);
-  const attacker = Sim.add('e', 'melee', 'steady', null, 'warrior');
-  Object.assign(attacker, { x: blacksmith.x, y: blacksmith.y, task: blacksmith.i, state: 'capture' });
-  Sim.beginCap(blacksmith, attacker);
+  const attacker = unitAt('e', blacksmith.flag, blacksmith.i);
+  assert.equal(Sim.beginCap(blacksmith, attacker), true);
   attacker.capT = attacker.capNeed - dt;
   assert.equal(displaced.respawnGraveyard, 'bs');
   assert.equal(teammate.respawnGraveyard, 'bs');
   assert.equal(elsewhere.respawnGraveyard, 'st');
-  Sim.updateNodes(dt);
+  advanceObjectives(dt);
 
   assert.equal(blacksmith.assaultBy, 'e');
   assert.equal(blacksmith.owner, 'p');
-  assert.equal(Sim.graveyardAt('p', displaced.deathX, displaced.deathY), 'st');
-  assert.equal(displaced.respawnGraveyard, 'farm');
-  assert.equal(teammate.respawnGraveyard, 'farm');
+  assert.equal(Sim.graveyardAt('p', displaced.deathX, displaced.deathY), 'farm');
+  assert.equal(displaced.respawnGraveyard, 'st');
+  assert.equal(teammate.respawnGraveyard, 'st');
   assert.equal(elsewhere.respawnGraveyard, 'st');
   assert.equal(displaced.respawnAt, 3);
   assert.equal(teammate.respawnAt, 3);
@@ -244,10 +259,7 @@ test('开旗完成时转移失守墓地的队列，确认占领后墓地才对�
   assert.ok([displaced, teammate, elsewhere].every(unit => !unit.dead));
   const rises = Sim.fx.filter(effect => effect.kind === 'rise');
   assert.equal(rises.length, 3);
-  for (const [rise, id] of [[rises[0], 'farm'], [rises[1], 'farm'], [rises[2], 'st']]) {
-    const graveyard = ARATHI_GRAVEYARDS[id];
-    assert.ok(Math.hypot(rise.x - graveyard.x, rise.y - graveyard.y) <= 20 + 1e-9, id);
-  }
+  for (const rise of rises) assert.ok(Math.hypot(rise.x - ARATHI_GRAVEYARDS.st.x, rise.y - ARATHI_GRAVEYARDS.st.y) <= 20 + 1e-9);
   assert.equal(Sim.nextRespawn, 13);
 
   const waitingAtBase = killAt('e', blacksmith.x, blacksmith.y);
@@ -259,6 +271,103 @@ test('开旗完成时转移失守墓地的队列，确认占领后墓地才对�
   assert.equal(killAt('e', blacksmith.x, blacksmith.y).respawnGraveyard, 'bs');
   assert.equal(waitingAtBase.respawnGraveyard, 'e');
   assert.equal(waitingAtBase.respawnAt, 13);
+});
+
+test('原守方反夺前暂停资源与墓地，反夺后恢复并沿用已经改派的队列', () => {
+  Sim.reset();
+  Sim.t = 20;
+  Sim.nextRespawn = 30;
+  const smith = objective('bs');
+  smith.owner = 'p';
+  const queued = unitAt('p', smith.flag, smith.i);
+  Sim.kill(queued, null);
+  assert.equal(queued.respawnGraveyard, 'bs');
+
+  const raider = unitAt('e', smith.flag, smith.i);
+  const defender = unitAt('p', smith.flag, smith.i);
+  assert.equal(Sim.beginCap(smith, raider), true);
+  advanceObjectives(raider.capNeed);
+  assert.equal(smith.assaultBy, 'e');
+  assert.equal(smith.assaultUntil, Sim.t + 12);
+  assert.equal(Sim.score.p, 0);
+  assert.equal(queued.respawnGraveyard, 'p');
+  assert.equal(queued.respawnAt, 30);
+  assert.equal(Sim.beginCap(smith, raider), false);
+  assert.equal(Sim.beginCap(smith, defender), true);
+  advanceObjectives(1);
+  assert.equal(smith.assaultBy, 'e');
+  assert.equal(smith.capSide, 'p');
+  assert.equal(Sim.score.p, 0);
+  Sim.hurt(defender, 1, raider, 'physical');
+  assert.equal(defender.capNode, null);
+  assert.equal(defender.capT, 0);
+  assert.equal(Sim.beginCap(smith, defender), false);
+
+  defender.state = 'idle';
+  advanceObjectives(0.5);
+  assert.equal(Sim.beginCap(smith, defender), true);
+  Sim.resTick = dt;
+  advanceObjectives(defender.capNeed);
+  assert.equal(smith.assaultBy, null);
+  assert.equal(smith.owner, 'p');
+  assert.equal(Sim.score.p, 5);
+  assert.equal(Sim.graveyardAt('p', defender.x, defender.y), 'bs');
+  assert.equal(queued.respawnGraveyard, 'p');
+  assert.equal(queued.respawnAt, 30);
+});
+
+test('反夺读条必须在确认截止时完成，中立旗仍由先读完的阵营进入确认', () => {
+  for (const [secondsLeft, owner] of [[3.6, 'p'], [3.59, 'e']]) {
+    Sim.reset();
+    const smith = objective('bs');
+    Object.assign(smith, { owner: 'p', assaultBy: 'e', assaultUntil: secondsLeft });
+    const defender = unitAt('p', smith.flag, smith.i);
+    assert.equal(Sim.beginCap(smith, defender), true);
+    advanceObjectives(4);
+    assert.equal(smith.owner, owner);
+    assert.equal(smith.assaultBy, null);
+    assert.equal(defender.capNode, null);
+  }
+  Sim.reset();
+  const stables = objective('st');
+  const alliance = unitAt('p', stables.flag, stables.i);
+  const horde = unitAt('e', stables.flag, stables.i);
+  assert.equal(Sim.beginCap(stables, alliance), true);
+  advanceObjectives(0.1);
+  assert.equal(Sim.beginCap(stables, horde), true);
+  advanceObjectives(alliance.capNeed - 0.1);
+  assert.equal(stables.owner, null);
+  assert.equal(stables.assaultBy, 'p');
+  assert.equal(Sim.beginCap(stables, horde), false);
+});
+
+test('AI 分岗和指挥只派能赶上确认期的人反夺，旗手在小圈内站定', () => {
+  Sim.reset({ commanderMode: 2 });
+  Sim.t = 32;
+  const smith = objective('bs');
+  Object.assign(smith, { owner: 'p', assaultBy: 'e', assaultUntil: 40 });
+  const task = objective('st').i;
+  const near = unitAt('p', { x: smith.flag.x + 55, y: smith.flag.y }, task);
+  const far = unitAt('p', BASES.p, task);
+  assert.equal(Sim.canRetakeInTime(near, smith), true);
+  assert.equal(Sim.canRetakeInTime(far, smith), false);
+  Sim.commanderThink('p');
+  const response = Sim.orders.find(o => o.verb === 'defend' && o.node === smith.i);
+  assert.deepEqual(response.units, [near.id]);
+  assert.equal(response.until, smith.assaultUntil);
+  Sim.allocateSide('p');
+  assert.equal(near.task, smith.i);
+  assert.notEqual(far.task, smith.i);
+  assert.equal(Sim.lineTarget(near).x, smith.flag.x);
+  for (let i = 0; i < 60 && !near.capNode; i++) {
+    Sim.act(near, dt);
+    advanceObjectives(dt);
+  }
+  assert.equal(near.capNode, smith);
+  const position = { x: near.x, y: near.y };
+  Sim.act(near, dt);
+  assert.deepEqual({ x: near.x, y: near.y }, position);
+  assert.equal(Sim.canRetakeInTime(far, smith), false);
 });
 
 test('伐木场背侧连续抬升接到外围山脊，单位可以在同一地形层往返', () => {
@@ -289,8 +398,37 @@ test('同一地点的陡崖不能直爬，坡口可通行，开旗仍要求处�
   assert.equal(heightAt(unit.x, unit.y), 0);
   const mill = Sim.nodes.find(n => n.id === 'mill');
   assert.equal(Sim.canCapture(unit, mill), false);
-  Object.assign(unit, { x: mill.x, y: mill.y });
+  Object.assign(unit, { x: mill.flag.x, y: mill.flag.y });
   assert.equal(Sim.canCapture(unit, mill), true);
+});
+
+test('开旗判定以旗杆为圆心，小圈可通行，坡道单位不计入战况或续读', () => {
+  Sim.reset();
+  const unit = unitAt('p', BASES.p);
+  for (const n of Sim.nodes) {
+    assert.equal(n.flag.r, 42);
+    assert.ok(Math.hypot(n.flag.x - n.x, n.flag.y - n.y) + n.flag.r <= n.r);
+    for (let i = 0; i < 36; i++) {
+      const angle = i * Math.PI / 18;
+      Object.assign(unit, { x: n.flag.x + n.flag.r * Math.cos(angle), y: n.flag.y + n.flag.r * Math.sin(angle) });
+      assert.ok(Sim.canCapture(unit, n), n.id);
+    }
+    Object.assign(unit, { x: n.flag.x + n.flag.r + 0.1, y: n.flag.y });
+    assert.equal(Sim.canCapture(unit, n), false, n.id);
+  }
+  const mill = objective('mill');
+  const slope = world(432, 848);
+  assert.equal(heightAt(slope.x, slope.y), 'r');
+  mill.flag = { ...mill.flag, r: Math.hypot(slope.x - mill.flag.x, slope.y - mill.flag.y) + 1 };
+  Object.assign(unit, { x: mill.flag.x, y: mill.flag.y, task: mill.i });
+  assert.equal(Sim.beginCap(mill, unit), true);
+  advanceObjectives(dt);
+  assert.ok(unit.capT > 0);
+  Object.assign(unit, slope);
+  advanceObjectives(dt);
+  assert.equal(mill.pIn, 0);
+  assert.equal(unit.capNode, null);
+  assert.equal(unit.capT, 0);
 });
 
 test('引桥上追击同一条引桥上的目标时直接靠近', () => {

@@ -8,7 +8,7 @@ export const arathiMode = {
   saveKey: 'ab_run_v1',
   defaultLineup: DEFAULT_CLASS_LINEUP,
   objectiveLabel: '据 点',
-  objectiveHint: '点击定位',
+  objectiveHint: '小圈开旗 · 大圈看战况',
   compactFeed: false,
   overviewOffset: [0, 900 * ARATHI_SCALE, (FIELD.h / 2 + 380) * ARATHI_SCALE],
   createSimulation: () => createSimulation(ArathiRules),
@@ -40,11 +40,13 @@ export const arathiMode = {
       const mark = z >= 8 ? ' ▲' : z <= -4 ? ' ▼' : '';
       const height = z > 0 ? '+' + z : z;
       const terrainView = n.id === 'mill' || n.id === 'mine' ? ' data-camera-building="' + n.id + '"' : '';
-      return '<button type="button" class="nrow" data-camera-x="' + n.x +
-        '" data-camera-y="' + n.y + '"' + terrainView + ' title="定位' + n.name + ' · 相对铁匠铺 Z ' + height + '">' +
+      return '<button type="button" class="nrow" data-camera-x="' + n.flag.x +
+        '" data-camera-y="' + n.flag.y + '"' + terrainView + ' title="定位' + n.name + ' · 相对铁匠铺 Z ' + height +
+        ' · 旗杆 ' + n.flag.r / YARD + ' 码内站定开旗">' +
         '<i class="ndot" id="ndot' + i + '"></i>' +
         '<span class="nn">' + n.name + mark + '</span>' +
         '<span class="nbar"><i id="nbar' + i + '"></i></span>' +
+        '<span class="arathi-node-clock" id="arathi-node-clock' + i + '" hidden></span>' +
         '<span class="nc" id="nc' + i + '">0·0</span>' +
         '</button>';
     }).join('');
@@ -55,18 +57,19 @@ export const arathiMode = {
       const n = sim.nodes[i];
       const dot = $('ndot' + i);
       if (!dot) continue;
-      /* 确认期旗已经归突袭方（旗面立刻换色），侧栏也跟旗面保持一致，
-         进度条改为「还要守多久」的倒计时，而不是空着。 */
       const shown = n.assaultBy || n.owner;
       dot.className = 'ndot' + (shown === 'p' ? ' p' : shown === 'e' ? ' e' : '');
       const bar = $('nbar' + i);
       const conf = n.assaultBy && n.assaultUntil > sim.t;
-      const f = conf
+      const f = n.capBy ? Math.abs(n.v) * 100 : conf
         ? Math.max(0, Math.min(100, 100 * (1 - (n.assaultUntil - sim.t) / ASSAULT_WINDOW)))
-        : Math.abs(n.v) * 100;
+        : 0;
+      const progressSide = n.capSide || n.assaultBy;
       bar.style.width = f + '%';
-      bar.style.background = n.assaultBy ? (n.assaultBy === 'p' ? '#5b9bd8' : '#c4553c')
-        : n.v > 0 ? '#5b9bd8' : n.v < 0 ? '#c4553c' : 'transparent';
+      bar.style.background = progressSide === 'p' ? '#5b9bd8' : progressSide === 'e' ? '#c4553c' : 'transparent';
+      const clock = $('arathi-node-clock' + i);
+      clock.hidden = !conf;
+      clock.textContent = conf ? (n.capBy ? '反夺 ' : '确认 ') + Math.ceil(n.assaultUntil - sim.t) + 's' : '';
       const c = $('nc' + i);
       c.textContent = n.pIn + '·' + n.eIn;
       c.className = 'nc' + (n.pIn > n.eIn ? ' p' : n.eIn > n.pIn ? ' e' : '');

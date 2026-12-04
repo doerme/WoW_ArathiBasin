@@ -2352,13 +2352,14 @@ var Simulation = {
 
   /* 选人：只调机动部队（常驻守军默认不动），按「离目标近 + 性格适配」排序。
      已受令 / 正在开旗 / 死亡的人不重复征调。 */
-  pickOrderUnits(side, node, count, verb) {
+  pickOrderUnits(side, node, count, verb, eligible = null) {
     const n = this.commandTargetOf(node);
     if (!n) return [];
     const pool = this.units.filter(u => !u.dead && u.side === side
       && !this.orderActive(u) && u.state !== 'capture' && !(u.capNode && u.capT > 0)
       && !(this.nodes && this.isDefender && this.nodes[u.task]
-        && this.isDefender(u, this.nodes[u.task])));
+        && this.isDefender(u, this.nodes[u.task]))
+      && (!eligible || eligible(u)));
     for (const u of pool) {
       const tr = TRAITS[u.trait] || TRAITS.steady;
       let fit = 0;
@@ -2439,17 +2440,20 @@ var Simulation = {
     const threat = st.filter(s => s.own === side
       && (s.foeCapping || (s.foeIn >= 2 && s.myIn <= s.foeIn)))
       .sort((a, b) => (b.n.w - a.n.w) || (b.foeIn - a.foeIn));
-    if (threat.length) {
-      const t0 = threat[0];
-      const pick = this.pickOrderUnits(side, t0.i, 2, 'defend');
-      if (pick.length) {
-        const o = this.maintainOrder({ side, verb: 'defend', node: t0.i,
-          units: pick.map(u => u.id), life: 18, delay: 1.2,
-          reason: t0.n.name + ' 告急（敌 ' + t0.foeIn + ' : 我 ' + t0.myIn + '）' }, 2);
-        this.finishThink(side, '回防 ' + t0.n.name, t0.i, 'defend',
-          t0.n.name + ' 告急、圈内我方 ' + t0.myIn + ' 人', o);
-        return;
-      }
+    for (const t0 of threat) {
+      const retake = t0.n.assaultBy && this.canRetakeInTime;
+      const delay = 1.2;
+      const eligible = retake ? u => u.manualYaw === undefined && this.canRetakeInTime(u, t0.n, delay) : null;
+      const pick = this.pickOrderUnits(side, t0.i, 2, 'defend', eligible);
+      if (!pick.length) continue;
+      const seconds = retake ? t0.n.assaultUntil - this.t : 18;
+      const order = { side, verb: 'defend', node: t0.i, units: pick.map(u => u.id), life: seconds, delay,
+        reason: retake ? '反夺剩余 ' + Math.ceil(seconds) + ' 秒'
+          : t0.n.name + ' 告急（敌 ' + t0.foeIn + ' : 我 ' + t0.myIn + '）' };
+      const o = retake ? this.enqueueOrder(order) : this.maintainOrder(order, 2);
+      if (!o) continue;
+      this.finishThink(side, (retake ? '反夺 ' : '回防 ') + t0.n.name, t0.i, 'defend', order.reason, o);
+      return;
     }
 
     /* 2) 末盘落后：全员赌一个点（显式意图，不是把家送光） */
