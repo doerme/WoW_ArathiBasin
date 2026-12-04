@@ -37,6 +37,7 @@ function disposeObjects(root, retainedGeometry) {
 }
 
 const MAX_PIXEL_EFFECTS = 40;
+const PIXEL_PAINT_BUDGET_MS = 6;
 const PROJECTILE_UP = new THREE.Vector3(0, 1, 0);
 /* 去向虚线配色：命令类型着色，玩家一眼分得出「突击 / 防守 / 偷点」 */
 const ORDER_COLORS = {
@@ -161,6 +162,7 @@ var V3 = {
     }
     this.dynamicRoot = new THREE.Group();
     this.scene.add(this.dynamicRoot);
+    this.nextPixelFx = null;
     this.skillTrails = new SkillTrails(this.dynamicRoot, this.projectileGeometry);
     this.chaseViewer = null;
     this.seenProjectiles = new WeakSet();
@@ -442,15 +444,24 @@ var V3 = {
   },
 
   updatePixelFx(dt) {
-    for (let i = this.fxSprites.length - 1; i >= 0; i--) {
-      const effect = this.fxSprites[i];
+    if (!this.fxSprites.length) return;
+    const sprites = this.fxSprites;
+    const start = Math.max(0, sprites.indexOf(this.nextPixelFx));
+    const inPaintOrder = [...sprites.slice(start), ...sprites.slice(0, start)];
+    const deadline = performance.now() + PIXEL_PAINT_BUDGET_MS;
+    this.nextPixelFx = null;
+    for (const effect of inPaintOrder) {
       const { animation } = effect;
-      const changed = animation.advance(dt);
+      const visible = this.canSee(effect.event);
+      const paint = visible && performance.now() < deadline;
+      const changed = animation.advance(dt, paint);
       if (animation.done) {
-        this.removePixelFx(i);
+        this.removePixelFx(sprites.indexOf(effect));
         continue;
       }
-      effect.sprite.visible = this.canSee(effect.event);
+      // 每帧继续推进动画，用下一帧的绘制预算先处理本帧延后的可见特效。
+      if (visible && !paint) this.nextPixelFx ??= effect;
+      effect.sprite.visible = visible;
       effect.sprite.material.opacity = animation.opacity;
       if (changed) effect.texture.needsUpdate = true;
     }
