@@ -7,6 +7,7 @@ import { defaultEquipment } from './unit-figures.js';
 import { unitForm } from './unit-forms.js';
 import { isWearableForm } from './unit-biped.js';
 import { skillModelAppearance } from './visual-config.js';
+import { wotlkItems, wotlkSpells } from './wotlk-reference.js';
 
 const $ = id => document.getElementById(id);
 const { catalog, files, forms, grips, weapons, equipment, limits, own, sceneModels, skillModels,
@@ -54,6 +55,48 @@ const gearGroups = [
   ['gear-right', ['back', 'hands', 'legs']],
   ['gear-hands', ['mainHand', 'offHand']],
 ];
+const referenceQuality = ['粗糙', '普通', '优秀', '精良', '史诗', '传说', '神器', '传家宝'];
+const referenceSlots = {
+  1: '头部', 3: '肩部', 5: '胸部', 7: '腿部', 10: '手部', 13: '单手', 14: '副手盾牌',
+  15: '远程', 16: '背部', 17: '双手', 20: '法袍', 21: '主手', 22: '副手', 23: '副手持物', 26: '远程',
+};
+const referenceItemTypes = {
+  2: {
+    0: '单手斧', 1: '双手斧', 2: '弓', 3: '枪械', 4: '单手锤', 5: '双手锤', 6: '长柄武器',
+    7: '单手剑', 8: '双手剑', 10: '法杖', 13: '拳套', 15: '匕首', 18: '弩', 19: '魔杖',
+  },
+  4: { 0: '杂项护甲', 1: '布甲', 2: '皮甲', 3: '锁甲', 4: '板甲', 6: '盾牌' },
+};
+const referenceProcEvents = [
+  [0x4, '近战普攻'], [0x8, '受到近战普攻'], [0x10, '近战技能'], [0x20, '受到近战技能'],
+  [0x40, '远程普攻'], [0x80, '受到远程普攻'], [0x100, '远程技能'], [0x200, '受到远程技能'],
+  [0x4400, '施放有益法术'], [0x11000, '施放敌对法术'], [0x22000, '受到敌对法术'],
+  [0x80000, '受到周期效果'],
+];
+
+function referenceRange([minimum, maximum]) {
+  if (!maximum) return '自身';
+  if (maximum === 50000) return '全局';
+  return (minimum ? minimum + '–' + maximum : maximum) + ' 码';
+}
+
+function describeReferenceSpell(spell) {
+  const parts = ['3.3.5a', '技能 ID ' + spell.spellId];
+  const cast = spell.passive ? '被动' : spell.channeled ? '引导'
+    : spell.castMs > 0 ? '基础读条 ' + spell.castMs / 1000 + ' 秒' : '瞬发';
+  parts.push(cast);
+  if (spell.friendlyRangeYards) {
+    parts.push('敌方 ' + referenceRange(spell.rangeYards) + ' / 友方 ' + referenceRange(spell.friendlyRangeYards));
+  } else if (spell.rangeYards) {
+    parts.push('射程 ' + referenceRange(spell.rangeYards));
+  }
+  if (spell.procFlags) {
+    const events = referenceProcEvents.filter(([mask]) => spell.procFlags & mask).map(([, name]) => name);
+    parts.push('触发事件 ' + (events.length ? events.join('、') : '0x' + spell.procFlags.toString(16)));
+  }
+  if (spell.triggerSpellIds) parts.push('关联触发 ID ' + spell.triggerSpellIds.join('、'));
+  return parts.join(' · ');
+}
 
 let type = 'skill-effects';
 let cls = CLASS_ORDER[0], skillId, stage, gearSlot = 'head';
@@ -193,6 +236,13 @@ function renderEquipmentFields() {
   if (source) {
     link.href = source.url;
     link.textContent = source.version + ' · ' + (source.ensemble ? '套装物品 ' : '物品 ') + source.itemId + ' ↗';
+  }
+  const reference = wotlkItems[source?.itemId];
+  const details = $('gear-item-reference');
+  details.hidden = !reference;
+  if (reference) {
+    details.textContent = ['3.3.5a', '物品等级 ' + reference.itemLevel, referenceQuality[reference.quality],
+      referenceItemTypes[reference.itemClass]?.[reference.subclass], referenceSlots[reference.slot]].filter(Boolean).join(' · ');
   }
   if (readOnly) return;
   const list = $('gear-choices');
@@ -337,6 +387,10 @@ function renderFields() {
     });
     skillId = options($('skill'), skillItems, skillId);
     const currentSkill = entry();
+    const reference = wotlkSpells[CLASS_FAMILY[cls]]?.[currentSkill.skill.name];
+    const details = $('skill-reference');
+    details.hidden = !reference;
+    if (reference) details.textContent = describeReferenceSpell(reference);
     let hasModel = false;
     for (const [key, button] of Object.entries(skillModelLinks)) {
       const id = skillModelKey(key, currentSkill.skill);

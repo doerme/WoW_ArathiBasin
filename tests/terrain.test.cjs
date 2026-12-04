@@ -6,13 +6,13 @@ const { test } = require('node:test');
 const scripts = ['data.js', 'arathi-terrain.js', 'sim.js', 'arathi.js'].map(file => readFileSync(join(__dirname, '..', file), 'utf8'));
 const {
   ArathiMap, ARATHI_SCALE, ARATHI_HEIGHT_UNIT, Sim, waterOutline, firstDropHeight, fallDamageAtHeight, lineupForMode, makeSquad,
-  layoutNodes, layoutWaterLevel, bridgeDeck,
+  layoutNodes, layoutWaterLevel, bridgeDeck, createSimulation, createArathiRules,
 } = new Function(scripts.join('\n') + `
   const Sim = createSimulation(ArathiRules);
   return {
     ArathiMap, ARATHI_SCALE, ARATHI_HEIGHT_UNIT, Sim, waterOutline,
     layoutNodes: NODES, layoutWaterLevel: WATER_LEVEL, bridgeDeck: BRIDGE_DECK,
-    firstDropHeight, fallDamageAtHeight, lineupForMode, makeSquad,
+    firstDropHeight, fallDamageAtHeight, lineupForMode, makeSquad, createSimulation, createArathiRules,
   };
 `)();
 
@@ -26,6 +26,77 @@ const world = (x, y) => ({ x: x * ARATHI_SCALE, y: y * ARATHI_SCALE });
 const dt = 1 / 60;
 const node = id => NODES.find(n => n.id === id);
 const objective = id => Sim.nodes.find(n => n.id === id);
+
+test('3.3.5a 参考规则分队结算占点档位，争夺中的据点暂停产分', () => {
+  const sim = createSimulation(createArathiRules('wotlk'));
+  sim.reset();
+  assert.equal(sim.scoreTarget, 1600);
+  assert.equal(sim.timeLimit, Infinity);
+  assert.equal(sim.nextRespawn, 30);
+  assert.equal(sim.respawnEvery, 30);
+  assert.equal(sim.startGatesClosed, true);
+  sim.openStartGates();
+  assert.equal(sim.startGatesClosed, false);
+
+  const [first, second, third, fourth, last] = sim.nodes;
+  first.owner = second.owner = third.owner = 'p';
+  fourth.owner = last.owner = 'e';
+  sim.updateResourceScore(2.99);
+  assert.deepEqual(sim.score, { p: 0, e: 0 });
+  sim.updateResourceScore(0.01);
+  assert.deepEqual(sim.score, { p: 10, e: 10 });
+  sim.finishCap(second, { side: 'e' });
+  assert.equal(second.assaultUntil, 60);
+  sim.updateResourceScore(5);
+  assert.deepEqual(sim.score, { p: 10, e: 10 });
+  sim.updateResourceScore(1);
+  assert.deepEqual(sim.score, { p: 20, e: 10 });
+  sim.updateResourceScore(3);
+  assert.deepEqual(sim.score, { p: 20, e: 20 });
+
+  for (const node of sim.nodes) Object.assign(node, { owner: 'p', assaultBy: null });
+  sim.score.p = 1580;
+  sim.updateResourceScore(5);
+  assert.equal(sim.score.p, 1580);
+  sim.updateResourceScore(1);
+  assert.equal(sim.score.p, 1600);
+  sim.checkEnd();
+  assert.equal(sim.winner, 'p');
+});
+
+test('3.3.5a 补给使用可通行的固定位置和各自的刷新间隔', () => {
+  const sim = createSimulation(createArathiRules('wotlk'));
+  for (const [kind, interval] of [['heal', 20], ['dmg', 120], ['spd', 150]]) {
+    sim.reset();
+    const crate = sim.crates[0];
+    for (const spawn of sim.crates) {
+      const point = ArathiMap.supplies[sim.nodes[spawn.node].id];
+      assert.equal(spawn.x, point.x);
+      assert.equal(spawn.y, point.y);
+      assert.ok(ArathiMap.canStand(point.x, point.y));
+      assert.ok(!ArathiMap.inWater(point.x, point.y));
+    }
+    crate.kind = kind;
+    const unit = sim.add('p', 'melee', 'steady', null, 'warrior');
+    Object.assign(unit, { x: crate.x, y: crate.y, hp: unit.maxHp / 2 });
+    sim.updateCrates(0);
+    assert.equal(crate.respawnAt, interval);
+    sim.t = interval - 0.1;
+    sim.updateCrates(0);
+    assert.equal(sim.crates[0].taken, true);
+    sim.t = interval;
+    sim.updateCrates(0);
+    assert.equal(sim.crates[0].taken, false);
+    assert.deepEqual([sim.crates[0].x, sim.crates[0].y], [crate.x, crate.y]);
+  }
+  assert.equal(ARATHI_GRAVEYARDS.st.sourceId, 895);
+  const stable = sim.nodes.find(node => node.id === 'st');
+  stable.owner = 'p';
+  const { x, y } = ARATHI_GRAVEYARDS.st;
+  assert.equal(sim.graveyardAt('p', x, y), 'st');
+  stable.assaultBy = 'e';
+  assert.equal(sim.graveyardAt('p', x, y), 'p');
+});
 
 function advanceObjectives(seconds) {
   Sim.t += seconds;

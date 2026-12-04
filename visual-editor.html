@@ -45,6 +45,7 @@
           <div id="effect-fields">
             <div class="skill-combo"><strong>核心连招</strong><p id="spec-combo" class="help"></p></div>
             <label class="field">技能<select id="skill"></select></label>
+            <p id="skill-reference" class="help" hidden></p>
             <p id="no-stage" class="help" hidden>该技能没有可配置的特效阶段。</p>
             <fieldset id="stage-fields">
               <legend id="effect-legend">像素特效</legend>
@@ -110,6 +111,7 @@
             <p id="gear-availability" class="help" hidden></p>
             <div id="gear-choices" class="gear-choices" role="group" aria-labelledby="gear-slot-title" data-edit-only></div>
             <a id="gear-item-source" class="gear-source" target="_blank" rel="noreferrer" hidden></a>
+            <p id="gear-item-reference" class="help" hidden></p>
             <button type="button" id="gear-remove" hidden>卸下装备</button>
             <p id="gear-change" class="help" role="status" hidden></p>
           </fieldset>

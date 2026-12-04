@@ -1,5 +1,5 @@
 /* ==========================================================
-   模拟器：15 v 15 开旗战（规则对齐经典阿拉希盆地，时间尺度约 1:5）
+   模拟器：15 v 15 开旗战（下文为默认模拟器规则）
 
    旗杆 14 码内同层站定可开旗。每个人独立读条，受伤或离开范围后进度清零。
    开旗后有 12 秒确认期，其间暂停产分和墓地服务。原守方可读条反夺，
@@ -10,12 +10,16 @@
    行军沿桥或外岸小道进行，浅水减速，深水阻挡移动。
    ========================================================== */
 
-var CAP_NEUTRAL = 3.6;   // 开中立旗读条（真实阿拉希统一 10 秒；压缩后保留打断博弈取 3.6 秒）
-var CAP_ENEMY = 3.6;     // 抢敌方点 / 还原被突袭的旗：真实阿拉希读条等长，这里同样等长
-var ASSAULT_WINDOW = 12; // 占领确认期（真实 60 秒 → 12 秒）：开完旗要守住这一阵才完全占领
-var RES_TICK = 1.0;      // 资源结算间隔（真实 5 秒一跳 → 1 秒一跳）
-var RES_PER_NODE = 5;    // 每个据点每跳产出（真实「n 点每跳 5n」，点与点等价）
-var RESPAWN_WAVE = 10;   // 复活波间隔：6 秒抢不回铁匠铺，拉长到 10 秒（死亡惩罚更真实）
+var CAP_NEUTRAL = 3.6;
+var CAP_ENEMY = 3.6;
+var ASSAULT_WINDOW = 12;
+var RES_TICK = 1.0;
+var RES_PER_NODE = 5;
+var RESPAWN_WAVE = 10;
+
+// AzerothCore 3.3.5a. 下标为稳定占领的据点数，数对为间隔秒数和分值。
+const ARATHI_WOTLK_TICKS = [[3, 0], [12, 10], [9, 10], [6, 10], [3, 10], [1, 30]];
+const ARATHI_WOTLK_SUPPLY_RESPAWN = { heal: 20, dmg: 120, spd: 150 };
 
 function walkingSpeedFactor(unit, dx, dy, layer) {
   const { x, y } = unit;
@@ -192,6 +196,7 @@ var ArathiRules = {
   defaultTime: 200,
   defaultRespawn: RESPAWN_WAVE,
   firstRespawn: 3,
+  assaultWindow: ASSAULT_WINDOW,
   startingTask: NODE_BS,
   startingScore(opts) { return opts.headP || 0; },
   home(side) { return ArathiMap.bases[side]; },
@@ -264,9 +269,11 @@ var ArathiRules = {
   beforeProjectiles(dt) { this.updateNodes(dt); },
 
   resetObjectives() {
-    arathiGraveyardRoutes ??= buildArathiGraveyardRoutes();
+    if (!this.usesWotlkRules) arathiGraveyardRoutes ??= buildArathiGraveyardRoutes();
     this.flags = null;
     this.resTick = 0.5;
+    this.resourceDue = this.usesWotlkRules ? { p: 3, e: 3 } : null;
+    this.startGatesClosed = Boolean(this.usesWotlkRules);
     this.nodes = ArathiMap.nodes.map((n, i) => ({
       i, ...n,
       owner: null,
@@ -291,6 +298,15 @@ var ArathiRules = {
 
   graveyardAt(side, dx, dy) {
     const available = [side, ...this.nodes.filter(n => n.owner === side && !n.assaultBy).map(n => n.id)];
+    if (this.usesWotlkRules) {
+      let closest = side, nearest = Infinity;
+      for (const id of available) {
+        const { x, y } = ArathiMap.graveyards[id];
+        const distance = dist(dx, dy, x, y);
+        if (distance < nearest) { closest = id; nearest = distance; }
+      }
+      return closest;
+    }
     return closestArathiGraveyard(available, { x: dx, y: dy });
   },
 
@@ -2450,8 +2466,10 @@ var ArathiRules = {
      每个据点旁边刷一个，站在箱边 20px 内谁先蹭到算谁的。
      位置要在和旗同一层、不在水里、不在崖上，否则看着能捡实际够不着。 */
   spawnCrate(n, initial) {
+    const crate = { node: n.i, kind: rollCrateType(), taken: false, respawnAt: 0,
+      born: initial ? 0 : this.t, bob: 0, claimP: null, claimE: null };
+    if (this.usesWotlkRules) return { ...crate, ...ArathiMap.supplies[n.id] };
     const h0 = ArathiMap.layerAt(n.x, n.y);
-    const kind = rollCrateType();
     for (let i = 0; i < 60; i++) {
       const a = Math.random() * Math.PI * 2;
       // 贴着旗圈外沿刷，进出据点的人自然会蹭到；太远就永远没人碰
@@ -2462,13 +2480,11 @@ var ArathiRules = {
       let near = false;
       for (const c of this.crates) if (c && c.node === n.i && dist(c.x, c.y, x, y) < 60) near = true;
       if (near) continue;
-      return { node: n.i, x, y, kind, taken: false, respawnAt: 0, born: initial ? 0 : this.t,
-               bob: Math.random() * 6.28, claimP: null, claimE: null };
+      return { ...crate, x, y, bob: Math.random() * 6.28 };
     }
     // 实在找不到（矿坑边上全是坑）就贴着旗放
     const fallbackX = n.x + n.r * 0.7;
-    return { node: n.i, x: ArathiMap.canStand(fallbackX, n.y) ? fallbackX : n.x, y: n.y, kind, taken: false, respawnAt: 0,
-             born: initial ? 0 : this.t, bob: 0, claimP: null, claimE: null };
+    return { ...crate, x: ArathiMap.canStand(fallbackX, n.y) ? fallbackX : n.x, y: n.y };
   },
 
   updateCrates(dt) {
@@ -2487,7 +2503,8 @@ var ArathiRules = {
         if (dist(u.x, u.y, c.x, c.y) > CRATE_PICK_R) continue;
         if (u.mounted || u.mountCastUntil) this.dismount(u);
         c.taken = true;
-        c.respawnAt = this.t + CRATE_RESPAWN;
+        const delay = this.usesWotlkRules ? ARATHI_WOTLK_SUPPLY_RESPAWN[c.kind] : CRATE_RESPAWN;
+        c.respawnAt = this.t + delay;
         const ty = crateTypeOf(c.kind);
         if (ty.key === 'heal') u.healT = this.t + CRATE_BUFF;
         else if (ty.key === 'spd') u.spdT = this.t + CRATE_BUFF;
@@ -2596,10 +2613,26 @@ var ArathiRules = {
       this.refreshCapLead(n);
     }
 
-    /* 资源结算：真实阿拉希每 5 秒按「点数 × 5」跳一跳，点与点等价
-       （1 点 ≈ 33 分钟、3 点 ≈ 11 分钟能攒满 2000 —— 三点是生命线）。
-       本图时间尺度约 1:5，压缩成每秒一跳、每点每跳 5。
-       确认期内不产出：旗还没守稳，谁也别想从这儿挣钱。 */
+    this.updateResourceScore(dt);
+  },
+
+  updateResourceScore(dt) {
+    if (this.usesWotlkRules) {
+      const count = { p: 0, e: 0 };
+      for (const node of this.nodes) {
+        if (node.owner && !node.assaultBy) count[node.owner]++;
+      }
+      for (const side of ['p', 'e']) {
+        this.resourceDue[side] -= dt;
+        if (this.resourceDue[side] > 1e-9) continue;
+        // 易手会改变下一次产分的档位，已安排的结算时刻照常到达。
+        const [interval, points] = ARATHI_WOTLK_TICKS[count[side]];
+        const batches = 1 + Math.floor((-this.resourceDue[side] + 1e-9) / interval);
+        this.resourceDue[side] += batches * interval;
+        this.score[side] = Math.min(this.scoreTarget, this.score[side] + batches * points);
+      }
+      return;
+    }
     this.resTick -= dt;
     if (this.resTick <= 0) {
       this.resTick += RES_TICK;
@@ -2692,13 +2725,13 @@ var ArathiRules = {
       this.pushEvent((side === 'p' ? '联盟' : '部落') + '成功反夺 · ' + n.name);
     } else {
       n.assaultBy = side;
-      n.assaultUntil = this.t + ASSAULT_WINDOW;
+      n.assaultUntil = this.t + this.assaultWindow;
       if (n.owner) {
         this.relocateGraveyardQueue(n);
         this.cmdThinkT[n.owner] = this.t;
       }
       this.pushEvent((side === 'p' ? '联盟' : '部落') + '率先开旗 · ' + n.name
-        + '，' + ASSAULT_WINDOW + ' 秒内守住才算数');
+        + '，' + this.assaultWindow + ' 秒内守住才算数');
     }
   },
 
@@ -2726,4 +2759,21 @@ var ArathiRules = {
     if (n.owner === 'e') return '夺点 ' + n.name;
     if (n.capSide === 'e') return '打断 ' + n.name;
     return '进攻 ' + n.name;
-  },};
+  },
+};
+
+function createArathiRules(profile) {
+  if (profile !== 'wotlk') return ArathiRules;
+  const respawn = 30;
+  return {
+    ...ArathiRules,
+    usesWotlkRules: true,
+    defaultTarget: 1600,
+    defaultTime: Infinity,
+    defaultRespawn: respawn,
+    firstRespawn: respawn,
+    referenceRespawn: respawn,
+    assaultWindow: 60,
+    openStartGates() { this.startGatesClosed = false; },
+  };
+}

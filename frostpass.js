@@ -33,6 +33,15 @@ export const Frostpass = {
 };
 
 const commanderNames = { p: '砾盾指挥官', e: '松影指挥官' };
+// 采用 AzerothCore 奥山的援军与焚塔参数，供本地图的原有目标使用。
+const wotlkReinforcements = {
+  reinforcements: 600,
+  burnTime: 240,
+  towerLoss: 75,
+  captainLoss: 100,
+  mineReinforcementInterval: 45,
+  mineReinforcements: 1,
+};
 const other = side => side === 'p' ? 'e' : 'p';
 const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
@@ -99,15 +108,16 @@ function finishCapture(sim, node, side) {
       record(sim, nameOf(side) + '扑灭' + node.name + '的引火物');
     } else {
       node.burningBy = side;
-      node.burningUntil = sim.t + Frostpass.burnTime;
-      record(sim, nameOf(side) + '点燃' + node.name + '，30 秒后焚毁');
+      const seconds = sim.reinforcementRules.burnTime;
+      node.burningUntil = sim.t + seconds;
+      record(sim, nameOf(side) + '点燃' + node.name + '，' + seconds + ' 秒后焚毁');
     }
   } else {
     node.owner = side;
     if (node.kind === 'mine') {
       node.dispatchAt = sim.t + Frostpass.wagonInterval;
       if (sim.isClassic) node.stock = 0;
-      else node.reinforceAt = sim.t + Frostpass.mineReinforcementInterval;
+      else node.reinforceAt = sim.t + sim.reinforcementRules.mineReinforcementInterval;
     }
     if (node.kind === 'armory') {
       node.open = false;
@@ -189,8 +199,9 @@ function updateTower(sim, node) {
       record(sim, node.guard.npcName + '因' + node.name + '失守撤离');
     }
   } else {
-    sim.score[side] = Math.max(0, sim.score[side] - Frostpass.towerLoss);
-    record(sim, node.name + '焚毁，' + nameOf(side) + '损失 50 兵力');
+    const loss = Math.min(sim.score[side], sim.reinforcementRules.towerLoss);
+    sim.score[side] -= loss;
+    record(sim, node.name + '焚毁，' + nameOf(side) + '损失 ' + loss + ' 兵力');
   }
   if (opensGate) record(sim, forts[side].name + '大门失守');
 }
@@ -286,14 +297,14 @@ function updateMineStock(sim) {
 }
 
 function updateMineReinforcements(sim) {
-  const interval = Frostpass.mineReinforcementInterval;
+  const { mineReinforcementInterval: interval, mineReinforcements } = sim.reinforcementRules;
   for (const mine of sim.mines) {
     const side = mine.owner;
     if (!side || sim.t < mine.reinforceAt) continue;
     const batches = 1 + Math.floor((sim.t - mine.reinforceAt) / interval);
     mine.reinforceAt += batches * interval;
     if (sim.score[side] <= 0) continue;
-    const gained = Math.min(sim.scoreTarget - sim.score[side], batches * Frostpass.mineReinforcements);
+    const gained = Math.min(sim.scoreTarget - sim.score[side], batches * mineReinforcements);
     if (gained <= 0) continue;
     sim.score[side] += gained;
     record(sim, mine.name + '为' + nameOf(side) + '补充 ' + gained + ' 援军');
@@ -616,13 +627,15 @@ function pickEnemy(sim, unit, sightRange, defensePoint, assaultHall) {
 
 export function createFrostpassRules(profile = 'standard') {
   const isClassic = profile === 'classic';
+  const reinforcementRules = profile === 'wotlk' ? wotlkReinforcements : Frostpass;
   return {
     battlefield: 'frostpass',
     /* 霜狼支持玩家指挥（据点+敌堡动态词表）；远端 sim 默认 false，必须显式开 */
     supportsPlayerCommand: true,
     field: frostpassBounds,
     isClassic,
-    defaultTarget: Frostpass.reinforcements,
+    reinforcementRules,
+    defaultTarget: reinforcementRules.reinforcements,
     defaultTime: isClassic ? Infinity : Frostpass.time,
     defaultRespawn: Frostpass.respawn,
     firstRespawn: Frostpass.respawn,
@@ -631,7 +644,7 @@ export function createFrostpassRules(profile = 'standard') {
     elevationAt,
     mapPosition(point) { return { floor: point.floor || null, ramp: point.ramp || null }; },
 
-    startingScore() { return isClassic ? 0 : Frostpass.reinforcements; },
+    startingScore() { return isClassic ? 0 : reinforcementRules.reinforcements; },
     home(side) { return forts[side].spawn; },
     spawnPoint(unit) {
       const home = this.home(unit.side);
@@ -663,7 +676,8 @@ export function createFrostpassRules(profile = 'standard') {
         this.supportLaunches = { p: { ground: 0, air: 0 }, e: { ground: 0, air: 0 } };
       } else {
         for (const mine of this.mines) Object.assign(mine, {
-          owner: mine.homeSide, dispatchAt: Frostpass.wagonInterval, reinforceAt: Frostpass.mineReinforcementInterval,
+          owner: mine.homeSide, dispatchAt: Frostpass.wagonInterval,
+          reinforceAt: reinforcementRules.mineReinforcementInterval,
         });
       }
       this.fortGates = { p: false, e: false };
@@ -736,7 +750,7 @@ export function createFrostpassRules(profile = 'standard') {
         record(this, unit.npcName + '阵亡');
       } else if (unit.npc === 'captain') {
         if (!isClassic) {
-          const loss = Math.min(this.score[unit.side], Frostpass.captainLoss);
+          const loss = Math.min(this.score[unit.side], reinforcementRules.captainLoss);
           this.score[unit.side] -= loss;
           record(this, unit.npcName + '阵亡，' + nameOf(unit.side) + '损失 ' + loss + ' 援军');
         } else {

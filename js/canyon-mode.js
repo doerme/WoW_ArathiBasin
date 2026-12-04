@@ -39,7 +39,7 @@ export const canyonMode = {
   objectiveLabel: '旗帜',
   objectiveHint: '己旗归位才可交旗',
   compactFeed: true,
-  createSimulation: () => createSimulation(createCanyonRules()),
+  createSimulation: profile => createSimulation(createCanyonRules(profile)),
   mountScene: viewMount,
   clock: remaining => Math.floor(remaining / 60) + ':' + String(remaining % 60).padStart(2, '0'),
   lineupHint: kind => kind === 'random' ? '10 个位置独立随机' : '3 治疗 · 1 前排 · 2 潜行 · 2 远程 · 2 机动',
@@ -71,11 +71,12 @@ export const canyonMode = {
       button.dataset.cameraX = point.x;
       button.dataset.cameraY = point.y;
       button.dataset.cameraHeight = sim.elevationAt(point.x, point.y, point);
-      button.dataset.cameraBuilding = flag.status === 'home' ? side + '-flag' : '';
+      button.dataset.cameraBuilding = flag.status === 'home' || flag.status === 'resetting' ? side + '-flag' : '';
       const value = $('flag-' + side);
       value.textContent = flag.status === 'home' ? '在座' : flag.status === 'carried'
         ? Canyon.teamNames[flag.carrier.side] + ' ' + CLASSES[flag.carrier.cls].name + ' 持旗'
-        : '掉落 · ' + Math.max(0, Math.ceil(flag.returnAt - sim.t)) + ' 秒归位';
+        : (flag.status === 'resetting' ? '重刷' : '掉落') + ' · '
+          + Math.max(0, Math.ceil(flag.returnAt - sim.t)) + ' 秒归位';
       value.dataset.status = flag.status;
     }
   },

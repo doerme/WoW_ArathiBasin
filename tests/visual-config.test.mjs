@@ -5,6 +5,7 @@ import classic from '../js/classic-equipment.js';
 import rules from '../js/visual-rules.js';
 import { pixelEffectFor, pixelEffects, sceneEffectFor } from '../js/combat-fx.js';
 import { skillEffectDefaults } from '../js/skill-effect-defaults.js';
+import { wotlkItems, wotlkSpells } from '../js/wotlk-reference.js';
 import { createFrame, clearFrame, createFx } from '../lib/pixelfx/core/fx.js';
 import { Group } from '../lib/three/three.module.min.js';
 import { SceneSpellEffects, TYPHOON_DURATION } from '../js/scene-spell-fx.js';
@@ -21,6 +22,28 @@ const catalog = rules.catalog(CLASS_ORDER, CLASSES);
 const { equipment } = rules;
 const validateOutfit = data => rules.validate('spec-equipment', data, catalog, CLASS_FAMILY);
 globalThis.VISUAL_RULES = rules;
+
+test('3.3.5a 技能和物品参考对应现有目录，按职业区分同名技能', () => {
+  const skills = new Set([...catalog].flatMap(([cls, entries]) =>
+    [...entries.values()].map(({ skill }) => CLASS_FAMILY[cls] + '/' + skill.name)));
+  for (const [family, entries] of Object.entries(wotlkSpells)) {
+    for (const [name, spell] of Object.entries(entries)) {
+      assert.ok(skills.has(family + '/' + name));
+      assert.ok(Number.isInteger(spell.spellId) && spell.spellId > 0);
+      assert.ok(spell.castMs >= 0 && spell.castMs < 600000);
+    }
+  }
+  assert.equal(wotlkSpells['战士']['嘲讽'].spellId, 355);
+  assert.equal(wotlkSpells['德鲁伊']['嘲讽'].spellId, 6795);
+  assert.deepEqual(wotlkSpells['法师']['火球术'], { spellId: 42833, castMs: 3500, rangeYards: [0, 35] });
+  assert.equal(wotlkSpells['猎人']['奥术射击'].castMs, 0);
+  assert.equal(wotlkSpells['猎人']['稳固射击'].castMs, 2000);
+  const references = [...classic.armorSets.flatMap(set => Object.values(set.pieces)), classic.cloak.source,
+    ...classic.weapons.map(weapon => weapon.source)];
+  const comparable = new Set(references.filter(source => !source.ensemble).map(source => source.itemId));
+  assert.deepEqual(new Set(Object.keys(wotlkItems).map(Number)), comparable);
+  assert.deepEqual(wotlkItems[49623], { itemClass: 2, subclass: 1, quality: 5, slot: 17, itemLevel: 284 });
+});
 
 function setup(cls) {
   const sim = createSimulation(ArathiRules);

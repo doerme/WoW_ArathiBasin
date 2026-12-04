@@ -73,7 +73,7 @@ function nodeStatus(sim, node) {
   }
   if (node.burningUntil > sim.t) {
     const remaining = secondsLeft(sim, node.burningUntil);
-    return [node.burningBy, '焚毁 ' + remaining + ' 秒', 'burning', 1 - remaining / Frostpass.burnTime, '#dd865c'];
+    return [node.burningBy, '焚毁 ' + remaining + ' 秒', 'burning', 1 - remaining / sim.reinforcementRules.burnTime, '#dd865c'];
   }
   if (node.capturing && node.progress > 0) {
     return [node.capturing, '开旗 ' + pct(node.progress) + '%', 'active', node.progress];
@@ -111,7 +111,7 @@ export const frostpassMode = {
   overviewOffset: [225, 1500, 600],
   overviewZoomLimit: 1.2,
   focusOffset: [55, 475, 320],
-  createSimulation: () => createSimulation(createFrostpassRules()),
+  createSimulation: profile => createSimulation(createFrostpassRules(profile)),
   mountScene: mountFrostpassScene,
   clock: remaining => Math.floor(remaining / 60) + ':' + String(remaining % 60).padStart(2, '0'),
   lineupHint: kind => kind === 'random' ? '40 个位置独立随机' : '10 治疗 · 8 前排 · 6 潜行 · 10 远程 · 6 机动',

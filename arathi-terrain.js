@@ -267,13 +267,21 @@ function arathiWallOnSegment(x, y, tx, ty) {
 
 /* 墓地落点沿用 spawn 的 12 单位起始半径，额外散开最多 8 单位。 */
 var ARATHI_GRAVEYARDS = {
-  mill: { x: lumberSite.x - 30, y: lumberSite.y + 90, spread: 8 },
-  mine: { x: mineSite.x + 30, y: mineSite.y - 74, spread: 8 },
-  bs:   { x: smithSite.x + 85, y: smithSite.y - 65, spread: 8 },
-  farm: { x: farmSite.x + 30, y: farmSite.y + 88, spread: 8 },
-  st:   { x: stableSite.x - 30, y: stableSite.y - 88, spread: 8 },
-  p:    { x: BASES.p.x + 15, y: BASES.p.y + 80, spread: 8 },
-  e:    { x: BASES.e.x - 15, y: BASES.e.y - 80, spread: 8 },
+  mill: { x: lumberSite.x - 30, y: lumberSite.y + 90, spread: 8, sourceId: 897 },
+  mine: { x: mineSite.x + 30, y: mineSite.y - 74, spread: 8, sourceId: 896 },
+  bs:   { x: smithSite.x + 85, y: smithSite.y - 65, spread: 8, sourceId: 894 },
+  farm: { x: farmSite.x + 30, y: farmSite.y + 88, spread: 8, sourceId: 893 },
+  st:   { x: stableSite.x - 30, y: stableSite.y - 88, spread: 8, sourceId: 895 },
+  p:    { x: BASES.p.x + 15, y: BASES.p.y + 80, spread: 8, sourceId: 898 },
+  e:    { x: BASES.e.x - 15, y: BASES.e.y - 80, spread: 8, sourceId: 899 },
+};
+
+const ARATHI_SUPPLY_POINTS = {
+  mill: { x: 410, y: 788 },
+  mine: { x: 1073, y: 337 },
+  bs:   { x: 799, y: 532 },
+  farm: { x: 1043, y: 788 },
+  st:   { x: 477, y: 352 },
 };
 
 // 东岸绕行路的两端接南北岸，西岸使用对应的镜像路。
@@ -914,6 +922,7 @@ const ArathiMap = (() => {
     }),
     bases: { p: worldSite(BASES.p), e: worldSite(BASES.e) },
     graveyards: Object.fromEntries(Object.entries(ARATHI_GRAVEYARDS).map(([id, site]) => [id, worldPoint(site)])),
+    supplies: Object.fromEntries(Object.entries(ARATHI_SUPPLY_POINTS).map(([id, site]) => [id, worldPoint(site)])),
     ramps: [...ramps.values()],
     bridges: [...bridges.values()],
     bridgeApproaches: BRIDGE_APPROACH.map(worldSegment),

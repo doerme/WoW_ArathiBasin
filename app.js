@@ -68,6 +68,7 @@ function saveRun(wave = run.wave) {
   try {
     localStorage.setItem(mode.saveKey, JSON.stringify({
       wave, comp: run.comp, fair: run.fair, lineup: run.lineup, mode: run.mode,
+      rulesProfile: run.rulesProfile,
     }));
   } catch (e) { /* 无痕模式忽略 */ }
 }
@@ -87,6 +88,7 @@ function loadRun() {
       comp: Object.assign({}, DEFAULT_COMP),
       fair: d.fair === undefined ? true : !!d.fair,
       mode: d.mode === 'random' ? 'random' : 'rated',
+      rulesProfile: d.rulesProfile,
       // 老存档里若还留着旧模型（paladin/rogue/dk），映射到当前专精，
       // 否则它们会绕过 CLASS_ORDER 混进赛场。
       lineup: lineup.length === size && lineup.every(playableClass)
@@ -154,6 +156,7 @@ function newRun(fromSave) {
        之后玩家自己在「配置职业」里改什么就是什么，只有对手每战重抽。 */
     lineup: s && s.lineup ? s.lineup.slice() : generateLineup(mode),
     mode: mode,
+    rulesProfile: s?.rulesProfile === 'wotlk' ? 'wotlk' : 'standard',
     foeLineup: null,
     // 公平模式：双方数值完全对等，只比阵容和打法（默认开）
     fair: s && s.fair !== undefined ? !!s.fair : true,
@@ -173,11 +176,11 @@ function startBattle() {
   const pBuff = { hp: 1, atk: 1, spd: 1, cap: 1, respawn: 1, head: 0 };
   const eBuff = fair ? { hp: 1, atk: 1, spd: 1 } : enemyBuff(run.wave);
 
-  Sim = mode.createSimulation();
+  Sim = mode.createSimulation(run.rulesProfile);
   Sim.reset({
     wave: run.wave,
     headP: 0,
-    respawnEvery: RESPAWN_WAVE,   // 灵魂医者 10 秒一波（6 秒太短，丢了铁匠铺根本抢不回来）
+    respawnEvery: Sim.referenceRespawn ?? RESPAWN_WAVE,
     commanderMode: 2,          // AI 指挥官（老兵）：双边开战 —— 我方与敌方各一名
   });
   Sim.capMul = { p: 1, e: 1 };
@@ -199,6 +202,7 @@ function startBattle() {
   Sim.interleave();
 
   phase = 'prep';
+  $('rules-profile').value = run.rulesProfile;
   Engine.speed = 1;
   resetRestartButton();
   saveRun();
@@ -238,6 +242,7 @@ function clearBattleEntry() {
 
 function beginFight() {
   phase = 'fight';
+  Sim.openStartGates?.();
   Engine.setSpeed(1);
 }
 
@@ -510,7 +515,9 @@ function refreshTop() {
   $('bar-e').style.width = Math.min(100, se / target * 100) + '%';
   $('score-target').textContent = mode.scoreLabel || target;
   $('score-target').title = mode.scoreLabel ? '满额 ' + target : '';
-  const seconds = Math.max(0, Math.ceil(Sim.timeLimit - Sim.t));
+  const unlimited = !Number.isFinite(Sim.timeLimit);
+  const seconds = unlimited ? Math.floor(Sim.t) : Math.max(0, Math.ceil(Sim.timeLimit - Sim.t));
+  $('clock-label').textContent = unlimited ? '用时' : '剩余';
   $('clock').textContent = mode.clock(seconds);
 
   const roster = rosterUnits();
@@ -1193,6 +1200,12 @@ function bind() {
   bindPlayerCommand();
   bindRaidCommands();
   $('battlefield').addEventListener('change', e => selectBattlefield(e.target.value));
+  $('rules-profile').addEventListener('change', e => {
+    const profile = e.target.value === 'wotlk' ? 'wotlk' : 'standard';
+    if (profile === run.rulesProfile) return;
+    run.rulesProfile = profile;
+    startBattle();
+  });
   $('camera-overview').addEventListener('click', () => window.V3?.overview());
   $('camera-perspective').addEventListener('click', () => window.V3?.toggleChaseView());
   $('camera-release').addEventListener('click', () => window.V3?.followUnit(null));
@@ -1311,6 +1324,7 @@ window.addEventListener('DOMContentLoaded', async () => {
       let savedBattlefield;
       try { savedBattlefield = localStorage.getItem(BATTLEFIELD_KEY); } catch (error) {}
       await selectBattlefield(savedBattlefield);
+      $('rules-profile').disabled = false;
     }
     refreshFollowState();
     $('battlefield').disabled = false;

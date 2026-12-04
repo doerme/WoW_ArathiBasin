@@ -43,6 +43,14 @@
 
 当前地图约为 5306 × 9076 世界单位，南北两端留出了坡道和堡外集结区。史诗坐骑的行军速度为平地步行的两倍。军资最多可携带 84 秒，地面支援可驻留 116 秒，空中侦察用 24 秒飞完全程。
 
+## 战场规则
+
+顶部「战场规则」可切换模拟器规则和 3.3.5a 参考规则。每张战场单独记住所选规则。切换时用当前阵容重新备战。
+
+- **阿拉希盆地**　1600 分决胜，占领确认期 60 秒，30 秒一波复活。双方按稳定占领的据点数各自结算资源，墓地按直线距离选择。五个固定刷点按补给类型刷新，开战时双方营地开门。[计分和确认期](https://github.com/azerothcore/azerothcore-wotlk/blob/104e4e5fa41ccce4b3a9c523a558caad51375b01/src/server/game/Battlegrounds/Zones/BattlegroundAB.h) · [复活和补给配置](https://github.com/azerothcore/azerothcore-wotlk/blob/104e4e5fa41ccce4b3a9c523a558caad51375b01/src/server/apps/worldserver/worldserver.conf.dist)
+- **战歌峡谷**　限时 25 分钟。掉旗 10 秒后归位，每次有效交旗后两面旗帜等待 23 秒重刷。[旗帜计时](https://github.com/azerothcore/azerothcore-wotlk/blob/104e4e5fa41ccce4b3a9c523a558caad51375b01/src/server/game/Battlegrounds/Zones/BattlegroundWS.h)
+- **霜狼山谷**　双方从 600 援军开始。每个己方矿场每 45 秒补 1 援军，哨塔点燃后 240 秒焚毁并扣 75 援军，前线队长阵亡扣 100 援军。[奥山参考参数](https://github.com/azerothcore/azerothcore-wotlk/blob/104e4e5fa41ccce4b3a9c523a558caad51375b01/src/server/game/Battlegrounds/Zones/BattlegroundAV.h)
+
 ## AI 打法
 
 30 个专精各有一套交战偏好和三张地图的主备岗位。分岗结合专精、阵容、性格和战场需求，接战后用该专精的技能条件决定出手。
@@ -91,6 +99,8 @@ macOS / Linux 也可以直接跑 `./start.sh`。
 30 个专精各有 6 个主动技能。AI、技能栏和特效管理使用同一套名单。「技能特效」可查每个专精的核心连招，例如武器战以压制接致死打击，火法以火球术和火焰冲击触发瞬发炎爆。
 
 技能数据主要参考 NFU 的 80 级资料和 Wowhead 的技能数据库。伤害、资源和触发窗口按本项目的战场节奏设定。[NFU 魔兽世界数据库（80 级技能）](https://db.nfuwow.com/80/?spells=7.8.237) · [Wowhead 中文数据库](https://www.wowhead.com/cn/database)
+
+技能特效页可查看匹配技能的 3.3.5a ID、基础施法时间、射程和触发数据。装备管理可查看匹配物品的槽位、类型、品质和物品等级。参考数据覆盖 114 项技能和 66 件装备，按现有职业、技能名和物品 ID 关联。[AC Data v20.0](https://github.com/wowgaming/client-data/releases/tag/v20.0) · [AzerothCore 世界数据库](https://github.com/azerothcore/azerothcore-wotlk/tree/104e4e5fa41ccce4b3a9c523a558caad51375b01/data/sql/base/db_world)
 
 施法、命中、范围、治疗与生效采用项目的原创低多边形模型和 PixelFX 素材，参考不同版本的职业机制与视觉设计。[暴雪职业预览](https://worldofwarcraft.blizzard.com/en-us/news/19941175) · [暴雪猎人与盗贼天赋预览](https://worldofwarcraft.blizzard.com/en-us/news/23818247) · [暴雪唤魔师职业预览](https://worldofwarcraft.blizzard.com/en-us/news/23833250/) · [暴雪施法特效设计](https://worldofwarcraft.blizzard.com/en-us/news/20946579) · [PixelFX 素材目录](https://github.com/patch-gg/pixelfx/blob/main/docs/CATALOG.md)
 

@@ -79,7 +79,7 @@ const Canyon = {
     flag.y = clamp(landing.y, 26, FIELD.h - 26);
     flag.floor = landing.floor;
     flag.carrier = null;
-    flag.returnAt = sim.t + this.returnTime;
+    flag.returnAt = sim.t + (sim.flagReturnTime ?? this.returnTime);
     this.log(sim, this.teamNames[flag.side] + '旗帜掉落');
   },
 
@@ -100,6 +100,7 @@ const Canyon = {
   updateFlags(sim) {
     for (const side of this.sides) {
       const flag = sim.flags[side];
+      if (flag.status === 'resetting' && sim.t >= flag.returnAt) this.sendHome(flag);
       if (flag.carrier && !this.usable(sim, flag.carrier)) this.drop(sim, flag.carrier);
     }
     // 原属方和接力者同帧到达掉旗时，原属方优先。
@@ -127,11 +128,20 @@ const Canyon = {
       sim.score[unit.side]++;
       this.log(sim, this.teamNames[unit.side] + '夺旗得分 · ' + sim.score.p + ':' + sim.score.e);
       if (sim.score[unit.side] >= sim.scoreTarget) return;
+      if (sim.flagRespawnTime) {
+        for (const resetSide of this.sides) {
+          const resetFlag = sim.flags[resetSide];
+          this.sendHome(resetFlag);
+          resetFlag.status = 'resetting';
+          resetFlag.returnAt = sim.t + sim.flagRespawnTime;
+        }
+        return;
+      }
     }
 
     for (const side of this.sides) {
       const flag = sim.flags[side];
-      if (flag.carrier || flag === captured) continue;
+      if (flag.carrier || flag === captured || flag.status === 'resetting') continue;
       const unit = this.nearest(sim, flag, this.other(side));
       if (!unit) continue;
       const action = flag.status === 'dropped' ? '接力拾起' : '夺走';
@@ -489,14 +499,17 @@ const Canyon = {
 
 export { Canyon };
 
-export function createCanyonRules() {
+export function createCanyonRules(profile) {
+  const wotlk = profile === 'wotlk';
   return {
     battlefield: 'canyon',
     field: FIELD,
     /* 峡谷支持玩家指挥（敌旗/己旗/中场/旗座动态词表）；远端 sim 默认 false，必须显式开 */
     supportsPlayerCommand: true,
     defaultTarget: Canyon.target,
-    defaultTime: Canyon.time,
+    defaultTime: wotlk ? 25 * 60 : Canyon.time,
+    flagReturnTime: wotlk ? 10 : Canyon.returnTime,
+    flagRespawnTime: wotlk ? 23 : 0,
     defaultRespawn: 8,
     firstRespawn: 4,
     groundAt,
@@ -896,7 +909,7 @@ export function createCanyonRules() {
         this._briefT[side] = this.t;
         const flagText = f => f.carrier
           ? (f.carrier.side === side ? '我方扛着' : '被对方扛走')
-          : f.status === 'home' ? '在营' : '掉落';
+          : f.status === 'home' ? '在营' : f.status === 'resetting' ? '等待重刷' : '掉落';
         this.pushReport('brief', '态势：比分 ' + this.score[side] + ':' + this.score[foe]
           + ' · 己旗' + flagText(hf) + ' · 敌旗' + flagText(ef)
           + ' · 存活 ' + ours + ':' + theirs, { source: 'ai_commander', phase: 'brief' });

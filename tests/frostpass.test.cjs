@@ -41,6 +41,31 @@ function tickObjectives(sim, seconds) {
   }
 }
 
+test('3.3.5a 参考援军应用于矿场、哨塔和前线队长', () => {
+  const sim = start('wotlk');
+  assert.deepEqual(sim.score, { p: 600, e: 600 });
+  assert.equal(sim.scoreTarget, 600);
+  const mine = sim.mines.find(node => node.owner === 'p');
+  assert.equal(mine.reinforceAt, 45);
+  sim.score.p = 599;
+  sim.t = 44;
+  sim.afterProjectiles(0);
+  assert.equal(sim.score.p, 599);
+  sim.t = 45;
+  sim.afterProjectiles(0);
+  assert.equal(sim.score.p, 600);
+
+  const tower = sim.towers.find(node => node.owner === 'p');
+  assert.equal(sim.reinforcementRules.burnTime, 240);
+  tower.burningBy = 'e';
+  tower.burningUntil = sim.t;
+  sim.afterProjectiles(0);
+  assert.equal(tower.destroyed, true);
+  assert.equal(sim.score.p, 525);
+  sim.kill(sim.captains.p, null);
+  assert.equal(sim.score.p, 425);
+});
+
 function pathLength(path) {
   return path.slice(1).reduce((total, point, i) =>
     total + Math.hypot(point.x - path[i].x, point.y - path[i].y), 0);

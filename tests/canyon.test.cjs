@@ -32,6 +32,40 @@ function steal(unit, owner) {
   assert.equal(Sim.flags[owner].carrier, unit);
 }
 
+test('3.3.5a 夺旗后两面旗等待重刷，掉旗按独立间隔归位', () => {
+  const sim = createSimulation(createCanyonRules('wotlk'));
+  sim.reset();
+  assert.equal(sim.timeLimit, 1500);
+  const unit = sim.add('p', 'melee', 'steady', null, 'warrior');
+  place(unit, Canyon.bases.e);
+  Canyon.updateFlags(sim);
+  place(unit, Canyon.bases.p);
+  Canyon.updateFlags(sim);
+  assert.equal(sim.score.p, 1);
+  assert.equal(sim.flags.p.status, 'resetting');
+  assert.equal(sim.flags.e.status, 'resetting');
+
+  place(unit, Canyon.bases.e);
+  sim.t = 22.99;
+  Canyon.updateFlags(sim);
+  assert.equal(sim.flags.e.carrier, null);
+  sim.t = 23;
+  Canyon.updateFlags(sim);
+  assert.equal(sim.flags.p.status, 'home');
+  assert.equal(sim.flags.e.carrier, unit);
+
+  place(unit, headquarters.e.start);
+  Canyon.drop(sim, unit);
+  assert.equal(sim.flags.e.returnAt, 33);
+  place(unit, headquarters.p.start);
+  sim.t = 32.99;
+  Canyon.updateFlags(sim);
+  assert.equal(sim.flags.e.status, 'dropped');
+  sim.t = 33;
+  Canyon.updateFlags(sim);
+  assert.equal(sim.flags.e.status, 'home');
+});
+
 test('拾旗解除潜行，持旗时无法潜行，死亡掉旗后可由队友接力或敌方归还', () => {
   Sim.reset();
   const runner = add('p', 'subtlety'), ally = add('p'), defender = add('e');

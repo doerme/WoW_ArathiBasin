@@ -377,6 +377,39 @@ const ArathiScene = {
       const flag = new THREE.Mesh(new THREE.PlaneGeometry(26, 16), flagMat);
       flag.position.set(b.x + 13, baseY + 38, b.y);
       this.landscape.add(flag);
+
+      const direction = side === 'p' ? 1 : -1;
+      const gateX = b.x + direction * 45, gateZ = b.y + direction * 38;
+      const gate = new THREE.Group();
+      gate.position.set(gateX, this.groundY(gateX, gateZ), gateZ);
+      gate.rotation.y = Math.PI / 4;
+      gate.visible = false;
+      const posts = new THREE.BoxGeometry(5, 24, 5);
+      const slats = new THREE.BoxGeometry(2, 18, 2);
+      const rail = new THREE.BoxGeometry(26, 2.5, 2.8);
+      const wood = new THREE.MeshLambertMaterial({ color: 0x68503c });
+      const leaves = [];
+      for (const end of [-1, 1]) {
+        const post = new THREE.Mesh(posts, poleMat);
+        post.position.set(end * 27, 12, 0);
+        gate.add(post);
+        const leaf = new THREE.Group();
+        leaf.position.x = end * 26;
+        for (const height of [6, 15]) {
+          const beam = new THREE.Mesh(rail, wood);
+          beam.position.set(-end * 13, height, 0);
+          leaf.add(beam);
+        }
+        for (const distance of [3, 9, 16, 23]) {
+          const slat = new THREE.Mesh(slats, wood);
+          slat.position.set(-end * distance, 10, 0);
+          leaf.add(slat);
+        }
+        gate.add(leaf);
+        leaves.push({ leaf, end });
+      }
+      this.landscape.add(gate);
+      this.startGateMeshes.push({ gate, leaves });
     }
   },
 
@@ -384,6 +417,11 @@ const ArathiScene = {
   groundY: terrainElevationAt,
 
   update(sim, now) {
+    const closed = sim.startGatesClosed && sim.t === 0;
+    for (const { gate, leaves } of this.startGateMeshes) {
+      gate.visible = Boolean(sim.usesWotlkRules);
+      for (const { leaf, end } of leaves) leaf.rotation.y = closed ? 0 : end * Math.PI / 2;
+    }
     for (const n of sim.nodes) {
       const fm = this.flagMeshes.get(n.id);
       // 确认期间旗帜显示突袭方，反夺成功后恢复原守方的颜色。
@@ -453,7 +491,7 @@ export function mountArathiScene(view, root) {
   root.add(landscape);
 
   const map = Object.assign(Object.create(ArathiScene), {
-    W: FIELD.w, H: FIELD.h, mapRoot: root, landscape, flagMeshes: new Map(),
+    W: FIELD.w, H: FIELD.h, mapRoot: root, landscape, flagMeshes: new Map(), startGateMeshes: [],
     overviewScale: ARATHI_SCALE, focusScale: ARATHI_SCALE,
     placeGroundRing: view.placeGroundRing.bind(view),
     focusBuilding(id) {

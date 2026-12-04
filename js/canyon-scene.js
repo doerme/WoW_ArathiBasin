@@ -712,7 +712,7 @@ export function mountCanyonScene(view, root) {
         const point = carrier || flag;
         const floor = elevationAt(point.x, point.y, point);
         const { banner, cloth, badge } = flags;
-        const drawn = visible(point);
+        const drawn = flag.status !== 'resetting' && visible(point);
         banner.visible = drawn;
         banner.position.set(point.x - (carrier ? carrier.face * 9 : 0), floor + (carrier ? 8 : 0), point.y);
         banner.rotation.y = carrier?.face < 0 ? Math.PI : 0;
