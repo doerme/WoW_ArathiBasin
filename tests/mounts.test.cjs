@@ -9,9 +9,10 @@ const { forts } = require('../js/frostpass-map.js');
 
 const source = ['data.js', 'arathi-terrain.js', 'sim.js', 'arathi.js']
   .map(file => readFileSync(join(__dirname, '..', file), 'utf8')).join('\n');
-const { createSimulation, ArathiRules, NODES, BASES, inRiver } = new Function(source + `
-  return { createSimulation, ArathiRules, NODES, BASES, inRiver };
+const { createSimulation, ArathiRules, ArathiMap, ARATHI_SCALE } = new Function(source + `
+  return { createSimulation, ArathiRules, ArathiMap, ARATHI_SCALE };
 `)();
+const { bases: BASES, inWater: inRiver } = ArathiMap;
 const step = 1 / 60;
 
 function start(rules) {
@@ -129,15 +130,16 @@ test('三张图的平地步行减半，史诗骑乘恢复原速，加速不叠�
 
 test('短途不停步，长途召唤时原地等三秒，改派近处任务取消读条', () => {
   const sim = start(ArathiRules);
-  const unit = soldier(sim, BASES.p);
-  const nearby = NODES.findIndex(n => n.id === 'st');
+  const stable = sim.nodes.find(n => n.id === 'st');
+  const smith = sim.nodes.find(n => n.id === 'bs');
+  const unit = soldier(sim, { x: stable.x + 170, y: stable.y });
   sim.t = 1;
-  unit.task = nearby;
+  unit.task = stable.i;
   sim.updateUnit(unit, step);
   assert.equal(unit.mountCastUntil, 0);
   assert.equal(unit.moving, true);
 
-  unit.task = NODES.findIndex(n => n.id === 'bs');
+  unit.task = smith.i;
   const before = [unit.x, unit.y];
   sim.updateUnit(unit, step);
   assert.equal(unit.mountCastUntil, 4);
@@ -146,12 +148,12 @@ test('短途不停步，长途召唤时原地等三秒，改派近处任务取�
   sim.updateUnit(unit, step);
   assert.deepEqual([unit.x, unit.y], before);
   assert.equal(unit.moving, false);
-  unit.task = nearby;
+  unit.task = stable.i;
   sim.updateUnit(unit, step);
   assert.equal(unit.mountCastUntil, 0);
   assert.equal(unit.moving, true);
 
-  unit.task = NODES.findIndex(n => n.id === 'bs');
+  unit.task = smith.i;
   sim.updateUnit(unit, step);
   sim.t = unit.mountCastUntil;
   sim.updateUnit(unit, step);
@@ -199,9 +201,9 @@ test('潜行、游泳、NPC 与旅行形态采用各自的移动规则', () => {
   assert.equal(sim.movementSpeed(guardian), guardian.speed * 0.5 * 1.4);
   mount(sim, guardian);
   assert.equal(sim.movementSpeed(guardian), 84);   // 坐骑全职业一致
-  Object.assign(guardian, { x: 932, y: 490 });
+  Object.assign(guardian, { x: 932 * ARATHI_SCALE, y: 490 * ARATHI_SCALE });
   assert.equal(inRiver(guardian.x, guardian.y), false);
-  sim.moveTo(guardian, 947, 490, 0.065, 1, true);
+  sim.moveTo(guardian, 947 * ARATHI_SCALE, guardian.y, 0.13, 1, true);
   assert.ok(inRiver(guardian.x, guardian.y));
   assert.equal(guardian.mounted, false);
   assert.equal(sim.prepareMount(guardian, 1200), false);

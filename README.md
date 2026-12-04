@@ -88,7 +88,11 @@ macOS / Linux 也可以直接跑 `./start.sh`。
 
 点击战场顶部的「外观配置」。「技能特效」可预览、替换或关闭指定技能阶段的特效。平衡德的星辰坠落、日光术和台风可在「范围表现」中一起管理 3D 和像素范围效果。「专精模型」可调整形态、比例、主体颜色和默认武器。「装备管理」可为每个专精建立多套外观，套用经典护甲或自由搭配六个护甲部位和主副手。选中经典单件后可查看物品 ID 和出处。同槽位有不同轮廓、甲片和饰边，试穿可切换站立、行走、施法、攻击和骑乘。普通人形、法袍和龙人可穿戴装备。披风在龙人形态隐藏，切回人形后显示。
 
-30 个专精各有 6 个主动技能。AI、技能栏和特效管理使用同一套名单。「技能特效」可查每个专精的核心连招，例如武器战以压制接致死打击，火法以火球术和火焰冲击触发瞬发炎爆。伤害、资源和触发窗口按本项目的战场节奏设定。施法、命中、范围、治疗与生效采用项目的原创低多边形模型和 PixelFX 素材，参考不同版本的职业机制与视觉设计。[暴雪职业预览](https://worldofwarcraft.blizzard.com/en-us/news/19941175) · [暴雪猎人与盗贼天赋预览](https://worldofwarcraft.blizzard.com/en-us/news/23818247) · [暴雪唤魔师职业预览](https://worldofwarcraft.blizzard.com/en-us/news/23833250/) · [暴雪施法特效设计](https://worldofwarcraft.blizzard.com/en-us/news/20946579) · [PixelFX 素材目录](https://github.com/patch-gg/pixelfx/blob/main/docs/CATALOG.md)
+30 个专精各有 6 个主动技能。AI、技能栏和特效管理使用同一套名单。「技能特效」可查每个专精的核心连招，例如武器战以压制接致死打击，火法以火球术和火焰冲击触发瞬发炎爆。
+
+技能数据主要参考 NFU 的 80 级资料和 Wowhead 的技能数据库。伤害、资源和触发窗口按本项目的战场节奏设定。[NFU 魔兽世界数据库（80 级技能）](https://db.nfuwow.com/80/?spells=7.8.237) · [Wowhead 中文数据库](https://www.wowhead.com/cn/database)
+
+施法、命中、范围、治疗与生效采用项目的原创低多边形模型和 PixelFX 素材，参考不同版本的职业机制与视觉设计。[暴雪职业预览](https://worldofwarcraft.blizzard.com/en-us/news/19941175) · [暴雪猎人与盗贼天赋预览](https://worldofwarcraft.blizzard.com/en-us/news/23818247) · [暴雪唤魔师职业预览](https://worldofwarcraft.blizzard.com/en-us/news/23833250/) · [暴雪施法特效设计](https://worldofwarcraft.blizzard.com/en-us/news/20946579) · [PixelFX 素材目录](https://github.com/patch-gg/pixelfx/blob/main/docs/CATALOG.md)
 
 「召唤物管理」可查看召唤物的能力、预览动作并调整大小和颜色。猎宠普通撕咬，火元素从自身位置发射火焰箭，双狼分别跑近目标后扑咬，踏风的土灵和火灵追击本体的近战目标。治疗之泉以水流治疗生命比例最低的队友，灵魂链接给范围内友方减伤并周期均衡生命比例，恶魔之门用于传送。[暴雪萨满职业预览](https://worldofwarcraft.blizzard.com/en-us/news/19955664) · [灵魂链接技能说明](https://worldofwarcraft.blizzard.com/en-us/news/2657803/patch-41-rise-of-the-zandalari-updated-52) · [风火雷电技能说明](https://worldofwarcraft.blizzard.com/en-gb/news/10020999/52-the-thunder-king-patch-notes)
 

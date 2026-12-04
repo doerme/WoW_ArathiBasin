@@ -25,10 +25,11 @@ function setup(cls = 'warrior') {
   const actor = sim.add('p', CLASSES[cls].role, 'steady', null, cls);
   const enemy = sim.add('e', 'melee', 'steady', null, 'warrior');
   const ally = sim.add('p', 'melee', 'steady', null, 'warrior');
-  Object.assign(actor, { x: 150, y: 150, riseUntil: 0, cd: 0, rage: 100, rageMax: 100 });
-  if (actor.pet) Object.assign(actor.pet, { x: 150, y: 160 });
-  Object.assign(ally, { x: 165, y: 155, hp: ally.maxHp / 2 });
-  Object.assign(enemy, { x: 166, y: 150, castKind: 'attack' });
+  const x = 300, y = 300;
+  Object.assign(actor, { x, y, riseUntil: 0, cd: 0, rage: 100, rageMax: 100 });
+  if (actor.pet) Object.assign(actor.pet, { x, y: y + 10 });
+  Object.assign(ally, { x: x + 15, y: y + 5, hp: ally.maxHp / 2 });
+  Object.assign(enemy, { x: x + 16, y, castKind: 'attack' });
   assert.equal(sim.takeControl(actor.id, Math.PI / 2), true);
   return { sim, actor, enemy, ally };
 }
@@ -524,12 +525,13 @@ test('方向引导无需目标，移动取消后保留已经命中的伤害并�
   sim.updateUnit(actor, 1 / 60);
   const after = enemy.hp;
   assert.ok(after < before);
+  const start = actor.x;
   sim.setControlInput(1, 0);
   sim.updateUnit(actor, 1 / 60);
   assert.equal(actor.castKind, '');
   assert.equal(actor.manualCast, null);
   assert.equal(actor.channelSkill, null);
-  assert.ok(actor.x > 150);
+  assert.ok(actor.x > start);
   sim.t += 2;
   sim.updateUnit(actor, 1 / 60);
   assert.equal(enemy.hp, after);

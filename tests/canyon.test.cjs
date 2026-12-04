@@ -423,7 +423,8 @@ test('峡谷复活波按实际复活的阵营触发，两个战场实例交替�
   const arathi = createSimulation(ArathiRules);
   arathi.reset();
   Sim.reset();
-  const arathiGround = arathi.groundAt(760, 570);
+  const smith = arathi.nodes.find(n => n.id === 'bs');
+  const arathiGround = arathi.groundAt(smith.x, smith.y);
   const ally = add('p'), enemy = add('e');
   assert.ok(Math.hypot(ally.x - headquarters.p.start.x, ally.y - headquarters.p.start.y) <= 24);
   Sim.t = Sim.nextRespawn;
@@ -435,7 +436,7 @@ test('峡谷复活波按实际复活的阵营触发，两个战场实例交替�
   const next = Sim.nextRespawn;
   arathi.step(0.04);
   assert.equal(arathi.nodes.length, 5);
-  assert.equal(arathi.groundAt(760, 570), arathiGround);
+  assert.equal(arathi.groundAt(smith.x, smith.y), arathiGround);
   assert.equal(arathi.flags, null);
   assert.equal(Sim.flags, flags);
   assert.equal(Sim.nextRespawn, next);

@@ -338,13 +338,14 @@ function fxDemoStart() {
   Sim = mode.createSimulation();
   Sim.reset({ target: 9999999, time: 99999, respawnEvery: 6 });
   Sim.capMul = { p: 1, e: 1 };
+  const center = Sim.nodes[NODE_BS];
   const u = Sim.add('p', 'ranged', 'steady', { hp: 1, atk: 1, spd: 1 }, 'bdruid');
-  u.x = 760; u.y = 570;
+  u.x = center.x; u.y = center.y;
   u.auraVisual = skillVisualEvent(u, CLASSES.bdruid.skills.burst);
   window.FXDEMO = u;
   /* 假人当台风靶子，站平衡德正南方 */
   const foe = Sim.add('e', 'melee', 'steady', { hp: 1, atk: 1, spd: 1 }, 'warrior');
-  foe.x = 850; foe.y = 780;
+  foe.x = center.x + 90; foe.y = center.y + 210;
   window.FXDEMO_FOE = foe;
   phase = 'fight';
   buildObjectiveList();
@@ -381,8 +382,9 @@ function fxDemoTick() {
   }
   u.hp = u.maxHp;
   if (window.V3 && V3.controls) {
-    V3.controls.target.set(u.x, 0, u.y);
-    V3.camera.position.set(u.x + 120, 260, u.y + 340);
+    const ground = Sim.groundAt(u.x, u.y);
+    V3.controls.target.set(u.x, ground, u.y);
+    V3.camera.position.set(u.x + 120, ground + 260, u.y + 340);
   }
 }
 

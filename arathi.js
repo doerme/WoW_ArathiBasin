@@ -12,7 +12,7 @@
    「三点是生命线」是机制保证的，不是口号。
    复活：10 秒一波。阵亡者前往最近的己方据点墓地等待，没有可用据点时回基地墓地。
    据点被突袭时墓地立即停用，等待复活的单位转去另一处墓地，沿用同一波倒计时。
-   行军默认绕桥，绕太远才会蹚水，水里速度只剩一半。
+   行军沿桥或外岸小道进行，浅水减速，深水阻挡移动。
    ========================================================== */
 
 var CAP_NEUTRAL = 3.6;   // 开中立旗读条（真实阿拉希统一 10 秒；压缩后保留打断博弈取 3.6 秒）
@@ -20,18 +20,29 @@ var CAP_ENEMY = 3.6;     // 抢敌方点 / 还原被突袭的旗：真实阿拉�
 var ASSAULT_WINDOW = 12; // 占领确认期（真实 60 秒 → 12 秒）：开完旗要守住这一阵才完全占领
 var RES_TICK = 1.0;      // 资源结算间隔（真实 5 秒一跳 → 1 秒一跳）
 var RES_PER_NODE = 5;    // 每个据点每跳产出（真实「n 点每跳 5n」，点与点等价）
-var WATER_SPEED = 0.26;  // 水里还剩多少速度（只有四分之一，蹚水基本等于送死）
 var RESPAWN_WAVE = 10;   // 复活波间隔：6 秒抢不回铁匠铺，拉长到 10 秒（死亡惩罚更真实）
 
-function walkingSpeedFactor(x, y, dx, dy, layer) {
-  if (inRiver(x, y)) return WATER_SPEED;
-  const ramp = layer === 'r' && rampAtHeightCell(x, y);
-  if (ramp) return ramp.speedFactor;
+function walkingSpeedFactor(unit, dx, dy, layer) {
+  const { x, y } = unit;
+  if (ArathiMap.inWater(x, y)) {
+    // 共用移速在水中跳过了平地步行系数，浅滩代价仍以步行速度为基准。
+    const footSpeed = unit.role && !unit.npc ? FOOT_SPEED : 1;
+    return footSpeed / ARATHI_WATER_COST;
+  }
+  const ramp = layer === 'r' && ArathiMap.rampAtHeightCell(x, y);
+  if (ramp) {
+    const forward = dx * (ramp.x2 - ramp.x1) + dy * (ramp.y2 - ramp.y1) >= 0;
+    return 1 / (forward ? ramp.cost1To2 : ramp.cost2To1);
+  }
   const length = Math.hypot(dx, dy);
   if (length === 0) return 1;
-  const step = Math.min(HG_CELL, length);
-  const ahead = terrainElevationAt(x + dx * step / length, y + dy * step / length);
-  return rampSpeedForGrade((ahead - terrainElevationAt(x, y)) / step);
+  const step = Math.min(ArathiMap.heightCell, length);
+  const ahead = ArathiMap.groundAt(x + dx * step / length, y + dy * step / length);
+  const grade = (ahead - ArathiMap.groundAt(x, y)) / step;
+  if (Math.abs(grade) >= 0.15 && ArathiMap.rimRiseAt(x, y) >= 4 * ARATHI_HEIGHT_UNIT) {
+    return 1 / (1.8 + 0.7 * smoothElevation((Math.abs(grade) - 0.15) / 0.60));
+  }
+  return rampSpeedForGrade(grade);
 }
 
 function dropHeight(x, y, tx, ty) {
@@ -39,25 +50,26 @@ function dropHeight(x, y, tx, ty) {
   const length = Math.hypot(dx, dy);
   if (length === 0) return 0;
   // 边缘的网格会把崖面画成窄斜面，起跳高度取同层上沿。
-  const lipX = x - dx * 14 / length, lipY = y - dy * 14 / length;
-  const from = surfaceElevationAt(x, y);
-  const lip = heightAt(lipX, lipY) === heightAt(x, y) ? surfaceElevationAt(lipX, lipY) : from;
-  return Math.max(0, Math.max(lip, from) - surfaceElevationAt(tx, ty));
+  const lipOffset = 14 * ARATHI_SCALE / length;
+  const lipX = x - dx * lipOffset, lipY = y - dy * lipOffset;
+  const from = ArathiMap.elevationAt(x, y);
+  const lip = ArathiMap.layerAt(lipX, lipY) === ArathiMap.layerAt(x, y) ? ArathiMap.elevationAt(lipX, lipY) : from;
+  return Math.max(0, Math.max(lip, from) - ArathiMap.elevationAt(tx, ty));
 }
 
 function firstDropHeight(x, y, tx, ty, startLayer) {
   const length = Math.hypot(tx - x, ty - y);
-  const steps = Math.ceil(length / (HG_CELL / 2));
+  const steps = Math.ceil(length / (ArathiMap.heightCell / 2));
   let px = x, py = y;
   for (let i = 1; i <= steps; i++) {
     const t = i / steps;
     const nx = x + (tx - x) * t, ny = y + (ty - y) * t;
-    const layer = heightAt(nx, ny);
+    const layer = ArathiMap.layerAt(nx, ny);
     if (layer === 'r' || layer > startLayer) return null;
     if (layer < startLayer) {
-      const beyond = Math.min(1, (i + Math.ceil(24 * steps / length)) / steps);
+      const beyond = Math.min(1, (i + Math.ceil(24 * ARATHI_SCALE * steps / length)) / steps);
       const lx = x + (tx - x) * beyond, ly = y + (ty - y) * beyond;
-      return heightAt(lx, ly) === layer ? dropHeight(px, py, lx, ly) : dropHeight(px, py, nx, ny);
+      return ArathiMap.layerAt(lx, ly) === layer ? dropHeight(px, py, lx, ly) : dropHeight(px, py, nx, ny);
     }
     px = nx; py = ny;
   }
@@ -68,21 +80,12 @@ function fallDamageAtHeight(cls, height) {
   return fallDamageFor(cls) * clamp((height - 12) / (96 - 12), 0, 1);
 }
 
-var ARATHI_DETOUR_POINTS = [
-  ...ARATHI_WALLS.flatMap(({ centerX, centerY, cos, sin, halfX, halfY }) =>
-    [-1, 1].flatMap(sx => [-1, 1].map(sy => {
-      const x = sx * (halfX + 5), y = sy * (halfY + 5);
-      return { x: centerX + x * cos + y * sin, y: centerY - x * sin + y * cos };
-    }))),
-  ...ROAD_PATHS.flatMap(path => path.map(([x, y]) => ({ x, y }))),
-  ...RAMPS.flatMap(ramp => [{ x: ramp.x1, y: ramp.y1 }, { x: ramp.x2, y: ramp.y2 }]),
-].filter(point => arathiCanStand(point.x, point.y));
-
-function arathiObstacleRoute(unit, goal) {
-  const near = ARATHI_DETOUR_POINTS.filter(point => dist(point.x, point.y, unit.x, unit.y) < 145);
-  const fromWater = inRiver(unit.x, unit.y), toWater = inRiver(goal.x, goal.y);
-  const canConnect = (a, b) => arathiClearSegment(a, b)
-    && (fromWater || toWater || !segCrossRiver(a.x, a.y, b.x, b.y));
+function arathiObstacleRoute(unit, goal, waypoints, avoidLake = false) {
+  const near = waypoints ?? ArathiMap.detourPoints.filter(point => dist(point.x, point.y, unit.x, unit.y) < 145 * ARATHI_SCALE);
+  const allowShallows = !avoidLake && (ArathiMap.inWater(unit.x, unit.y) || ArathiMap.inWater(goal.x, goal.y));
+  const crossesWater = avoidLake ? ArathiMap.crossesLakeOrBridge : ArathiMap.crossesWater;
+  const canConnect = (a, b) => (allowShallows || !crossesWater(a.x, a.y, b.x, b.y))
+    && ArathiMap.clearSegment(a, b);
   const points = [unit, ...near, goal];
   const last = points.length - 1;
   const cost = points.map(() => Infinity), previous = points.map(() => -1);
@@ -115,6 +118,7 @@ function arathiObstacleRoute(unit, goal) {
 
 var ArathiRules = {
   battlefield: 'arathi',
+  field: ArathiMap.field,
   supportsPlayerCommand: true,
   defaultTarget: 2000,
   defaultTime: 200,
@@ -122,12 +126,12 @@ var ArathiRules = {
   firstRespawn: 3,
   startingTask: NODE_BS,
   startingScore(opts) { return opts.headP || 0; },
-  home(side) { return BASES[side]; },
-  inWater: inRiver,
-  layerAt: heightAt,
-  elevationAt: surfaceElevationAt,
-  groundAt: terrainElevationAt,
-  sight: hasTerrainSight,
+  home(side) { return ArathiMap.bases[side]; },
+  inWater: ArathiMap.inWater,
+  layerAt: ArathiMap.layerAt,
+  elevationAt: ArathiMap.elevationAt,
+  groundAt: ArathiMap.groundAt,
+  sight: ArathiMap.sight,
   shouldDisengage(unit, distance) { return distance > this.chaseLimit(unit); },
   interruptObjective(unit, hit) { if (unit.capNode) this.cancelUnitCap(unit, hit); },
   controlObjective(unit) {
@@ -147,21 +151,21 @@ var ArathiRules = {
   },
   finishKnockback(source, target, origin) {
     if (!origin) return;
-    const start = heightAt(origin.x, origin.y), end = heightAt(target.x, target.y);
+    const start = ArathiMap.layerAt(origin.x, origin.y), end = ArathiMap.layerAt(target.x, target.y);
     if (start === 'r' || end === 'r' || end >= start) return;
-    this.dropDown(target, inRiver(target.x, target.y),
+    this.dropDown(target, ArathiMap.inWater(target.x, target.y),
       dropHeight(origin.x, origin.y, target.x, target.y), source, 'knockDropT');
     this.stat.knockoff = (this.stat.knockoff || 0) + 1;
   },
   spawnPoint(unit) {
     if (!unit.dead) return this.home(unit.side);
     const id = unit.respawnGraveyard ?? this.graveyardAt(unit.side, unit.deathX ?? unit.x, unit.deathY ?? unit.y);
-    return ARATHI_GRAVEYARDS[id];
+    return ArathiMap.graveyards[id];
   },
   onSpawn(unit, base) {
     unit.respawnGraveyard = null;
     unit.arathiDetour = null;
-    if (!arathiCanStand(unit.x, unit.y)) {
+    if (!ArathiMap.canStand(unit.x, unit.y)) {
       unit.x = base.x;
       unit.y = base.y;
     }
@@ -169,22 +173,26 @@ var ArathiRules = {
   onDeath(unit) { unit.respawnGraveyard = this.graveyardAt(unit.side, unit.x, unit.y); },
   petSpawnPoint(unit) {
     const point = { x: unit.x + (unit.side === 'p' ? -18 : 18), y: unit.y + 10 };
-    return arathiClearSegment(unit, point) ? point : { x: unit.x, y: unit.y };
+    return ArathiMap.clearSegment(unit, point) ? point : { x: unit.x, y: unit.y };
   },
   movePet(pet, anchor, x, y, dt) {
     if (x === pet.x && y === pet.y) return;
-    const step = traceArathiGround(pet.x, pet.y, x, y);
+    if (ArathiMap.inWater(pet.x, pet.y)) {
+      x = pet.x + (x - pet.x) / ARATHI_WATER_COST;
+      y = pet.y + (y - pet.y) / ARATHI_WATER_COST;
+    }
+    const step = ArathiMap.traceGround(pet.x, pet.y, x, y);
     if (step.block || pet.arathiDetour?.points.length) {
       this.moveTo(pet, anchor.x, anchor.y, dt, 1, false, undefined, false, false);
     }
     else { pet.x = step.x; pet.y = step.y; }
   },
   displace(unit, x, y, knockback) {
-    const step = traceArathiGround(unit.x, unit.y, x, y);
-    const landing = knockback && step.downhill ? arathiDropLanding(unit.x, unit.y, x, y) : null;
+    const step = ArathiMap.traceGround(unit.x, unit.y, x, y);
+    const landing = knockback && step.downhill ? ArathiMap.dropLanding(unit.x, unit.y, x, y) : null;
     unit.x = (landing || step).x;
     unit.y = (landing || step).y;
-    unit.h = heightAt(unit.x, unit.y);
+    unit.h = ArathiMap.layerAt(unit.x, unit.y);
     unit.arathiDetour = null;
   },
   updateBattlefieldAlerts() { this.updateAlerts(); },
@@ -194,7 +202,7 @@ var ArathiRules = {
   resetObjectives() {
     this.flags = null;
     this.resTick = 0.5;
-    this.nodes = NODES.map((n, i) => ({
+    this.nodes = ArathiMap.nodes.map((n, i) => ({
       i, id: n.id, name: n.name, x: n.x, y: n.y, r: n.r, w: n.w,
       owner: null,
       /* capBy / capT / capNeed 现在只是「领先者聚合」，给 AI 和侧栏看；
@@ -222,7 +230,7 @@ var ArathiRules = {
     let closestDistance = Infinity;
     for (const n of this.nodes) {
       if (n.owner !== side || n.assaultBy) continue;
-      const graveyard = ARATHI_GRAVEYARDS[n.id];
+      const graveyard = ArathiMap.graveyards[n.id];
       const distance = dist(dx, dy, graveyard.x, graveyard.y);
       if (distance < closestDistance) {
         closestDistance = distance;
@@ -233,7 +241,7 @@ var ArathiRules = {
   },
 
   relocateGraveyardQueue(node) {
-    const { x, y } = ARATHI_GRAVEYARDS[node.id];
+    const { x, y } = ArathiMap.graveyards[node.id];
     const destination = this.graveyardAt(node.owner, x, y);
     for (const u of this.units) {
       if (u.dead && u.respawnGraveyard === node.id) u.respawnGraveyard = destination;
@@ -399,7 +407,7 @@ var ArathiRules = {
        余下 3 人分给对面的两个远点当骚扰。两军都用同一套规则、各自按自己的
        基地算距离，180° 对称不会被破坏。九秒后交回常规指挥官。 */
     if (this.t < 9) {
-      const base = BASES[side];
+      const base = ArathiMap.bases[side];
       const order = this.nodes.map((n, i) => ({
         i, d: Math.hypot(n.x - base.x, n.y - base.y),
       })).sort((a, b) => a.d - b.d);
@@ -466,7 +474,7 @@ var ArathiRules = {
            压在离敌方基地最近的两个点（那是敌人反扑必经之路），
            每个点最多再放 4 个，多的往第三个点摊。守点表本身不变：
            常驻还是 1–2 人，不会退化成全员死蹲。 */
-        const eb = BASES[foe];
+        const eb = ArathiMap.bases[foe];
         const order = st.slice().sort((a, b) =>
           Math.hypot(a.n.x - eb.x, a.n.y - eb.y) - Math.hypot(b.n.x - eb.x, b.n.y - eb.y));
         for (const s2 of order) {
@@ -850,7 +858,7 @@ var ArathiRules = {
        于是又下水，来回横跳（看着就是在河边反复蹚水）。
        所以同时记这一趟水里的「净位移」：只有泡了很久又几乎没挪窝，
        才算真的卡住了，才需要先上岸。 */
-    if (inRiver(u.x, u.y)) {
+    if (ArathiMap.inWater(u.x, u.y)) {
       if (!(u.wetT > 0)) { u.wetT = 0; u.wetX0 = u.x; u.wetY0 = u.y; }
       u.wetT += dt;
       u.wetNet = Math.hypot(u.x - u.wetX0, u.y - u.wetY0);
@@ -872,14 +880,15 @@ var ArathiRules = {
     // 但「正在朝沙滩游」的人净位移一直在涨，不会被误伤
     if (u.wetT > 2.6 && u.wetNet < 34 && u.state !== 'capture') {
       this.dismount(u);
-      const sh = this.shorePoint(u);
-      // 上岸之后给几秒「只走桥」的承诺，否则目标还在对岸，
-      // 下一帧又照原路线一脚蹚回水里，来回横跳
-      u.dryUntil = this.t + 4.5;
-      u.state = 'move';
-      u.tgt = null;
-      this.moveTo(u, sh.x, sh.y, dt, 1, true);
-      return;
+      const sh = this.shoreGoal(u);
+      if (sh) {
+        // 上岸后先走陆路，避免重新走回原来的浅滩。
+        u.dryUntil = this.t + 4.5;
+        u.state = 'move';
+        u.tgt = null;
+        this.moveTo(u, sh.x, sh.y, dt, 1, true);
+        return;
+      }
     }
 
     // 先判断眼前有没有该打的敌人，再决定要不要开旗。
@@ -1043,7 +1052,7 @@ var ArathiRules = {
     if (!this.orderBusy(u) && u.hp < u.maxHp * gate
         && this.t >= u.foodCd && u.engaged <= 0
         && this.t - u.lastFightT >= FOOD_DELAY
-        && !inRiver(u.x, u.y)
+        && !ArathiMap.inWater(u.x, u.y)
         && !this.hasDot(u)          // 硬规则④
         && !this.hotZone(u)) {      // 硬规则③⑤
       const near = this.foeNearby(u, FOOD_SAFE_R);
@@ -1125,17 +1134,32 @@ var ArathiRules = {
     // 守着已占领的湖心岛时，不要被岸上的人钓出去：
     // 追到岛边（桥口/沙滩口）为止，再远就回旗守着。
     if (n && u.task === NODE_BS && n.owner === u.side
-        && dist(tgt.x, tgt.y, n.x, n.y) > 230) {
+        && dist(tgt.x, tgt.y, n.x, n.y) > 230 * ARATHI_SCALE) {
       this.moveTo(u, n.x, n.y, dt, 1);
       return;
     }
     // 贴身才免导航直冲；只要有一方踩在水里就老实走导航，别跟着人一头扎进湖里
-    const noNav = d < 70 && !inRiver(u.x, u.y) && !inRiver(tgt.x, tgt.y);
+    const noNav = d < 70 && !ArathiMap.inWater(u.x, u.y) && !ArathiMap.inWater(tgt.x, tgt.y);
     this.moveTo(u, tgt.x, tgt.y, dt, 1, noNav);
   },
 
-  shorePoint(u) {
-    return waterShorePoint(u.x, u.y);
+  shoreGoal(u) {
+    if (u.shorePt && this.t < u.shoreT && dist(u.x, u.y, u.shorePt.x, u.shorePt.y) > 2) return u.shorePt;
+    const exits = [ArathiMap.shorePoint(u.x, u.y), ...ArathiMap.bays,
+      ...ArathiMap.bridges.flatMap(b => [{ x: b.x1, y: b.y1 }, { x: b.x2, y: b.y2 }])]
+      .filter(point => ArathiMap.canStand(point.x, point.y) && !ArathiMap.inWater(point.x, point.y));
+    exits.sort((a, b) => dist(u.x, u.y, a.x, a.y) - dist(u.x, u.y, b.x, b.y));
+    let point = exits.find(exit => ArathiMap.clearSegment(u, exit));
+    // 内侧浅滩沿岛岸接回沙滩或桥，不走外岸的深水捷径。
+    if (!point) {
+      for (const exit of exits) {
+        [point] = arathiObstacleRoute(u, exit, ArathiMap.islandShallows);
+        if (point) break;
+      }
+    }
+    u.shoreT = this.t + 1.5;
+    u.shorePt = point;
+    return point;
   },
 
   /* 这个点上该由谁去开旗：不再排他。
@@ -1162,7 +1186,7 @@ var ArathiRules = {
     if (n.owner === u.side) return false;          // 已经是我方的点
     if (n.lockT > 0) return false;                 // 刚开完的短暂冷却
     if (u.capLockT > this.t) return false;         // 自己刚被打断，短暂不能再开
-    if (heightAt(u.x, u.y) !== heightAt(n.x, n.y)) return false;  // 不在同一层，够不着旗
+    if (ArathiMap.layerAt(u.x, u.y) !== ArathiMap.layerAt(n.x, n.y)) return false;  // 不在同一层，够不着旗
     return true;
   },
 
@@ -1214,18 +1238,18 @@ var ArathiRules = {
 
   /* 吃喝地块安检：旗圈/主干道/桥面/栈道都不许坐，就近找僻静角落 */
   foodSpotBlocked(x, y) {
-    if (inRiver(x, y)) return true;
+    if (ArathiMap.inWater(x, y)) return true;
     for (const n of this.nodes) {
-      if (dist(x, y, n.x, n.y) < n.r + 16) return true;         // 旗圈
+      if (dist(x, y, n.x, n.y) < n.r + 16 * ARATHI_SCALE) return true;         // 旗圈
     }
-    for (const r of ROADS) {
-      if (segDistTo(x, y, r[0], r[1], r[2], r[3]) < 30) return true;   // 主干道
+    for (const r of ArathiMap.roads) {
+      if (segDistTo(x, y, r[0], r[1], r[2], r[3]) < 30 * ARATHI_SCALE) return true;   // 主干道
     }
-    for (const b of BRIDGES) {
-      if (segDistTo(x, y, b.x1, b.y1, b.x2, b.y2) < 46) return true;   // 桥面要道
+    for (const b of ArathiMap.bridges) {
+      if (segDistTo(x, y, b.x1, b.y1, b.x2, b.y2) < 46 * ARATHI_SCALE) return true;   // 桥面要道
     }
-    for (const b of BRIDGE_APPROACH) {
-      if (segDistTo(x, y, b.x1, b.y1, b.x2, b.y2) < 30) return true;   // 上桥栈道
+    for (const b of ArathiMap.bridgeApproaches) {
+      if (segDistTo(x, y, b.x1, b.y1, b.x2, b.y2) < 30 * ARATHI_SCALE) return true;   // 上桥栈道
     }
     return false;
   },
@@ -1240,17 +1264,17 @@ var ArathiRules = {
     return true;
   },
   findFoodSpot(u) {
-    const h0 = heightAt(u.x, u.y);
+    const h0 = ArathiMap.layerAt(u.x, u.y);
     if (!this.foodSpotBlocked(u.x, u.y) && this.foodSpotFree(u, u.x, u.y)) {
       return { x: u.x, y: u.y };
     }
     for (let ri = 0; ri < 5; ri++) {
-      const R = 34 + ri * 32;
+      const R = (34 + ri * 32) * ARATHI_SCALE;
       for (let k = 0; k < 12; k++) {
         const a = (k / 12) * Math.PI * 2 + u.id * 0.9;
-        const x = clamp(u.x + Math.cos(a) * R, 42, FIELD.w - 42);
-        const y = clamp(u.y + Math.sin(a) * R, 42, FIELD.h - 42);
-        if (h0 !== 'r' && heightAt(x, y) !== h0) continue;      // 不跨层
+        const x = clamp(u.x + Math.cos(a) * R, 42, this.field.w - 42);
+        const y = clamp(u.y + Math.sin(a) * R, 42, this.field.h - 42);
+        if (h0 !== 'r' && ArathiMap.layerAt(x, y) !== h0) continue;      // 不跨层
         if (this.foodSpotBlocked(x, y) || !this.foodSpotFree(u, x, y)) continue;
         return { x, y };
       }
@@ -1278,8 +1302,8 @@ var ArathiRules = {
         || (n.capSide && n.capSide !== u.side)
         || (n.alarmN[foe] >= 3 && this.t < n.alarmAt[foe] + 6);
       if (!hostile) continue;
-      const keep = n.r + 55;
-      if (Math.hypot(u.x - n.x, u.y - n.y) < n.r + 20) continue;
+      const keep = n.r + 55 * ARATHI_SCALE;
+      if (Math.hypot(u.x - n.x, u.y - n.y) < n.r + 20 * ARATHI_SCALE) continue;
       const dx = tx - u.x, dy = ty - u.y;
       const L = Math.hypot(dx, dy) || 1;
       const ux = dx / L, uy = dy / L;
@@ -1626,16 +1650,16 @@ var ArathiRules = {
   /* 月神铠甲（平衡德）：护甲窗口内「受到的」减速时长、击退距离减半。
      所有施加减速/击退的点都过这两个函数，以后别的减控被动也能复用。 */
   knockOff(u, o, kn) {
-    const h0 = heightAt(o.x, o.y);
+    const h0 = ArathiMap.layerAt(o.x, o.y);
     /* 任何"从高到低"的跨层都算落差，不只台地(1)：平地(0)→矿坑(-1) 同样摔 50%。
        坡道'r'和非数字层不算起点（坡道是过渡带，推到坡上不会掉）。 */
     if (h0 === 'r' || typeof h0 !== 'number' || h0 <= -1) return false;
     const dx = o.x - u.x, dy = o.y - u.y;
     const d = Math.hypot(dx, dy) || 1;
-    const nx = clamp(o.x + dx / d * kn, 20, FIELD.w - 20);
-    const ny = clamp(o.y + dy / d * kn, 20, FIELD.h - 20);
-    const h1 = heightAt(nx, ny);
-    return h1 !== 'r' && typeof h1 === 'number' && h1 < h0 && !inRiver(nx, ny);
+    const nx = clamp(o.x + dx / d * kn, 20, this.field.w - 20);
+    const ny = clamp(o.y + dy / d * kn, 20, this.field.h - 20);
+    const h1 = ArathiMap.layerAt(nx, ny);
+    return h1 !== 'r' && typeof h1 === 'number' && h1 < h0 && !ArathiMap.inWater(nx, ny);
   },
 
   /* AI 瞄准落差：给定一个候选目标 o，从 u 位置把它沿 o-u 推 kn 能否推下台。
@@ -1647,7 +1671,7 @@ var ArathiRules = {
   waterNav(u, tx, ty) {
     // 已经踩在桥面上：桥只有一条，顺着桥轴往目标那一头走就是了，
     // 别再回头去找桥头，否则会在桥中间和引桥口之间反复横跳。
-    const b = onBridgeAt(u.x, u.y);
+    const b = ArathiMap.onBridgeAt(u.x, u.y);
     if (b) {
       const dx = b.x2 - b.x1, dy = b.y2 - b.y1;
       const len = Math.hypot(dx, dy) || 1;
@@ -1656,103 +1680,47 @@ var ArathiRules = {
       // 已经走出桥端了（岸上还在桥的判定半径里）：放手直奔目标。
       // 但人要是还踩在引桥上，就不能这么放行 —— 引桥的内端接的是岛上台地，
       // 从那儿直冲目标会一脚踩上崖壁，然后在坡口和台地之间来回磨。
-      if ((tu < -0.02 || tu > 1.02) && !onRampAt(u.x, u.y)) {
+      if ((tu < -0.02 || tu > 1.02) && !ArathiMap.onRampAt(u.x, u.y)) {
         return { x: tx, y: ty, water: false };
       }
       const dir = tt >= tu ? 1 : -1;
       // 再往外多探出桥端一截，好真正离开桥面
-      let k = (dir > 0 ? 1 : 0) + dir * (42 / len);
+      let k = (dir > 0 ? 1 : 0) + dir * (42 * ARATHI_SCALE / len);
       k = Math.max(-0.3, Math.min(1.3, k));
       return { x: b.x1 + dx * k, y: b.y1 + dy * k, water: false };
     }
 
-    if (inRiver(u.x, u.y)) {
-      /* 目标是铁匠铺岛：往东、西两个缺口游，从沙滩走上去。
-         岛的其余几面都是崖，直接朝旗子游只会顶着崖壁原地划水。
-         但只有「本来就在缺口附近」才值得横着游过去 —— 人要是掉在南北两侧
-         的水面，去够东西缺口得横穿大半个湖，水里只有 1/4 速，看着就是
-         一直泡在水里上不了岸。那种情况先游回最近的干岸，上岸后交给干地
-         逻辑走南北桥（目标在岛时干地不会主动下水，不会再跳回湖里）。 */
-      if (inIsland(tx, ty) || blobIdAt(tx, ty) === 'bs') {
-        let bay = null, bd = 1e9;
-        for (const b of BAYS) {
-          const d = Math.hypot(u.x - b.x, u.y - b.y);
-          if (d < bd) { bd = d; bay = b; }
-        }
-        const shore = this.shorePoint(u);
-        const dShore = Math.hypot(u.x - shore.x, u.y - shore.y);
-        if (bay && bd > 14 && bd <= dShore * 1.35) {
-          return { x: bay.x, y: bay.y, water: true };
-        }
-        return { x: shore.x, y: shore.y, water: true };
-      }
-      /* 泡了很久却几乎没挪窝（顶着崖壁、被挤在浅水里打转），先上岸再说。
-         不能拿「泡了几秒」当判据：游到湖心岛的沙滩本来就要七八秒，
-         按时间赶人上岸，人就会在岸边和湖心之间来回游。 */
-      if (u.wetT > 2.6 && (u.wetNet || 0) < 20) {
-        const sh = this.shorePoint(u);
-        /* 岛缘沙滩的死口袋不是上岸点：径向最近岸点落在口袋里时，
-           改成最近的缺口（东西两处），不然赶上岸就再也出不来。 */
-        if (beachAt(sh.x, sh.y)) {
-          let near = null, nd = 1e9;
-          for (const b of BAYS) {
-            const d = Math.hypot(sh.x - b.x, sh.y - b.y);
-            if (d < nd) { nd = d; near = b; }
-          }
-          if (near && nd >= 70) return { x: near.x, y: near.y, water: true };
-        }
-        return { ...sh, water: true };
-      }
-      /* 航线正好横着穿过岛：贴着岛的南北两头绕过去。
-         硬要直着游会一路顶着崖壁滑，水里只有四分之一速，滑到天荒地老。 */
-      if (segCrossIsland(u.x, u.y, tx, ty)) {
-        const side = (u.y + ty) * 0.5 < WATER.cy ? -1 : 1;
-        return { x: WATER.cx, y: WATER.cy + side * (WATER.ib + 34), water: true };
-      }
-      return { x: tx, y: ty, water: true };   // 已经湿了，直接蹚过去
+    const target = { x: tx, y: ty };
+    if (ArathiMap.inWater(u.x, u.y)) {
+      const exit = ArathiMap.clearSegment(u, target) ? target : this.shoreGoal(u);
+      return { x: exit?.x ?? u.x, y: exit?.y ?? u.y, water: true };
     }
-    if (!segCrossRiver(u.x, u.y, tx, ty) && !segCrossIsland(u.x, u.y, tx, ty)) {
-      return { x: tx, y: ty, water: false };
-    }
-
-    /* 横穿岛或者要蹚过大片水：比一比「绕桥」和「直接蹚」哪个更省时间。
-       水速只有陆地的四分之一，直线蹚过去等于在岸上走四倍的距离，
-       所以绕远路走桥几乎总是更划算 —— 以前按 1.5 倍直线距离一刀切，
-       是水还只慢一半时留下的老数，现在人会莫名其妙地下水。 */
-    const r = bridgeRoute(u.x, u.y, tx, ty);
-    const straight = Math.hypot(tx - u.x, ty - u.y);
-    const swimPenalty = straight / WATER_SPEED * 1.06;   // 蹚水的「陆地距离当量」
-    // 刚被从水里赶上岸：这几秒老实走桥，别一步又蹚回去
+    const crossesIsland = ArathiMap.crossesIsland(u.x, u.y, tx, ty);
+    const fromIsland = ArathiMap.inIsland(u.x, u.y), toIsland = ArathiMap.inIsland(tx, ty);
     const mustBridge = this.t < (u.dryUntil || 0);
-    /* 目标是湖心岛：干地上的人一律走桥，别下水。
-       segCrossIsland 因为终点在岛内会返回 false，以前等于给「直线蹚水」开了
-       绿灯，一堆人泡在铁匠铺旁边的水里以 1/4 速慢慢挪，看着就是贴着崖壁
-       反复想上岸。沙滩缺口只留给已经在水里的人（上面 inRiver 分支朝 BAYS 游
-       那段），不作为默认进军路线。 */
-    const tgtIsland = inIsland(tx, ty) || blobIdAt(tx, ty) === 'bs';
-    /* 桥路必经铁匠铺岛：岛是敌方/争夺中/正遭袭时，改走「绕岛泳道」，
-       绝不穿过敌旗圈 —— mine→mill 的直线正好压着岛心，走桥就是从
-       敌方大团中间穿过去（指挥命令半路暴毙的头号现场）。绕岛多花
-       的水路时间，远比送进旗圈里便宜。目标就是岛、或刚出水必须走桥的除外。 */
+    const bsNode = this.nodes?.[NODE_BS];
     const foeSide = u.side === 'p' ? 'e' : 'p';
-    const bsNode = this.nodes && this.nodes[NODE_BS];
-    const hostileIsland = bsNode && !tgtIsland && !mustBridge
-      && ((bsNode.owner && bsNode.owner !== u.side)
-        || (bsNode.assaultBy && bsNode.assaultBy !== u.side)
-        || (bsNode.capSide && bsNode.capSide !== u.side)
-        || (bsNode.alarmN[foeSide] >= 3 && this.t < bsNode.alarmAt[foeSide] + 6));
-    if (hostileIsland) {
-      const side = u.y < WATER.cy ? -1 : 1;
-      return { x: WATER.cx, y: WATER.cy + side * (WATER.ib + 34), water: true };
+    const hostileIsland = bsNode && !mustBridge && !fromIsland && !toIsland && ((bsNode.owner && bsNode.owner !== u.side)
+      || (bsNode.assaultBy && bsNode.assaultBy !== u.side)
+      || (bsNode.capSide && bsNode.capSide !== u.side)
+      || (bsNode.alarmN[foeSide] >= 3 && this.t < bsNode.alarmAt[foeSide] + 6));
+    const stayOnBank = hostileIsland && ArathiMap.crossesLakeOrBridge(u.x, u.y, tx, ty);
+    if (!stayOnBank && !crossesIsland && !ArathiMap.crossesWater(u.x, u.y, tx, ty)) return { ...target, water: false };
+
+    const r = ArathiMap.bridgeRoute(u.x, u.y, tx, ty);
+    if (!fromIsland && !toIsland && (stayOnBank || !r)) {
+      const [waypoint] = arathiObstacleRoute(u, target, ArathiMap.shoreTrail, true);
+      if (waypoint) return { ...waypoint, water: false };
     }
-    if (!mustBridge && !tgtIsland && r && r.cost > swimPenalty
-        && !segCrossIsland(u.x, u.y, tx, ty)) {
-      return { x: tx, y: ty, water: true };
+    const shallowCost = dist(u.x, u.y, tx, ty) * ARATHI_WATER_COST;
+    if (!mustBridge && !fromIsland && !toIsland && !crossesIsland
+        && (!r || shallowCost < r.cost) && ArathiMap.clearSegment(u, target)) {
+      return { ...target, water: true };
     }
     if (!r) {
       // 找不到桥路也别一头扎进水里：先往最近的桥头靠，到了再重新规划
       let best = null, bd = 1e9;
-      for (const b of BRIDGES) {
+      for (const b of ArathiMap.bridges) {
         for (const p of [{ x: b.x1, y: b.y1 }, { x: b.x2, y: b.y2 }]) {
           const d = Math.hypot(u.x - p.x, u.y - p.y);
           if (d < bd) { bd = d; best = p; }
@@ -1762,7 +1730,7 @@ var ArathiRules = {
                   : { x: tx, y: ty, water: true };
     }
 
-    if (Math.hypot(u.x - r.ax, u.y - r.ay) > 18) return { x: r.ax, y: r.ay, water: false };
+    if (Math.hypot(u.x - r.ax, u.y - r.ay) > 18 * ARATHI_SCALE) return { x: r.ax, y: r.ay, water: false };
     return { x: r.bx, y: r.by, water: false };
   },
 
@@ -1794,8 +1762,7 @@ var ArathiRules = {
     return this.isUrgent(u);
   },
 
-  /* 落水确实免伤，但水里只剩 26% 速度：残血的人一头扎进去等于被人追着打死。
-     滑翔职业本来就摔不伤，随时可以把跳水当逃生；其余职业残血就贴着崖边绕。 */
+  /* 浅水落地免伤，负伤者沿崖边绕行，避免下水后被追上。 */
   canDive(u) {
     if (fallDamageFor(u.cls) <= 0) return true;
     return u.hp / u.maxHp >= FALL_MIN_HP;
@@ -1805,9 +1772,12 @@ var ArathiRules = {
      以前只取第一条匹配的，从农场过来会一路跑到台地北面去，还得蹚水。 */
   bestRamp(za, zb, x0, y0, tx, ty, prefer, allowBay) {
     let best = null, bc = 1e9;
-    for (const r of RAMPS) {
+    const fromRegion = za !== 0 && ArathiMap.blobIdAt(x0, y0);
+    const toRegion = zb !== 0 && ArathiMap.blobIdAt(tx, ty);
+    for (const r of ArathiMap.ramps) {
       const ok = (r.z1 === za && r.z2 === zb) || (r.z1 === zb && r.z2 === za);
       if (!ok) continue;
+      if ((fromRegion && r.region !== fromRegion) || (toRegion && r.region !== toRegion)) continue;
       // 沙滩那条短坡只给「下水 / 上岸」用：奔别的陆地走它，会下到沙滩里出不来
       if (r.bay && !allowBay) continue;
       const mine = rampEnd(r, za);
@@ -1815,12 +1785,12 @@ var ArathiRules = {
       // 去坡道口、以及出了坡道之后，只要中间隔着湖，这段就按两倍算。
       // 不然铁匠铺岛上的人会挑伐木场那条坡道，因为直线看过去「最近」。
       let head = Math.hypot(x0 - mine.x, y0 - mine.y);
-      if (segCrossRiver(x0, y0, mine.x, mine.y)) head *= 2.2;
+      if (ArathiMap.crossesWater(x0, y0, mine.x, mine.y)) head *= 2.2;
       let tail = Math.hypot(far.x - tx, far.y - ty);
-      if (segCrossRiver(far.x, far.y, tx, ty)) tail *= 2.2;
-      let c = head + r.length / r.speedFactor + tail;
+      if (ArathiMap.crossesWater(far.x, far.y, tx, ty)) tail *= 2.2;
+      let c = head + r.length * (za === r.z1 ? r.cost1To2 : r.cost2To1) + tail;
       // 刚走过这条坡道就别再换：两条路一样长时，人会在这儿来回横跳
-      if (prefer && prefer === r) c -= 90;
+      if (prefer === r) c -= 90 * ARATHI_SCALE;
       if (c < bc) { bc = c; best = { r: r, mine: mine, far: far, cost: c }; }
     }
     return best;
@@ -1828,14 +1798,14 @@ var ArathiRules = {
 
   /* 决定下一步往哪走：先看高度层（只能走坡道），再看水（尽量走桥） */
   navTo(u, tx, ty) {
-    const h0 = heightAt(u.x, u.y);
-    const h1 = heightAt(tx, ty);
+    const h0 = ArathiMap.layerAt(u.x, u.y);
+    const h1 = ArathiMap.layerAt(tx, ty);
 
     /* 站在坡道上时不能直接奔目标：
        一脚踩出坡道区就会被判回台地/坑内，然后在坡道口来回拉锯。
        规矩是——中段就沿坡道走，走到头再按那一头的层重新规划。 */
     if (h0 === 'r') {
-      const rp = rampAtHeightCell(u.x, u.y);
+      const rp = ArathiMap.rampAtHeightCell(u.x, u.y);
 
       /* 桥上的引桥单独一套规矩。
          引桥一头踩在岛上的高台，一头接到桥面，方向只可能是「上山」或「下桥」：
@@ -1845,29 +1815,30 @@ var ArathiRules = {
          而不是沿着北桥再爬回北岸兜一大圈。 */
       if (rp && rp.bridge) {
         // 目标也在同一条引桥上时直接靠近，避免追击和进岛任务把单位拉向相反方向。
-        if (h1 === 'r' && rampAtHeightCell(tx, ty) === rp) return { x: tx, y: ty, water: false, ramp: true };
+        if (h1 === 'r' && ArathiMap.rampAtHeightCell(tx, ty) === rp) return { x: tx, y: ty, water: false, ramp: true };
         const top = rp.z1 === 1 ? { x: rp.x1, y: rp.y1 } : { x: rp.x2, y: rp.y2 };
         const out = rp.z1 === 0 ? { x: rp.x1, y: rp.y1 } : { x: rp.x2, y: rp.y2 };
-        const bridgeIsSouth = Math.max(rp.y1, rp.y2) > WATER.cy;
+        const bridgeIsSouth = Math.max(rp.y1, rp.y2) > ArathiMap.water.cy;
 
         let goal;
-        if (h1 === 1 && inIsland(tx, ty)) goal = top;          // 上岛去铁匠铺
-        else if ((ty > WATER.cy) === bridgeIsSouth) goal = out; // 目标就在本桥这一岸
+        if (h1 === 1 && ArathiMap.inIsland(tx, ty)) goal = top;          // 上岛去铁匠铺
+        else if ((ty > ArathiMap.water.cy) === bridgeIsSouth) goal = out; // 目标就在本桥这一岸
         else goal = top;                                        // 目标在湖对岸：先上岛，到了台地再换桥
 
         // 顺着轴线再探出去一截，免得走到端头又被判回坡道里
         let ax = goal.x - (goal === top ? out.x : top.x);
         let ay = goal.y - (goal === top ? out.y : top.y);
         const L = Math.hypot(ax, ay) || 1;
-        return { x: goal.x + (ax / L) * 34, y: goal.y + (ay / L) * 34, water: false, ramp: true };
+        const exit = 34 * ARATHI_SCALE / L;
+        return { x: goal.x + ax * exit, y: goal.y + ay * exit, water: false, ramp: true };
       }
 
       if (rp) {
         const p1 = { x: rp.x1, y: rp.y1 }, p2 = { x: rp.x2, y: rp.y2 };
         const d1 = Math.hypot(u.x - p1.x, u.y - p1.y);
         const d2 = Math.hypot(u.x - p2.x, u.y - p2.y);
-        const b1 = blobIdAt(p1.x, p1.y), b2 = blobIdAt(p2.x, p2.y);
-        const tb = blobIdAt(tx, ty);
+        const b1 = ArathiMap.blobIdAt(p1.x, p1.y), b2 = ArathiMap.blobIdAt(p2.x, p2.y);
+        const tb = ArathiMap.blobIdAt(tx, ty);
 
         /* 到底走哪一头。关键不是「高度一样」而是「同一块地形」：
            铁匠铺和伐木场高度都是 1，可一个在湖心、一个在西南，
@@ -1884,7 +1855,7 @@ var ArathiRules = {
           back = rp.z1 === 0 ? p2 : p1;
         } else { goal = d1 < d2 ? p2 : p1; back = d1 < d2 ? p1 : p2; }
 
-        if (Math.hypot(u.x - goal.x, u.y - goal.y) > 26) {
+        if (Math.hypot(u.x - goal.x, u.y - goal.y) > 26 * ARATHI_SCALE) {
           return { x: goal.x, y: goal.y, water: false, ramp: true };
         }
 
@@ -1893,7 +1864,8 @@ var ArathiRules = {
            然后又被判回坡道里，在坡口来回磨。 */
         let ax = goal.x - back.x, ay = goal.y - back.y;
         const L = Math.hypot(ax, ay) || 1;
-        return { x: goal.x + (ax / L) * 30, y: goal.y + (ay / L) * 30, water: false, ramp: true };
+        const exit = 30 * ARATHI_SCALE / L;
+        return { x: goal.x + ax * exit, y: goal.y + ay * exit, water: false, ramp: true };
       }
       return this.waterNav(u, tx, ty);
     }
@@ -1901,16 +1873,16 @@ var ArathiRules = {
     /* 两块高地（岛上铁匠铺 / 西南伐木场台地）不在同一块地形上，
        光看高度会以为「都是 1，直着走就行」，结果一头撞在崖壁上。
        所以这里连「在哪块地形上」一起比。 */
-    const b0 = blobIdAt(u.x, u.y), b1 = blobIdAt(tx, ty);
+    const b0 = ArathiMap.blobIdAt(u.x, u.y), b1 = ArathiMap.blobIdAt(tx, ty);
     const crossBlob = b0 && b1 && b0 !== b1;
-    const tgtIsland = inIsland(tx, ty);
+    const tgtIsland = ArathiMap.inIsland(tx, ty);
 
     /* 沙滩是个三面崖、一面向水的口袋：从滩上要去岛外任何地方，
        唯一的陆路是先爬那条短坡回到台地。直接抄直线会被崖壁抵住，
        然后在滩上原地磨到死（以前整座岛是实心高台，没这个问题）。 */
-    const onBeach = inIsland(u.x, u.y) && h0 === 0;
-    if (onBeach && !tgtIsland && !inRiver(tx, ty)) {
-      const r = this.bestRamp(0, 1, u.x, u.y, WATER.cx, WATER.cy, u.lastRamp, true);
+    const onBeach = ArathiMap.inIsland(u.x, u.y) && h0 === 0;
+    if (onBeach && !tgtIsland && !ArathiMap.inWater(tx, ty)) {
+      const r = this.bestRamp(0, 1, u.x, u.y, ArathiMap.water.cx, ArathiMap.water.cy, u.lastRamp, true);
       if (r) {
         const top = r.far;         // 台地那一头
         return {
@@ -1924,7 +1896,8 @@ var ArathiRules = {
     if (h1 !== 'r' && (h0 !== h1 || crossBlob)) {
       /* 目标还在这座岛上、或者就在水里 —— 沙滩那条坡可以走；
          目标是别的陆地，就只能走南北两座桥，走沙滩坡会下到滩上出不来。 */
-      const allowBay = tgtIsland || inRiver(tx, ty);
+      const allowBay = (ArathiMap.inIsland(u.x, u.y) || ArathiMap.inWater(u.x, u.y))
+        && (tgtIsland || ArathiMap.inWater(tx, ty));
       // 台地 ↔ 矿坑这种没有直连坡道的，先回到平地再重新规划
       let pick = this.bestRamp(h0, h1, u.x, u.y, tx, ty, u.lastRamp, allowBay);
       let dest = h1;
@@ -1937,7 +1910,7 @@ var ArathiRules = {
         const far = pick.far;
         const straight = Math.hypot(tx - u.x, ty - u.y);
 
-        const detourT = pick.cost + (u.lastRamp === pick.r ? 90 : 0);
+        const detourT = pick.cost + (u.lastRamp === pick.r ? 90 * ARATHI_SCALE : 0);
 
         // 往下跳：不危急就老实绕坡道，急了才跳；残血/可能摔死的一律不跳。
         // 这个 drop 标记是「允许主动跳崖」的唯一通道，moveTo 会据此决定真跳还是贴边绕。
@@ -1946,7 +1919,7 @@ var ArathiRules = {
           return { x: tx, y: ty, water: false, drop: true };
         }
 
-        const wp = Math.hypot(u.x - mine.x, u.y - mine.y) > 30 ? mine : far;
+        const wp = Math.hypot(u.x - mine.x, u.y - mine.y) > 30 * ARATHI_SCALE ? mine : far;
         const r = this.waterNav(u, wp.x, wp.y);
         r.ramp = true;
         return r;
@@ -2040,32 +2013,32 @@ var ArathiRules = {
     if (d < 0.6 || dt <= 0) return;
     u.tryMove = true;
 
-    const h0 = heightAt(u.x, u.y);
+    const h0 = ArathiMap.layerAt(u.x, u.y);
     if (h0 === 'r') {
-      const ramp = rampAtHeightCell(u.x, u.y);
+      const ramp = ArathiMap.rampAtHeightCell(u.x, u.y);
       if (ramp) u.lastRamp = ramp;
     }
-    const sp = this.movementSpeed(u, u.speed ?? 260) * (mul || 1)
-      * walkingSpeedFactor(u.x, u.y, dx, dy, h0);
+    const sp = this.movementSpeed(u, u.speed ?? 260) * (mul || 1) * walkingSpeedFactor(u, dx, dy, h0);
     const fraction = Math.min(1, sp * dt / d);
     const nx = u.x + dx * fraction, ny = u.y + dy * fraction;
-    const step = traceArathiGround(u.x, u.y, nx, ny);
+    const step = ArathiMap.traceGround(u.x, u.y, nx, ny);
     const advance = (x, y) => {
       const moved = dist(u.x, u.y, x, y);
-      if (!moved) return false;
+      // 抵墙时舍入误差可能产生极小位移，视作未移动，让寻路开始绕墙。
+      if (moved <= 1e-6) return false;
       u.x = x; u.y = y;
-      if (u.mounted && inRiver(x, y)) this.dismount(u);
+      if (u.mounted && ArathiMap.inWater(x, y)) this.dismount(u);
       u.moving = true;
       u.walk = (u.walk || 0) + moved / 24;
       return true;
     };
 
     if (allowDrop && step.downhill && (dropOK || this.canDive(u))) {
-      const reach = Math.min(30, d) / d;
-      const landing = arathiDropLanding(u.x, u.y, u.x + dx * reach, u.y + dy * reach);
+      const reach = Math.min(30 * ARATHI_SCALE, d) / d;
+      const landing = ArathiMap.dropLanding(u.x, u.y, u.x + dx * reach, u.y + dy * reach);
       if (landing) {
         const height = dropHeight(u.x, u.y, landing.x, landing.y);
-        const wet = inRiver(landing.x, landing.y);
+        const wet = ArathiMap.inWater(landing.x, landing.y);
         if (wet ? this.canDive(u) : dropOK && this.canRiskDrop(u, height)) {
           advance(landing.x, landing.y);
           u.face = dx >= 0 ? 1 : -1;
@@ -2099,7 +2072,7 @@ var ArathiRules = {
         const cos = Math.cos(angle), sin = Math.sin(angle) * u.slipSide;
         const x = u.x + (dx * cos - dy * sin) * sp * dt / d;
         const y = u.y + (dx * sin + dy * cos) * sp * dt / d;
-        if (heightAt(x, y) !== h0 || traceArathiGround(u.x, u.y, x, y).block) continue;
+        if (ArathiMap.layerAt(x, y) !== h0 || ArathiMap.traceGround(u.x, u.y, x, y).block) continue;
         advance(x, y);
         return;
       }
@@ -2108,7 +2081,7 @@ var ArathiRules = {
     if (cp) {
       const cd = dist(u.x, u.y, cp.x, cp.y) || 1;
       const f = Math.min(1, sp * dt / cd);
-      const escape = traceArathiGround(u.x, u.y, u.x + (cp.x - u.x) * f, u.y + (cp.y - u.y) * f);
+      const escape = ArathiMap.traceGround(u.x, u.y, u.x + (cp.x - u.x) * f, u.y + (cp.y - u.y) * f);
       advance(escape.x, escape.y);
     }
     u.nav = null;
@@ -2121,26 +2094,25 @@ var ArathiRules = {
      于是老老实实往崖边退，退到脚边没路了才横着滑，滑进死角就站住不动。
      现在分三层：
        1) 空路直退：正后方 54px 都是同层干地，直接走，不做多余计算；
-       2) 濒死跳水：退路被挡、血 < 30%、敌人贴脸时，扑进 48px 内的水面
-          （水速只剩 26%，是最后一张牌，不是常规操作）；
+       2) 濒死跳水：退路被挡、血 < 30%、敌人贴脸时，找 48px 内可达的浅水；
        3) 方向打分：跑道（沿该方向还能连走多远）+ 远离敌人 × 46，
           快到头的重罚；被逼进死角时允许从敌人身边绕过去，绝不再往崖边钻。
      kite 越高，退得越利索（常年风筝的职业脚步更熟）。 */
   moveAway(u, dx, dy, dt, kite) {
     const d = Math.hypot(dx, dy) || 1;
-    const wet = inRiver(u.x, u.y);
+    const wet = ArathiMap.inWater(u.x, u.y);
     const hpR = u.hp / u.maxHp;
     u.tryMove = true;
     const sp = this.movementSpeed(u) * (0.80 + 0.18 * (kite == null ? KITE_DEFAULT : kite));
-    const h0 = heightAt(u.x, u.y);
+    const h0 = ArathiMap.layerAt(u.x, u.y);
     const ux = -dx / d, uy = -dy / d;    // 「远离敌人」的单位向量
     const go = (vx, vy, a) => {
-      const step = sp * dt * walkingSpeedFactor(u.x, u.y, vx * HG_CELL, vy * HG_CELL, h0);
-      const next = traceArathiGround(u.x, u.y, u.x + vx * step, u.y + vy * step);
+      const step = sp * dt * walkingSpeedFactor(u, vx * ArathiMap.heightCell, vy * ArathiMap.heightCell, h0);
+      const next = ArathiMap.traceGround(u.x, u.y, u.x + vx * step, u.y + vy * step);
       if (next.x === u.x && next.y === u.y) return;
       u.x = next.x; u.y = next.y; u.moving = true;
       u.kiteA = a;
-      if (!wet && inRiver(u.x, u.y)) this.dropDown(u, true);   // 溅水花，不摔伤
+      if (!wet && ArathiMap.inWater(u.x, u.y)) this.dropDown(u, true);   // 溅水花，不摔伤
       u.face = dx >= 0 ? 1 : -1;
     };
 
@@ -2151,9 +2123,9 @@ var ArathiRules = {
       const vx = ux * ca - uy * sa, vy = ux * sa + uy * ca;
       for (let s = 20; s <= 54; s += 17) {
         const px = u.x + vx * s, py = u.y + vy * s;
-        if (px < 34 || px > FIELD.w - 34 || py < 34 || py > FIELD.h - 34) { clear = false; break; }
-        if (traceArathiGround(u.x, u.y, px, py).block) { clear = false; break; }
-        if (!wet && inRiver(px, py)) { clear = false; break; }
+        if (px < 34 || px > this.field.w - 34 || py < 34 || py > this.field.h - 34) { clear = false; break; }
+        if (ArathiMap.traceGround(u.x, u.y, px, py).block) { clear = false; break; }
+        if (!wet && ArathiMap.inWater(px, py)) { clear = false; break; }
       }
       if (!clear) break;
     }
@@ -2171,9 +2143,9 @@ var ArathiRules = {
         let px0 = u.x, py0 = u.y;
         for (let s = 12; s <= 48; s += 12) {
           const px = u.x + vx * s, py = u.y + vy * s;
-          if (px < 30 || px > FIELD.w - 30 || py < 30 || py > FIELD.h - 30) break;
-          if (traceArathiGround(px0, py0, px, py).block) break;
-          if (inRiver(px, py)) { if (Math.abs(a) < ba) { ba = Math.abs(a); bw = { vx, vy, a }; } break; }
+          if (px < 30 || px > this.field.w - 30 || py < 30 || py > this.field.h - 30) break;
+          if (ArathiMap.traceGround(px0, py0, px, py).block) break;
+          if (ArathiMap.inWater(px, py)) { if (Math.abs(a) < ba) { ba = Math.abs(a); bw = { vx, vy, a }; } break; }
           px0 = px; py0 = py;
         }
       }
@@ -2190,9 +2162,9 @@ var ArathiRules = {
       let px0 = u.x, py0 = u.y;
       for (let s = 9; s <= 54; s += 9) {
         const px = u.x + vx * s, py = u.y + vy * s;
-        if (px < 34 || px > FIELD.w - 34 || py < 34 || py > FIELD.h - 34) break;
-        if (traceArathiGround(px0, py0, px, py).block) break;
-        if (!wet && inRiver(px, py)) break;                    // 陆地上不往水里退
+        if (px < 34 || px > this.field.w - 34 || py < 34 || py > this.field.h - 34) break;
+        if (ArathiMap.traceGround(px0, py0, px, py).block) break;
+        if (!wet && ArathiMap.inWater(px, py)) break;                    // 陆地上不往水里退
         run = s;
         px0 = px; py0 = py;
       }
@@ -2233,9 +2205,9 @@ var ArathiRules = {
 
   /* 同层判定：坡道上随便走，别的时候不能跨层 */
   sameLevel(x0, y0, x1, y1) {
-    const h0 = heightAt(x0, y0);
+    const h0 = ArathiMap.layerAt(x0, y0);
     if (h0 === 'r') return true;
-    const h1 = heightAt(x1, y1);
+    const h1 = ArathiMap.layerAt(x1, y1);
     if (h1 === 'r') return true;
     return h0 === h1;
   },
@@ -2297,7 +2269,7 @@ var ArathiRules = {
      放到 6px —— 走一小步也胜过原地杵着。 */
   clearDir(u, minRun) {
     const need = minRun || 24;
-    const wet0 = inRiver(u.x, u.y);
+    const wet0 = ArathiMap.inWater(u.x, u.y);
     let best = null, bd = 0;
     for (let i = 0; i < 24; i++) {
       const a = (i * Math.PI) / 12;
@@ -2306,9 +2278,9 @@ var ArathiRules = {
       let px = u.x, py = u.y;
       for (let s = 8; s <= 96; s += 8) {
         const x = u.x + cx * s, y = u.y + cy * s;
-        if (x < 40 || x > FIELD.w - 40 || y < 40 || y > FIELD.h - 40) break;
-        if (traceArathiGround(px, py, x, y).block) break;
-        if (!wet0 && inRiver(x, y)) break;                  // 别往水里走
+        if (x < 40 || x > this.field.w - 40 || y < 40 || y > this.field.h - 40) break;
+        if (ArathiMap.traceGround(px, py, x, y).block) break;
+        if (!wet0 && ArathiMap.inWater(x, y)) break;                  // 别往水里走
         run = s;
         px = x; py = y;
       }
@@ -2385,15 +2357,15 @@ var ArathiRules = {
      每个据点旁边刷一个，站在箱边 20px 内谁先蹭到算谁的。
      位置要在和旗同一层、不在水里、不在崖上，否则看着能捡实际够不着。 */
   spawnCrate(n, initial) {
-    const h0 = heightAt(n.x, n.y);
+    const h0 = ArathiMap.layerAt(n.x, n.y);
     const kind = rollCrateType();
     for (let i = 0; i < 60; i++) {
       const a = Math.random() * Math.PI * 2;
       // 贴着旗圈外沿刷，进出据点的人自然会蹭到；太远就永远没人碰
-      const r = n.r + 2 + Math.random() * 26;
+      const r = n.r + (2 + Math.random() * 26) * ARATHI_SCALE;
       const x = n.x + Math.cos(a) * r, y = n.y + Math.sin(a) * r * 0.86;
-      if (x < 40 || x > FIELD.w - 40 || y < 40 || y > FIELD.h - 40) continue;
-      if (inRiver(x, y) || heightAt(x, y) !== h0 || !arathiCanStand(x, y)) continue;
+      if (x < 40 || x > this.field.w - 40 || y < 40 || y > this.field.h - 40) continue;
+      if (ArathiMap.inWater(x, y) || ArathiMap.layerAt(x, y) !== h0 || !ArathiMap.canStand(x, y)) continue;
       let near = false;
       for (const c of this.crates) if (c && c.node === n.i && dist(c.x, c.y, x, y) < 60) near = true;
       if (near) continue;
@@ -2402,7 +2374,7 @@ var ArathiRules = {
     }
     // 实在找不到（矿坑边上全是坑）就贴着旗放
     const fallbackX = n.x + n.r * 0.7;
-    return { node: n.i, x: arathiCanStand(fallbackX, n.y) ? fallbackX : n.x, y: n.y, kind, taken: false, respawnAt: 0,
+    return { node: n.i, x: ArathiMap.canStand(fallbackX, n.y) ? fallbackX : n.x, y: n.y, kind, taken: false, respawnAt: 0,
              born: initial ? 0 : this.t, bob: 0, claimP: null, claimE: null };
   },
 

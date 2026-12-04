@@ -99,7 +99,7 @@ function buildBasinScenery(map, buildingBounds) {
     }
     mesh.castShadow = shadow;
     mesh.receiveShadow = true;
-    map.mapRoot.add(mesh);
+    map.landscape.add(mesh);
   }
 }
 
@@ -117,6 +117,7 @@ const ArathiScene = {
     const road = new THREE.Color(0xa58c61), silt = new THREE.Color(0x8f9874);
     const waterBed = new THREE.Color(0x314d4b), rockColor = new THREE.Color();
     const color = new THREE.Color();
+    const farm = NODES.find(node => node.id === 'farm');
 
     for (let j = 0; j < nz; j++) {
       for (let i = 0; i < nx; i++) {
@@ -130,7 +131,7 @@ const ArathiScene = {
         const k = waterK(x, z);
         const variation = 0.48 + 0.22 * Math.sin(x * 0.019) * Math.cos(z * 0.023)
           + 0.19 * Math.sin((x + z) * 0.047) * Math.cos((x - z) * 0.041);
-        const dryLand = 1 - THREE.MathUtils.smoothstep(Math.hypot(x - 1190, z - 830), 169, 440);
+        const dryLand = 1 - THREE.MathUtils.smoothstep(Math.hypot(x - farm.x - 65, z - farm.y - 25), 169, 440);
         const layer = heightAt(x, z);
         if (inRiver(x, z)) {
           color.lerpColors(waterBed, silt, THREE.MathUtils.smoothstep(k, 0.86, 1));
@@ -159,7 +160,7 @@ const ArathiScene = {
     /* PlaneGeometry 以原点为中心，而战场坐标是 0..W / 0..H，平移对齐 */
     mesh.position.set(this.W / 2, 0, this.H / 2);
     mesh.receiveShadow = true;
-    this.mapRoot.add(mesh);
+    this.landscape.add(mesh);
 
     this.buildWater();
     this.buildBridges();
@@ -189,7 +190,7 @@ const ArathiScene = {
     this.water = new THREE.Mesh(geometry, material);
     this.water.receiveShadow = true;
     this.water.position.set(WATER.cx, WATER_LEVEL, WATER.cy);
-    this.mapRoot.add(this.water);
+    this.landscape.add(this.water);
   },
 
   buildBridges() {
@@ -238,7 +239,7 @@ const ArathiScene = {
           bridge.add(rail);
         }
       }
-      this.mapRoot.add(bridge);
+      this.landscape.add(bridge);
     }
   },
 
@@ -323,7 +324,7 @@ const ArathiScene = {
     mine.traverse(mesh => {
       if (mesh.isMesh && mesh.material.isMeshLambertMaterial) mesh.castShadow = mesh.receiveShadow = true;
     });
-    this.mapRoot.add(mine);
+    this.landscape.add(mine);
   },
 
   buildStatics() {
@@ -335,7 +336,7 @@ const ArathiScene = {
     }
     for (const side of ['p', 'e']) buildSpawnShelter(landmarks, BASES[side], side, sampleGround);
     const buildingBounds = landmarks.children.map(group => new THREE.Box3().setFromObject(group).expandByScalar(12));
-    this.mapRoot.add(landmarks);
+    this.landscape.add(landmarks);
     buildBasinScenery(this, buildingBounds);
 
     /* 旗帜：每据点一根旗杆，旗面颜色随 owner 变 */
@@ -351,30 +352,31 @@ const ArathiScene = {
       g.add(flag);
       const x = n.x + n.r * 0.55, z = n.y - n.r * 0.55;
       g.position.set(x, this.groundY(x, z), z);
-      this.mapRoot.add(g);
+      this.landscape.add(g);
       this.flagMeshes.set(n.id, { group: g, flag, mat: flagMat });
     }
 
     /* 双方营地：地面圈 + 大旗 */
     for (const side of ['p', 'e']) {
       const b = BASES[side];
+      const { x, y, r } = ArathiMap.bases[side];
       const col = side === 'p' ? 0x5b9bd8 : 0xc4553c;
       const ring = new THREE.Mesh(
-        new THREE.RingGeometry(b.r * 0.86, b.r, 48),
+        new THREE.RingGeometry(r * 0.86, r, 48),
         new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.4, side: THREE.DoubleSide })
       );
-      this.placeGroundRing(ring, b.x, b.y);
+      this.placeGroundRing(ring, x, y);
       this.mapRoot.add(ring);
 
       const pole = new THREE.Mesh(new THREE.CylinderGeometry(1.6, 2, 44, 6), poleMat);
       const baseY = this.groundY(b.x, b.y);
       pole.position.set(b.x, baseY + 22, b.y);
       pole.castShadow = true;
-      this.mapRoot.add(pole);
+      this.landscape.add(pole);
       const flagMat = new THREE.MeshLambertMaterial({ color: col, side: THREE.DoubleSide });
       const flag = new THREE.Mesh(new THREE.PlaneGeometry(26, 16), flagMat);
       flag.position.set(b.x + 13, baseY + 38, b.y);
-      this.mapRoot.add(flag);
+      this.landscape.add(flag);
     }
   },
 
@@ -449,8 +451,14 @@ const ArathiScene = {
 };
 
 export function mountArathiScene(view, root) {
+  const landscape = new THREE.Group();
+  landscape.name = 'arathi-landscape';
+  landscape.scale.setScalar(ARATHI_SCALE);
+  root.add(landscape);
+
   const map = Object.assign(Object.create(ArathiScene), {
-    W: view.W, H: view.H, mapRoot: root, flagMeshes: new Map(),
+    W: FIELD.w, H: FIELD.h, mapRoot: root, landscape, flagMeshes: new Map(),
+    overviewScale: ARATHI_SCALE, focusScale: ARATHI_SCALE,
     placeGroundRing: view.placeGroundRing.bind(view),
   });
   map.buildTerrain();
@@ -461,8 +469,9 @@ export function mountArathiScene(view, root) {
       [region.cy - region.rb, region.cy + region.rb].map(z => new THREE.Vector3(x, top, z)));
   });
   for (let i = 0; i <= 12; i++) {
-    const x = i * view.W / 12;
-    for (const z of [0, view.H]) map.bounds.push(new THREE.Vector3(x, map.groundY(x, z) + 22, z));
+    const x = i * map.W / 12;
+    for (const z of [0, map.H]) map.bounds.push(new THREE.Vector3(x, map.groundY(x, z) + 22, z));
   }
+  for (const point of map.bounds) point.multiplyScalar(ARATHI_SCALE);
   return map;
 }

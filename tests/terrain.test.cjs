@@ -5,43 +5,59 @@ const { test } = require('node:test');
 
 const scripts = ['data.js', 'arathi-terrain.js', 'sim.js', 'arathi.js'].map(file => readFileSync(join(__dirname, '..', file), 'utf8'));
 const {
-  BASES, NODES, ARATHI_GRAVEYARDS, RAMPS, Sim, FIELD, WATER, WATER_LEVEL, heightAt, inRiver, terrainElevationAt, surfaceElevationAt,
-  waterOutline, waterShorePoint,
-  firstDropHeight, fallDamageAtHeight, lineupForMode, makeSquad,
+  ArathiMap, ARATHI_SCALE, ARATHI_HEIGHT_UNIT, Sim, waterOutline, firstDropHeight, fallDamageAtHeight, lineupForMode, makeSquad,
+  layoutNodes, layoutWaterLevel, bridgeDeck,
 } = new Function(scripts.join('\n') + `
   const Sim = createSimulation(ArathiRules);
   return {
-    BASES, NODES, ARATHI_GRAVEYARDS, RAMPS, Sim, FIELD, WATER, WATER_LEVEL, heightAt, inRiver, terrainElevationAt, surfaceElevationAt,
-    waterOutline, waterShorePoint,
+    ArathiMap, ARATHI_SCALE, ARATHI_HEIGHT_UNIT, Sim, waterOutline,
+    layoutNodes: NODES, layoutWaterLevel: WATER_LEVEL, bridgeDeck: BRIDGE_DECK,
     firstDropHeight, fallDamageAtHeight, lineupForMode, makeSquad,
   };
 `)();
 
+const {
+  bases: BASES, nodes: NODES, graveyards: ARATHI_GRAVEYARDS, ramps: RAMPS, field: FIELD, water: WATER,
+  layerAt: heightAt, inWater: inRiver, groundAt: terrainElevationAt, elevationAt: surfaceElevationAt,
+  shorePoint: waterShorePoint,
+} = ArathiMap;
+const WATER_LEVEL = layoutWaterLevel * ARATHI_SCALE;
+const world = (x, y) => ({ x: x * ARATHI_SCALE, y: y * ARATHI_SCALE });
 const dt = 1 / 60;
 const node = id => NODES.find(n => n.id === id);
 
-function walkTo(side, from, target, radius) {
+function walkTo(side, from, target, radius, hostileIsland = false) {
   Sim.reset();
+  if (hostileIsland) Sim.nodes.find(n => n.id === 'bs').owner = side === 'p' ? 'e' : 'p';
   const unit = Sim.add(side, 'melee', 'steady', null, 'warrior');
   Object.assign(unit, { x: from.x, y: from.y });
-  for (let tick = 1; tick <= 2400; tick++) {
+  for (let tick = 1; tick <= 4800; tick++) {
     Sim.t = tick * dt;
     Sim.moveTo(unit, target.x, target.y, dt);
+    assert.ok(!ArathiMap.deepWaterAt(unit.x, unit.y), 'AI 进入深水');
+    if (hostileIsland) {
+      assert.ok(!ArathiMap.inIsland(unit.x, unit.y) && !inRiver(unit.x, unit.y), 'AI 偏离外岸绕行路线');
+    }
     if (Math.hypot(unit.x - target.x, unit.y - target.y) <= radius &&
         heightAt(unit.x, unit.y) === heightAt(target.x, target.y)) return Sim.t;
   }
   assert.fail(`${side} 卡在 (${unit.x}, ${unit.y})，目标是 ${target.id}`);
 }
 
-test('据点、桥和水面各取正确的高度', () => {
-  assert.deepEqual(NODES.map(n => terrainElevationAt(n.x, n.y)), [96, -52, 32, 12, 12]);
-  assert.ok(terrainElevationAt(985, 570) < WATER_LEVEL);
-  assert.equal(surfaceElevationAt(985, 570), WATER_LEVEL);
-  assert.equal(surfaceElevationAt(1190, 360), -52);
-  assert.equal(surfaceElevationAt(760, 340) - terrainElevationAt(760, 340), 4);
-  for (const [left, right] of [[0, 1], [2, 3], [4, 6], [5, 7]]) {
-    assert.equal(RAMPS[left].speedFactor, RAMPS[right].speedFactor);
-    assert.ok(RAMPS[left].speedFactor >= 0.55 && RAMPS[left].speedFactor <= 1);
+test('阿拉希保留双倍场地，以铁匠铺为零校准据点高程和桥面', () => {
+  Sim.reset();
+  assert.deepEqual(Sim.field, { w: 3040, h: 2280 });
+  assert.deepEqual(Sim.nodes.map(({ x, y, r }) => [x, y, r]),
+    layoutNodes.map(({ x, y, r }) => [x * 2, y * 2, r * 2]));
+  assert.deepEqual(NODES.map(n => terrainElevationAt(n.x, n.y) / ARATHI_HEIGHT_UNIT), [12, -6, 0, 1, 1]);
+  assert.ok(terrainElevationAt(BASES.p.x, BASES.p.y) > 0);
+  assert.equal(terrainElevationAt(BASES.p.x, BASES.p.y), terrainElevationAt(BASES.e.x, BASES.e.y));
+  const lake = world(985, 570), bridge = world(760, 340);
+  assert.ok(terrainElevationAt(lake.x, lake.y) < WATER_LEVEL);
+  assert.equal(surfaceElevationAt(lake.x, lake.y), WATER_LEVEL);
+  assert.equal(surfaceElevationAt(bridge.x, bridge.y) - terrainElevationAt(bridge.x, bridge.y), bridgeDeck * 2);
+  for (const [left, right] of [[0, 1], [2, 3]]) {
+    assert.equal(RAMPS[left].cost1To2, RAMPS[right].cost1To2);
   }
 });
 
@@ -55,10 +71,12 @@ test('河湾按新岸线判定水深和退水点，盆地外缘山坡参与实�
     const shore = waterShorePoint(x, y);
     assert.ok(!inRiver(shore.x, shore.y));
     assert.ok(terrainElevationAt(shore.x, shore.y) >= WATER_LEVEL);
+    assert.ok(ArathiMap.clearSegment({ x, y }, shore));
   }
-  const crest = terrainElevationAt(900, 6);
-  assert.ok(crest - terrainElevationAt(900, 162) > 45);
-  assert.ok(Math.abs(crest - terrainElevationAt(FIELD.w - 900, FIELD.h - 6)) < 0.01);
+  const rim = world(900, 6), slope = world(900, 162);
+  const crest = terrainElevationAt(rim.x, rim.y);
+  assert.ok(crest - terrainElevationAt(slope.x, slope.y) > 90);
+  assert.ok(Math.abs(crest - terrainElevationAt(FIELD.w - rim.x, FIELD.h - rim.y)) < 0.01);
 });
 
 test('镜像出生点到各自近点和铁匠铺的用时差不超过 1.5 秒', () => {
@@ -73,6 +91,39 @@ test('镜像出生点到各自近点和铁匠铺的用时差不超过 1.5 秒', 
   }
 });
 
+test('铁匠铺近接马厩和农场，敌占湖心时两条对角路线可从外岸绕行', () => {
+  const approach = id => walkTo('p', node(id), node('bs'), node('bs').r * 0.85);
+  const near = Math.max(approach('st'), approach('farm'));
+  assert.ok(approach('mill') > near);
+  assert.ok(approach('mine') > near);
+  for (const [from, to, side] of [['st', 'farm', 'p'], ['farm', 'st', 'e'], ['mine', 'mill', 'e'], ['mill', 'mine', 'p']]) {
+    assert.ok(walkTo(side, node(from), node(to), node(to).r * 0.85, true) > near);
+  }
+});
+
+test('伐木场上下坡、矿洞坡口和浅水采用对应的移动代价', () => {
+  function move(start, dx, dy) {
+    Sim.reset();
+    const unit = Sim.add('p', 'melee', 'steady', null, 'warrior');
+    Object.assign(unit, start);
+    Sim.moveTo(unit, unit.x + dx, unit.y + dy, 0.2, 1, true, undefined, true);
+    return Math.hypot(unit.x - start.x, unit.y - start.y);
+  }
+  const flat = move(node('st'), 25, 0);
+  assert.ok(flat > 0);
+  const mill = RAMPS.find(r => r.region === 'hill');
+  const mine = RAMPS.find(r => r.region === 'pit');
+  const middle = ramp => ({ x: (ramp.x1 + ramp.x2) / 2, y: (ramp.y1 + ramp.y2) / 2 });
+  const nearShore = { x: WATER.cx + WATER.oa * waterOutline(0) * 0.96, y: WATER.cy };
+  assert.ok(inRiver(nearShore.x, nearShore.y) && !ArathiMap.deepWaterAt(nearShore.x, nearShore.y));
+  for (const [distance, cost] of [
+    [move(middle(mill), 0, 25), 1.4], [move(middle(mill), 0, -25), 0.8],
+    [move(middle(mine), 0, 25), 1.2], [move(nearShore, -25, 0), 1.5],
+  ]) {
+    assert.ok(Math.abs(distance - flat / cost) < 1e-8, '代价 ' + cost);
+  }
+});
+
 test('开局从基地出生，阵亡时按己方墓地坐标选择最近据点', () => {
   Sim.reset();
   const blacksmith = Sim.nodes.find(n => n.id === 'bs');
@@ -80,7 +131,7 @@ test('开局从基地出生，阵亡时按己方墓地坐标选择最近据点',
   blacksmith.owner = stables.owner = 'p';
   const unit = Sim.add('p', 'melee', 'steady', null, 'warrior');
   assert.ok(Math.hypot(unit.x - BASES.p.x, unit.y - BASES.p.y) <= 50);
-  Object.assign(unit, { x: 680, y: 250 });
+  Object.assign(unit, world(715, 250));
   assert.ok(Math.hypot(unit.x - stables.x, unit.y - stables.y) <
     Math.hypot(unit.x - blacksmith.x, unit.y - blacksmith.y));
   Sim.kill(unit, null);
@@ -144,7 +195,8 @@ test('开旗完成时转移失守墓地的队列，确认占领后墓地才对�
     return unit;
   }
 
-  const displaced = killAt('p', 690, 580);
+  const westOfSmith = world(690, 580);
+  const displaced = killAt('p', westOfSmith.x, westOfSmith.y);
   const teammate = killAt('p', blacksmith.x, blacksmith.y);
   const elsewhere = killAt('p', stables.x, stables.y);
   const attacker = Sim.add('e', 'melee', 'steady', null, 'warrior');
@@ -189,7 +241,7 @@ test('开旗完成时转移失守墓地的队列，确认占领后墓地才对�
 
 test('伐木场背侧连续抬升接到外围山脊，单位可以在同一地形层往返', () => {
   const mill = node('mill');
-  const ridge = { x: 120, y: 1100, id: '伐木场后山' };
+  const ridge = { ...world(120, 1100), id: '伐木场后山' };
   const startHeight = terrainElevationAt(mill.x, mill.y);
   let previous = startHeight;
   for (let i = 1; i <= 32; i++) {
@@ -197,10 +249,10 @@ test('伐木场背侧连续抬升接到外围山脊，单位可以在同一地�
     const y = mill.y + (ridge.y - mill.y) * i / 32;
     const height = terrainElevationAt(x, y);
     assert.equal(heightAt(x, y), 1);
-    assert.ok(Math.abs(height - previous) < 6);
+    assert.ok(Math.abs(height - previous) < 12);
     previous = height;
   }
-  assert.ok(previous > startHeight + 35);
+  assert.ok(previous > startHeight + 45);
   assert.equal(firstDropHeight(ridge.x, ridge.y, mill.x, mill.y, 1), null);
   walkTo('p', mill, ridge, 14);
   walkTo('p', ridge, mill, 14);
@@ -209,8 +261,9 @@ test('伐木场背侧连续抬升接到外围山脊，单位可以在同一地�
 test('同一地点的陡崖不能直爬，坡口可通行，开旗仍要求处在同层', () => {
   Sim.reset();
   const unit = Sim.add('p', 'melee', 'steady', null, 'warrior');
-  Object.assign(unit, { x: 433, y: 760 });
-  for (let i = 0; i < 20; i++) Sim.moveTo(unit, 330, 760, dt, 1, true);
+  const cliffFoot = world(501, 820), cliffTop = world(410, 820);
+  Object.assign(unit, cliffFoot);
+  for (let i = 0; i < 40; i++) Sim.moveTo(unit, cliffTop.x, cliffTop.y, dt, 1, true);
   assert.equal(heightAt(unit.x, unit.y), 0);
   const mill = Sim.nodes.find(n => n.id === 'mill');
   assert.equal(Sim.canCapture(unit, mill), false);
@@ -221,8 +274,8 @@ test('同一地点的陡崖不能直爬，坡口可通行，开旗仍要求处�
 test('引桥上追击同一条引桥上的目标时直接靠近', () => {
   Sim.reset();
   const unit = Sim.add('e', 'melee', 'steady', null, 'havoc');
-  Object.assign(unit, { x: 760, y: 280 });
-  const target = { x: 750, y: 376 };
+  Object.assign(unit, world(760, 280));
+  const target = world(750, 376);
   assert.equal(heightAt(unit.x, unit.y), 'r');
   assert.equal(heightAt(target.x, target.y), 'r');
   const before = Math.hypot(unit.x - target.x, unit.y - target.y);
@@ -231,13 +284,13 @@ test('引桥上追击同一条引桥上的目标时直接靠近', () => {
 });
 
 test('引桥和沙滩坡道的地形格边缘允许单位沿路离开', () => {
-  for (const start of [{ x: 788.58, y: 330.08 }, { x: 623.85, y: 553.56 }]) {
+  for (const start of [world(788.58, 330.08), world(623.85, 553.56)]) {
     Sim.reset();
     const unit = Sim.add('p', 'melee', 'steady', null, 'warrior');
     Object.assign(unit, start);
     const bs = Sim.nodes.find(n => n.id === 'bs');
     assert.equal(heightAt(unit.x, unit.y), 'r');
-    for (let i = 0; i < 600 && Math.hypot(unit.x - bs.x, unit.y - bs.y) > bs.r; i++) {
+    for (let i = 0; i < 1200 && Math.hypot(unit.x - bs.x, unit.y - bs.y) > bs.r; i++) {
       Sim.t += dt;
       Sim.moveTo(unit, bs.x, bs.y, dt, 1);
     }
@@ -246,8 +299,9 @@ test('引桥和沙滩坡道的地形格边缘允许单位沿路离开', () => {
 });
 
 test('摔伤按落差加重，滑翔和落水免伤，AI 拒绝会重伤的跳跃', () => {
-  const height = firstDropHeight(330, 760, 480, 760, 1);
-  assert.ok(height > 85 && height <= 96);
+  const up = world(410, 820), down = world(560, 820);
+  const height = firstDropHeight(up.x, up.y, down.x, down.y, 1);
+  assert.ok(height > 36 && height <= 42);
   assert.equal(fallDamageAtHeight('warrior', 12), 0);
   assert.equal(fallDamageAtHeight('warrior', 54), 0.25);
   assert.equal(fallDamageAtHeight('warrior', 96), 0.5);
@@ -271,9 +325,9 @@ test('摔伤按落差加重，滑翔和落水免伤，AI 拒绝会重伤的跳�
 
   function tryCachedJump(hpRatio) {
     Sim.t += 2;
-    Object.assign(unit, { x: 431, y: 760, hp: unit.maxHp * hpRatio });
-    unit.nav = { tx: 480, ty: 760, gx: 480, gy: 760, t: Sim.t, drop: true };
-    for (let i = 0; i < 4; i++) Sim.moveTo(unit, 480, 760, dt);
+    Object.assign(unit, world(478, 820), { hp: unit.maxHp * hpRatio, arathiDetour: null });
+    unit.nav = { tx: down.x, ty: down.y, gx: down.x, gy: down.y, t: Sim.t, drop: true };
+    for (let i = 0; i < 20; i++) Sim.moveTo(unit, down.x, down.y, dt);
   }
   tryCachedJump(0.54);
   assert.equal(heightAt(unit.x, unit.y), 1);
@@ -287,17 +341,17 @@ test('远程可沿无遮拦路线跨高度射击，近战不可，离手后目�
   Sim.reset();
   const archer = Sim.add('p', 'ranged', 'steady', null, 'hunter');
   const target = Sim.add('e', 'melee', 'steady', null, 'warrior');
-  Object.assign(archer, { x: 390, y: 710 });
-  Object.assign(target, { x: 455, y: 710 });
+  Object.assign(archer, world(420, 745));
+  Object.assign(target, world(466, 745));
   assert.equal(Sim.canHit(archer, target), true);
   assert.equal(Sim.canHit({ ...archer, role: 'melee' }, target), false);
   Sim.shoot(archer, target);
   assert.equal(Sim.shots.length, 1);
   const shot = Sim.shots[0];
-  assert.equal(shot.originHeight, 108);
+  assert.equal(shot.originHeight, terrainElevationAt(archer.x, archer.y) + 12);
   Sim.updateShots(dt);
   assert.ok(!shot.done);
-  Object.assign(target, { x: 445, y: 750 });
+  target.y += 20;
   assert.equal(Sim.canHit(archer, target), false);
   Sim.updateShots(dt);
   assert.ok(shot.done);
@@ -316,7 +370,7 @@ test('50 个种子的换边对局', { skip: !process.env.ARATHI_BALANCE }, t => 
   const [first, last] = (process.env.ARATHI_SEEDS || '1:50').split(':').map(Number);
   const restore = Math.random;
   const wins = { p: 0, e: 0, draws: 0 };
-  let maxStuck = 0;
+  let maxStuck = 0, contestedMatches = 0, bothScored = 0;
   try {
     for (let seed = first; seed <= last; seed++) {
       seedRandom(seed);
@@ -330,8 +384,10 @@ test('50 个种子的换边对局', { skip: !process.env.ARATHI_BALANCE }, t => 
         Sim.interleave();
         const previous = new Map();
         const frameLimit = Math.ceil(Sim.timeLimit / dt) + 2;
+        let contested = false;
         for (let frame = 1; !Sim.over && frame <= frameLimit; frame++) {
           Sim.step(dt);
+          contested ||= Sim.nodes.some(n => n.pIn > 0 && n.eIn > 0);
           for (const u of Sim.units) {
             assert.ok(Number.isFinite(u.x + u.y + u.hp), `种子 ${seed} 的单位状态异常`);
             if (frame % 60) continue;
@@ -346,13 +402,15 @@ test('50 个种子的换边对局', { skip: !process.env.ARATHI_BALANCE }, t => 
           }
         }
         assert.ok(Sim.over, `种子 ${seed} 未能到达对局结束条件`);
+        if (contested) contestedMatches++;
+        if (Sim.score.p > 0 && Sim.score.e > 0) bothScored++;
         wins[Sim.winner === 'p' || Sim.winner === 'e' ? Sim.winner : 'draws']++;
       }
     }
   } finally {
     Math.random = restore;
   }
-  t.diagnostic(JSON.stringify({ ...wins, maxStuck }));
+  t.diagnostic(JSON.stringify({ ...wins, contestedMatches, bothScored, maxStuck }));
   assert.ok(maxStuck < 3, `有单位试图走坡却停滞了 ${maxStuck} 秒`);
   if (first === 1 && last === 50) {
     const rate = wins.p / (wins.p + wins.e);
