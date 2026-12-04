@@ -420,6 +420,33 @@ const Canyon = {
     return { kind: 'guard', point };
   },
 
+  /* 待命支援目标：治疗优先抬受伤队友，其余增援交火中的友军。
+     守旗位在敌方压旗座/己旗被扛走时不离开（守旗高于支援）。 */
+  supportPoint(sim, unit, order) {
+    const home = sim.flags[unit.side];
+    if (order.kind === 'guard') {
+      const pressed = sim.units.some(u => !u.dead && u.side !== unit.side
+        && dist(u.x, u.y, home.x, home.y) < 240) || home.carrier;
+      if (pressed) return null;
+    }
+    const healer = sim.isHealer(unit);
+    let best = null, bestD = Infinity;
+    for (const o of sim.units) {
+      if (o.dead || o.side !== unit.side || o.id === unit.id) continue;
+      if (healer) {
+        if (o.hp / o.maxHp >= 0.85) continue;
+      } else {
+        if (!o.tgt || o.tgt.dead || o.tgt.side === o.side) continue;
+        if (dist(o.x, o.y, o.tgt.x, o.tgt.y) > 260) continue;
+      }
+      const d = dist(unit.x, unit.y, o.x, o.y);
+      if (d > 520 || d >= bestD) continue;
+      bestD = d; best = o;
+    }
+    if (!best) return null;
+    return { x: best.x, y: best.y, floor: best.floor };
+  },
+
   pickEnemy(sim, unit, order) {
     if (sim.t < (unit.tauntT || 0)) {
       const target = sim.unitById(unit.tauntBy);
@@ -581,6 +608,10 @@ export function createCanyonRules() {
       if (target) return this.fightUnit(unit, target, dt);
       if (onSameFloor(unit, order.point) && distance(unit, order.point) < 0.65) {
         unit.state = 'hold';
+        /* 待命支援：岗位没敌人时不空站发呆 —— 治疗走向受伤队友，
+           其余职业增援 520 码内的友军交火（到场即由接战逻辑接管）。 */
+        const assist = Canyon.supportPoint(this, unit, order);
+        if (assist) { unit.state = 'move'; this.goTo(unit, assist, dt, 1); }
         return;
       }
       unit.state = 'move';
