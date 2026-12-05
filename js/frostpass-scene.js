@@ -6,7 +6,7 @@ import {
   northBridge, northBridgePoint, northBunkers, objectives, passes, pineGorgeRoad, plainSouthSlope, plainTerrace,
   playableBounds, reliefNoise, ridgeRedoubt, rimeFalls, roadSegments, shaleHamlet, snowfield, snowfieldAt, snowlineBridge, southRampRoad,
   terrainElevationAt as sceneryElevation, towerBuildings,
-  valleyCenterAt, valleyHalfWidthAt, westSummit,
+  valleyCenterAt, valleySideWidthAt, westSummit,
 } from './frostpass-layout.js';
 import { architectureShapes, bannerTexture, canopy, lantern, stoneCourses, stonePortal, timberFrame,
   windowInset } from './frostpass-architecture.js';
@@ -250,8 +250,8 @@ function iceSurfaceTexture() {
       minZ: Math.min(...fields.map(field => field.y - field.halfLength * 1.1 - 5)),
       maxZ: Math.max(...fields.map(field => field.y + field.halfLength * 1.1 + 5)),
     };
-    return { ...limits, fields, baseTint: index === 0 ? 0.25 : 0.28,
-      seamAt: iceSeams(limits, index === 0 ? 43 : 26, 9134 + index * 731) };
+    return { ...limits, fields, baseTint: index === 0 ? 0.21 : 0.28,
+      seamAt: iceSeams(limits, index === 0 ? 34 : 26, 9134 + index * 731) };
   });
   const minX = Math.floor(Math.min(...layers.map(layer => layer.minX)));
   const minZ = Math.floor(Math.min(...layers.map(layer => layer.minZ)));
@@ -269,14 +269,16 @@ function iceSurfaceTexture() {
         for (const field of fields) cover = Math.max(cover, iceFieldAt(field, x, z));
         if (cover === 0) continue;
         const grain = reliefNoise(x / 34, z / 49);
-        const seam = seamAt(x + 3.8 * grain, z + 4.6 * grain);
+        const dust = THREE.MathUtils.smoothstep(
+          reliefNoise((x - z * 0.42) / 73, z / 51) + grain * 0.24, -0.10, 0.68);
+        const seam = seamAt(x + 5.4 * grain, z + 6.2 * grain);
         const bands = Math.sin(0.21 * (x - z * 0.48) + grain * 4) * 0.035;
-        const tint = clamp(baseTint + grain * 0.09 + bands + seam * 0.61, 0, 1);
+        const tint = clamp(baseTint + grain * 0.09 + bands + seam * (0.49 - dust * 0.20), 0, 1);
         const index = (row * width + column) * 4;
         data[index] = lerp(227, 68, tint);
         data[index + 1] = lerp(245, 133, tint);
         data[index + 2] = lerp(243, 157, tint);
-        data[index + 3] = 255 * cover;
+        data[index + 3] = 255 * cover * (1 - dust * 0.68);
       }
     }
   }
@@ -345,18 +347,19 @@ function buildGround(root) {
   const iceMask = new Float32Array(xs.length * zs.length);
   const faces = [];
   const covers = Object.fromEntries(mines.map(mine => [mine.id, []]));
-  const drift = new THREE.Color(0xa8beca), fresh = new THREE.Color(0xf6f7f1);
-  const slate = new THREE.Color(0x394c59), scree = new THREE.Color(0x4b4d55);
-  const granite = new THREE.Color(0x838e97), ice = new THREE.Color(0x225c7e);
-  const packedSnow = new THREE.Color(0x828e94), trailEarth = new THREE.Color(0x968779);
-  const heath = new THREE.Color(0x777970);
+  const drift = new THREE.Color(0xa5b7bd), fresh = new THREE.Color(0xf5f7f3);
+  const slate = new THREE.Color(0x384851), scree = new THREE.Color(0x505353);
+  const granite = new THREE.Color(0x838988), ice = new THREE.Color(0x225c7e);
+  const packedSnow = new THREE.Color(0x919a9d), trailEarth = new THREE.Color(0x968779);
+  const heath = new THREE.Color(0x727974);
+  const gullyRock = new THREE.Color(0x27383d);
   const frost = new THREE.Color(0xa9d1dc);
-  const plainGravel = new THREE.Color(0x8f9ca1);
+  const plainGravel = new THREE.Color(0x596564);
   const distantSnow = new THREE.Color(0xd9e4e9);
   const colour = new THREE.Color(), exposedRock = new THREE.Color(), trail = new THREE.Color();
   const shelfIce = new THREE.Color();
   for (const [row, z] of zs.entries()) {
-    const center = valleyCenterAt(z), halfWidth = valleyHalfWidthAt(z);
+    const center = valleyCenterAt(z), westWidth = valleySideWidthAt(z, -1), eastWidth = valleySideWidthAt(z, 1);
     const south = THREE.MathUtils.smoothstep(z, woodline - 140, woodline + 310);
     const upland = Math.max(1 - THREE.MathUtils.smoothstep(z, 390, 950), south * 0.75);
     exposedRock.lerpColors(slate, scree, south);
@@ -370,36 +373,40 @@ function buildGround(root) {
       positions[offset + 2] = z;
       uvs[vertex * 2] = x / groundUvScale;
       uvs[vertex * 2 + 1] = z / groundUvScale;
-      const dx = sceneryElevation(x + 8, z) - sceneryElevation(x - 8, z);
-      const dz = sceneryElevation(x, z + 8) - sceneryElevation(x, z - 8);
+      const west = sceneryElevation(x - 8, z), east = sceneryElevation(x + 8, z);
+      const north = sceneryElevation(x, z - 8), southBank = sceneryElevation(x, z + 8);
+      const dx = east - west, dz = southBank - north;
       const slope = Math.hypot(dx, dz) / 16;
       const normal = 1 / Math.hypot(dx, 16, dz);
       normals[offset] = -dx * normal;
       normals[offset + 1] = 16 * normal;
       normals[offset + 2] = -dz * normal;
-      const shoulder = Math.abs(x - center) - halfWidth;
+      const shoulder = Math.abs(x - center) - (x < center ? westWidth : eastWidth);
       const detail = 1 - THREE.MathUtils.smoothstep(shoulder, 150, 490);
       const wind = reliefNoise((x + z * 0.30) / 52, z / 82);
       const grain = 0.68 + wind * 0.16 + detail * reliefNoise(x / 21, z / 34) * 0.14;
       const coarse = reliefNoise(x / 27, z / 24);
-      const fracture = Math.sin((elevation + coarse * 19 + x * 0.11 - z * 0.018) / 11 + wind * 1.92);
-      const shelf = fracture * 0.5 + 0.5;
-      const exposed = THREE.MathUtils.smoothstep(slope, 0.22 + wind * 0.15, 0.89);
+      const strata = reliefNoise((elevation + x * 0.122 + coarse * 7) / 15, (z - x * 0.24) / 72);
+      const shelf = THREE.MathUtils.smoothstep(strata + coarse * 0.24, -0.51, 0.66);
+      const exposed = THREE.MathUtils.smoothstep(slope, 0.18 + wind * 0.105, 0.88);
+      const crease = THREE.MathUtils.smoothstep((west + east + north + southBank - 4 * elevation) / 22, 0.07, 0.78);
       const traffic = onRoad(x, z);
       const thaw = reliefNoise(x / 65, z / 53) + 0.24 * wind;
       const field = snowfieldAt(x, z);
-      colour.lerpColors(drift, fresh, grain).lerp(exposedRock, exposed * (0.68 + shelf * 0.20));
-      colour.lerp(granite, exposed * (1 - shelf) * (0.18 + upland * 0.18));
-      colour.lerp(fresh, field * (1 - exposed) * (0.56 + wind * 0.24));
-      colour.lerp(plainGravel, field * (1 - exposed) * THREE.MathUtils.smoothstep(thaw + wind * 0.28, -0.47, 0.65) * 0.58);
+      const bareDrift = THREE.MathUtils.smoothstep(reliefNoise((x - z * 0.27) / 94, z / 105) + coarse * 0.33, -0.57, 0.55);
+      colour.lerpColors(drift, fresh, grain).lerp(exposedRock, exposed * (0.75 + shelf * 0.21));
+      colour.lerp(granite, exposed * (1 - shelf) * (0.21 + upland * 0.17));
+      colour.lerp(gullyRock, exposed * crease * 0.30);
+      colour.lerp(fresh, field * (1 - exposed) * (0.46 + wind * 0.19));
+      colour.lerp(plainGravel, field * (1 - exposed) * (0.14 + 0.75 * bareDrift) * (1 - traffic * 0.52));
       colour.lerp(heath, THREE.MathUtils.smoothstep(thaw, 0.38, 0.94) * south * (1 - exposed) * 0.42);
       iceMask[vertex] = (1 - THREE.MathUtils.smoothstep(slope, 0.19, 0.66)) * (1 - traffic * 0.84);
       const pond = frostPoolAt(x, z);
       if (pond > 0) colour.lerp(shelfIce.lerpColors(frost, ice, pond * (0.87 + 0.09 * coarse)), pond * (1 - traffic));
       colour.lerp(trail, traffic * (0.61 + south * 0.07 + grain * 0.10 + coarse * 0.12));
       const outside = Math.max(minX - x, x - maxX, minY - z, z - maxY);
-      const haze = THREE.MathUtils.smoothstep(outside, 220, 760);
-      colour.lerp(distantSnow, haze * 0.70).multiplyScalar(1 + grain * 0.07).toArray(colors, offset);
+      const haze = THREE.MathUtils.smoothstep(outside, 260, 1000);
+      colour.lerp(distantSnow, haze * 0.65).multiplyScalar(1 + grain * 0.07).toArray(colors, offset);
       if (row === zs.length - 1 || column === xs.length - 1) continue;
       const cell = { x: (x + xs[column + 1]) / 2, y: (z + zs[row + 1]) / 2 };
       const mine = mines.find(mine => contains(mine.cover, cell));
@@ -468,7 +475,7 @@ function buildAlpineScenery(subject, camps) {
     for (let i = 0; i < count; i++) {
       const turn = random() * 2 * Math.PI, r = Math.sqrt(random());
       const z = center + Math.sin(turn) * r * rz;
-      const cx = shore ?? valleyCenterAt(z) + side * (valleyHalfWidthAt(z) - (south ? 60 : 14));
+      const cx = shore ?? valleyCenterAt(z) + side * (valleySideWidthAt(z, side) - (south ? 60 : 14));
       const x = cx + Math.cos(turn) * r * rx;
       const height = 19 + random() * (south ? 49 : 39), y = sceneryElevation(x, z);
       const slope = Math.hypot(sceneryElevation(x + 7, z) - y, sceneryElevation(x, z + 7) - y) / 7;
@@ -487,7 +494,8 @@ function buildAlpineScenery(subject, camps) {
   }
   for (let i = 0; i < 310; i++) {
     const z = minY + random() * (maxY - minY);
-    const x = valleyCenterAt(z) + (random() * 2 - 1) * (valleyHalfWidthAt(z) + 44);
+    const across = random() * 2 - 1;
+    const x = valleyCenterAt(z) + across * (valleySideWidthAt(z, Math.sign(across)) + 44);
     if (!onOpenGround(x, z)) continue;
     const y = sceneryElevation(x, z), size = 5 + random() ** 1.65 * 27, turn = random() * Math.PI;
     const tilt = random() * 0.78 - 0.39;
@@ -541,7 +549,7 @@ function buildOutcrops(root) {
   }
   for (const side of [-1, 1]) {
     for (let z = -70 + side * 26; z < frostpassBounds.h + 90; z += 60 + random() * 78) {
-      const x = valleyCenterAt(z) + side * (valleyHalfWidthAt(z) + 55 + random() * 119);
+      const x = valleyCenterAt(z) + side * (valleySideWidthAt(z, side) + 55 + random() * 119);
       const height = 38 + random() * 65;
       const width = 39 + random() * 51;
       const tilt = side * (0.10 + random() * 0.27);
@@ -642,7 +650,7 @@ function viewBounds(buildings) {
   for (let i = 0; i <= 10; i++) {
     const z = lerp(minY + 18, maxY - 14, i / 10);
     for (const side of [-1, 1]) {
-      const x = valleyCenterAt(z) + side * (valleyHalfWidthAt(z) + 23);
+      const x = valleyCenterAt(z) + side * (valleySideWidthAt(z, side) + 23);
       bounds.push(new THREE.Vector3(x, groundAt(x, z), z));
     }
   }

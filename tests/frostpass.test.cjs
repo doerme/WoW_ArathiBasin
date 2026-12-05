@@ -190,6 +190,9 @@ test('谷底、复活高台、塔顶、堡垒大厅和西脊峰采用同一参�
 test('南坡冰原处于低洼谷地，实冰可通行且可从两端抵达', () => {
   const { blueLake, glacier } = layout;
   const { x, y, halfWidth } = glacier;
+  const neckY = layout.captainPosts.e.y;
+  assert.ok(layout.valleySideWidthAt(blueLake.y, 1) > layout.valleySideWidthAt(neckY, 1) * 1.6);
+  assert.ok(layout.valleySideWidthAt(blueLake.y, -1) < layout.valleySideWidthAt(blueLake.y, 1) * 0.7);
   const site = landmarks.find(point => point.id === glacier.id);
   const shelf = { x: x + 65, y: y + 15 };
   assert.equal(layout.glacierAt(x, y), 1);
@@ -367,6 +370,16 @@ test('松脊关道接通谷口主路，入口两侧岩坡阻挡直穿', () => {
     const ridge = { x: north.x + offset, y: north.y };
     assert.ok(layout.groundAt(ridge.x, ridge.y) - approachGrade > 75);
     assert.equal(layout.canWalk(north, ridge), false);
+  }
+});
+
+test('北段山脊连续高于谷道，雪原向西展开且冰盆向东展开', () => {
+  const { snowfield, blueLake } = layout;
+  assert.ok(layout.valleySideWidthAt(snowfield.y, -1) - layout.valleySideWidthAt(snowfield.y, 1) > 80);
+  assert.ok(layout.valleySideWidthAt(blueLake.y, 1) - layout.valleySideWidthAt(blueLake.y, -1) > 65);
+  for (const [x, y] of [[219, 308], [245, 432], [261, 543], [287, 660], [315, 771], [352, 869]]) {
+    const valley = layout.groundAt(layout.valleyCenterAt(y), y);
+    assert.ok(layout.groundAt(x, y) > valley + 60, `山脊落差不足 ${x},${y}`);
   }
 });
 

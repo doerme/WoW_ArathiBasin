@@ -74,17 +74,17 @@ export function bridgeDeckAt(x, y, bridge = northBridge) {
   return start + (grades.get(bridge.b) - start) * unitFraction(bridgeAlong(bridge, x, y));
 }
 
-// y, center x, half-width, and base elevation of each glacial valley section.
+// y, center x, mean half-width, floor, and the extra width toward the west bank.
 const valleySections = [
-  [0, 733, 306, 155], [210, 724, 362, 159], [385, 808, 357, 145],
-  [525, 920, 315, 124], [645, 982, 226, 92], [765, 950, 173, 54],
-  [899, 872, 169, 39], [1005, 936, 219, 33], [1125, 934, 291, 25],
-  [1275, 862, 393, 18], [1440, 822, 411, 19], [1565, 875, 329, 27],
-  [1670, 943, 217, 35], [1790, 948, 170, 36], [1910, 976, 209, 31],
-  [2040, 1021, 272, 27], [2160, 983, 244, 38], [2255, 879, 247, 68],
-  [2355, 824, 230, 118], [2452, 798, 240, 169], [2530, 792, 204, 200],
-  [2670, 786, 178, 207], [2780, 849, 159, 202], [2890, 899, 147, 209],
-  [2985, 863, 125, 232], [3120, 785, 108, 253],
+  [0, 733, 306, 155, 42], [210, 724, 362, 159, 54], [385, 808, 357, 145, 32],
+  [525, 920, 315, 124, 38], [645, 982, 226, 92, 17], [765, 950, 173, 54, 7],
+  [899, 872, 169, 39, -12], [1005, 936, 219, 33, -10], [1125, 934, 291, 25, 23],
+  [1275, 876, 393, 18, 26], [1440, 839, 411, 19, 57], [1565, 869, 329, 27, 51],
+  [1670, 938, 217, 35, 34], [1790, 954, 149, 36, -10], [1870, 942, 167, 34, -28],
+  [1970, 983, 224, 29, -66], [2075, 1019, 266, 27, -60], [2180, 988, 250, 42, -62],
+  [2255, 910, 225, 65, -51], [2355, 832, 222, 118, 5], [2452, 790, 235, 169, 35],
+  [2530, 782, 202, 200, 27], [2670, 786, 163, 207, -8], [2780, 849, 159, 202, -12],
+  [2890, 895, 141, 209, -9], [2985, 859, 119, 232, -6], [3120, 804, 94, 253, -3],
 ];
 
 function profileAt(sections, y, column) {
@@ -101,6 +101,7 @@ function profileAt(sections, y, column) {
 
 export const valleyCenterAt = y => profileAt(valleySections, y, 1);
 export const valleyHalfWidthAt = y => profileAt(valleySections, y, 2);
+export const valleySideWidthAt = (y, side) => valleyHalfWidthAt(y) - side * profileAt(valleySections, y, 4);
 const valleyFloorAt = y => profileAt(valleySections, y, 3);
 
 const pineGorge = atGrade({ id: 'pine-gorge', name: '松脊关道', x: 1007, y: 642 }, 88);
@@ -315,12 +316,12 @@ export const plainTerrace = atGrade({ id: 'plain-terrace', name: '平原西缘�
 export const plainSouthSlope = atGrade({ id: 'plain-south-slope', name: '平原南坡', x: 612, y: 1619, focusRange: 1.7 }, 61);
 const ridgeShelf = atGrade({ id: 'ashridge', name: '灰岩眺台', x: 1285, y: 1824 }, 66);
 export const glacier = {
-  id: 'south-glacier', name: '南坡冰原', x: 1094, y: 2202, halfWidth: 155, halfLength: 169, drift: -57, bend: 21, focusRange: 2.5,
+  id: 'south-glacier', name: '南坡冰原', x: 1102, y: 2190, halfWidth: 145, halfLength: 184, drift: -91, bend: 25, focusRange: 2.5,
 };
 export const frostPool = { id: 'frost-pool', name: '松谷冰潭', x: 840, y: 895, focusRange: 2.2 };
 export const eastSaddle = atGrade({ id: 'east-saddle', name: '风切垭口', x: 1330, y: 1749, focusRange: 2.2 }, 66);
 export const blueLake = {
-  id: 'blue-lake', name: '蓝砾冰湖', x: 1202, y: 1998, halfWidth: 174, halfLength: 236, drift: -53, bend: -26, focusRange: 3.2,
+  id: 'blue-lake', name: '蓝砾冰湖', x: 1210, y: 2008, halfWidth: 180, halfLength: 209, drift: -47, bend: -19, focusRange: 3.2,
 };
 export const cirqueIce = { x: 942, y: 2813, halfWidth: 46, halfLength: 151, drift: -34, bend: 17 };
 export const iceBasins = [[blueLake, glacier], [cirqueIce]];
@@ -473,9 +474,12 @@ export const glacierAt = (x, y) => iceFieldAt(glacier, x, y);
 export function snowfieldAt(x, y) {
   const { x: cx, y: cy, halfWidth, halfLength } = snowfield;
   const along = (y - cy) / halfLength;
-  const across = (x - cx - 37 * along) / halfWidth;
-  const edge = Math.hypot(across, along) + 0.07 * reliefNoise(x / 67, y / 82);
-  return 1 - smooth((edge - 0.77) / 0.39);
+  const bend = 37 * along + 27 * Math.sin(along * Math.PI);
+  const width = halfWidth * (1 + 0.10 * Math.cos(along * Math.PI * 1.4));
+  const edge = Math.hypot((x - cx - bend) / width, along);
+  if (edge > 1.32) return 0;
+  const rim = 0.094 * reliefNoise(x / 76, y / 91) + 0.035 * reliefNoise(x / 32, y / 46);
+  return 1 - smooth((edge + rim - 0.74) / 0.44);
 }
 
 export function frostPoolAt(x, y) {
@@ -485,35 +489,78 @@ export function frostPoolAt(x, y) {
   return 1 - smooth((shore + reliefNoise(x / 17, y / 23) * 0.11 - 0.55) / 0.45);
 }
 
-const summits = [
-  [-1, -135, 188, 383, 307, 229], [1, -121, 120, 355, 284, 216],
-  [-1, 227, 204, 349, 266, 254], [1, 366, 152, 396, 361, 221],
-  [-1, 561, 169, 343, 291, 236], [-1, 836, 185, 374, 323, 250],
-  [1, 715, 151, 275, 255, 198], [1, 987, 260, 371, 304, 227],
-  [-1, 1214, 193, 313, 291, 226], [1, 1371, 219, 325, 356, 205],
-  [-1, 1618, 140, 346, 291, 242], [1, 1617, 223, 322, 270, 247],
-  [-1, 1969, 158, 274, 329, 258], [1, 1930, 372, 301, 330, 235],
-  [-1, 2325, 217, 354, 321, 218], [1, 2256, 373, 327, 315, 222],
-  [-1, 2635, 138, 306, 319, 195], [1, 2605, 260, 317, 321, 223],
-  [-1, 2870, 101, 294, 300, 209], [1, 2909, 151, 313, 317, 244],
-  [-1, 3150, 92, 256, 258, 211], [1, 3215, 144, 362, 301, 229],
-].map(([side, y, offset, rx, ry, height]) => ({
-  x: valleyCenterAt(y) + side * (valleyHalfWidthAt(y) + offset), y, rx, ry, height,
-}));
-
-function alpineElevation(x, y, floor, folds) {
-  let peak = 0;
-  for (const summit of summits) {
-    const dy = (y - summit.y) / summit.ry;
-    if (Math.abs(dy) >= 1) continue;
-    const dx = (x - summit.x) / summit.rx;
-    const edge = Math.hypot(dx + dy * 0.28 + folds * 0.12, dy);
-    peak = Math.max(peak, (1 - smooth(edge)) * summit.height);
-  }
-  return 108 + floor * 0.16 + 36 * reliefNoise(x / 267, y / 328) + 29 * folds + peak * 0.74;
+function ridgeSegments(lines) {
+  return lines.flatMap(line => line.slice(1).map(([endX, endY, endWidth, endRise], i) => {
+    const [x, y, width, rise] = line[i];
+    const dx = endX - x, dy = endY - y;
+    const reach = Math.max(width, endWidth);
+    return { x, y, dx, dy, lengthSquared: dx * dx + dy * dy, width, rise,
+      taper: endWidth - width, riseChange: endRise - rise,
+      minX: Math.min(x, endX) - reach, maxX: Math.max(x, endX) + reach,
+      minY: Math.min(y, endY) - reach, maxY: Math.max(y, endY) + reach,
+    };
+  }));
 }
 
-// The ridge fronts open around the northern shelves and close around the southern cirque.
+function ridgeHeightAt(segments, x, y) {
+  let peak = 0;
+  for (const ridge of segments) {
+    if (y < ridge.minY || y > ridge.maxY || x < ridge.minX || x > ridge.maxX) continue;
+    const dx = x - ridge.x, dy = y - ridge.y;
+    const along = unitFraction((dx * ridge.dx + dy * ridge.dy) / ridge.lengthSquared);
+    const gap = Math.hypot(dx - ridge.dx * along, dy - ridge.dy * along);
+    const shoulder = unitFraction(1 - gap / (ridge.width + ridge.taper * along));
+    const crest = 0.45 * shoulder + 0.55 * smooth(shoulder);
+    peak = Math.max(peak, crest * (ridge.rise + ridge.riseChange * along));
+  }
+  return peak;
+}
+
+// Crests around the valley and the shorter spurs that step down toward the snowfields.
+const alpineCrests = ridgeSegments([
+  [[237, -260, 195, 116], [175, 86, 247, 165], [219, 308, 227, 188], [261, 543, 238, 165],
+    [315, 771, 214, 186], [388, 984, 186, 145], [341, 1134, 146, 109]],
+  [[1135, -215, 230, 128], [1259, 102, 222, 163], [1394, 330, 225, 181], [1363, 540, 180, 159],
+    [1334, 750, 208, 175], [1473, 969, 245, 168], [1476, 1163, 208, 113]],
+  [[172, 1014, 207, 127], [104, 1238, 178, 169], [141, 1490, 212, 189], [226, 1756, 216, 159],
+    [343, 1986, 216, 163], [296, 2199, 217, 176], [381, 2492, 204, 148]],
+  [[1513, 1070, 227, 123], [1559, 1321, 229, 176], [1650, 1542, 216, 187], [1516, 1772, 177, 143],
+    [1570, 1984, 216, 166], [1539, 2194, 208, 174], [1392, 2437, 212, 166]],
+  [[363, 2296, 196, 113], [405, 2472, 217, 154], [472, 2668, 186, 161], [457, 2850, 191, 177],
+    [564, 3046, 166, 148], [638, 3169, 160, 163], [837, 3240, 173, 115]],
+  [[1361, 2291, 195, 118], [1324, 2509, 187, 153], [1233, 2696, 197, 132], [1280, 2863, 213, 177],
+    [1124, 3068, 184, 163], [1008, 3180, 146, 156], [837, 3240, 173, 115]],
+]);
+const valleySpurs = ridgeSegments([
+  [[289, 329, 99, 54], [396, 436, 109, 61], [474, 549, 91, 76], [574, 594, 83, 65], [660, 720, 71, 37]],
+  [[1215, 320, 105, 56], [1286, 439, 94, 75], [1272, 581, 99, 83], [1139, 702, 68, 58]],
+  [[506, 768, 98, 56], [602, 885, 107, 69], [647, 1012, 90, 76], [616, 1105, 88, 58]],
+  [[299, 1238, 93, 46], [351, 1341, 96, 52], [437, 1457, 80, 45], [473, 1553, 62, 32]],
+  [[1392, 1001, 84, 59], [1323, 1139, 89, 64], [1265, 1282, 67, 62], [1298, 1373, 62, 57]],
+  [[616, 1634, 84, 36], [700, 1729, 73, 59], [759, 1829, 75, 78], [731, 1941, 83, 91], [663, 2028, 73, 41]],
+  [[731, 1941, 83, 91], [797, 1981, 59, 61], [812, 2038, 37, 31]],
+  [[1430, 1751, 80, 51], [1488, 1892, 97, 74], [1454, 2036, 78, 67], [1396, 2169, 88, 63], [1365, 2261, 76, 56]],
+  [[1510, 1855, 100, 71], [1459, 1940, 67, 69], [1418, 1983, 46, 42]],
+  [[1523, 2089, 104, 82], [1450, 2186, 80, 66], [1352, 2225, 56, 44], [1303, 2302, 52, 33]],
+  [[508, 2052, 106, 82], [536, 2199, 97, 75], [588, 2331, 81, 54], [522, 2403, 91, 36]],
+  [[472, 2668, 121, 72], [578, 2718, 91, 63], [648, 2790, 68, 48]],
+  [[1130, 2525, 82, 54], [1112, 2631, 92, 65], [1088, 2741, 72, 51], [1144, 2811, 91, 66],
+    [1092, 2891, 87, 72], [1017, 2957, 71, 43]],
+]);
+
+// Low, elongated deposits left between the road and the ice.
+const basinMoraines = ridgeSegments([
+  [[1050, 1898, 59, 20], [1038, 1958, 52, 31], [1052, 2011, 38, 16]],
+  [[1009, 2041, 39, 16], [1019, 2082, 45, 28], [983, 2144, 35, 19]],
+  [[1101, 2314, 37, 16], [1152, 2315, 43, 22], [1207, 2274, 39, 14]],
+]);
+
+function alpineElevation(x, y, floor, folds, gullies) {
+  const peak = ridgeHeightAt(alpineCrests, x + 26 * folds, y + 14 * gullies);
+  return 97 + floor * 0.16 + 33 * reliefNoise(x / 262, y / 307) + 24 * folds + peak;
+}
+
+// Rounded knolls interrupt the ridges near passes and terraces.
 const landforms = [
   [338, 230, 178, 211, 64], [804, 147, 155, 130, 47], [1087, 298, 191, 159, 62],
   [468, 518, 156, 187, 91], [641, 544, 116, 166, 66], [1258, 506, 162, 139, 100],
@@ -523,53 +570,60 @@ const landforms = [
   [454, 1252, 121, 184, 83], [555, 1340, 118, 132, 49], [1223, 1307, 105, 151, 113],
   [437, 1580, 129, 142, 81], [683, 1612, 98, 126, 73], [1050, 1614, 94, 122, 83],
   [1387, 1602, 154, 155, 119], [731, 1775, 119, 181, 80], [1211, 1788, 94, 141, 87],
-  [745, 1973, 111, 122, 124], [568, 2107, 180, 205, 125], [1406, 2016, 113, 158, 81],
-  [650, 2263, 132, 126, 84], [788, 2219, 109, 115, 37], [1381, 2252, 126, 147, 107],
-  [965, 2332, 145, 126, 39], [1149, 2386, 124, 170, 91], [445, 2481, 139, 194, 57],
-  [1055, 2631, 132, 154, 68], [659, 2731, 119, 149, 65], [1010, 2950, 113, 101, 100],
+  [568, 2107, 180, 205, 125], [1381, 2252, 92, 125, 70],
+  [650, 2263, 132, 126, 84], [827, 2276, 82, 113, 43], [917, 2304, 116, 117, 48],
+  [1166, 2412, 109, 122, 76], [427, 2481, 147, 183, 74],
+  [1055, 2631, 118, 143, 61], [621, 2844, 106, 159, 63], [1010, 2950, 103, 101, 77],
 ];
 function valleyTerrain(x, y) {
   const center = valleyCenterAt(y);
-  const half = valleyHalfWidthAt(y);
+  const half = valleySideWidthAt(y, x < center ? -1 : 1);
   const floor = valleyFloorAt(y);
   const folds = reliefNoise(x / 117, y / 152);
   const gullies = reliefNoise((x + y * 0.21) / 48, y / 93);
-  const shoulder = Math.abs(x - center) - half + 34 * folds + 18 * gullies;
-  const scree = smooth((shoulder + 26) / 89) * (51 + 19 * gullies);
-  const ridge = smooth((shoulder - 19) / 141) * (144 + 45 * folds + 19 * gullies);
+  const rock = reliefNoise((x + y * 0.36) / 28, y / 57);
+  const shoulder = Math.abs(x - center) - half + 31 * folds + 20 * gullies + 10 * rock;
+  const scree = smooth((shoulder + 37) / 101) * (45 + 17 * gullies + 8 * rock);
+  const ridge = smooth((shoulder - 15) / 133) * (132 + 41 * folds + 22 * gullies);
   let foothills = 0;
   for (const feature of landforms) foothills += bump(x + 19 * gullies, y + 13 * folds, ...feature);
-  const moraine = reliefNoise(x / 39, y / 58) * 8 + gullies * (5 + 10 * smooth(foothills / 90));
-  let terrain = floor + moraine + scree + ridge + foothills;
-  // Extend the ridges along the valley shoulders and beyond both ends of the arena.
-  const highland = Math.max(smooth((shoulder - 135) / 268), smooth((-45 - y) / 310), smooth((y - 3045) / 290));
-  if (highland > 0) terrain += (alpineElevation(x, y, floor, folds) - terrain) * highland;
+  const spur = ridgeHeightAt(valleySpurs, x + 14 * gullies, y + 8 * folds);
+  const moraine = reliefNoise(x / 39, y / 58) * 7 + gullies * (5 + 10 * smooth(foothills / 90))
+    + rock * 9 * smooth((shoulder + 48) / 88);
+  let terrain = floor + moraine + scree + ridge + Math.max(foothills, spur) + Math.min(foothills, spur) * 0.30;
+  const highland = Math.max(smooth((shoulder - 109) / 272), smooth((-45 - y) / 310), smooth((y - 3045) / 290));
+  if (highland > 0) terrain += (alpineElevation(x, y, floor, folds, gullies) - terrain) * highland;
   const notch = bump(x - 0.36 * (y - eastSaddle.y), y, eastSaddle.x, eastSaddle.y - 44, 126, 153, 1);
   terrain += (64 + 8 * gullies - terrain) * smooth(notch * 1.24);
-  const basinX = blueLake.x - 0.36 * (y - blueLake.y) + 17 * Math.sin((y - blueLake.y) / 112);
-  const basin = bump(x + 20 * gullies, y, basinX, blueLake.y + 89, 270, 348, 1);
-  terrain += (floor - 7 + 5 * gullies - terrain) * smooth(basin * 1.44);
-  terrain += bump(x + 10 * gullies, y, 998, 2084, 62, 87, 30);
+  const basinX = blueLake.x - 0.43 * (y - blueLake.y) + 14 * Math.sin((y - blueLake.y) / 93);
+  const basin = bump(x + 19 * gullies, y, basinX, blueLake.y + 65, 293, 345, 1);
+  terrain += (floor - 5 + 5 * gullies - terrain) * smooth(basin * 1.47);
+  terrain += ridgeHeightAt(basinMoraines, x + 12 * gullies, y + 8 * folds);
   const northFort = forts.p;
   const shelf = 1 - smooth((Math.hypot((x - northFort.x - 126) / 281, (y - northFort.y - 30) / 192) - 0.64) / 0.40);
   terrain += (northFort.base - 3 - 0.034 * (y - northFort.y) - terrain) * shelf;
-  const cutAcross = bridgeAcross(northBridge, x, y) / 204;
-  const cutAlong = (bridgeAlong(northBridge, x, y) - 0.5 + 0.08 * gullies + cutAcross * 0.12) / 0.52;
-  terrain -= 137 * smooth(1 - cutAlong * cutAlong - cutAcross * cutAcross);
+  const cutAcross = bridgeAcross(northBridge, x, y);
+  const cutBend = 0.11 * Math.sin(cutAcross / 109) + 0.062 * gullies;
+  const cutAlong = (bridgeAlong(northBridge, x, y) - 0.5 + cutBend) / 0.50;
+  const ravine = smooth(1 - cutAlong * cutAlong) * (1 - smooth((Math.abs(cutAcross) - 39) / 218));
+  terrain -= 137 * ravine + bump(x, y, 735, 586, 57, 105, 34);
   const poolBowl = bump(x + 9 * gullies, y, frostPool.x, frostPool.y, 85, 91, 1);
   terrain += (floor + 2 + 5 * gullies - terrain) * smooth(poolBowl * 1.32);
   terrain -= 10 * frostPoolAt(x, y);
   const southFort = forts.e;
-  const terrace = Math.hypot((x - southFort.x + 18) / 261, (y - southFort.y - 11) / 184);
-  const terraceGrade = southFort.base + 0.028 * (x - southFort.x) + 0.024 * (y - southFort.y);
-  terrain += (terraceGrade - terrain) * (1 - smooth((terrace - 0.57) / 0.51)) * 0.88;
+  const terraceX = southFort.x + 29 - 0.32 * (y - southFort.y);
+  const terrace = Math.hypot((x - terraceX) / 241, (y - southFort.y - 5) / 194) + 0.078 * folds;
+  const terraceGrade = southFort.base + 0.042 * (x - southFort.x) + 0.024 * (y - southFort.y) + 4 * gullies;
+  terrain += (terraceGrade - terrain) * (1 - smooth((terrace - 0.58) / 0.58)) * 0.88;
   const village = bump(x, y, shaleHamlet.x + 6, shaleHamlet.y, 157, 116, 1);
   const villageSlope = grades.get(shaleHamlet) + (y - shaleHamlet.y) * 0.26 - (x - shaleHamlet.x) * 0.088;
   terrain += (villageSlope - terrain) * village;
   const plain = snowfieldAt(x, y);
-  const plainHeight = grades.get(snowfield) + (y - snowfield.y) * 0.013 + 2.5 * gullies + 2.8 * folds;
+  const driftBank = reliefNoise((x + y * 0.28) / 102, y / 124);
+  const plainHeight = grades.get(snowfield) + (y - snowfield.y) * 0.015 + 3 * gullies + 5 * driftBank;
   terrain += (plainHeight - terrain) * plain;
-  const cirque = bump(x + 18 * gullies, y, cirqueHamlet.x + 64, cirqueHamlet.y, 186, 177, 1);
+  const cirqueX = cirqueHamlet.x + 62 + 0.25 * (y - cirqueHamlet.y);
+  const cirque = bump(x + 18 * gullies, y, cirqueX, cirqueHamlet.y - 15, 178, 184, 1);
   terrain += (205 + 8 * gullies + (y - cirqueHamlet.y) * 0.046 - terrain) * cirque;
   let iceCover = 0;
   for (const field of iceFields) iceCover = Math.max(iceCover, iceFieldAt(field, x, y));
@@ -697,11 +751,11 @@ const southFork = waypoint(933, 1862, 33);
 const slopeFoot = waypoint(829, 2204, 66);
 const upperRamp = waypoint(875, 2340, 139);
 const shaleTurn = waypoint(935, 2374, 162);
-const southSwitchback = waypoint(730, 2264, 91);
-export const southRampRoad = [slopeFoot, waypoint(767, 2225, 78), southSwitchback,
-  waypoint(737, 2302, 103), waypoint(776, 2331, 117), upperRamp, shaleTurn, waypoint(937, 2416, 183), forts.e.spawn];
-addTrail([southApproach, southFork, waypoint(910, 1928, 31), waypoint(899, 1981, 30), waypoint(920, 2052, 36),
-  waypoint(910, 2093, 43), waypoint(880, 2147, 53), slopeFoot], 46, { shoulder: 35 });
+const southSwitchback = waypoint(736, 2264, 91);
+export const southRampRoad = [slopeFoot, waypoint(772, 2225, 78), southSwitchback,
+  waypoint(744, 2300, 104), waypoint(788, 2332, 117), upperRamp, shaleTurn, waypoint(937, 2416, 183), forts.e.spawn];
+addTrail([southApproach, southFork, waypoint(920, 1919, 32), waypoint(879, 1978, 30), waypoint(896, 2026, 33),
+  waypoint(927, 2069, 39), waypoint(895, 2132, 50), waypoint(867, 2174, 59), slopeFoot], 46, { shoulder: 38 });
 addTrail(southRampRoad, 46, { shoulder: 42 });
 addTrail([southApproach, captainPosts.e, byId['south-frontline'], southFork], 28);
 addTrail([byId['south-frontline'], waypoint(1109, 1838, 42), waypoint(1187, 1851, 53),
