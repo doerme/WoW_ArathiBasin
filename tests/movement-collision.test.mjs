@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { createCanyonRules } from '../canyon.js';
 import { createFrostpassRules } from '../frostpass.js';
 import { canWalk as canyonCanWalk, canyonRim, headquarters, midfield } from '../js/canyon-map.js';
-import { canWalk as frostCanWalk, forts, frostpassScale } from '../js/frostpass-map.js';
+import { canWalk as frostCanWalk, forts, frostpassScale, passes } from '../js/frostpass-map.js';
 
 const scripts = ['data.js', 'arathi-terrain.js', 'sim.js', 'arathi.js']
   .map(file => readFileSync(new URL('../' + file, import.meta.url), 'utf8'));
@@ -98,11 +98,12 @@ test('实际山坡阻挡同层移动，双向的路径检查拒绝直穿陡坡',
   assert.equal(sim.layerAt(start.x, start.y), sim.layerAt(steep.x, steep.y));
   sim.moveControlled(unit, 0, -1, 1);
   assert.ok(unit.y > steep.y);
-  const frostPoint = (x, y) => ({ x: x * frostpassScale, y: y * frostpassScale });
+  const gorge = passes.find(pass => pass.id === 'pine-gorge');
+  const gorgeSlope = offset => ({ x: gorge.x - offset * frostpassScale, y: gorge.y });
   const { y } = midfield[0], { west } = canyonRim(y);
   for (const [a, b, walk] of [
     [{ x: west + 6, y }, { x: west - 6, y }, canyonCanWalk],
-    [frostPoint(1008, 2224), frostPoint(1008, 2236), frostCanWalk],
+    [gorgeSlope(42), gorgeSlope(54), frostCanWalk],
   ]) {
     assert.equal(walk(a, b), false);
     assert.equal(walk(b, a), false);

@@ -91,10 +91,14 @@ export const westSummit = worldPoint(layout.westSummit, {
   height: layout.terrainElevationAt(layout.westSummit.x, layout.westSummit.y) * frostpassScale,
 });
 export const passes = layout.passes.map(pass => worldPoint(pass));
-export const northBridge = worldPoint(layout.northBridge, {
-  a: worldPoint(layout.northBridge.a), b: worldPoint(layout.northBridge.b),
-  width: layout.northBridge.width * frostpassScale, span: layout.northBridge.span * frostpassScale,
-});
+function worldBridge(bridge) {
+  return worldPoint(bridge, {
+    a: worldPoint(bridge.a), b: worldPoint(bridge.b),
+    width: bridge.width * frostpassScale, span: bridge.span * frostpassScale,
+  });
+}
+export const northBridge = worldBridge(layout.northBridge);
+export const snowlineBridge = worldBridge(layout.snowlineBridge);
 export const roadSegments = layout.roadSegments.map(road => ({
   ...road, a: worldPoint(road.a), b: worldPoint(road.b), width: road.width * frostpassScale,
 }));
@@ -166,7 +170,8 @@ const keeps = Object.entries(forts).map(([side, fort]) => ({
   id: 'commander-' + side, approach: fort.approach,
   interior: marchLength(fort.approach, fort.commander, false),
 }));
-const roadDestinations = [...objectives, ...Object.values(captainPosts), ...landmarks, ridgeRedoubt, northBridge, ...passes,
+const roadDestinations = [...objectives, ...Object.values(captainPosts), ...landmarks, ridgeRedoubt,
+  northBridge, snowlineBridge, ...passes,
   ...Object.values(forts).map(fort => fort.supply)];
 
 export const approachDistances = Object.fromEntries(Object.entries(forts).map(([side, { spawn }]) => [

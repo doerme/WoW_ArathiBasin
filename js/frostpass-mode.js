@@ -1,7 +1,7 @@
 import { createFrostpassRules, Frostpass } from '../frostpass.js';
 import {
   approachDistances, captainPosts, elevationAt, forts, landmarks, mineInteriors,
-  northBridge, objectives, passes, referenceElevation, ridgeRedoubt, westSummit,
+  northBridge, objectives, passes, referenceElevation, ridgeRedoubt, snowlineBridge, westSummit,
 } from './frostpass-map.js';
 import { mountFrostpassScene } from './frostpass-scene.js';
 import { revivalService, secondsUntil as secondsLeft } from './battlefield-services.js';
@@ -81,13 +81,18 @@ function row(id, name, point) {
     '<span class="frost-objective-state" id="frost-state-' + id + '"></span></button>';
 }
 
-const routes = [northBridge, ...passes].sort((a, b) => a.y - b.y);
+const routes = [northBridge, ...passes, snowlineBridge].sort((a, b) => a.y - b.y);
 const ironMine = objectives.find(site => site.id === 'iron-mine');
+const shaleHamlet = landmarks.find(site => site.id === 'shale-hamlet');
 const [snowfield] = landmarks;
 const keySites = [
   { ...snowfield, cameraArea: snowfield.id },
   { ...forts.p.commander, id: 'commander-p', name: forts.p.name + '高地', cameraArea: 'north-stronghold' },
+  { ...forts.e.commander, id: 'commander-e', name: forts.e.name + '外观', cameraBuilding: forts.e.id },
+  { ...shaleHamlet, name: '南堡与砾尾聚落', cameraArea: shaleHamlet.id },
   ridgeRedoubt,
+  ...landmarks.filter(site => site.id === 'blue-lake' || site.id === 'cirque-hamlet')
+    .map(site => ({ ...site, cameraArea: site.id })),
   ...landmarks.filter(site => site.id === 'plain-terrace' || site.id === 'plain-south-slope'),
   { ...ironMine, name: '铁脊矿洞', cameraBuilding: ironMine.id },
 ];
@@ -97,7 +102,7 @@ function routeRow(route) {
   const range = route.focusRange ? ' data-camera-range="' + route.focusRange + '"' : '';
   const building = route.cameraBuilding ? ' data-camera-building="' + route.cameraBuilding + '" data-camera-view="exterior"' : '';
   const area = route.cameraArea ? ' data-camera-area="' + route.cameraArea + '"' : '';
-  const size = route.id === northBridge.id ? ' · 桥长 ' + Math.round(route.span) + ' · 宽 ' + Math.round(route.width) + ' 世界单位' : '';
+  const size = route.span ? ' · 桥长 ' + Math.round(route.span) + ' · 宽 ' + Math.round(route.width) + ' 世界单位' : '';
   return '<button type="button" class="nrow frost-objective" data-camera-x="' + route.x +
     '" data-camera-y="' + route.y + '" data-camera-height="' + (route.height ?? elevationAt(route.x, route.y)) +
     '"' + range + building + area + ' title="定位' + route.name + size + heightHint(route) + distanceHint(route.id) + '">' +
@@ -161,7 +166,7 @@ export const frostpassMode = {
   objectiveHint: '点击定位',
   compactFeed: true,
   castLabelDistance: 850,
-  overviewOffset: [42, 1700, 460],
+  overviewOffset: [12, 1770, 220],
   overviewZoomLimit: 1.2,
   focusOffset: [55, 475, 320],
   createSimulation: profile => createSimulation(createFrostpassRules(profile)),

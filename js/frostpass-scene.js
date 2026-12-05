@@ -1,9 +1,10 @@
 import * as THREE from '../lib/three/three.module.min.js';
 import {
-  beveledFootprint, bridgeDeckAt, captainPosts, contains, containsBeveled, elevationAt, forts, frostpassBounds,
-  frostPoolAt, glacier, glacierAt, groundAt, landmarks, ledgeBoardwalk, mineEntrances, mineFloorAt, mineInteriors,
+  beveledFootprint, blueLake, bridgeDeckAt, bridgePoint, captainPosts, cirqueHamlet, cirqueIce, contains, containsBeveled,
+  elevationAt, forts, frostpassBounds, frostPoolAt, glacier, groundAt, hamlets, iceBasins, iceCenterAt, iceFieldAt, iceFields, landmarks,
+  ledgeBoardwalk, mineEntrances, mineFloorAt, mineInteriors,
   northBridge, northBridgePoint, northBunkers, objectives, passes, pineGorgeRoad, plainSouthSlope, plainTerrace,
-  playableBounds, reliefNoise, ridgeRedoubt, roadSegments, shaleHamlet, snowfield, snowfieldAt,
+  playableBounds, reliefNoise, ridgeRedoubt, rimeFalls, roadSegments, shaleHamlet, snowfield, snowfieldAt, snowlineBridge, southRampRoad,
   terrainElevationAt as sceneryElevation, towerBuildings,
   valleyCenterAt, valleyHalfWidthAt, westSummit,
 } from './frostpass-layout.js';
@@ -26,9 +27,11 @@ const lerp = THREE.MathUtils.lerp;
 const woodline = glacier.y - glacier.halfLength - 105;
 const [, ridgeShelf] = landmarks;
 const mines = Object.values(mineInteriors);
+const houses = hamlets.flatMap(hamlet => hamlet.houses);
 const roofSnowCover = 0.74;
 const hipRidge = 0.26;
 const hipSnowDepth = 2 * (hipRidge + (0.5 - hipRidge) * roofSnowCover);
+const groundUvScale = 94;
 
 function randomSequence(seed) {
   return () => {
@@ -180,7 +183,8 @@ function newBatch() {
 
 function onRoad(x, z, padding = 0) {
   let traffic = 0;
-  for (const { a, b, width } of roadSegments) {
+  for (const { a, b, width, deck } of roadSegments) {
+    if (deck) continue;
     const limit = width * 0.58 + padding;
     if (x < Math.min(a.x, b.x) - limit || x > Math.max(a.x, b.x) + limit
       || z < Math.min(a.y, b.y) - limit || z > Math.max(a.y, b.y) + limit) continue;
@@ -207,14 +211,13 @@ function terrainSamples(outerMin, nearMin, nearMax, outerMax, anchors) {
   return [...new Set([...points, ...anchors])].sort((a, b) => a - b);
 }
 
-function glacierSeams() {
-  const size = 42;
+function iceSeams({ minX, minZ, maxX, maxZ }, size, seed) {
   const margin = size * 2;
-  const startX = glacier.x - glacier.halfWidth - margin - 43;
-  const startZ = glacier.y - glacier.halfLength - margin;
-  const columns = Math.ceil(2 * (glacier.halfWidth + margin + 43) / size);
-  const rows = Math.ceil(2 * (glacier.halfLength + margin) / size);
-  const random = randomSequence(9134);
+  const startX = minX - margin;
+  const startZ = minZ - margin;
+  const columns = Math.ceil((maxX - minX + 2 * margin) / size);
+  const rows = Math.ceil((maxZ - minZ + 2 * margin) / size);
+  const random = randomSequence(seed);
   const cells = Array.from({ length: rows * columns }, (_, i) => ({
     x: startX + (i % columns + 0.14 + random() * 0.72) * size,
     z: startZ + (Math.floor(i / columns) + 0.14 + random() * 0.72) * size,
@@ -234,8 +237,78 @@ function glacierSeams() {
         }
       }
     }
-    return 1 - THREE.MathUtils.smoothstep(Math.sqrt(next) - Math.sqrt(closest), 1, 11);
+    return 1 - THREE.MathUtils.smoothstep(Math.sqrt(next) - Math.sqrt(closest), 0.7, 4.8);
   };
+}
+
+function iceSurfaceTexture() {
+  const layers = iceBasins.map((fields, index) => {
+    const widthAt = field => 1.1 * (field.halfWidth + Math.abs(field.drift)) + Math.abs(field.bend) + 5;
+    const limits = {
+      minX: Math.min(...fields.map(field => field.x - widthAt(field))),
+      maxX: Math.max(...fields.map(field => field.x + widthAt(field))),
+      minZ: Math.min(...fields.map(field => field.y - field.halfLength * 1.1 - 5)),
+      maxZ: Math.max(...fields.map(field => field.y + field.halfLength * 1.1 + 5)),
+    };
+    return { ...limits, fields, baseTint: index === 0 ? 0.25 : 0.28,
+      seamAt: iceSeams(limits, index === 0 ? 43 : 26, 9134 + index * 731) };
+  });
+  const minX = Math.floor(Math.min(...layers.map(layer => layer.minX)));
+  const minZ = Math.floor(Math.min(...layers.map(layer => layer.minZ)));
+  const step = 1.5;
+  const width = Math.ceil((Math.max(...layers.map(layer => layer.maxX)) - minX) / step);
+  const height = Math.ceil((Math.max(...layers.map(layer => layer.maxZ)) - minZ) / step);
+  const data = new Uint8Array(width * height * 4);
+  for (const layer of layers) {
+    const { fields, seamAt, baseTint } = layer;
+    for (let row = Math.floor((layer.minZ - minZ) / step); row < (layer.maxZ - minZ) / step; row++) {
+      const z = minZ + (row + 0.5) * step;
+      for (let column = Math.floor((layer.minX - minX) / step); column < (layer.maxX - minX) / step; column++) {
+        const x = minX + (column + 0.5) * step;
+        let cover = 0;
+        for (const field of fields) cover = Math.max(cover, iceFieldAt(field, x, z));
+        if (cover === 0) continue;
+        const grain = reliefNoise(x / 34, z / 49);
+        const seam = seamAt(x + 3.8 * grain, z + 4.6 * grain);
+        const bands = Math.sin(0.21 * (x - z * 0.48) + grain * 4) * 0.035;
+        const tint = clamp(baseTint + grain * 0.09 + bands + seam * 0.61, 0, 1);
+        const index = (row * width + column) * 4;
+        data[index] = lerp(227, 68, tint);
+        data[index + 1] = lerp(245, 133, tint);
+        data[index + 2] = lerp(243, 157, tint);
+        data[index + 3] = 255 * cover;
+      }
+    }
+  }
+  const texture = new THREE.DataTexture(data, width, height);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  texture.generateMipmaps = true;
+  texture.needsUpdate = true;
+  return { texture, extent: new THREE.Vector4(minX, minZ, width * step, height * step) };
+}
+
+function groundMaterial() {
+  const snowGrain = snowGrainTexture();
+  const ice = iceSurfaceTexture();
+  const material = new THREE.MeshLambertMaterial({ vertexColors: true, map: snowGrain });
+  material.onBeforeCompile = shader => {
+    shader.uniforms.iceSurface = { value: ice.texture };
+    shader.uniforms.iceExtent = { value: ice.extent };
+    shader.vertexShader = shader.vertexShader.replace('#include <common>', `#include <common>
+      attribute float iceMask;
+      varying float vIceMask;`).replace('#include <uv_vertex>', `#include <uv_vertex>
+      vIceMask = iceMask;`);
+    shader.fragmentShader = shader.fragmentShader.replace('#include <common>', `#include <common>
+      uniform sampler2D iceSurface;
+      uniform vec4 iceExtent;
+      varying float vIceMask;`).replace('#include <color_fragment>', `#include <color_fragment>
+      vec4 ice = texture2D(iceSurface, (vMapUv * ${groundUvScale.toFixed(1)} - iceExtent.xy) / iceExtent.zw);
+      diffuseColor.rgb = mix(diffuseColor.rgb, ice.rgb, ice.a * vIceMask);`);
+  };
+  material.addEventListener('dispose', () => ice.texture.dispose());
+  return material;
 }
 
 function snowGrainTexture() {
@@ -269,18 +342,17 @@ function buildGround(root) {
   const colors = new Float32Array(positions.length);
   const normals = new Float32Array(positions.length);
   const uvs = new Float32Array(xs.length * zs.length * 2);
+  const iceMask = new Float32Array(xs.length * zs.length);
   const faces = [];
   const covers = Object.fromEntries(mines.map(mine => [mine.id, []]));
   const drift = new THREE.Color(0xa8beca), fresh = new THREE.Color(0xf6f7f1);
-  const slate = new THREE.Color(0x465763), scree = new THREE.Color(0x565765);
-  const granite = new THREE.Color(0x838e97), ice = new THREE.Color(0x427b9b);
-  const packedSnow = new THREE.Color(0x98a0a0), trailEarth = new THREE.Color(0x9b8b75);
+  const slate = new THREE.Color(0x394c59), scree = new THREE.Color(0x4b4d55);
+  const granite = new THREE.Color(0x838e97), ice = new THREE.Color(0x225c7e);
+  const packedSnow = new THREE.Color(0x828e94), trailEarth = new THREE.Color(0x968779);
   const heath = new THREE.Color(0x777970);
   const frost = new THREE.Color(0xa9d1dc);
-  const blueIce = new THREE.Color(0x5898af), iceSnow = new THREE.Color(0xe1f2ef);
   const plainGravel = new THREE.Color(0x8f9ca1);
   const distantSnow = new THREE.Color(0xd9e4e9);
-  const seamAt = glacierSeams();
   const colour = new THREE.Color(), exposedRock = new THREE.Color(), trail = new THREE.Color();
   const shelfIce = new THREE.Color();
   for (const [row, z] of zs.entries()) {
@@ -296,8 +368,8 @@ function buildGround(root) {
       positions[offset] = x;
       positions[offset + 1] = elevation;
       positions[offset + 2] = z;
-      uvs[vertex * 2] = x / 94;
-      uvs[vertex * 2 + 1] = z / 94;
+      uvs[vertex * 2] = x / groundUvScale;
+      uvs[vertex * 2 + 1] = z / groundUvScale;
       const dx = sceneryElevation(x + 8, z) - sceneryElevation(x - 8, z);
       const dz = sceneryElevation(x, z + 8) - sceneryElevation(x, z - 8);
       const slope = Math.hypot(dx, dz) / 16;
@@ -309,28 +381,24 @@ function buildGround(root) {
       const detail = 1 - THREE.MathUtils.smoothstep(shoulder, 150, 490);
       const wind = reliefNoise((x + z * 0.30) / 52, z / 82);
       const grain = 0.68 + wind * 0.16 + detail * reliefNoise(x / 21, z / 34) * 0.14;
-      const fracture = Math.sin(elevation / 8 + wind * 1.72);
-      const shelf = THREE.MathUtils.smoothstep(fracture, -0.67, 0.63);
-      const exposed = THREE.MathUtils.smoothstep(slope, 0.27 + wind * 0.12, 0.97);
+      const coarse = reliefNoise(x / 27, z / 24);
+      const fracture = Math.sin((elevation + coarse * 19 + x * 0.11 - z * 0.018) / 11 + wind * 1.92);
+      const shelf = fracture * 0.5 + 0.5;
+      const exposed = THREE.MathUtils.smoothstep(slope, 0.22 + wind * 0.15, 0.89);
       const traffic = onRoad(x, z);
       const thaw = reliefNoise(x / 65, z / 53) + 0.24 * wind;
       const field = snowfieldAt(x, z);
-      colour.lerpColors(drift, fresh, grain).lerp(exposedRock, exposed * (0.65 + shelf * 0.28));
-      colour.lerp(granite, exposed * (1 - shelf) * (0.21 + upland * 0.23));
+      colour.lerpColors(drift, fresh, grain).lerp(exposedRock, exposed * (0.68 + shelf * 0.20));
+      colour.lerp(granite, exposed * (1 - shelf) * (0.18 + upland * 0.18));
       colour.lerp(fresh, field * (1 - exposed) * (0.56 + wind * 0.24));
       colour.lerp(plainGravel, field * (1 - exposed) * THREE.MathUtils.smoothstep(thaw + wind * 0.28, -0.47, 0.65) * 0.58);
       colour.lerp(heath, THREE.MathUtils.smoothstep(thaw, 0.38, 0.94) * south * (1 - exposed) * 0.42);
-      const glacierCover = glacierAt(x, z) * (1 - THREE.MathUtils.smoothstep(slope, 0.17, 0.65));
-      if (glacierCover > 0) {
-        const seams = seamAt(x, z);
-        shelfIce.lerpColors(iceSnow, blueIce, 0.16 + seams * 0.65 + wind * 0.10);
-        colour.lerp(shelfIce, glacierCover * (1 - traffic * 0.9));
-      }
+      iceMask[vertex] = (1 - THREE.MathUtils.smoothstep(slope, 0.19, 0.66)) * (1 - traffic * 0.84);
       const pond = frostPoolAt(x, z);
-      if (pond > 0) colour.lerp(shelfIce.lerpColors(frost, ice, pond * 0.78), pond * (1 - traffic));
-      colour.lerp(trail, traffic * (0.62 + south * 0.09 + grain * 0.10));
+      if (pond > 0) colour.lerp(shelfIce.lerpColors(frost, ice, pond * (0.87 + 0.09 * coarse)), pond * (1 - traffic));
+      colour.lerp(trail, traffic * (0.61 + south * 0.07 + grain * 0.10 + coarse * 0.12));
       const outside = Math.max(minX - x, x - maxX, minY - z, z - maxY);
-      const haze = THREE.MathUtils.smoothstep(outside, 184, 660);
+      const haze = THREE.MathUtils.smoothstep(outside, 220, 760);
       colour.lerp(distantSnow, haze * 0.70).multiplyScalar(1 + grain * 0.07).toArray(colors, offset);
       if (row === zs.length - 1 || column === xs.length - 1) continue;
       const cell = { x: (x + xs[column + 1]) / 2, y: (z + zs[row + 1]) / 2 };
@@ -346,10 +414,12 @@ function buildGround(root) {
   const color = new THREE.BufferAttribute(colors, 3);
   const normal = new THREE.BufferAttribute(normals, 3);
   const uv = new THREE.BufferAttribute(uvs, 2);
-  const material = new THREE.MeshLambertMaterial({ vertexColors: true, map: snowGrainTexture() });
+  const mask = new THREE.BufferAttribute(iceMask, 1);
+  const material = groundMaterial();
   function mountSurface(indices) {
     const ground = new THREE.BufferGeometry().setAttribute('position', position)
-      .setAttribute('color', color).setAttribute('normal', normal).setAttribute('uv', uv).setIndex(indices);
+      .setAttribute('color', color).setAttribute('normal', normal).setAttribute('uv', uv)
+      .setAttribute('iceMask', mask).setIndex(indices);
     return mesh(root, ground, material, 0, 0, 0);
   }
   mountSurface(faces);
@@ -367,7 +437,7 @@ function buildAlpineScenery(subject, camps) {
   const portals = Object.values(mineEntrances);
   function onOpenGround(x, z) {
     return x >= minX - 60 && x <= maxX + 60 && z >= minY - 70 && z <= maxY + 70
-      && glacierAt(x, z) < 0.26 && onRoad(x, z, 30) < 0.16
+      && !iceFields.some(field => iceFieldAt(field, x, z) > 0.26) && onRoad(x, z, 26) < 0.16
       && snowfieldAt(x, z) < 0.15 && frostPoolAt(x, z) < 0.1
       && Math.hypot(x - ridgeShelf.x - 31, z - ridgeShelf.y) > 72
       && !objectives.some(node => Math.hypot(x - node.x, z - node.y) < node.radius + 25)
@@ -375,28 +445,30 @@ function buildAlpineScenery(subject, camps) {
       && !mines.some(mine => contains(mine.cover, { x, y: z }, -24))
       && !towers.some(tower => contains(tower.bounds, { x, y: z }, -14))
       && !contains(ridgeRedoubt.bounds, { x, y: z }, -15)
-      && !shaleHamlet.houses.some(house => contains(house.bounds, { x, y: z }, -11))
+      && !houses.some(house => contains(house.bounds, { x, y: z }, -20))
       && !portals.some(portal => Math.hypot(x - portal.x, z - portal.y) < 52)
       && !Object.values(forts).some(fort => Math.abs(x - fort.x) < fort.width / 2 + 65
         && Math.abs(z - fort.y) < fort.depth / 2 + 36);
   }
 
   const groves = [
-    [1, 264, 78, 114, 28], [-1, 355, 97, 107, 29],
-    [1, 548, 90, 161, 42], [-1, 668, 81, 98, 31],
-    [-1, 925, 52, 109, 21], [1, 1080, 96, 116, 42],
-    [-1, 1390, 70, 119, 26], [1, 1534, 81, 115, 46],
-    [-1, 1720, 110, 151, 76], [1, 1808, 101, 132, 68],
-    [-1, 1950, 134, 178, 94], [1, 2022, 107, 128, 77],
-    [-1, 2225, 109, 133, 69], [1, 2366, 84, 99, 53],
+    [-1, 213, 99, 121, 41, 413], [1, 325, 125, 127, 49, 1177],
+    [-1, 489, 105, 158, 42, 554], [1, 597, 88, 141, 39, 1253],
+    [-1, 876, 70, 117, 35, 770], [1, 1018, 101, 133, 45],
+    [-1, 1205, 89, 134, 47, 488], [1, 1376, 90, 145, 46, 1327],
+    [-1, 1580, 104, 105, 51, 525], [1, 1615, 88, 102, 41, 1235],
+    [-1, 1847, 110, 150, 71, 675], [1, 1874, 88, 113, 56, 1411],
+    [-1, 2035, 95, 132, 71, 730], [1, 2189, 87, 151, 65, 1333],
+    [-1, 2329, 98, 139, 60, 682], [1, 2424, 76, 109, 58, 1080],
+    [-1, 2613, 94, 122, 61], [1, 2704, 95, 117, 63], [-1, 2841, 83, 128, 60],
   ];
-  for (const [side, center, rx, rz, count] of groves) {
+  for (const [side, center, rx, rz, count, shore] of groves) {
     const south = center > woodline;
     const fern = south ? woodland : alpine;
     for (let i = 0; i < count; i++) {
       const turn = random() * 2 * Math.PI, r = Math.sqrt(random());
       const z = center + Math.sin(turn) * r * rz;
-      const cx = valleyCenterAt(z) + side * (valleyHalfWidthAt(z) - (south ? 60 : 14));
+      const cx = shore ?? valleyCenterAt(z) + side * (valleyHalfWidthAt(z) - (south ? 60 : 14));
       const x = cx + Math.cos(turn) * r * rx;
       const height = 19 + random() * (south ? 49 : 39), y = sceneryElevation(x, z);
       const slope = Math.hypot(sceneryElevation(x + 7, z) - y, sceneryElevation(x, z + 7) - y) / 7;
@@ -413,7 +485,7 @@ function buildAlpineScenery(subject, camps) {
       }
     }
   }
-  for (let i = 0; i < 240; i++) {
+  for (let i = 0; i < 310; i++) {
     const z = minY + random() * (maxY - minY);
     const x = valleyCenterAt(z) + (random() * 2 - 1) * (valleyHalfWidthAt(z) + 44);
     if (!onOpenGround(x, z)) continue;
@@ -459,28 +531,40 @@ function buildFortWindbreaks(batch) {
 function buildOutcrops(root) {
   const random = randomSequence(63271);
   const stone = newBatch();
+  function placeOutcrop(x, z, width, height, depth, tint, yaw, tilt) {
+    const surface = sceneryElevation(x, z);
+    const foot = Math.min(surface, sceneryElevation(x - width * 0.42, z), sceneryElevation(x + width * 0.42, z),
+      sceneryElevation(x, z - depth * 0.38), sceneryElevation(x, z + depth * 0.38));
+    const drop = surface - foot;
+    if (drop > height * 0.78) return;
+    stone.add('ridge', tint, x, surface - height * 0.27 - drop * 0.56, z, width, height, depth, yaw, tilt);
+  }
   for (const side of [-1, 1]) {
     for (let z = -70 + side * 26; z < frostpassBounds.h + 90; z += 60 + random() * 78) {
       const x = valleyCenterAt(z) + side * (valleyHalfWidthAt(z) + 55 + random() * 119);
-      const floor = sceneryElevation(x, z);
       const height = 38 + random() * 65;
       const width = 39 + random() * 51;
       const tilt = side * (0.10 + random() * 0.27);
       if (mines.some(mine => contains(mine.cover, { x, y: z }, -width / 2))) continue;
-      stone.add('ridge', z < woodline ? 0xddeaf6 : 0xd8c8b3, x, floor - height * 0.31, z,
-        width, height, width * (0.76 + random() * 0.54), (random() - 0.5) * 0.58, tilt);
+      placeOutcrop(x, z, width, height, width * (0.76 + random() * 0.54),
+        z < woodline ? 0xddeaf6 : 0xd8c8b3, (random() - 0.5) * 0.58, tilt);
     }
   }
   for (const [x, z, width, height, depth, yaw] of [
-    [439, 425, 80, 93, 123, -0.2], [724, 554, 73, 75, 105, 0.24],
-    [565, 832, 87, 62, 92, 0.29], [909, 882, 88, 76, 110, -0.26],
-    [572, 1105, 83, 62, 105, 0.23], [1026, 1302, 83, 61, 115, -0.2],
-    [602, 1592, 102, 84, 96, -0.51], [1061, 1726, 92, 82, 135, 0.5],
-    [733, 2212, 81, 70, 108, -0.22],
+    [322, 336, 115, 102, 110, 0.37], [787, 509, 79, 74, 119, 0.31],
+    [881, 608, 79, 77, 81, -0.39], [1068, 621, 93, 86, 112, 0.28],
+    [767, 832, 78, 68, 94, 0.33], [1081, 930, 98, 60, 115, -0.22],
+    [616, 1135, 94, 74, 106, -0.47], [1231, 1310, 75, 79, 90, 0.23],
+    [473, 1541, 84, 68, 91, 0.32], [753, 1794, 88, 70, 112, -0.34],
+    [1399, 1658, 80, 97, 104, 0.40], [1210, 1789, 75, 63, 93, -0.27],
+    [806, 1998, 82, 73, 100, -0.33], [1448, 2049, 94, 73, 103, 0.35],
+    [591, 2241, 89, 62, 98, 0.19], [1290, 2280, 78, 73, 80, -0.35],
+    [604, 2703, 83, 73, 97, 0.16], [1057, 2801, 70, 67, 91, -0.36],
   ]) {
-    if (snowfieldAt(x, z) > 0.16 || mines.some(mine => contains(mine.cover, { x, y: z }, -Math.max(width, depth) / 2))) continue;
-    stone.add('ridge', z < woodline ? 0xc3d4e0 : 0xc0b3a5, x, sceneryElevation(x, z) - height * 0.23,
-      z, width, height, depth, yaw, 0.24);
+    if (onRoad(x, z, 12) > 0.12 || snowfieldAt(x, z) > 0.16
+        || iceFields.some(field => iceFieldAt(field, x, z) > 0.3)
+        || mines.some(mine => contains(mine.cover, { x, y: z }, -Math.max(width, depth) / 2))) continue;
+    placeOutcrop(x, z, width, height, depth, z < woodline ? 0xc3d4e0 : 0xc0b3a5, yaw, 0.24);
   }
   stone.mount(root, false);
 }
@@ -491,10 +575,10 @@ function roomBounds(rect, base, height, padding = 0) {
 }
 
 function plainViewBounds() {
-  const minX = snowfield.x - snowfield.halfWidth - 40;
-  const minZ = ridgeRedoubt.bounds.minY - 22;
-  const maxX = 973;
-  const maxZ = plainSouthSlope.y + 39;
+  const minX = Math.min(plainTerrace.x - 25, snowfield.x - snowfield.halfWidth - 26);
+  const minZ = Math.min(ridgeRedoubt.bounds.minY, snowfield.y - snowfield.halfLength) - 24;
+  const maxX = snowfield.x + snowfield.halfWidth + 28;
+  const maxZ = Math.max(plainSouthSlope.y + 39, snowfield.y + snowfield.halfLength);
   const points = [minX, maxX].flatMap(x => [minZ, maxZ].map(z => new THREE.Vector3(x, groundAt(x, z), z)));
   points.push(...roomBounds(ridgeRedoubt.bounds, ridgeRedoubt.base, ridgeRedoubt.exteriorHeight + 27));
   for (const { x, y } of [snowfield, plainTerrace, plainSouthSlope]) {
@@ -515,11 +599,46 @@ function northViewBounds(buildings) {
   return points;
 }
 
+function iceViewBounds(field, margin = 21) {
+  return Array.from({ length: 12 }, (_, index) => {
+    const angle = index * Math.PI / 6;
+    const along = Math.sin(angle);
+    const x = iceCenterAt(field, along) + Math.cos(angle) * (field.halfWidth + margin);
+    const z = field.y + along * (field.halfLength + margin);
+    return new THREE.Vector3(x, sceneryElevation(x, z), z);
+  });
+}
+
+function hamletViewBounds(hamlet) {
+  return hamlet.houses.flatMap(house => roomBounds(house.bounds, house.base, house.height + house.roofRise + 7, 12));
+}
+
+function southFortViewBounds(buildings) {
+  const fort = forts.e;
+  return [...roomBounds(fort.bounds, fort.base, buildings.get(fort.id).model.exteriorHeight + 14, 17),
+    ...hamletViewBounds(shaleHamlet),
+    ...southRampRoad.slice(-4).map(({ x, y }) => new THREE.Vector3(x, groundAt(x, y) + 10, y))];
+}
+
+function cirqueViewBounds() {
+  const { x, y } = rimeFalls.crest;
+  const bridge = snowlineBridge;
+  return [
+    ...iceViewBounds(cirqueIce),
+    ...hamletViewBounds(cirqueHamlet),
+    new THREE.Vector3(bridge.x, bridgeDeckAt(bridge.x, bridge.y, bridge) + 26, bridge.y),
+    new THREE.Vector3(x, sceneryElevation(x, y) + 6, y),
+  ];
+}
+
+function mainIceViewBounds() {
+  return iceBasins[0].flatMap(field => iceViewBounds(field, 36));
+}
+
 function viewBounds(buildings) {
   const { minY, maxY } = playableBounds;
   const bounds = [];
   const centerZ = (minY + maxY) / 2;
-  const centerX = valleyCenterAt(centerZ) - 49;
   for (let i = 0; i <= 10; i++) {
     const z = lerp(minY + 18, maxY - 14, i / 10);
     for (const side of [-1, 1]) {
@@ -538,7 +657,11 @@ function viewBounds(buildings) {
   for (const { x, y } of [...landmarks, ...Object.values(captainPosts)]) {
     bounds.push(new THREE.Vector3(x, groundAt(x, y) + 42, y));
   }
-  bounds.push(...plainViewBounds());
+  for (const { x, y } of new Set(roadSegments.flatMap(road => [road.a, road.b]))) {
+    bounds.push(new THREE.Vector3(x, elevationAt(x, y) + 14, y));
+  }
+  bounds.push(...plainViewBounds(), ...mainIceViewBounds(), ...southFortViewBounds(buildings), ...cirqueViewBounds());
+  const centerX = (Math.min(...bounds.map(point => point.x)) + Math.max(...bounds.map(point => point.x))) / 2;
   return { bounds, center: new THREE.Vector3(centerX, groundAt(centerX, centerZ) + 18, centerZ) };
 }
 
@@ -594,10 +717,74 @@ function buildNorthBridge(batch) {
   }
 }
 
+function buildSnowlineBridge(root, batch) {
+  const bridge = snowlineBridge;
+  const { a, b, span, width } = bridge;
+  const deck = (x, z) => bridgeDeckAt(x, z, bridge);
+  const yaw = Math.atan2(b.x - a.x, b.y - a.y);
+  const boards = Math.ceil(span / 4.6);
+  for (let i = 0; i < boards; i++) {
+    structureBeam(batch, bridgePoint(bridge, i / boards), bridgePoint(bridge, (i + 0.96) / boards),
+      2.4, width, i % 3 ? 0x9a795a : 0x806248, -2.35, deck);
+  }
+  for (const side of [-1, 1]) {
+    const offset = side * (width / 2 - 1.6);
+    structureBeam(batch, bridgePoint(bridge, 0, offset), bridgePoint(bridge, 1, offset), 4.4, 3.2, 0x655244, -5.4, deck);
+    for (const t of [0.08, 0.29, 0.50, 0.71, 0.92]) {
+      const { x, y: z } = bridgePoint(bridge, t, offset);
+      const surface = deck(x, z);
+      batch.add('quoin', 0x725741, x, surface + 3.2, z, 3.4, 7.4, 3.4, yaw);
+      if (t === 0.08 || t === 0.92) lantern(batch, x, surface + 9, z);
+    }
+    structureBeam(batch, bridgePoint(bridge, 0.08, offset), bridgePoint(bridge, 0.92, offset), 1.6, 2.5, 0x796049, 5.4, deck);
+  }
+  for (const t of [0.31, 0.67]) {
+    const { x, y: z } = bridgePoint(bridge, t);
+    const bed = groundAt(x, z) - 2, cap = deck(x, z) - 4.5;
+    if (cap > bed) batch.add('battered', shades.e.stone[0], x, (bed + cap) / 2, z, width - 2, cap - bed, 9, yaw);
+  }
+  label(root, bridge.name, bridge.x, deck(bridge.x, bridge.y) + 18, bridge.y, 0.90);
+}
+
+function buildSouthRamp(batch) {
+  for (let i = 1; i < southRampRoad.length - 1; i++) {
+    const a = southRampRoad[i - 1], b = southRampRoad[i];
+    const dx = b.x - a.x, dz = b.y - a.y;
+    const length = Math.hypot(dx, dz), blocks = Math.floor(length / 11);
+    const yaw = -Math.atan2(dz, dx);
+    for (const side of [-1, 1]) {
+      for (let index = 1; index < blocks - 1; index++) {
+        const t = (index + 0.5) / blocks;
+        const cx = lerp(a.x, b.x, t), cz = lerp(a.y, b.y, t);
+        const x = cx - side * dz / length * 27.5, z = cz + side * dx / length * 27.5;
+        const slope = groundAt(x, z), lane = groundAt(cx, cz);
+        if (Math.abs(lane - slope) < 3 || onRoad(x, z) > 0.13) continue;
+        const tone = shades.e.stone[(index + i) % shades.e.stone.length];
+        batch.add('quoin', tone, x, slope - 1.4, z, length / blocks + 0.4, 8.2, 8, yaw);
+        batch.add('quoin', snow, x, slope + 2.5, z, length / blocks + 0.6, 1.3, 8.4, yaw);
+      }
+    }
+  }
+}
+
 function roof(batch, color, x, y, z, width, depth, rise, yaw = 0, shape = 'gable') {
   batch.add(shape, color, x, y + rise / 2, z, width, rise, depth, yaw);
   batch.add(shape === 'hip' ? 'hipSnow' : 'gable', snow, x, y + rise * (1 - roofSnowCover / 2) + 0.7, z,
     width * roofSnowCover, rise * roofSnowCover, depth * (shape === 'hip' ? hipSnowDepth : 1.007), yaw);
+}
+
+function gableTimbers(batch, color, x, base, z, width, depth, rise) {
+  const slope = Math.atan2(rise, width / 2);
+  const rafter = Math.hypot(width / 2, rise);
+  for (const end of [-1, 1]) {
+    const face = z + end * (depth / 2 + 0.7);
+    batch.add('box', color, x, base + 0.2, face, width, 2.5, 2.1);
+    batch.add('box', color, x, base + rise * 0.46, face, 2.4, rise * 0.86, 2.1);
+    for (const side of [-1, 1]) {
+      batch.add('box', color, x + side * width / 4, base + rise / 2, face,
+        rafter, 2.1, 2.4, 0, -side * slope);
+    }
+  }
 }
 
 function floorSlab(batch, bounds, y, color, thickness = 2) {
@@ -823,24 +1010,26 @@ function buildHallCanopy(batch, fort, paint) {
     batch.add('quoin', snow, chimneyX, top + 34, chimneyZ, 14.5, 1.8, 15.5);
     return hallHeight + 35;
   }
-  batch.add('octagon', paint.dark, x, top + 1.5, z, width + 12, 5, depth + 10);
-  canopy(batch, paint.roof, snow, x, top + 2, z, width + 21, depth + 16, 42, true);
-  for (const offset of [-1, 1]) {
-    const end = z + offset * (depth / 2 - 2);
-    const face = x + direction * (width / 2 + 4);
-    batch.add('box', paint.dark, face, top - 4, end, 7, 21, 7, 0, -direction * 0.23);
-    batch.add('box', 0xc8aa7c, face + direction * 2.5, top + 1, end, 7, 2.4, 7.4);
+  const span = width + 17, length = depth + 18, rise = 59;
+  batch.add('box', paint.dark, x, top + 0.5, z, span - 4, 4, length - 4);
+  roof(batch, 0x684337, x, top + 2, z, span, length, rise);
+  gableTimbers(batch, paint.dark, x, top + 2, z, span, length, rise);
+  for (const side of [-1, 1]) {
+    const face = z + side * (length / 2 + 1.3);
+    for (const lateral of [-1, 1]) {
+      windowInset(batch, x + lateral * span * 0.14, top + 22, face, 7, 12, side < 0 ? Math.PI : 0, paint.window);
+    }
+    const dormerX = x + direction * span * 0.31;
+    const dormerZ = z + side * length * 0.23;
+    batch.add('box', paint.dark, dormerX, top + 22, dormerZ, 34, 23, 23);
+    roof(batch, paint.roof, dormerX, top + 32, dormerZ, 30, 40, 21, Math.PI / 2);
+    windowInset(batch, dormerX + direction * 17.5, top + 25, dormerZ, 8, 9, direction * Math.PI / 2, paint.window);
   }
-  const clerestoryY = top + 36;
-  const clerestoryZ = z - depth * 0.10;
-  const clerestoryX = x + direction * 4;
-  batch.add('octagon', paint.dark, clerestoryX, clerestoryY + 7, clerestoryZ, 30, 14, 67);
-  for (const offset of [-14, 0, 14]) {
-    windowInset(batch, clerestoryX + direction * 15.2, clerestoryY + 8, clerestoryZ + offset, 5.4, 6.5,
-      direction * Math.PI / 2, paint.window);
-  }
-  canopy(batch, paint.roof, snow, clerestoryX, clerestoryY + 14, clerestoryZ, 43, 82, 18, true);
-  return hallHeight + 69;
+  const chimneyX = x - direction * span * 0.17, chimneyZ = z - length * 0.29;
+  batch.add('box', paint.stone[1], chimneyX, top + 54, chimneyZ, 11, 33, 14);
+  batch.add('quoin', paint.dark, chimneyX, top + 70, chimneyZ, 14, 4, 17);
+  batch.add('quoin', snow, chimneyX, top + 72.4, chimneyZ, 14.2, 1.3, 17.1);
+  return hallHeight + 74;
 }
 
 function buildFort(batch, root, fort) {
@@ -1304,22 +1493,81 @@ function buildRidgeRedoubt(root, batch) {
   }
   const inner = blockhouse.bounds;
   const cx = (inner.minX + inner.maxX) / 2, cz = (inner.minY + inner.maxY) / 2;
-  roof(batch, 0x415655, cx, base + blockhouse.height, cz,
-    inner.maxX - inner.minX + 7, inner.maxY - inner.minY + 7, exteriorHeight - blockhouse.height - 0.7, 0, 'hip');
+  const span = inner.maxX - inner.minX + 7, length = inner.maxY - inner.minY + 7;
+  const rise = exteriorHeight - blockhouse.height - 0.7;
+  roof(batch, 0x415655, cx, base + blockhouse.height, cz, span, length, rise);
+  gableTimbers(batch, paint.dark, cx, base + blockhouse.height, cz, span, length, rise);
+  windowInset(batch, cx, base + blockhouse.height + 8, cz + length / 2 + 1.2, 6.5, 7, 0, paint.window);
+  const pathX = (gate.x + inner.minX) / 2;
+  batch.add('box', 0xa2a6a0, pathX, base + 0.32, gate.y, inner.minX - gate.x, 0.35, 16);
   label(root, name, x, base + exteriorHeight + 24, y, 1.10);
   return { exteriorHeight };
 }
 
-function buildShaleHamlet(batch) {
+function buildHamlets(root, batch) {
   const paint = shades.e;
-  for (const [i, { location, bounds, base }] of shaleHamlet.houses.entries()) {
-    const { x, y: z } = location;
+  for (const [index, { x, y: z, name, bounds, base, height, roofRise, walls }] of houses.entries()) {
     const width = bounds.maxX - bounds.minX, depth = bounds.maxY - bounds.minY;
-    batch.add('box', paint.stone[1], x, base, z, width + 2, 4, depth + 2);
-    batch.add('box', paint.dark, x, base + 7, z, width, 13, depth);
-    roof(batch, i === 1 ? 0x6f4d3a : paint.roof, x, base + 13.5, z, width + 5, depth + 5, 9 + i * 1.5);
-    windowInset(batch, x - width * 0.18, base + 8, bounds.maxY + 0.2, 3.7, 4.2, 0, paint.window);
-    batch.add('quoin', paint.wall, x + width * 0.17, base + 4.4, bounds.maxY + 0.4, 5.5, 9, 1.8);
+    batch.add('box', paint.stone[1], x, base + 1.4, z, width + 3, 6, depth + 3);
+    batch.add('box', index % 3 ? paint.wall : 0x756650, x, base + height / 2, z, width, height, depth);
+    for (const wall of walls) timberFrame(batch, wall, base + 3, height - 3, paint.dark);
+    roof(batch, index % 2 ? 0x6f4d3a : 0x555956, x, base + height, z, width + 8, depth + 8, roofRise);
+    gableTimbers(batch, paint.dark, x, base + height, z, width + 8, depth + 8, roofRise);
+    windowInset(batch, x - width * 0.24, base + height * 0.49, bounds.maxY + 1.3, 3.7, 4.2, 0, paint.window);
+    const doorway = x + width * 0.19;
+    batch.add('quoin', paint.dark, doorway, base + 4.7, bounds.maxY + 1.1, 6.6, 10, 1.8);
+    batch.add('box', paint.trim, doorway, base + 1.2, bounds.maxY + 3.5, 8, 2.2, 5.2);
+    if (width >= 33) {
+      lantern(batch, doorway + 6, base + 10.3, bounds.maxY + 3.7);
+      windowInset(batch, x + width * 0.10, base + height * 0.52, bounds.minY - 1.3, 5.2, 5.6, Math.PI, paint.window);
+    }
+    if (width >= 48) {
+      for (const wall of walls) stoneCourses(batch, wall, base - 1, 7, paint.stone, 6);
+      const frontage = bounds.minY - 6.8;
+      for (const offset of [-0.41, 0, 0.41]) {
+        const px = x + offset * width, foot = Math.min(base, groundAt(px, frontage));
+        batch.add('box', paint.dark, px, (foot + base + 12) / 2, frontage, 2.8, base + 12 - foot, 2.6);
+      }
+      roof(batch, 0x665446, x, base + 11.5, frontage + 1.4, width + 2, 12, 7, 0, 'hip');
+      lantern(batch, x - width * 0.31, base + 8, frontage + 0.6);
+    }
+    if (name) label(root, name, x, base + height + roofRise + 12, z, 0.86);
+  }
+}
+
+function buildRimeFalls(root, batch) {
+  const { foot, crest } = rimeFalls;
+  const dx = crest.x - foot.x, dz = crest.y - foot.y;
+  const length = Math.hypot(dx, dz), nx = dz / length, nz = -dx / length;
+  const positions = [], colors = [], triangles = [];
+  const frost = new THREE.Color(0xcdeff1), deep = new THREE.Color(0x2a698e), color = new THREE.Color();
+  const offsets = [-1, -0.64, -0.29, 0, 0.26, 0.61, 1];
+  for (let row = 0; row <= 18; row++) {
+    const t = row / 18;
+    const width = lerp(18, 7.5, t) + Math.sin(t * 10.2) * 2.8;
+    for (const [column, offset] of offsets.entries()) {
+      const cross = offset * width + Math.sin(t * 8.3) * 3.1;
+      const px = lerp(foot.x, crest.x, t) + nx * cross;
+      const pz = lerp(foot.y, crest.y, t) + nz * cross;
+      const layer = reliefNoise(offset * 6.6, t * 3.2);
+      const vein = Math.abs(Math.sin(offset * 11 + t * 2));
+      const elevation = sceneryElevation(px, pz) + 3 + (1 - Math.abs(offset)) * 1.6;
+      positions.push(px, elevation, pz);
+      color.lerpColors(deep, frost, clamp(0.34 + layer * 0.23 + Math.abs(offset) * 0.33 + vein * 0.30, 0, 1))
+        .toArray(colors, colors.length);
+      if (row === 18 || column === offsets.length - 1) continue;
+      const a = row * offsets.length + column, b = a + offsets.length;
+      triangles.push(a, b, a + 1, b, b + 1, a + 1);
+    }
+  }
+  const geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
+    .setAttribute('color', new THREE.Float32BufferAttribute(colors, 3)).setIndex(triangles);
+  geometry.computeVertexNormals();
+  mesh(root, geometry, new THREE.MeshLambertMaterial({ vertexColors: true }), 0, 0, 0);
+  for (const [t, cross, width, height] of [[0.21, -23, 24, 19], [0.34, 24, 30, 24], [0.65, -19, 21, 16], [0.81, 17, 23, 21]]) {
+    const x = lerp(foot.x, crest.x, t) + nx * cross, z = lerp(foot.y, crest.y, t) + nz * cross;
+    batch.add('ridge', 0x93abb8, x, sceneryElevation(x, z) - height * 0.39, z,
+      width, height, width * 0.78, cross * 0.036, -0.12);
   }
 }
 
@@ -2060,7 +2308,10 @@ export function mountFrostpassScene(view, root) {
   buildFortWindbreaks(batch);
   buildNorthTerrace(batch, forts.p);
   buildNorthBridge(batch);
-  buildShaleHamlet(batch);
+  buildSouthRamp(batch);
+  buildSnowlineBridge(landscape, batch);
+  buildHamlets(landscape, batch);
+  buildRimeFalls(landscape, batch);
   const { x: bridgeX, y: bridgeY } = northBridge;
   label(landscape, northBridge.name, bridgeX, bridgeDeckAt(bridgeX, bridgeY) + 28, bridgeY, 1.06);
   buildBoardwalk(batch);
@@ -2111,6 +2362,9 @@ export function mountFrostpassScene(view, root) {
   const areas = new Map([
     [snowfield.id, { bounds: plainViewBounds(), offset: [26, 1650, 348] }],
     ['north-stronghold', { bounds: northViewBounds(buildings), offset: [77, 1470, 420] }],
+    [blueLake.id, { bounds: mainIceViewBounds(), offset: [130, 1480, 415] }],
+    [shaleHamlet.id, { bounds: southFortViewBounds(buildings), offset: [380, 1430, -370] }],
+    [cirqueHamlet.id, { bounds: cirqueViewBounds(), offset: [160, 1080, -540] }],
   ]);
   for (const { bounds: points } of areas.values()) {
     for (const point of points) point.multiplyScalar(frostpassScale);
