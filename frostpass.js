@@ -1,6 +1,6 @@
 import {
   approachDistances, canWalk, captainPosts, combatSight, contains, elevationAt, forts, frostpassBounds,
-  frostpassExpansion, groundAt, isMineFloor, mineInteriors, objectives, routeBetween, sameLevel, sight,
+  frostpassExpansion, groundAt, isCaveFloor, mineInteriors, objectives, routeBetween, sameLevel, sight,
   towerBuildings, transitionBetween, transitionFraction, transitions,
 } from './js/frostpass-map.js';
 import { startRecon, updateRecon } from './js/frostpass-recon.js';
@@ -1071,7 +1071,7 @@ export function createFrostpassRules(profile = 'standard') {
       const gap = distance(unit, goal);
       const assaultHall = job?.siegeFort?.hall;
       const entering = (assaultHall && !contains(assaultHall, unit, 2))
-        || ((goal.kind === 'tower' || isMineFloor(goal.floor) || isMineFloor(unit.floor)) && !sameLevel(unit, goal));
+        || ((goal.kind === 'tower' || isCaveFloor(goal.floor) || isCaveFloor(unit.floor)) && !sameLevel(unit, goal));
       if (entering || (isClassic && unit.salvageCargo)) {
         unit.tgt = null;
         if (unit.cd <= 0 && unit.hp < unit.maxHp * 0.38) {

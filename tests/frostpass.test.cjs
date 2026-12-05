@@ -5,7 +5,7 @@ const { join } = require('node:path');
 
 const { Frostpass, createFrostpassRules } = require('../frostpass.js');
 const {
-  approachDistances, canWalk, captainPosts, contains, elevationAt, forts, frostpassBounds, groundAt,
+  approachDistances, canWalk, captainPosts, contains, elevationAt, forts, frostCave, frostpassBounds, groundAt,
   landmarks, mineInteriors, northBridge, objectives, passes, playableBounds, referenceElevation, snowlineBridge,
   roadSegments, routeBetween, stairBetween, towerBuildings, transitionBetween, valleyCenterAt, valleyHalfWidthAt, westSummit,
 } = require('../js/frostpass-map.js');
@@ -264,6 +264,43 @@ test('沉冰谷越过原地图南界，两岸道路相通，驿堡与工坊墙�
     assert.equal(layout.canWalk(entry, house), false, house.name);
     assert.equal(layout.sight(entryX, y, base + 10, x, y, base + 10), false, house.name);
   }
+});
+
+test('霜砾堡位于驿站西南，东南洞穴可从地面双向进入并具有独立洞层', () => {
+  const fort = layout.forts.e;
+  const { cirqueHamlet, shaleHamlet } = layout;
+  assert.ok(fort.bounds.maxX < cirqueHamlet.x && fort.y > cirqueHamlet.y);
+  assert.ok(fort.x < shaleHamlet.x && fort.y > shaleHamlet.y);
+  assert.ok(layout.frostCave.entrance.x > fort.bounds.maxX && layout.frostCave.entrance.y > fort.bounds.maxY);
+
+  const sim = start();
+  const { entrance, portal, chamber } = frostCave;
+  assert.ok(!sim.nodes.some(site => site.id === entrance.id));
+  for (const destination of [forts.e.approach, entrance]) {
+    const path = routeBetween(forts.e.spawn, destination, sim.fortGates, true);
+    assert.equal(path.at(-1), destination);
+    assert.ok(path.every((point, i) => canWalk(path[i - 1] ?? forts.e.spawn, point, sim.fortGates)));
+  }
+  assert.equal(canWalk(portal.a, { x: portal.b.x, y: portal.b.y }), false);
+  assert.equal(transitionBetween(portal.a, portal.b)?.id, frostCave.floor);
+  assert.ok(groundAt(chamber.x, chamber.y) > elevationAt(chamber.x, chamber.y, chamber) + 32 * layout.frostpassScale);
+
+  const unit = add(sim, 'e');
+  const surface = add(sim, 'p');
+  function crossPortal(goal, direction) {
+    for (let i = 0; i < 180 && (unit.ramp || unit.floor !== (goal.floor ?? null)); i++) {
+      sim.moveControlled(unit, direction, 0, 1 / 30);
+    }
+    assert.equal(unit.floor, goal.floor ?? null);
+    assert.ok(pathLength([unit, goal]) < 1);
+  }
+  place(unit, portal.a);
+  crossPortal(portal.b, 1);
+  walkTo(sim, unit, chamber, 60);
+  place(surface, { x: chamber.x, y: chamber.y });
+  assert.equal(sim.canAffect(surface, unit), false);
+  walkTo(sim, unit, portal.b, 60);
+  crossPortal(portal.a, -1);
 });
 
 test('风凇战场平原可横纵穿行并连到西缘台地和南坡', () => {

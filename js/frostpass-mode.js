@@ -1,6 +1,6 @@
 import { createFrostpassRules, Frostpass } from '../frostpass.js';
 import {
-  approachDistances, captainPosts, elevationAt, forts, landmarks, mineInteriors,
+  approachDistances, captainPosts, elevationAt, forts, frostCave, landmarks, mineInteriors,
   northBridge, objectives, passes, referenceElevation, ridgeRedoubt, snowlineBridge, southBuildingViews, westSummit,
 } from './frostpass-map.js';
 import { mountFrostpassScene } from './frostpass-scene.js';
@@ -89,7 +89,8 @@ const keySites = [
   { ...snowfield, cameraArea: snowfield.id },
   { ...forts.p.commander, id: 'commander-p', name: forts.p.name + '高地', cameraArea: 'north-stronghold' },
   { ...forts.e.commander, id: 'commander-e', name: forts.e.name + '外观', cameraBuilding: forts.e.id },
-  { ...shaleHamlet, name: '南堡与砾尾聚落', cameraArea: shaleHamlet.id },
+  { ...shaleHamlet, name: '南堡与东南冰沟', cameraArea: shaleHamlet.id },
+  frostCave.entrance,
   ridgeRedoubt,
   ...landmarks.filter(site => ['blue-lake', 'cirque-hamlet', 'lower-basin'].includes(site.id))
     .map(site => ({ ...site, cameraArea: site.id })),

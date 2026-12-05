@@ -59,20 +59,30 @@ export const towerBuildings = Object.fromEntries(Object.entries(layout.towerBuil
   },
 ]));
 
+function worldCave(cave) {
+  return {
+    floor: cave.floor,
+    chamber: worldPoint(cave.chamber),
+    path: cave.path.map(point => worldPoint(point)),
+    portal: { id: cave.floor, a: worldPoint(cave.portal.a), b: worldPoint(cave.portal.b) },
+  };
+}
+
 export const mineInteriors = Object.fromEntries(Object.entries(layout.mineInteriors).map(([id, mine]) => [
-  id, {
-    floor: mine.floor,
-    chamber: worldPoint(mine.chamber),
-    attendant: worldPoint(mine.attendant),
-    path: mine.path.map(point => worldPoint(point)),
-    portal: { id: mine.floor, a: worldPoint(mine.portal.a), b: worldPoint(mine.portal.b) },
-  },
+  id, { ...worldCave(mine), attendant: worldPoint(mine.attendant) },
 ]));
-const caveFloors = Object.fromEntries(Object.values(layout.mineInteriors).map(mine => [mine.floor, mine]));
-export const isMineFloor = floor => Boolean(caveFloors[floor]);
+export const frostCave = {
+  ...worldCave(layout.frostCave),
+  entrance: worldPoint(layout.frostCave.portal.a, {
+    id: layout.frostCave.id, name: layout.frostCave.name, cameraBuilding: layout.frostCave.id,
+  }),
+};
+const caveFloors = Object.fromEntries(layout.caves.map(cave => [cave.floor, cave]));
+export const isCaveFloor = floor => Object.hasOwn(caveFloors, floor);
 export const transitions = Object.fromEntries([
   ...Object.values(towerBuildings).map(tower => tower.stair),
   ...Object.values(mineInteriors).map(mine => mine.portal),
+  frostCave.portal,
 ].map(transition => [transition.id, transition]));
 export const transitionFraction = layout.transitionFraction;
 
@@ -124,7 +134,7 @@ export function sameLevel(a, b) {
 }
 
 export function stairBetween(a, b) {
-  return isMineFloor(a.floor || b.floor) ? null : transitionBetween(a, b);
+  return isCaveFloor(a.floor || b.floor) ? null : transitionBetween(a, b);
 }
 
 export function transitionBetween(a, b) {
@@ -147,9 +157,9 @@ export function sight(x, y, height, tx, ty, targetHeight, gates) {
 
 export function combatSight(a, b, height, targetHeight, gates) {
   if (!sameLevel(a, b)) return false;
-  const mine = caveFloors[a.floor];
-  if (mine) return layout.minePassageClear(mine, layoutPoint(a), layoutPoint(b));
-  if (isMineFloor(a.ramp)) return true;
+  const cave = caveFloors[a.floor];
+  if (cave) return layout.minePassageClear(cave, layoutPoint(a), layoutPoint(b));
+  if (isCaveFloor(a.ramp)) return true;
   return sight(a.x, a.y, height, b.x, b.y, targetHeight, gates);
 }
 
@@ -173,7 +183,7 @@ const keeps = Object.entries(forts).map(([side, fort]) => ({
   interior: marchLength(fort.approach, fort.commander, false),
 }));
 const roadDestinations = [...objectives, ...Object.values(captainPosts), ...landmarks, ridgeRedoubt,
-  northBridge, snowlineBridge, ...passes,
+  northBridge, snowlineBridge, frostCave.entrance, ...passes,
   ...Object.values(forts).map(fort => fort.supply)];
 
 export const approachDistances = Object.fromEntries(Object.entries(forts).map(([side, { spawn }]) => [
