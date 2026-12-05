@@ -7,8 +7,8 @@ import { createTrainingExercise, TRAINING_LESSONS } from '../js/training.js';
 
 const scripts = ['data.js', 'arathi-terrain.js', 'sim.js', 'arathi.js']
   .map(file => readFileSync(new URL('../' + file, import.meta.url), 'utf8'));
-const { createSimulation, createArathiRules } = new Function(
-  scripts.join('\n') + '\nreturn { createSimulation, createArathiRules };'
+const { CLASSES, createSimulation, createArathiRules } = new Function(
+  scripts.join('\n') + '\nreturn { CLASSES, createSimulation, createArathiRules };'
 )();
 const rules = { arathi: createArathiRules, canyon: createCanyonRules, frostpass: createFrostpassRules };
 const dt = 1 / 60;
@@ -17,7 +17,7 @@ async function start(id) {
   const lesson = TRAINING_LESSONS.find(entry => entry.id === id);
   const mode = { createSimulation: profile => createSimulation(rules[lesson.map](profile)) };
   const exercise = await createTrainingExercise(lesson, mode);
-  assert.equal(exercise.sim.takeControl(exercise.actor.id, exercise.yaw), true);
+  if (exercise.actor) assert.equal(exercise.sim.takeControl(exercise.actor.id, exercise.yaw), true);
   return exercise;
 }
 
@@ -119,4 +119,75 @@ test('霜狼训练能从塔外走上楼，焚塔倒计时仅应用于练习实�
   assert.equal(exercise.step, undefined);
   assert.equal(tower.destroyed, true);
   assert.equal(sim.fortGates.e, true);
+});
+
+test('战场指挥按实际接令和撤令推进，读提示时暂停', async t => {
+  globalThis.CLASSES = CLASSES;
+  t.after(() => { delete globalThis.CLASSES; });
+  const exercise = await start('commander');
+  const { sim, commander } = exercise;
+  const squad = sim.raidFor('p').squads[0];
+  const memberId = squad[0];
+  const stable = sim.nodes.find(node => node.id === 'st').i;
+  const smithy = sim.nodes.find(node => node.id === 'bs').i;
+  const update = () => commander.update(exercise, dt, (current, seconds) => current.step(seconds));
+  const record = (channel, result, extra) => commander.record(exercise, { channel, result, ...extra });
+  const settle = () => {
+    for (let i = 0; i < 300; i++) if (update()) return;
+    assert.fail(`未完成步骤「${exercise.step.title}」`);
+  };
+  const initialTime = sim.t;
+
+  assert.equal(sim.delegate, true);
+  assert.deepEqual(sim.raidFor('p').squads.slice(0, 2).map(ids => ids.length), [5, 5]);
+  assert.ok(sim.reports.some(report => report.source === 'ai_commander'));
+  record('text', sim.playerCommand('help'));
+  assert.equal(update(), false);
+  record('text', sim.playerCommand('2队 防守 矿洞'));
+  assert.equal(update(), false);
+  assert.equal(sim.t, initialTime);
+
+  const text = sim.playerCommand('2队 防守 马厩');
+  assert.equal(text.ok, true);
+  assert.equal(sim.reports.at(-1).input, '2队 防守 马厩');
+  assert.match(sim.reports.at(-1).text, /回执/);
+  record('text', text);
+  assert.equal(update(), false);
+  assert.equal(text.order.status, 'pending');
+  settle();
+  assert.ok(text.order.units.some(id => sim.unitById(id).order === text.order));
+  const readTime = sim.t;
+  assert.equal(update(), false);
+  assert.equal(sim.t, readTime);
+
+  sim.setDelegate(false);
+  record('delegate');
+  settle();
+  record('callout', sim.playerCallout('盗贼去偷农场'));
+  settle();
+  const giveSquadOrder = () => {
+    const result = sim.raidSquadOrder('p', 0, 'assault', smithy);
+    record('squad', result, { squad: 0 });
+    settle();
+    return result.order;
+  };
+
+  giveSquadOrder();
+  record('cancel-squad', sim.raidCancelSquadOrder('p', 0), { squad: 0 });
+  assert.equal(update(), true);
+  assert.equal(exercise.step.title, '给整队下令');
+  const groupOrder = giveSquadOrder();
+  const personal = sim.raidUnitOrder('p', memberId, 'defend', stable);
+  record('unit', personal, { unitId: memberId });
+  settle();
+  assert.equal(sim.unitById(memberId).order, personal.order);
+  assert.ok(!groupOrder.units.includes(memberId));
+
+  record('cancel-unit', sim.raidCancelUnitOrder('p', memberId), { unitId: memberId });
+  settle();
+  assert.equal(sim.unitById(memberId).order, groupOrder);
+  record('cancel-squad', sim.raidCancelSquadOrder('p', 0), { squad: 0 });
+  settle();
+  assert.equal(sim.raidOrderOf('p', 0), null);
+  assert.equal(exercise.step, undefined);
 });

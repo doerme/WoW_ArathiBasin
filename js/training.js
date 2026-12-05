@@ -1,5 +1,6 @@
 import { Mesh, MeshBasicMaterial, RingGeometry, Vector3 } from '../lib/three/three.module.min.js';
 import { TOUCH_PLAY_MEDIA } from './character-controls.js';
+import { setupCommanderTraining } from './commander-training.js';
 
 const STORAGE_KEY = 'battlefield_training_v1';
 export const TRAINING_LESSONS = [
@@ -7,7 +8,18 @@ export const TRAINING_LESSONS = [
   { id: 'arathi', map: 'arathi', title: '阿拉希盆地', description: '开旗并占领马厩' },
   { id: 'canyon', map: 'canyon', title: '战歌峡谷', description: '夺取敌旗并交回己方旗台' },
   { id: 'frostpass', map: 'frostpass', title: '霜狼山谷', description: '焚毁折岩哨塔，打开敌堡' },
+  { id: 'commander', map: 'arathi', title: '战场指挥', description: '指挥托管、文字和团队框架下令' },
 ];
+
+function readCompletedLessons(win) {
+  try {
+    const progress = JSON.parse(win.localStorage.getItem(STORAGE_KEY));
+    if (Array.isArray(progress?.completed)) {
+      return TRAINING_LESSONS.filter(lesson => progress.completed.includes(lesson.id)).map(lesson => lesson.id);
+    }
+  } catch {}
+  return [];
+}
 
 const gap = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 const yawToward = (from, to) => Math.atan2(to.x - from.x, to.y - from.y);
@@ -122,11 +134,12 @@ async function burnTower(sim) {
   ] };
 }
 
-const setupLesson = { basics, arathi: captureStable, canyon: captureFlag, frostpass: burnTower };
+const setupLesson = { basics, arathi: captureStable, canyon: captureFlag, frostpass: burnTower, commander: setupCommanderTraining };
 
 export async function createTrainingExercise(lesson, mode) {
   const sim = mode.createSimulation('standard');
-  sim.reset({ time: Infinity, lineMode: 0 });
+  const options = lesson.id === 'commander' ? { commanderMode: 1, target: Infinity, lineMode: 1 } : { lineMode: 0 };
+  sim.reset({ time: Infinity, ...options });
   sim.openStartGates?.();
   return {
     lesson, mode, sim, ...await setupLesson[lesson.id](sim), stepIndex: 0,
@@ -141,12 +154,13 @@ export async function createTrainingExercise(lesson, mode) {
 }
 
 export class Training {
-  constructor(root, view, controls, loadMode, exit) {
+  constructor(root, view, controls, loadMode, exit, commandUi) {
     this.root = root;
     this.view = view;
     this.controls = controls;
     this.loadMode = loadMode;
     this.exit = exit;
+    this.commandUi = commandUi;
     const doc = root.ownerDocument;
     const win = doc.defaultView;
     this.heading = root.querySelector('#training-heading');
@@ -154,20 +168,18 @@ export class Training {
     this.menuStatus = root.querySelector('#training-menu-status');
     this.choices = root.querySelector('#training-choices');
     this.lessonsButton = root.querySelector('#training-lessons');
+    this.exitButton = root.querySelector('#training-exit');
     this.goal = root.querySelector('#training-goal');
     this.progress = root.querySelector('#training-progress');
     this.hint = root.querySelector('#training-copy');
     this.timer = root.querySelector('#training-timer');
     this.retry = root.querySelector('#training-retry');
+    this.commandPanels = root.querySelector('#training-command-panels');
     this.pin = doc.getElementById('training-waypoint');
     this.touch = win.matchMedia(TOUCH_PLAY_MEDIA);
     this.request = 0;
 
-    let progress;
-    try { progress = JSON.parse(win.localStorage.getItem(STORAGE_KEY)); } catch {}
-    this.inviteSeen = progress?.inviteSeen === true;
-    this.completed = new Set(TRAINING_LESSONS.filter(lesson => Array.isArray(progress?.completed)
-      && progress.completed.includes(lesson.id)).map(lesson => lesson.id));
+    this.completed = new Set(readCompletedLessons(win));
 
     this.ring = new Mesh(new RingGeometry(0.78, 1, 36), new MeshBasicMaterial({ color: 0xffd67b, depthWrite: false }));
     this.ring.rotation.x = -Math.PI / 2;
@@ -189,37 +201,67 @@ export class Training {
     }
     this.lessonsButton.addEventListener('click', () => this.showMenu());
     this.retry.addEventListener('click', () => this.start(this.exercise.lesson));
-    root.querySelector('#training-exit').addEventListener('click', exit);
+    this.exitButton.addEventListener('click', () => {
+      if (this.active && this.canExit) this.exit();
+    });
     this.touch.addEventListener('change', () => this.updateGoal());
+    win.visualViewport?.addEventListener('resize', () => {
+      if (!this.commanderExercise) return;
+      this.sizeCommandScreen();
+      if (doc.activeElement?.id === 'pc-input') doc.activeElement.scrollIntoView({ block: 'nearest' });
+    });
     win.addEventListener('keydown', event => {
       if (!this.active || event.key !== 'Escape' || event.defaultPrevented) return;
       event.preventDefault();
       if (event.repeat) return;
+      if (this.commanderExercise && this.commandUi.dismissMenu()) return;
       if (this.exercise) this.showMenu();
-      else exit();
+      else if (!this.required) this.exit();
     }, { capture: true });
   }
 
   get active() { return !this.root.hidden; }
 
+  get allComplete() { return TRAINING_LESSONS.every(lesson => this.completed.has(lesson.id)); }
+
+  get canExit() { return !this.required || this.allComplete; }
+
   get canOperate() { return Boolean(this.exercise?.step && !this.failed); }
 
+  get commanderExercise() { return this.exercise?.commander ? this.exercise : null; }
+
+  sizeCommandScreen() {
+    const height = this.root.ownerDocument.defaultView.visualViewport?.height;
+    if (height) this.root.parentElement.style.setProperty('--command-visible-height', `${height}px`);
+  }
+
+  showCommandPanels(visible) {
+    if (this.commandPanels.hidden === !visible) return;
+    this.commandPanels.hidden = !visible;
+    this.commandUi.show(visible);
+    if (visible) {
+      this.sizeCommandScreen();
+      this.timer.setAttribute('role', 'status');
+    } else {
+      this.root.parentElement.style.removeProperty('--command-visible-height');
+      this.timer.removeAttribute('role');
+    }
+    this.commandFocus = null;
+  }
+
   save() {
+    const win = this.root.ownerDocument.defaultView;
+    for (const id of readCompletedLessons(win)) this.completed.add(id);
     try {
-      this.root.ownerDocument.defaultView.localStorage.setItem(STORAGE_KEY, JSON.stringify({
-        inviteSeen: this.inviteSeen, completed: [...this.completed],
+      win.localStorage.setItem(STORAGE_KEY, JSON.stringify({
+        inviteSeen: true, completed: [...this.completed],
       }));
     } catch {}
   }
 
-  takeInvite() {
-    if (this.inviteSeen) return false;
-    this.inviteSeen = true;
-    this.save();
-    return true;
-  }
-
-  open() {
+  open({ required = false } = {}) {
+    this.required = required;
+    this.exitButton.textContent = required ? '进入战场' : '返回战场';
     this.root.hidden = false;
     this.showMenu();
   }
@@ -228,6 +270,7 @@ export class Training {
     this.request++;
     this.controls.release();
     this.exercise = null;
+    this.showCommandPanels(false);
     this.root.hidden = true;
     this.setWaypoint(null);
     this.pin.hidden = true;
@@ -238,6 +281,7 @@ export class Training {
     this.request++;
     this.controls.release();
     this.exercise = null;
+    this.showCommandPanels(false);
     this.root.dataset.screen = 'menu';
     this.menu.hidden = false;
     this.goal.hidden = this.lessonsButton.hidden = true;
@@ -246,9 +290,12 @@ export class Training {
     this.setWaypoint(null);
     this.pin.hidden = true;
     const unlocked = this.completed.has('basics');
-    this.menuStatus.textContent = message ?? (this.completed.size === TRAINING_LESSONS.length
-      ? '四项训练均已完成，可挑选任意一项重练。' : unlocked
-        ? `已完成 ${this.completed.size} / ${TRAINING_LESSONS.length} 项。任选一张战场练习。` : '先完成基础操控，再选择战场练习。');
+    const instruction = this.allComplete
+      ? (this.required ? '全部训练均已完成，可以进入战场。' : '全部训练均已完成，可挑选任意一项重练。')
+      : this.required ? (unlocked ? '任选剩余的练习，全部完成后进入战场。' : '先完成基础操控。五项训练完成后可进入战场。')
+        : (unlocked ? '任选一项练习。' : '先完成基础操控，再选择战场或指挥练习。');
+    this.menuStatus.textContent = `已完成 ${this.completed.size} / ${TRAINING_LESSONS.length} 项。${message ?? instruction}`;
+    this.exitButton.hidden = !this.canExit;
     for (const [index, button] of Array.from(this.choices.children).entries()) {
       const lesson = TRAINING_LESSONS[index];
       button.disabled = lesson.id !== 'basics' && !unlocked;
@@ -258,6 +305,7 @@ export class Training {
   }
 
   async start(lesson) {
+    if (lesson.id !== 'basics' && !this.completed.has('basics')) return;
     this.showMenu(`正在加载${lesson.title}练习…`);
     const request = this.request;
     try {
@@ -267,18 +315,24 @@ export class Training {
       if (request !== this.request) return;
       this.exercise = exercise;
       this.failed = false;
-      this.root.dataset.screen = 'exercise';
+      this.root.dataset.screen = exercise.commander ? 'commander' : 'exercise';
       this.menu.hidden = true;
       this.goal.hidden = this.lessonsButton.hidden = false;
       this.heading.textContent = lesson.title;
       this.view.container.inert = false;
       this.view.showBattle(mode, exercise.sim);
-      this.view.followUnit(exercise.actor.id);
-      if (!this.controls.takeControl({ sim: exercise.sim }, exercise.actor, exercise.yaw)) {
-        throw new Error('训练角色无法接管');
+      if (exercise.commander) {
+        this.view.overview();
+        this.showCommandPanels(true);
+        this.heading.focus({ preventScroll: true });
+      } else {
+        this.view.followUnit(exercise.actor.id);
+        if (!this.controls.takeControl({ sim: exercise.sim }, exercise.actor, exercise.yaw)) {
+          throw new Error('训练角色无法接管');
+        }
+        this.controls.canvas.tabIndex = -1;
+        this.controls.canvas.focus({ preventScroll: true });
       }
-      this.controls.canvas.tabIndex = -1;
-      this.controls.canvas.focus({ preventScroll: true });
       this.updateGoal();
     } catch (error) {
       if (request !== this.request) return;
@@ -290,26 +344,34 @@ export class Training {
   render(now, dt, stepSimulation) {
     const exercise = this.exercise;
     if (!exercise) return;
+    let advanced = false;
     if (this.canOperate) {
-      stepSimulation(exercise.sim, dt);
-      if (!exercise.sim.controlledUnit()) {
-        this.failed = true;
-        this.controls.clearInput();
-        this.updateGoal();
-      } else if (exercise.advance(this.controls.target)) {
-        if (!exercise.step) {
-          this.completed.add(exercise.lesson.id);
-          this.save();
+      if (exercise.commander) {
+        advanced = exercise.commander.update(exercise, dt, stepSimulation);
+      } else {
+        stepSimulation(exercise.sim, dt);
+        if (exercise.sim.controlledUnit()) advanced = exercise.advance(this.controls.target);
+        else {
+          this.failed = true;
           this.controls.clearInput();
+          this.updateGoal();
         }
-        this.updateGoal();
       }
+    }
+    if (advanced) {
+      if (!exercise.step) {
+        this.completed.add(exercise.lesson.id);
+        this.save();
+        this.exitButton.hidden = !this.canExit;
+        this.controls.clearInput();
+      }
+      this.updateGoal();
     }
     const target = this.canOperate ? exercise.step.marker?.() : null;
     this.setWaypoint(target);
     this.view.render(now, dt, exercise.sim, exercise.mode);
     this.placePin(target);
-    const timer = this.canOperate ? exercise.step.timer?.() : '';
+    const timer = exercise.commander ? exercise.commander.message : this.canOperate ? exercise.step.timer?.() : '';
     if (this.timer.textContent !== (timer || '')) this.timer.textContent = timer || '';
     this.timer.hidden = !timer;
   }
@@ -318,10 +380,16 @@ export class Training {
     if (!this.exercise) return;
     const { step, stepIndex, steps } = this.exercise;
     this.progress.textContent = this.failed ? '角色已倒下' : step ? `${stepIndex + 1} / ${steps.length} · ${step.title}` : '本项训练完成';
-    this.hint.textContent = this.failed ? '选择「重试本项」回到练习起点。' : step
-      ? step.hint || (this.touch.matches ? step.touch : step.keyboard)
-      : '可在练习列表选择下一项，也可返回战场。';
+    if (this.failed) this.hint.textContent = '选择「重试本项」回到练习起点。';
+    else if (step) this.hint.textContent = step.hint || (this.touch.matches ? step.touch : step.keyboard);
+    else if (this.required) this.hint.textContent = this.allComplete
+      ? '五项训练均已完成。选择「进入战场」继续。' : '返回练习列表，继续完成其余训练。';
+    else this.hint.textContent = '可在练习列表选择下一项，也可返回战场。';
     this.retry.textContent = step ? '重试本项' : '重练本项';
+    if (step?.focus && step.focus !== this.commandFocus) {
+      this.commandFocus = step.focus;
+      this.commandPanels.querySelector(step.focus)?.scrollIntoView({ block: 'nearest' });
+    }
   }
 
   setWaypoint(target) {

@@ -675,6 +675,7 @@
 <link rel="stylesheet" href="js/battle-interface.css">
 </head>
 <body>
+<div id="game-loading" role="status">正在加载游戏…</div>
 <section id="prep" role="dialog" aria-labelledby="entry-title" aria-describedby="entry-description" tabindex="-1" hidden>
   <div>
     <div class="prep-heading">
@@ -690,13 +691,9 @@
       <button type="submit" id="entry-join" disabled>确认入局</button>
     </div>
   </form>
-  <div id="training-invite" hidden>
-    <p>先练操控和战场目标，再回来入局。</p>
-    <button type="button" id="entry-training">新手训练</button>
-  </div>
 </section>
 
-<div class="wrap">
+<div class="wrap" inert>
 
   <div class="top">
     <div class="brand"><b>战场模拟</b><span id="battle-subtitle">15 对 15 · 开旗战</span></div>
@@ -826,7 +823,12 @@
         <div class="ph">玩 家 指 挥</div>
         <div class="pc-row" id="pc-delegate-row" style="display:flex; align-items:center; gap:8px; margin-bottom:6px;">
           <button id="pc-delegate" type="button" style="flex:none; border-color:var(--gold); color:var(--gold);">指挥托管：开</button>
-          <span style="font-size:10px; color:#8a927a; line-height:1.4;">开启后部队默认由 AI 指挥官调度；团队框架与输入框仍可随时下达命令，玩家命令优先生效</span>
+          <span style="font-size:10px; color:#8a927a; line-height:1.4;">托管开启时，AI 调度未受令的部队。文字和团队框架指令优先，关闭托管后可点常用话术。</span>
+        </div>
+        <div class="pc-row">
+          <input id="pc-input" type="text" autocomplete="off" spellcheck="false" aria-label="文字指令"
+            placeholder="例：治疗 防守 铁匠铺 / 潜行 偷点 农场 / 5人 突击矿洞">
+          <button id="pc-send" type="button">下达</button>
         </div>
         <div id="raid-callouts" class="raid-callouts">
           <span class="cl-title">常用话术 · 一点即下达整句</span>
@@ -836,11 +838,6 @@
           <button type="button" data-callout="铁被开了，全员回防铁匠铺">全员回防铁</button>
           <button type="button" data-callout="全队来矿">全队来矿</button>
         </div>
-        <div class="pc-row">
-          <input id="pc-input" type="text" autocomplete="off" spellcheck="false"
-            placeholder="例：治疗 防守 铁匠铺 / 潜行 偷点 农场 / 5人 突击矿洞">
-          <button id="pc-send" type="button">下达</button>
-        </div>
         <div class="pc-tip">按职业 · 性格 · 人数选人（团队框架做不到的场景）｜ 一队~八队读真实编队 ｜ 打「help」看全部别名</div>
         <div id="pc-feed" class="pc-feed"></div>
       </div>
@@ -848,7 +845,11 @@
         <div class="ph">团 队 框 架<span class="sub"><button type="button" id="raid-toggle" class="raid-toggle">收起</button></span></div>
         <div id="raid-body">
           <div id="raid-grid" class="raid-grid"></div>
-          <div class="raid-tip">拖动头像编队 · 右键标题/空位=整队下令，右键头像=单人（覆盖队伍令），Alt+右键=整队<br>右键菜单底部「取消指令」：单人取消后跟随队伍令，队伍取消则全员自由 · 头像「单」= 有单独指令</div>
+          <div class="raid-tip">
+            <span class="raid-tip-mouse">拖动头像编队 · 右键队名或 Alt+右键头像给整队下令，右键头像给个人下令。</span>
+            <span class="raid-tip-touch">点队名给整队下令，点头像给个人下令。</span>
+            <br>头像上的「单」表示个人令。取消个人令后，队员回到有效的队伍令。
+          </div>
         </div>
       </div>
       <div class="panel" id="commander-panel">
@@ -895,6 +896,7 @@
       <span id="training-timer" hidden></span>
       <button type="button" id="training-retry">重试本项</button>
     </div>
+    <section id="training-command-panels" aria-label="指挥面板与战报" hidden></section>
   </section>
 </div>
 

@@ -215,8 +215,8 @@ var Simulation = {
     this.commanderMode = opts.commanderMode != null ? opts.commanderMode : 0;
     /* 每边指挥官开关：commanderMode 兼容旧语义（1=仅我方 / 2=双边），
        运行期由指挥托管开关改写 cmdSides.p ——
-       托管开 = 我方 AI 指挥官全权调度、玩家指挥停用；
-       托管关 = 我方回退旧调度器自由发挥、玩家指挥恢复。敌方指挥官不受影响。 */
+       托管开 = 我方 AI 指挥官调度未受令的部队，玩家命令优先。
+       托管关 = 我方按常规调度，玩家可点常用话术。 */
     this.cmdSides = commanderModeSides(opts.commanderMode);
     this.delegate = this.cmdSides.p;
     this.orders = []; this.reports = []; this.cmdSeq = 1;
@@ -1853,7 +1853,7 @@ var Simulation = {
     });
     const okCount = calls.filter(c => c.ok).length;
     const summary = '话术「' + String(text) + '」：' + okCount + '/' + calls.length + ' 条下达';
-    this.pushReport('player', summary, { source: 'player', ok: okCount > 0, text: String(text) });
+    this.pushReport('player', summary, { source: 'player', ok: okCount > 0, input: String(text) });
     return { ok: okCount > 0, message: summary, calls };
   },
 
@@ -1973,7 +1973,7 @@ var Simulation = {
     const p = this.parsePlayerCommand(text, side);
     if (!p.ok) {
       this.pushReport('player', (p.help ? '' : '指令未执行：') + p.message,
-        { source: 'player', ok: false, text: String(text || '') });
+        { source: 'player', ok: false, input: String(text || '') });
       return p;
     }
     return this.issuePlayerOrder(p, side, opts);
@@ -2005,7 +2005,7 @@ var Simulation = {
     });
     if (!o) {
       const msg = '指令未执行：可用人手为空或已被更高优先级命令占用';
-      this.pushReport('player', msg, { source: 'player', ok: false, text: p.text });
+      this.pushReport('player', msg, { source: 'player', ok: false, input: p.text });
       return { ok: false, message: msg };
     }
     this.cmdStat.playerIssued++;
@@ -2023,7 +2023,7 @@ var Simulation = {
       + ((this.commandTargetOf(p.node) || {}).name || '') + '（' + o.units.length + ' 人 · 优先级 100 · 覆盖 AI 命令）';
     this.pushReport('player', msg + (ack ? ' ｜ 回执 ' + ack : ''),
       { source: 'player', ok: true, node: p.node, verb: p.verb, units: o.units.length,
-        orderId: o.id, ack, text: p.text, squad: p.squad });
+        orderId: o.id, ack, input: p.text, squad: p.squad });
     return Object.assign({}, p, { order: o, message: msg, ack });
   },
 
@@ -2489,16 +2489,15 @@ var Simulation = {
     return Object.keys(this.cmdSides || {}).filter(s => this.cmdSides[s]);
   },
 
-  /* 指挥托管开关：开 = 我方交给 AI 指挥官，玩家指挥停用；关 = 回到
-     旧调度器自由发挥，玩家指挥恢复。敌方指挥官始终独立运行。 */
+  /* 我方 AI 调度与玩家命令并行。常用话术按钮随托管开关切换。 */
   setDelegate(on) {
     if (!this.supportsPlayerCommand) return;
     this.delegate = !!on;
     this.cmdSides.p = !!on;
-    this.pushReport(on ? 'info' : 'result',
-      on ? '指挥托管开启：部队由 AI 指挥官全权调度，玩家指挥停用'
-         : '指挥托管关闭：部队自由发挥，玩家指挥恢复',
-      { side: 'p' });
+    this.pushReport('result',
+      on ? '指挥托管已开启。AI 指挥官调度未受令的部队，玩家可用文字和团队框架下令。'
+          : '指挥托管已关闭。未受令的部队按常规调度，常用话术可用。',
+      { source: 'player', side: 'p' });
   },
 
   updateCommander() {

@@ -2,6 +2,7 @@ import { Canyon, createCanyonRules } from '../canyon.js';
 import { canyonBounds, canyonHollows, canyonScale, canyonYard, elevationAt, headquarters, midfield } from './canyon-map.js';
 import { mountCanyonScene } from './canyon-scene.js';
 import { revivalService, secondsUntil } from './battlefield-services.js';
+import { BATTLEFIELD_SAVE_KEYS } from './battlefield-saves.js';
 
 const services = Object.values(headquarters).flatMap(camp => {
   const side = camp.side;
@@ -59,7 +60,7 @@ export const canyonMode = {
   name: '战歌峡谷',
   subtitle: '10 对 10 · 双旗攻防',
   size: Canyon.size,
-  saveKey: 'canyon_run_v1',
+  saveKey: BATTLEFIELD_SAVE_KEYS.canyon,
   defaultLineup: ['hpal', 'rdruid', 'discpriest', 'pwar', 'subtlety', 'fdruid',
     'firemage', 'elsham', 'warrior', 'survhunter'],
   ratedCounts: [3, 1, 2, 2, 2],

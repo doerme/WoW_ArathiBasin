@@ -1,5 +1,6 @@
 import { mountArathiScene } from './arathi-scene.js';
 import { revivalService, secondsUntil } from './battlefield-services.js';
+import { BATTLEFIELD_SAVE_KEYS } from './battlefield-saves.js';
 
 const baseNames = { p: '联盟营地', e: '部落营地' };
 const services = [
@@ -29,7 +30,7 @@ export const arathiMode = {
   name: '阿拉希盆地',
   subtitle: '15 对 15 · 开旗战',
   size: SQUAD_SIZE,
-  saveKey: 'ab_run_v1',
+  saveKey: BATTLEFIELD_SAVE_KEYS.arathi,
   defaultLineup: DEFAULT_CLASS_LINEUP,
   objectiveLabel: '据 点',
   objectiveHint: '小圈开旗 · 大圈看战况',

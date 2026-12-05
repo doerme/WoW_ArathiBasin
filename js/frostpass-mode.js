@@ -5,6 +5,7 @@ import {
 } from './frostpass-map.js';
 import { mountFrostpassScene } from './frostpass-scene.js';
 import { revivalService, secondsUntil as secondsLeft } from './battlefield-services.js';
+import { BATTLEFIELD_SAVE_KEYS } from './battlefield-saves.js';
 
 const { teamNames, sides } = Frostpass;
 const ratedCounts = [10, 8, 6, 10, 6];
@@ -159,7 +160,7 @@ export const frostpassMode = {
   name: '霜狼山谷',
   subtitle: '40 对 40 · 雪谷攻防',
   size: Frostpass.size,
-  saveKey: 'frostpass_run_v1',
+  saveKey: BATTLEFIELD_SAVE_KEYS.frostpass,
   teamNames,
   defaultLineup,
   ratedCounts,
