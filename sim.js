@@ -131,11 +131,12 @@ var Simulation = {
     }
 
     const reach = this.movementSpeed(unit) * dt;
+    const entryReach = reach + (this.control?.touchMovement ? 10 : 3);
     for (const edge of edges) {
       const { a, b } = edge;
       const from = (a.floor || null) === floor ? a : b;
       const end = from === a ? b : a;
-      if ((from.floor || null) !== floor || Math.hypot(from.x - unit.x, from.y - unit.y) > reach + 3) continue;
+      if ((from.floor || null) !== floor || Math.hypot(from.x - unit.x, from.y - unit.y) > entryReach) continue;
       const projection = ((end.x - from.x) * dx + (end.y - from.y) * dy) / Math.hypot(end.x - from.x, end.y - from.y);
       if (projection < 0.45 || !canWalk(unit, from)) continue;
       this.dismount(unit);
@@ -1269,8 +1270,8 @@ var Simulation = {
     return c.unit;
   },
 
-  setControlInput(forward, right) {
-    if (this.control) Object.assign(this.control, { forward, right });
+  setControlInput(forward, right, touchMovement = false) {
+    if (this.control) Object.assign(this.control, { forward, right, touchMovement });
   },
 
   aimControl(yaw, pitch) {
@@ -1377,7 +1378,7 @@ var Simulation = {
       || this.quickAttack(unit, target, skill)
       || (skill.hotStreak && this.t < unit.hotStreakT && unit.hotStreakTgt === target?.id);
     if (moving && skill.cast && !skill.moveCast && !skill.moveChannel && !instant) {
-      return this.controlJumpActive(this.control) ? '落地后施放' : '松开方向键后施放';
+      return this.controlJumpActive(this.control) ? '落地后施放' : '停下后施放';
     }
     if (entry.target === 'self' || entry.target === 'direction') return '';
     if (!this.targetableForControl(unit, target)) return '请选择有效目标';
@@ -1562,10 +1563,10 @@ var Simulation = {
       u.state = 'move';
       u.tryMove = true;
       if (!moving || this.t < u.rootT) return;
-      const length = Math.max(1, Math.hypot(c.forward, c.right));
+      const length = Math.hypot(c.forward, c.right);
       const sin = Math.sin(c.yaw), cos = Math.cos(c.yaw);
       this.moveControlled(u, (sin * c.forward - cos * c.right) / length,
-        (cos * c.forward + sin * c.right) / length, dt);
+        (cos * c.forward + sin * c.right) / length, dt * Math.min(1, length));
     } else if (!used && !this.controlObjective(u)) {
       u.state = 'idle';
     }

@@ -16,7 +16,7 @@ export const CHASE_PITCH_LIMIT = 0.58;
 const CHASE_CLEARANCE = 2;
 const UP = new Vector3(0, 1, 0);
 const EDITABLE = 'input, select, textarea, [contenteditable]:not([contenteditable="false"])';
-const DIALOG = '#lineup-modal:not(.hidden), #result:not(.hidden)';
+const DIALOG = '#lineup-modal:not(.hidden), #result:not(.hidden), #battle-info[open], #training[data-screen="menu"]:not([hidden])';
 
 export class BattleCamera {
   constructor(camera, controls, container, directionPad) {
@@ -53,7 +53,7 @@ export class BattleCamera {
     const doc = container.ownerDocument;
     const win = doc.defaultView;
     win.addEventListener('keydown', event => {
-      if (!this.keyboardAvailable(event.target) || event.altKey || event.ctrlKey || event.metaKey) return;
+      if (event.defaultPrevented || !this.keyboardAvailable(event.target) || event.altKey || event.ctrlKey || event.metaKey) return;
       if (event.code === 'Escape' && this.viewMode !== 'free') {
         if (this.onEscape?.()) {
           event.preventDefault();

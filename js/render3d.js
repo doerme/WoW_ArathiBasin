@@ -305,6 +305,7 @@ var V3 = {
     if (!(this.map?.overviewScale > 1) || this.container.clientWidth > 500) return 0;
     const frame = this.container.getBoundingClientRect();
     const controls = this.container.parentElement.querySelector('.camera-controls').getBoundingClientRect();
+    if (!controls.height) return 0;
     return THREE.MathUtils.clamp((frame.bottom - controls.top + 6) / Math.max(1, frame.height), 0, 0.6);
   },
 

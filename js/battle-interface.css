@@ -1,0 +1,268 @@
+:root{
+  --battle-top:max(8px, env(safe-area-inset-top));
+  --battle-right:max(8px, calc(env(safe-area-inset-right) + 6px));
+  --battle-bottom:max(8px, calc(env(safe-area-inset-bottom) + 6px));
+  --battle-left:max(8px, calc(env(safe-area-inset-left) + 6px));
+}
+
+#btn-training, #entry-training, #training button, #battle-info header button, .battle-info-tabs button{
+  border:1px solid #746746;
+  border-radius:4px;
+  padding:6px 11px;
+  background:#27291b;
+  color:#eed89b;
+  font-size:12px;
+  cursor:pointer;
+}
+#btn-training:focus-visible, #entry-training:focus-visible, #training button:focus-visible,
+#battle-info button:focus-visible{
+  outline:2px solid var(--gold);
+  outline-offset:2px;
+}
+#training button:hover:not(:disabled), #entry-training:hover{border-color:var(--gold)}
+#training-invite:not([hidden]){
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  justify-content:space-between;
+  gap:5px 12px;
+  border-top:1px solid #515039;
+  padding-top:8px;
+}
+#training-invite p{margin:0; color:#d2c8a8; font-size:12px}
+#entry-training{min-height:44px}
+
+#character-touch, .touch-targets, #character-jump, #battle-info-open{display:none}
+#battle-info{
+  position:fixed;
+  inset:auto var(--battle-right) var(--battle-bottom) var(--battle-left);
+  margin:0 auto;
+  width:min(520px, calc(100% - var(--battle-left) - var(--battle-right)));
+  max-height:calc(88dvh - var(--battle-bottom));
+  overflow:auto;
+  overscroll-behavior:contain;
+  padding:12px;
+  border:1px solid #746746;
+  border-radius:9px;
+  background:#141813;
+  color:var(--ink);
+}
+#battle-info::backdrop{background:#090c08b8}
+#battle-info header{display:flex; align-items:center; justify-content:space-between; gap:8px}
+#battle-info h2{margin:0; color:var(--gold); font-size:18px}
+#battle-info button{min-height:44px; touch-action:manipulation}
+.battle-info-tabs{display:flex; gap:6px; margin:8px 0}
+.battle-info-tabs button[aria-pressed="true"]{border-color:var(--gold); background:#3c3821}
+#battle-info .service-items, #battle-info #squad{max-height:none; overflow:visible}
+
+body:has(>.wrap[data-training]){overflow:hidden}
+.wrap[data-training]{
+  position:fixed;
+  inset:0;
+  max-width:none;
+  margin:0;
+  isolation:isolate;
+  background:#080b07;
+}
+.wrap[data-training] :is(.top,.side,.camera-controls,#viewhint,#bottom,.ov,.cmdbar,.hq-controls,.frost-build-view){display:none}
+.wrap[data-training] .main{position:absolute; inset:0; pointer-events:none}
+.wrap[data-training] .battle-view{display:contents}
+.wrap[data-training] .stagewrap{position:absolute; inset:0; border:0; box-shadow:none}
+.wrap[data-training] .stagewrap #stage3d{height:100%; max-height:none; min-height:0; aspect-ratio:auto; pointer-events:auto}
+.wrap[data-training] #chase-hud{top:calc(var(--battle-top) + 54px); left:var(--battle-left); right:var(--battle-right)}
+.wrap[data-training] #character-panel{z-index:5}
+
+#training{position:absolute; z-index:10; inset:0; pointer-events:none}
+#training[data-screen="menu"]{background:#090d09e8; pointer-events:auto; overflow:auto; overscroll-behavior:contain}
+.training-bar{
+  position:absolute;
+  inset:var(--battle-top) var(--battle-right) auto var(--battle-left);
+  display:flex;
+  justify-content:space-between;
+  align-items:center;
+  gap:6px;
+}
+.training-bar h2{margin:0; color:#f0d899; font-size:clamp(15px, 3.8vw, 20px); text-shadow:0 2px 5px #000}
+.training-nav{display:flex; gap:5px; pointer-events:auto}
+#training button{min-height:44px; touch-action:manipulation}
+#training-menu{
+  width:min(620px, calc(100% - var(--battle-left) - var(--battle-right)));
+  margin:calc(var(--battle-top) + clamp(58px, 15dvh, 130px)) auto var(--battle-bottom);
+  padding:clamp(12px, 4vw, 24px);
+  border:1px solid #5b624c;
+  border-top-color:var(--gold);
+  border-radius:6px;
+  background:linear-gradient(145deg, #21291d, #10160f);
+  box-shadow:0 12px 38px #0009;
+}
+#training-menu-status{margin:0 0 12px; color:#d6d5c0; font-size:14px; line-height:1.5}
+#training-choices{display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:8px}
+#training-choices button{
+  min-height:76px;
+  display:grid;
+  align-content:center;
+  gap:5px;
+  padding:9px 11px;
+  text-align:left;
+  background:#151e15;
+  border-color:#576349;
+  color:#efdfad;
+}
+#training-choices button[disabled]{opacity:.58; cursor:default}
+#training-choices strong{font-size:14px}
+#training-choices small{font-size:11px; color:#c0c9ad}
+#training-goal{
+  position:absolute;
+  top:calc(var(--battle-top) + 53px);
+  left:50%;
+  transform:translateX(-50%);
+  width:min(390px, calc(100% - var(--battle-left) - var(--battle-right)));
+  padding:8px 10px;
+  border:1px solid #806b43;
+  border-left:3px solid #f1ca73;
+  border-radius:4px;
+  background:#141b13ee;
+  box-shadow:0 4px 12px #0009;
+}
+#training-goal:not([hidden]){display:grid; grid-template-columns:1fr auto; gap:3px 7px; align-items:center}
+#training-progress{font-size:13px; font-weight:700; color:#ffe2a2; grid-column:1}
+#training-copy{font-size:12px; line-height:1.45; margin:0; grid-column:1}
+#training-timer{font:700 12px/1.4 ui-monospace,monospace; color:#ffda7e; grid-column:1}
+#training-retry{grid-column:2; grid-row:1 / span 3; pointer-events:auto}
+#training-waypoint{
+  position:absolute;
+  z-index:5;
+  transform:translate(-50%, -100%);
+  padding:3px 6px;
+  max-width:45%;
+  border:1px solid #e4bf68;
+  border-radius:3px;
+  background:#151a12ee;
+  color:#ffdf9a;
+  font-size:11px;
+  white-space:nowrap;
+  text-overflow:ellipsis;
+  overflow:hidden;
+  pointer-events:none;
+}
+#training-waypoint[data-edge="true"]{color:#17170e; background:#edcd82}
+
+@media (max-width:860px){
+  body{padding:var(--battle-top) var(--battle-right) max(16px,var(--battle-bottom)) var(--battle-left)}
+  #prep:not([hidden]){max-height:calc(100dvh - var(--battle-top) - var(--battle-bottom) - 12px)}
+}
+
+@media (max-width:650px){
+  .wrap[data-training] #chase-hud{top:calc(var(--battle-top) + 153px)}
+}
+
+@media (pointer:coarse), (any-pointer:coarse) and (max-width:860px){
+  .touch-viewhint{display:inline}
+  .mouse-viewhint, .character-keys{display:none}
+  #btn-training{min-height:44px; touch-action:manipulation}
+  .side > :is(#objective-panel,#squad-panel), .wrap[data-chase] .side{display:none}
+  #battle-info-open{display:block}
+  .wrap[data-controlled] #battle-info-open{display:none}
+  .camera-actions button{min-width:44px; min-height:44px; touch-action:manipulation}
+
+  .wrap[data-chase] .top{top:var(--battle-top); max-width:calc(100% - var(--battle-left) - var(--battle-right))}
+  .wrap[data-chase] #chase-hud{top:calc(var(--battle-top) + 37px); left:var(--battle-left); right:var(--battle-right)}
+  .wrap[data-chase] .camera-controls{top:calc(var(--battle-top) + 82px); right:var(--battle-right); left:var(--battle-left); justify-content:flex-end; pointer-events:none}
+  .wrap[data-chase] .camera-actions{display:flex; flex-wrap:wrap; justify-content:flex-end; max-width:100%}
+  .wrap[data-chase] .camera-actions button{pointer-events:auto}
+  .wrap[data-chase] #character-touch:not([hidden]){
+    display:block;
+    position:absolute;
+    z-index:5;
+    left:var(--battle-left);
+    bottom:var(--battle-bottom);
+    pointer-events:auto;
+  }
+  #character-stick{
+    display:grid;
+    place-items:center;
+    width:clamp(92px, min(28vw, 28dvh), 122px);
+    aspect-ratio:1;
+    border:1px solid #a89b71;
+    border-radius:50%;
+    background:radial-gradient(circle at center, #344032a0 0 36%, #18231be8 37% 65%, #31382cd9 66% 100%);
+    box-shadow:0 3px 12px #0009, inset 0 0 0 4px #1220188c;
+    touch-action:none;
+  }
+  .stick-thumb{
+    width:38%;
+    aspect-ratio:1;
+    border-radius:50%;
+    border:1px solid #e7cb88;
+    background:#746340dd;
+    transform:translate(var(--stick-x, 0px), var(--stick-y, 0px));
+    pointer-events:none;
+  }
+  #character-stick.engaged .stick-thumb{background:#b99955; box-shadow:0 0 12px #e6bf6b55}
+
+  .wrap[data-chase] #character-panel:not([hidden]){
+    position:absolute;
+    bottom:var(--battle-bottom);
+    right:var(--battle-right);
+    justify-items:end;
+    width:auto;
+    max-width:calc(100% - var(--battle-right) - var(--battle-left) - 98px);
+    margin:0;
+    padding:0;
+    border:0;
+    background:none;
+    gap:4px;
+    pointer-events:none;
+  }
+  .wrap[data-chase] .character-info{
+    justify-content:flex-end;
+    padding:3px 5px;
+    border-radius:4px;
+    background:#111911ed;
+  }
+  .wrap[data-chase] .character-info:not(:has(span:not(:empty))){display:none}
+  .wrap[data-chase] .touch-targets{display:grid; grid-template-columns:repeat(4, 44px); gap:3px}
+  .wrap[data-chase] .character-actions{
+    display:grid;
+    grid-template-columns:repeat(3, var(--touch-key));
+    --touch-key:clamp(45px, 12vw, 53px);
+    --jump-column:3;
+    gap:4px;
+  }
+  .wrap[data-chase] #character-skills{display:contents}
+  .wrap[data-chase] #character-panel :is(.touch-targets button,.character-actions button){
+    display:grid;
+    place-items:center;
+    position:relative;
+    min-width:44px;
+    min-height:44px;
+    padding:2px;
+    font-size:11px;
+    line-height:1.1;
+    text-align:center;
+    pointer-events:auto;
+    touch-action:none;
+    box-shadow:0 2px 5px #0009;
+  }
+  .wrap[data-chase] #character-panel button:active{border-color:var(--gold); background:#373324}
+  .wrap[data-chase] .character-actions button{width:100%; height:var(--touch-key); border-radius:9px}
+  .wrap[data-chase] .character-skill-name{overflow-wrap:anywhere}
+  .wrap[data-chase] #character-skills :is(kbd,small){display:none}
+  .wrap[data-chase] #character-skills button.on-cooldown{padding-bottom:10px}
+  .wrap[data-chase] #character-skills button.on-cooldown::after{
+    content:attr(data-cooldown);
+    position:absolute;
+    bottom:1px;
+    font:700 8px/1.15 ui-monospace,monospace;
+    color:#f3d27d;
+  }
+  .wrap[data-chase] #character-panel #character-jump{grid-column:var(--jump-column); border-color:#a4864d; color:#ffe2a3}
+  #character-mount-name{max-width:4em; overflow-wrap:anywhere}
+
+  .wrap[data-training] #chase-hud{top:calc(var(--battle-top) + 151px)}
+  @media (max-height:460px) and (orientation:landscape){
+    .wrap[data-chase] .character-actions{grid-template-columns:repeat(5, 44px); --touch-key:44px; --jump-column:5}
+    .wrap[data-training] #training-goal{left:var(--battle-left); transform:none; width:min(40vw, 350px)}
+    .wrap[data-training] #chase-hud{top:calc(var(--battle-top) + 52px); left:auto; width:min(38vw, 330px)}
+  }
+}

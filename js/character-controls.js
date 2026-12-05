@@ -8,6 +8,16 @@ const DIRECTIONS = {
 };
 const TARGET_LABELS = { ally: '友方', enemy: '敌方', either: '友方或敌方', self: '自身', direction: '朝向' };
 const EDITABLE = 'input, select, textarea, [contenteditable]:not([contenteditable="false"])';
+const NATIVE_KEYS = `${EDITABLE}, #training`;
+const BLOCKING_PANEL = '#lineup-modal:not(.hidden), #result:not(.hidden), #battle-info[open]';
+const TOUCH_DEAD_ZONE = 0.15;
+const TOUCH_DRAG_THRESHOLD = 8;
+
+export const TOUCH_PLAY_MEDIA = '(pointer: coarse), (any-pointer: coarse) and (max-width: 860px)';
+
+function releasePointer(element, id) {
+  if (element?.hasPointerCapture?.(id)) element.releasePointerCapture(id);
+}
 
 export class CharacterControls {
   constructor(view, state) {
@@ -19,13 +29,15 @@ export class CharacterControls {
     this.button = this.doc.querySelector('#character-control');
     this.panel = this.doc.querySelector('#character-panel');
     this.touch = this.doc.querySelector('#character-touch');
+    this.stick = this.doc.querySelector('#character-stick');
     this.skills = this.doc.querySelector('#character-skills');
     this.mountButton = this.doc.querySelector('#character-mount');
     this.healthHud = this.doc.querySelector('#chase-hud');
     this.selfHud = this.doc.querySelector('#chase-self');
     this.targetHud = this.doc.querySelector('#chase-target');
     this.keys = new Set();
-    this.pointers = new Map();
+    this.actionPointers = new Map();
+    this.touchActivations = new WeakMap();
     this.target = null;
     this.entryUnit = null;
     this.entryControl = null;
@@ -42,15 +54,9 @@ export class CharacterControls {
   bind() {
     const win = this.doc.defaultView;
     this.button.addEventListener('click', () => this.toggle());
-    this.mountButton.addEventListener('click', () => this.useMount());
-    this.panel.addEventListener('click', event => {
-      const skill = event.target.closest('[data-skill]');
-      if (skill) this.useSkill(Number(skill.dataset.skill));
-    });
-    this.touch.addEventListener('click', event => {
-      const target = event.target.closest('[data-target]');
-      if (target) this.selectFromInput(target.dataset.target);
-    });
+    this.bindActionButtons();
+    this.bindStick();
+    this.bindAim();
     this.stage.addEventListener('battle-camera-change', () => this.refresh(true));
     this.view.battleCamera.onEscape = () => this.release();
     win.addEventListener('keydown', event => this.onKeyDown(event));
@@ -59,55 +65,132 @@ export class CharacterControls {
     });
     win.addEventListener('blur', () => this.clearInput());
     this.doc.addEventListener('visibilitychange', () => this.clearInput());
+    win.matchMedia?.('(orientation: portrait)').addEventListener('change', () => this.clearInput());
+    win.matchMedia?.(TOUCH_PLAY_MEDIA).addEventListener('change', () => this.clearInput());
     this.doc.addEventListener('focusin', event => {
       if (event.target.closest?.(EDITABLE)) this.clearInput();
     });
+  }
 
-    const endPointer = event => {
-      if (this.pointers.delete(event.pointerId)) this.updateMovement();
-      if (this.drag?.id === event.pointerId) this.drag = null;
+  bindActionButtons() {
+    const selector = '[data-skill], [data-target], #character-jump, #character-mount';
+    const activate = button => {
+      if (button === this.mountButton) this.useMount();
+      else if (button.id === 'character-jump') this.jump();
+      else if (button.dataset.target) this.selectFromInput(button.dataset.target);
+      else this.useSkill(Number(button.dataset.skill));
     };
-    for (const pad of this.touch.querySelectorAll('[data-move]')) {
-      pad.addEventListener('pointerdown', event => {
-        if (!this.canInput() || this.state().paused || event.button !== 0) return;
-        event.preventDefault();
-        pad.setPointerCapture(event.pointerId);
-        this.pointers.set(event.pointerId, pad.dataset.move);
-        this.updateMovement();
-      });
-      for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) pad.addEventListener(type, endPointer);
-    }
+    this.panel.addEventListener('click', event => {
+      const button = event.target.closest(selector);
+      if (!button) return;
+      const lastTouch = this.touchActivations.get(button);
+      // A native click can follow the touch release. Keep keyboard and mouse clicks available.
+      if (event.detail && event.pointerType !== 'mouse' && lastTouch !== undefined && performance.now() - lastTouch < 800) return;
+      activate(button);
+    });
+    this.panel.addEventListener('pointerdown', event => {
+      const button = event.target.closest(selector);
+      if (event.pointerType !== 'touch' || !button || !this.canInput()) return;
+      event.preventDefault();
+      button.setPointerCapture(event.pointerId);
+      this.actionPointers.set(event.pointerId, button);
+    });
+    const finish = event => {
+      const button = this.actionPointers.get(event.pointerId);
+      if (!button) return;
+      this.actionPointers.delete(event.pointerId);
+      this.touchActivations.set(button, performance.now());
+      if (event.type === 'pointerup' && button.contains(this.doc.elementFromPoint(event.clientX, event.clientY))) {
+        activate(button);
+      }
+    };
+    for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) this.panel.addEventListener(type, finish);
+  }
+
+  bindStick() {
+    const stick = this.stick;
+    stick.addEventListener('pointerdown', event => {
+      if (event.button !== 0 || this.steer || !this.canInput() || this.state().paused) return;
+      event.preventDefault();
+      stick.setPointerCapture(event.pointerId);
+      const { left, top, width, height } = stick.getBoundingClientRect();
+      this.steer = { id: event.pointerId, x: left + width / 2, y: top + height / 2, radius: width * 0.35 };
+      stick.classList.add('engaged');
+      this.updateStick(event);
+    });
+    stick.addEventListener('pointermove', event => {
+      if (this.steer?.id === event.pointerId) this.updateStick(event);
+    });
+    const finish = event => {
+      if (this.steer?.id !== event.pointerId) return;
+      this.clearStick();
+      this.updateMovement();
+    };
+    for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) stick.addEventListener(type, finish);
+  }
+
+  updateStick(event) {
+    const steer = this.steer;
+    const x = event.clientX - steer.x, y = event.clientY - steer.y;
+    const distance = Math.hypot(x, y);
+    const tilt = Math.min(distance / steer.radius, 1);
+    const strength = Math.max(0, (tilt - TOUCH_DEAD_ZONE) / (1 - TOUCH_DEAD_ZONE));
+    const scale = strength / (distance || 1);
+    steer.forward = -y * scale;
+    steer.right = x * scale;
+    const travel = Math.max(1, distance / steer.radius);
+    this.stick.style.setProperty('--stick-x', `${x / travel}px`);
+    this.stick.style.setProperty('--stick-y', `${y / travel}px`);
+    this.updateMovement();
+  }
+
+  clearStick() {
+    if (!this.steer) return;
+    const { id } = this.steer;
+    this.steer = null;
+    this.stick.classList.remove('engaged');
+    this.stick.style.removeProperty('--stick-x');
+    this.stick.style.removeProperty('--stick-y');
+    releasePointer(this.stick, id);
+  }
+
+  bindAim() {
     this.canvas.addEventListener('contextmenu', event => {
       if (this.actor) event.preventDefault();
     });
     this.canvas.addEventListener('pointerdown', event => {
       if (!this.canSelect() || this.drag) return;
-      /* 入局后左键/右键拖动都转视角；左键轻点（位移 <5px）在抬起时仍算点选目标。 */
-      if (this.actor && (event.pointerType === 'touch' || event.button === 0 || event.button === 2)) {
+      const touch = event.pointerType === 'touch';
+      if (touch || this.actor && (event.button === 0 || event.button === 2)) {
         this.canvas.setPointerCapture(event.pointerId);
-        this.drag = { id: event.pointerId, x: event.clientX, y: event.clientY, distance: 0,
-          touch: event.pointerType === 'touch', button: event.button };
+        this.drag = { id: event.pointerId, x: event.clientX, y: event.clientY, distance: 0, touch, button: event.button };
       } else if (event.button === 0) this.selectFromInput('aim', event);
     });
     this.canvas.addEventListener('pointermove', event => {
       const drag = this.drag;
-      if (drag?.id !== event.pointerId || !this.canInput()) return;
+      if (drag?.id !== event.pointerId) return;
       const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
+      if (drag.touch && !drag.distance && Math.hypot(dx, dy) < TOUCH_DRAG_THRESHOLD) return;
       drag.x = event.clientX;
       drag.y = event.clientY;
       drag.distance += Math.hypot(dx, dy);
-      if (drag.touch && drag.distance < 5) return;
+      if (!this.canInput()) return;
       const { yaw, pitch } = this.sim.control;
       this.sim.aimControl((yaw - dx * 0.006) % (Math.PI * 2),
         Math.max(-CHASE_PITCH_LIMIT, Math.min(CHASE_PITCH_LIMIT, pitch - dy * 0.006)));
     });
     this.canvas.addEventListener('pointerup', event => {
-      if (this.drag?.id === event.pointerId && this.drag.distance < 5
-          && (this.drag.touch || this.drag.button === 0)) this.selectFromInput('aim', event);
-      endPointer(event);
+      const drag = this.drag;
+      if (drag?.id !== event.pointerId) return;
+      this.drag = null;
+      if (drag.touch ? !drag.distance && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < TOUCH_DRAG_THRESHOLD
+        : drag.button === 0 && drag.distance < 5) this.selectFromInput('aim', event);
     });
-    this.canvas.addEventListener('pointercancel', () => this.clearInput());
-    this.canvas.addEventListener('lostpointercapture', endPointer);
+    const finish = event => {
+      if (this.drag?.id === event.pointerId) this.drag = null;
+    };
+    this.canvas.addEventListener('pointercancel', finish);
+    this.canvas.addEventListener('lostpointercapture', finish);
   }
 
   canInput() {
@@ -115,21 +198,26 @@ export class CharacterControls {
   }
 
   canSelect() {
-    return this.watched && !this.doc.hidden && !this.doc.querySelector('#lineup-modal:not(.hidden), #result:not(.hidden)');
+    return this.watched && !this.state().blocked && !this.doc.hidden && !this.doc.querySelector(BLOCKING_PANEL);
   }
 
   handleSpace(event) {
     const { sim, playing, paused } = this.state();
     if (!playing || !sim?.controlledUnit()) return false;
-    if (this.canSelect() && !event.target.closest?.(EDITABLE) && !event.altKey && !event.ctrlKey && !event.metaKey) {
+    if (this.canSelect() && !event.target.closest?.(NATIVE_KEYS) && !event.altKey && !event.ctrlKey && !event.metaKey) {
       event.preventDefault();
       if (!event.repeat && !paused) sim.queueControlJump();
     }
     return true;
   }
 
+  jump() {
+    if (this.canInput() && !this.state().paused) this.sim.queueControlJump();
+  }
+
   onKeyDown(event) {
-    if (!this.canSelect() || event.target.closest?.(EDITABLE) || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (event.defaultPrevented || !this.canSelect() || event.target.closest?.(NATIVE_KEYS)
+        || event.altKey || event.ctrlKey || event.metaKey) return;
     const direction = DIRECTIONS[event.code];
     const target = { Tab: 'enemy', KeyQ: 'ally', KeyF: 'self' }[event.code];
     const number = /^(Digit|Numpad)([1-6])$/.exec(event.code);
@@ -145,16 +233,26 @@ export class CharacterControls {
   }
 
   updateMovement() {
-    const active = new Set(this.pointers.values());
-    for (const key of this.keys) active.add(DIRECTIONS[key]);
+    if (this.steer) {
+      this.sim?.setControlInput(this.steer.forward, this.steer.right, true);
+      return;
+    }
+    const active = new Set(Array.from(this.keys, key => DIRECTIONS[key]));
     this.sim?.setControlInput(Number(active.has('forward')) - Number(active.has('backward')),
       Number(active.has('right')) - Number(active.has('left')));
   }
 
   clearInput() {
     this.keys.clear();
-    this.pointers.clear();
+    this.clearStick();
+    const drag = this.drag;
     this.drag = null;
+    if (drag) releasePointer(this.canvas, drag.id);
+    for (const [id, button] of this.actionPointers) {
+      this.actionPointers.delete(id);
+      this.touchActivations.set(button, performance.now());
+      releasePointer(button, id);
+    }
     this.sim?.setControlInput(0, 0);
     const control = this.sim?.control;
     if (control) {
@@ -373,6 +471,7 @@ export class CharacterControls {
     this.button.setAttribute('aria-pressed', String(Boolean(actor)));
     this.panel.hidden = !actor;
     this.touch.hidden = !actor;
+    this.stage.closest?.('.wrap')?.toggleAttribute('data-controlled', Boolean(actor));
     this.healthHud.hidden = !watched;
     this.stage.classList.toggle('character-targeting', Boolean(watched));
     this.stage.classList.toggle('character-active', Boolean(actor));
