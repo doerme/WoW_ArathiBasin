@@ -612,6 +612,7 @@ var V3 = {
       viewportHeight: this.renderer.domElement.clientHeight,
       followed: chaseUnit ?? sim.unitById(this.followedUnitId),
       canSee,
+      waterDepthAt: sim.waterDepthAt,
     };
     const chasePose = this.figures.sync(units, sim.t, sim.elevationAt, sim.totems, chaseUnit, chaseLift, detailView);
     if (chasePose) {

@@ -119,8 +119,8 @@ function walkTo(sim, unit, goal, seconds = 30) {
 test('堡垒和哨塔的占地、门宽与通行楼层按各自尺寸生成', () => {
   const previousHeight = 2320 * previousScale;
   const scale = 2 * previousScale;
-  assert.deepEqual(frostpassBounds, { w: 2080 * scale, h: 3120 * scale });
-  const fortDimensions = { p: [240, 208], e: [308, 272] };
+  assert.deepEqual(frostpassBounds, { w: 2080 * scale, h: 3720 * scale });
+  const fortDimensions = { p: [240, 208], e: [336, 288] };
   for (const side of Frostpass.sides) {
     const { gate, hall } = forts[side];
     const authored = layout.forts[side];
@@ -189,7 +189,7 @@ test('谷底、复活高台、塔顶、堡垒大厅和西脊峰采用同一参�
 
 test('南坡冰原处于低洼谷地，实冰可通行且可从两端抵达', () => {
   const { blueLake, glacier } = layout;
-  const { x, y, halfWidth } = glacier;
+  const { x, y } = glacier;
   const neckY = layout.captainPosts.e.y;
   assert.ok(layout.valleySideWidthAt(blueLake.y, 1) > layout.valleySideWidthAt(neckY, 1) * 1.6);
   assert.ok(layout.valleySideWidthAt(blueLake.y, -1) < layout.valleySideWidthAt(blueLake.y, 1) * 0.7);
@@ -198,7 +198,8 @@ test('南坡冰原处于低洼谷地，实冰可通行且可从两端抵达', ()
   assert.equal(layout.glacierAt(x, y), 1);
   assert.equal(layout.glacierAt(layout.snowfield.x, layout.snowfield.y), 0);
   assert.ok(layout.canWalk(glacier, shelf) && layout.canWalk(shelf, glacier));
-  assert.ok(layout.groundAt(x, y) + 30 < layout.groundAt(x + halfWidth + 100, y));
+  const eastRidge = layout.valleyCenterAt(y) + layout.valleySideWidthAt(y, 1) + 65;
+  assert.ok(layout.groundAt(x, y) + 30 < layout.groundAt(eastRidge, y));
   const joint = { x: (x + blueLake.x) / 2, y: (y + blueLake.y) / 2 };
   for (const ice of [glacier, blueLake]) assert.ok(layout.iceFieldAt(ice, joint.x, joint.y) > 0.5);
   assert.ok(layout.canWalk(glacier, blueLake) && layout.canWalk(blueLake, glacier));
@@ -236,6 +237,33 @@ test('雪线木桥跨过冰溪，驿站与冰瀑之间可沿桥面双向行走',
   place(unit, a);
   walkTo(sim, unit, b);
   walkTo(sim, unit, a);
+});
+
+test('沉冰谷越过原地图南界，两岸道路相通，驿堡与工坊墙体阻挡直穿', () => {
+  const { lowerBasin, lowerBasinRoads: [west, east], ridgeLodge, stoneWorkshop } = layout;
+  assert.ok(lowerBasin.y > 3120);
+  assert.equal(layout.iceFieldAt(lowerBasin, lowerBasin.x, lowerBasin.y), 1);
+  assert.equal(west[0], east[0]);
+  assert.equal(west.at(-1), east.at(-1));
+  const iceElevation = layout.groundAt(lowerBasin.x, lowerBasin.y);
+  for (const { spawn } of Object.values(layout.forts)) {
+    const route = layout.routeBetween(spawn, lowerBasin, undefined, true);
+    assert.equal(route.at(-1), lowerBasin);
+    assert.ok(route.includes(layout.snowlineBridge.b));
+  }
+  for (const shore of [west, east]) {
+    const bank = shore[4];
+    assert.ok(layout.groundAt(bank.x, bank.y) > iceElevation + 15);
+    assert.ok(layout.canWalk(lowerBasin, bank) && layout.canWalk(bank, lowerBasin));
+  }
+  for (const house of [ridgeLodge, stoneWorkshop]) {
+    const { bounds, x, y, base } = house;
+    const entryX = x > lowerBasin.x ? bounds.minX - 14 : bounds.maxX + 14;
+    const entry = { x: entryX, y };
+    assert.ok(layout.routeBetween(layout.forts.e.spawn, entry, undefined, true).length, house.name);
+    assert.equal(layout.canWalk(entry, house), false, house.name);
+    assert.equal(layout.sight(entryX, y, base + 10, x, y, base + 10), false, house.name);
+  }
 });
 
 test('风凇战场平原可横纵穿行并连到西缘台地和南坡', () => {

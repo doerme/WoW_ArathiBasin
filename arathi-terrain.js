@@ -839,11 +839,12 @@ function buildElevationGrid() {
       if (channel < 1 || inLakeWater(x, y)) {
         elevation = WATER_LEVEL - riverDepth(x, y);
       } else {
-        if (!inIsland(x, y) && !onBridgePad(x, y) && !onBridgeAt(x, y)) {
-          const shore = waterK(x, y);
-          if (shore >= 1 && shore < 1.1) {
-            elevation = WATER_LEVEL + (elevation - WATER_LEVEL) * smoothElevation((shore - 1) / 0.1);
-          }
+        // 两侧沙滩像外岸一样平滑接到水面，避免高程网格在上岸处形成窄陡坎。
+        const island = islandK(x, y);
+        const shore = island > 1 ? waterK(x, y) - 1 : 1 - island;
+        if (shore >= 0 && shore < 0.1 && (island > 1 || beachAt(x, y))
+            && !onBridgePad(x, y) && !onBridgeAt(x, y)) {
+          elevation = WATER_LEVEL + (elevation - WATER_LEVEL) * smoothElevation(shore / 0.1);
         }
         if (channel < 5) {
           const bankDistance = (channel - 1) * farmChannelAt(x).half;
@@ -924,7 +925,6 @@ function arathiSteepGround(x, y) {
 }
 
 function arathiGroundBlock(x, y, tx, ty, layer, nextLayer) {
-  if (deepWaterAt(tx, ty)) return 'deep-water';
   if (layer !== 'r' && nextLayer !== 'r' && layer !== nextLayer) {
     return nextLayer < layer ? 'drop' : 'cliff';
   }
@@ -944,7 +944,7 @@ function arathiGroundBlock(x, y, tx, ty, layer, nextLayer) {
   return arathiSteepGround(tx, ty) ? 'slope' : null;
 }
 
-function traceArathiGround(x, y, tx, ty, gatesClosed = false) {
+function traceArathiGround(x, y, tx, ty, gatesClosed = false, wadingOnly = false) {
   const dx = tx - x, dy = ty - y, length = Math.hypot(dx, dy);
   if (length === 0) return { x, y, block: null };
   let wallT = Infinity;
@@ -959,7 +959,7 @@ function traceArathiGround(x, y, tx, ty, gatesClosed = false) {
     const limit = Math.min(i / steps, wallStop);
     const nx = x + dx * limit, ny = y + dy * limit;
     const nextLayer = heightAt(nx, ny);
-    const block = arathiGroundBlock(px, py, nx, ny, layer, nextLayer);
+    const block = wadingOnly && deepWaterAt(nx, ny) ? 'deep-water' : arathiGroundBlock(px, py, nx, ny, layer, nextLayer);
     if (block) return { x: px, y: py, block, downhill: block === 'drop'
       || block === 'slope' && surfaceElevationAt(nx, ny) < surfaceElevationAt(px, py) };
     if (limit === wallStop) return { x: nx, y: ny, block: 'wall' };
@@ -969,7 +969,7 @@ function traceArathiGround(x, y, tx, ty, gatesClosed = false) {
 }
 
 function arathiCanStand(x, y) {
-  return !deepWaterAt(x, y) && !arathiSteepGround(x, y) && !arathiWallOnSegment(x, y, x, y);
+  return !arathiSteepGround(x, y) && !arathiWallOnSegment(x, y, x, y);
 }
 
 function arathiDropLanding(x, y, tx, ty) {
@@ -980,7 +980,6 @@ function arathiDropLanding(x, y, tx, ty) {
   let lower = null;
   for (let i = 1; i <= steps; i++) {
     const nx = x + dx * i / steps, ny = y + dy * i / steps;
-    if (deepWaterAt(nx, ny)) return null;
     const next = heightAt(nx, ny);
     if (next === 'r' || next > layer || (lower !== null && next !== lower)) return null;
     if (next === layer) continue;
@@ -1069,8 +1068,8 @@ const ArathiMap = (() => {
       y: WATER.cy + Math.sin(angle) * WATER.ib * radius };
   }).filter(point => inRiver(point.x, point.y) && arathiCanStand(point.x, point.y)).map(worldPoint);
 
-  const trace = (x, y, tx, ty, gatesClosed) =>
-    traceArathiGround(toLayout(x), toLayout(y), toLayout(tx), toLayout(ty), gatesClosed);
+  const trace = (x, y, tx, ty, gatesClosed, wadingOnly) =>
+    traceArathiGround(toLayout(x), toLayout(y), toLayout(tx), toLayout(ty), gatesClosed, wadingOnly);
   const findDrop = sampleSegment(arathiDropLanding);
   const readBridgeRoute = sampleSegment(bridgeRoute);
   return {
@@ -1105,6 +1104,8 @@ const ArathiMap = (() => {
     blobIdAt: samplePoint(blobIdAt),
     inWater: samplePoint(inRiver),
     deepWaterAt: samplePoint(deepWaterAt),
+    waterDepthAt: samplePoint((x, y) => inRiver(x, y)
+      ? toWorld(Math.max(0, WATER_LEVEL - terrainElevationAt(x, y))) : 0),
     inIsland: samplePoint(inIsland),
     beachAt: samplePoint(beachAt),
     shorePoint: samplePoint((x, y) => worldPoint(waterShorePoint(x, y))),
@@ -1126,7 +1127,7 @@ const ArathiMap = (() => {
         toLayout(tx), toLayout(ty), toLayout(targetElevation));
     },
     canStand: samplePoint(arathiCanStand),
-    clearSegment: (a, b) => !trace(a.x, a.y, b.x, b.y).block,
+    clearSegment: (a, b, { wadingOnly } = {}) => !trace(a.x, a.y, b.x, b.y, false, wadingOnly).block,
     traceGround: (x, y, tx, ty, gatesClosed) => worldPoint(trace(x, y, tx, ty, gatesClosed)),
     dropLanding(x, y, tx, ty) {
       const landing = findDrop(x, y, tx, ty);

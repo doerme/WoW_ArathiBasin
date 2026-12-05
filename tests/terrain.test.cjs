@@ -136,7 +136,6 @@ function walkTo(side, from, target, radius, hostileIsland = false, visit) {
   for (let tick = 1; tick <= timeLimit / dt; tick++) {
     Sim.t = tick * dt;
     Sim.moveTo(unit, target.x, target.y, dt);
-    assert.ok(!ArathiMap.deepWaterAt(unit.x, unit.y), 'AI 进入深水');
     if (hostileIsland) {
       assert.ok(!ArathiMap.inIsland(unit.x, unit.y) && !inRiver(unit.x, unit.y), 'AI 偏离外岸绕行路线');
     }
@@ -188,7 +187,7 @@ test('南北木桥从外岸到铁匠铺连续上升，桥面两端与地面齐�
   }
 });
 
-test('农场与矿洞之间的桥跨过实际河床，两侧浅水仍可上岸', () => {
+test('农场与矿洞之间的桥跨过实际河床，支流深水可游到对岸', () => {
   const bridge = ArathiMap.bridges.find(bridge => bridge.channel);
   const { x1, y1, x2, y2 } = bridge;
   const north = { x: x1, y: y1 }, south = { x: x2, y: y2 };
@@ -200,13 +199,32 @@ test('农场与矿洞之间的桥跨过实际河床，两侧浅水仍可上岸',
   assert.equal(ArathiMap.onBridgeAt(x, y), bridge);
   assert.ok(terrainElevationAt(x, y) < WATER_LEVEL && surfaceElevationAt(x, y) > WATER_LEVEL);
   assert.ok(!inRiver(x, y));
+  assert.equal(ArathiMap.waterDepthAt(x, y), 0);
   assert.ok(ArathiMap.clearSegment(north, south) && ArathiMap.clearSegment(south, north));
 
   const shallows = world(1300, 763), deep = world(1300, 734);
   assert.ok(inRiver(shallows.x, shallows.y) && !ArathiMap.deepWaterAt(shallows.x, shallows.y));
-  assert.equal(ArathiMap.traceGround(shallows.x, shallows.y, deep.x, deep.y).block, 'deep-water');
-  const bank = waterShorePoint(shallows.x, shallows.y);
-  assert.ok(!inRiver(bank.x, bank.y) && ArathiMap.clearSegment(shallows, bank));
+  assert.ok(ArathiMap.deepWaterAt(deep.x, deep.y));
+  assert.ok(ArathiMap.waterDepthAt(deep.x, deep.y) > ArathiMap.waterDepthAt(shallows.x, shallows.y));
+  assert.ok(ArathiMap.clearSegment(shallows, deep));
+  const bank = waterShorePoint(deep.x, deep.y);
+  assert.ok(!inRiver(bank.x, bank.y) && ArathiMap.clearSegment(deep, bank));
+});
+
+test('阿拉希 AI 在桥较近时走桥，水路更短时可游过支流或登岛', () => {
+  for (const [from, to, swim] of [
+    [world(1300, 650), world(1300, 806), false],
+    [world(1360, 660), world(1360, 851), true],
+    [world(1095, 570), world(936, 570), true],
+  ]) {
+    let crossedDeepWater = false, crossedBridge = false;
+    walkTo('p', from, to, 1, false, unit => {
+      crossedDeepWater ||= ArathiMap.deepWaterAt(unit.x, unit.y);
+      crossedBridge ||= ArathiMap.onBridgeAt(unit.x, unit.y)?.channel === true;
+    });
+    assert.equal(crossedDeepWater, swim);
+    assert.equal(crossedBridge, !swim);
+  }
 });
 
 test('湖心敌占时 AI 仍能沿支流桥双向增援农场和矿洞', () => {
@@ -291,7 +309,7 @@ test('铁匠铺近接马厩和农场，敌占湖心时两条对角路线可从�
   }
 });
 
-test('伐木场上下坡、矿洞坡口和浅水采用对应的移动代价', () => {
+test('伐木场上下坡、矿洞坡口和深浅水域采用对应的移动代价', () => {
   function move(start, dx, dy) {
     Sim.reset();
     const unit = Sim.add('p', 'melee', 'steady', null, 'warrior');
@@ -305,10 +323,13 @@ test('伐木场上下坡、矿洞坡口和浅水采用对应的移动代价', ()
   const mine = RAMPS.find(r => r.region === 'pit');
   const middle = ramp => ({ x: (ramp.x1 + ramp.x2) / 2, y: (ramp.y1 + ramp.y2) / 2 });
   const nearShore = { x: WATER.cx + WATER.oa * waterOutline(0) * 0.96, y: WATER.cy };
+  const deep = world(985, 570);
   assert.ok(inRiver(nearShore.x, nearShore.y) && !ArathiMap.deepWaterAt(nearShore.x, nearShore.y));
+  assert.ok(ArathiMap.deepWaterAt(deep.x, deep.y));
   for (const [distance, cost] of [
     [move(middle(mill), 0, 25), 1.4], [move(middle(mill), 0, -25), 0.8],
     [move(middle(mine), 0, 25), 1.2], [move(nearShore, -25, 0), 1.5],
+    [move(deep, -25, 0), 1.5],
   ]) {
     assert.ok(Math.abs(distance - flat / cost) < 1e-8, '代价 ' + cost);
   }
@@ -332,6 +353,9 @@ test('开局从基地出生，阵亡按通行路线选择可用墓地，基地�
   objective('st').owner = 'e';
   assert.equal(Sim.graveyardAt('p', p.x, p.y), 'p');
   assert.equal(Sim.graveyardAt('e', e.x, e.y), 'e');
+  const deep = world(1300, 734);
+  assert.ok(ArathiMap.deepWaterAt(deep.x, deep.y));
+  assert.equal(Sim.graveyardAt('p', deep.x, deep.y), 'farm');
 });
 
 test('七处墓地均在可通行地面，复活波落在墓地中心周围', () => {

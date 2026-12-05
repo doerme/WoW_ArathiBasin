@@ -84,6 +84,8 @@ export const captainPosts = Object.fromEntries(Object.entries(layout.captainPost
   side, worldPoint(post, { range: post.range * frostpassScale, bounds: worldBounds(post.bounds) }),
 ]));
 export const landmarks = layout.landmarks.map(site => worldPoint(site));
+export const southBuildingViews = layout.southBuildings.map(({ id, name, x, y }) =>
+  worldPoint({ id, name, x, y }, { cameraBuilding: id }));
 export const ridgeRedoubt = worldPoint(layout.ridgeRedoubt.yard, {
   id: layout.ridgeRedoubt.id, name: layout.ridgeRedoubt.name, cameraBuilding: layout.ridgeRedoubt.id,
 });

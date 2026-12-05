@@ -7,7 +7,7 @@
    各稳定占领的据点每秒产出 5 点资源。
    复活每 10 秒一波。基地和稳定占领的墓地按到阵亡处的通行代价比较。
    墓地失守时，等待队列统一从原墓地改派，沿用同一波倒计时。
-   行军沿桥或外岸小道进行，浅水减速，深水阻挡移动。
+   行军可沿桥、走外岸小道或游泳。水中移速为平地步行的三分之二。
    ========================================================== */
 
 var CAP_NEUTRAL = 3.6;
@@ -24,7 +24,7 @@ const ARATHI_WOTLK_SUPPLY_RESPAWN = { heal: 20, dmg: 120, spd: 150 };
 function walkingSpeedFactor(unit, dx, dy, layer) {
   const { x, y } = unit;
   if (ArathiMap.inWater(x, y)) {
-    // 共用移速在水中跳过了平地步行系数，浅滩代价仍以步行速度为基准。
+    // 共用移速在水中跳过了步行系数，游泳仍以步行速度为基准。
     const footSpeed = unit.role && !unit.npc ? FOOT_SPEED : 1;
     return footSpeed / ARATHI_WATER_COST;
   }
@@ -82,9 +82,9 @@ function fallDamageAtHeight(cls, height) {
 
 function arathiObstacleRoute(unit, goal, waypoints, avoidLake = false) {
   const near = waypoints ?? ArathiMap.detourPoints.filter(point => dist(point.x, point.y, unit.x, unit.y) < 145 * ARATHI_SCALE);
-  const allowShallows = !avoidLake && (ArathiMap.inWater(unit.x, unit.y) || ArathiMap.inWater(goal.x, goal.y));
+  const allowWater = !avoidLake && (ArathiMap.inWater(unit.x, unit.y) || ArathiMap.inWater(goal.x, goal.y));
   const crossesWater = avoidLake ? ArathiMap.crossesLakeOrBridge : ArathiMap.crossesWater;
-  const canConnect = (a, b) => (allowShallows || !crossesWater(a.x, a.y, b.x, b.y))
+  const canConnect = (a, b) => (allowWater || !crossesWater(a.x, a.y, b.x, b.y))
     && ArathiMap.clearSegment(a, b);
   const points = [unit, ...near, goal];
   const last = points.length - 1;
@@ -115,9 +115,18 @@ function arathiObstacleRoute(unit, goal, waypoints, avoidLake = false) {
   return [];
 }
 
-// 把徒步路线换算成等效平地距离，坡道和浅水沿用行军代价。
-function arathiGroundCost(from, to) {
-  if (!ArathiMap.clearSegment(from, to)) return Infinity;
+function arathiPathLength(from, path) {
+  let length = 0;
+  for (const point of path) {
+    length += dist(from.x, from.y, point.x, point.y);
+    from = point;
+  }
+  return length;
+}
+
+// 把路线换算成等效平地距离，沿途计入坡度和游泳减速。
+function arathiGroundCost(from, to, options) {
+  if (!ArathiMap.clearSegment(from, to, options)) return Infinity;
   const dx = to.x - from.x, dy = to.y - from.y;
   const length = Math.hypot(dx, dy);
   if (!length) return 0;
@@ -132,6 +141,9 @@ function arathiGroundCost(from, to) {
   return cost;
 }
 
+// 墓地距离仍按可步行的路线计算，允许涉浅水。
+const arathiGraveyardCost = (from, to) => arathiGroundCost(from, to, { wadingOnly: true });
+
 let arathiGraveyardRoutes;
 function buildArathiGraveyardRoutes() {
   const { graveyards, detourPoints, bridges, islandShallows } = ArathiMap;
@@ -145,9 +157,9 @@ function buildArathiGraveyardRoutes() {
     for (let to = from + 1; to < points.length; to++) {
       const a = points[from], b = points[to];
       if (dist(a.x, a.y, b.x, b.y) > 320 * ARATHI_SCALE) continue;
-      const forward = arathiGroundCost(a, b);
+      const forward = arathiGraveyardCost(a, b);
       if (Number.isFinite(forward)) links[from].push({ to, cost: forward });
-      const reverse = arathiGroundCost(b, a);
+      const reverse = arathiGraveyardCost(b, a);
       if (Number.isFinite(reverse)) links[to].push({ to: from, cost: reverse });
     }
   }
@@ -175,6 +187,8 @@ function buildArathiGraveyardRoutes() {
 function closestArathiGraveyard(ids, destination) {
   if (ids.length === 1) return ids[0];
   const { points, fromGraveyard } = arathiGraveyardRoutes;
+  // 阵亡点在深水时，最后一段按可游到的距离计算。
+  const costToBody = ArathiMap.deepWaterAt(destination.x, destination.y) ? arathiGroundCost : arathiGraveyardCost;
   let closest = ids[0], best = Infinity;
   for (let i = 0; i < points.length; i++) {
     let id = closest, approach = best;
@@ -183,7 +197,7 @@ function closestArathiGraveyard(ids, destination) {
       if (cost < approach) { id = candidate; approach = cost; }
     }
     if (approach >= best) continue;
-    const total = approach + arathiGroundCost(points[i], destination);
+    const total = approach + costToBody(points[i], destination);
     if (total < best) { closest = id; best = total; }
   }
   return closest;
@@ -202,6 +216,7 @@ var ArathiRules = {
   startingScore(opts) { return opts.headP || 0; },
   home(side) { return ArathiMap.bases[side]; },
   inWater: ArathiMap.inWater,
+  waterDepthAt: ArathiMap.waterDepthAt,
   layerAt: ArathiMap.layerAt,
   elevationAt: ArathiMap.elevationAt,
   groundAt: ArathiMap.groundAt,
@@ -265,6 +280,7 @@ var ArathiRules = {
     const landing = knockback && step.downhill ? ArathiMap.dropLanding(unit.x, unit.y, x, y) : null;
     unit.x = (landing || step).x;
     unit.y = (landing || step).y;
+    if ((unit.mounted || unit.mountCastUntil) && ArathiMap.inWater(unit.x, unit.y)) this.dismount(unit);
     unit.h = ArathiMap.layerAt(unit.x, unit.y);
     unit.arathiDetour = null;
   },
@@ -1224,7 +1240,7 @@ var ArathiRules = {
       .filter(point => ArathiMap.canStand(point.x, point.y) && !ArathiMap.inWater(point.x, point.y));
     exits.sort((a, b) => dist(u.x, u.y, a.x, a.y) - dist(u.x, u.y, b.x, b.y));
     let point = exits.find(exit => ArathiMap.clearSegment(u, exit));
-    // 内侧浅滩沿岛岸接回沙滩或桥，不走外岸的深水捷径。
+    // 直线被崖壁挡住时，沿岛岸绕到可上岸的缺口或桥头。
     if (!point) {
       for (const exit of exits) {
         [point] = arathiObstacleRoute(u, exit, ArathiMap.islandShallows);
@@ -1820,20 +1836,21 @@ var ArathiRules = {
       || (bsNode.capSide && bsNode.capSide !== u.side)
       || (bsNode.alarmN[foeSide] >= 3 && this.t < bsNode.alarmAt[foeSide] + 6));
     const stayOnBank = hostileIsland && ArathiMap.crossesLakeOrBridge(u.x, u.y, tx, ty);
-    if (!stayOnBank && !crossesIsland && !ArathiMap.crossesWater(u.x, u.y, tx, ty)) return { ...target, water: false };
+    const crossesWater = ArathiMap.inWater(tx, ty) || ArathiMap.crossesWater(u.x, u.y, tx, ty);
+    if (!stayOnBank && !crossesIsland && !crossesWater) return { ...target, water: false };
 
     const targetBridge = ArathiMap.onBridgeAt(tx, ty);
     const reachIslandBridge = targetBridge && !targetBridge.channel;
     const r = ArathiMap.bridgeRoute(u.x, u.y, tx, ty);
-    if (!fromIsland && !toIsland && (stayOnBank || !r || reachIslandBridge)) {
-      const [waypoint] = arathiObstacleRoute(u, target, ArathiMap.shoreTrail, !reachIslandBridge);
-      if (waypoint) return { ...waypoint, water: false };
-    }
-    const shallowCost = dist(u.x, u.y, tx, ty) * ARATHI_WATER_COST;
-    if (!mustBridge && !fromIsland && !toIsland && !crossesIsland && !targetBridge
-        && (!r || shallowCost < r.cost) && ArathiMap.clearSegment(u, target)) {
+    const shorePath = !fromIsland && !toIsland && (stayOnBank || !r || reachIslandBridge)
+      ? arathiObstacleRoute(u, target, ArathiMap.shoreTrail, !reachIslandBridge) : [];
+    const dryCost = shorePath.length ? arathiPathLength(u, shorePath) : r?.cost ?? Infinity;
+    if (!mustBridge && !stayOnBank && !crossesIsland && !targetBridge && crossesWater
+        && arathiGroundCost(u, target) < dryCost) {
       return { ...target, water: true };
     }
+    if (shorePath.length) return { ...shorePath[0], water: false };
+
     if (!r) {
       // 沿岸找得到的桥头，比较实际的绕行距离。
       let next = null, bestCost = Infinity;
@@ -1843,11 +1860,7 @@ var ArathiRules = {
           if (ArathiMap.inIsland(p.x, p.y) !== fromIsland) continue;
           const path = fromIsland ? [p] : arathiObstacleRoute(u, p, ArathiMap.shoreTrail);
           if (!path.length) continue;
-          let cost = 0, previous = u;
-          for (const point of path) {
-            cost += dist(previous.x, previous.y, point.x, point.y);
-            previous = point;
-          }
+          const cost = arathiPathLength(u, path);
           if (cost >= bestCost) continue;
           bestCost = cost;
           next = path[0];
@@ -1888,7 +1901,7 @@ var ArathiRules = {
     return this.isUrgent(u);
   },
 
-  /* 浅水落地免伤，负伤者沿崖边绕行，避免下水后被追上。 */
+  /* 落水免伤，负伤的 AI 沿崖边绕行，避免下水后被追上。 */
   canDive(u) {
     if (fallDamageFor(u.cls) <= 0) return true;
     return u.hp / u.maxHp >= FALL_MIN_HP;
@@ -1975,7 +1988,7 @@ var ArathiRules = {
              2) 目标不在这条坡道的层上 —— 先回平地那头
              3) 都不是（跨层且没有平地头，理论上不会发生）—— 去远的那头 */
         let goal, back;
-        // 沙滩坡的下端接浅水，去外岸要回岛上走桥。
+        // 已在沙滩坡上的单位去外岸时先回岛上走桥。
         if ((rp.bay && targetOnMainland) || (h1 !== 'r' && h1 === rp.z1 && tb && tb === b1)) {
           goal = p1; back = p2;
         }
@@ -2006,11 +2019,10 @@ var ArathiRules = {
     const b0 = ArathiMap.blobIdAt(u.x, u.y), b1 = ArathiMap.blobIdAt(tx, ty);
     const crossBlob = b0 && b1 && b0 !== b1;
 
-    /* 沙滩是个三面崖、一面向水的口袋：从滩上要去岛外任何地方，
-       唯一的陆路是先爬那条短坡回到台地。直接抄直线会被崖壁抵住，
-       然后在滩上原地磨到死（以前整座岛是实心高台，没这个问题）。 */
+    // 沙滩可直接游向外岸，隔着崖壁或需要走陆路时先沿短坡回到台地。
     const onBeach = ArathiMap.inIsland(u.x, u.y) && h0 === 0;
-    if (onBeach && targetOnMainland) {
+    if (onBeach && targetOnMainland
+        && (this.t < (u.dryUntil || 0) || !ArathiMap.clearSegment(u, { x: tx, y: ty }))) {
       const r = this.bestRamp(0, 1, u.x, u.y, ArathiMap.water.cx, ArathiMap.water.cy, u.lastRamp, true);
       if (r) {
         const top = r.far;         // 台地那一头
@@ -2155,19 +2167,20 @@ var ArathiRules = {
       // 抵墙时舍入误差可能产生极小位移，视作未移动，让寻路开始绕墙。
       if (moved <= 1e-6) return false;
       u.x = x; u.y = y;
-      if (u.mounted && ArathiMap.inWater(x, y)) this.dismount(u);
+      if ((u.mounted || u.mountCastUntil) && ArathiMap.inWater(x, y)) this.dismount(u);
       u.moving = true;
       u.walk = (u.walk || 0) + moved / 24;
       return true;
     };
 
-    if (allowDrop && step.downhill && (dropOK || this.canDive(u))) {
+    const diveOK = step.downhill && (manual || this.canDive(u));
+    if (allowDrop && step.downhill && (dropOK || diveOK)) {
       const reach = Math.min(30 * ARATHI_SCALE, d) / d;
       const landing = ArathiMap.dropLanding(u.x, u.y, u.x + dx * reach, u.y + dy * reach);
       if (landing) {
         const height = dropHeight(u.x, u.y, landing.x, landing.y);
         const wet = ArathiMap.inWater(landing.x, landing.y);
-        if (wet ? this.canDive(u) : dropOK && this.canRiskDrop(u, height)) {
+        if (wet ? diveOK : dropOK && this.canRiskDrop(u, height)) {
           advance(landing.x, landing.y);
           u.face = dx >= 0 ? 1 : -1;
           this.dropDown(u, wet, height);

@@ -181,7 +181,7 @@ function drawStowedWeapon(rig, batch, pose, root, type, item, side, width, backD
 }
 
 function drawArm(rig, batch, pose, root, side, stride, loadout, motion, mounted, stowed,
-  eatLift, eatingTime, width, color, team, skin, outfit, twoHanded, ranged, mainType, handGlow, release) {
+  eatLift, eatingTime, width, color, team, skin, outfit, twoHanded, ranged, mainType, handGlow, release, swim) {
   const dragon = Boolean(skin);
   const upper = dragon ? 4.22 : 4.24;
   const lower = dragon ? 4.28 : 4.0;
@@ -196,15 +196,17 @@ function drawArm(rig, batch, pose, root, side, stride, loadout, motion, mounted,
       : -side * stride * 0.36 * (1 - attack) - attack * 1.10;
   const bend = mounted ? -0.60 : eatingTime ? -0.65 - eatLift * 0.42
     : -0.12 - attack * 0.36 - Math.max(0, side * stride) * 0.16 * (1 - attack);
-  const charge = release?.charge ?? (stowed && !mounted ? 1 : 0);
+  const charge = release?.charge ?? (stowed && !mounted && !swim ? 1 : 0);
   const lift = side === 1 ? release?.lift ?? 0 : 0;
   if (twoHanded) {
     pose.gripArm(root, side, shoulderX, shoulderY, 0.04, upper, lower, ranged);
   } else {
+    const armPitch = MathUtils.lerp(pitch, -0.62 - side * stride * 1.08, swim);
+    const elbowPitch = MathUtils.lerp(bend, -0.52 + side * stride * 0.37, swim);
     const upperArm = pose.place('shoulder', root, shoulderX, shoulderY, attack * 0.8,
-      MathUtils.lerp(MathUtils.lerp(pitch, -0.82, charge), -1.93, lift),
-      side * (0.14 + arc * 0.31) + 0.16 * lift, side * arc * 0.92 - 0.15 * lift);
-    pose.place('elbow', upperArm, 0, -upper, 0, MathUtils.lerp(MathUtils.lerp(bend, -0.88, charge), -0.96, lift));
+      MathUtils.lerp(MathUtils.lerp(armPitch, -0.82, charge), -1.93, lift),
+      side * (0.14 + swim * 0.33 + arc * 0.31) + 0.16 * lift, side * arc * 0.92 - 0.15 * lift);
+    pose.place('elbow', upperArm, 0, -upper, 0, MathUtils.lerp(MathUtils.lerp(elbowPitch, -0.88, charge), -0.96, lift));
   }
   const arm = pose.bones.shoulder.matrixWorld;
   const forearm = pose.bones.elbow.matrixWorld;
@@ -249,7 +251,7 @@ function drawArm(rig, batch, pose, root, side, stride, loadout, motion, mounted,
 }
 
 export function drawBiped(rig, batch, unit, form, stride, casting, loadout, motion, team, color,
-  outfit = EMPTY_OUTFIT, mounted = false, eatingTime = 0, mounting = false, handGlow = null, release = null) {
+  outfit = EMPTY_OUTFIT, mounted = false, eatingTime = 0, mounting = false, handGlow = null, release = null, swim = 0) {
   const pose = rig.biped;
   const root = rig.root.matrix;
   const dragon = form === 'dracthyr';
@@ -276,7 +278,7 @@ export function drawBiped(rig, batch, unit, form, stride, casting, loadout, moti
 
   const mainType = loadout.main?.model ?? loadout.weapon ?? loadout.grip;
   const heavy = loadout.grip === 'twoHanded';
-  const stowed = casting || release || mounting || mounted;
+  const stowed = casting || release || mounting || mounted || swim > 0.45;
   const twoHanded = !stowed && !eatingTime && (heavy || mainType === 'staff' && motion.reach > 0);
   const ranged = mainType === 'crossbow' || mainType === 'gun';
   if (stowed) {
@@ -295,6 +297,6 @@ export function drawBiped(rig, batch, unit, form, stride, casting, loadout, moti
   for (const side of [-1, 1]) {
     drawLeg(rig, batch, pose, root, side, stride, mounted, eatingTime, width, clothing, skin, outfit, robe);
     drawArm(rig, batch, pose, root, side, stride, loadout, motion, mounted, stowed,
-      eatLift, eatingTime, width, undershirt, team, skin, outfit, twoHanded, ranged, mainType, handGlow, release);
+      eatLift, eatingTime, width, undershirt, team, skin, outfit, twoHanded, ranged, mainType, handGlow, release, swim);
   }
 }

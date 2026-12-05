@@ -1,10 +1,11 @@
 import * as THREE from '../lib/three/three.module.min.js';
 import {
   beveledFootprint, blueLake, bridgeDeckAt, bridgePoint, captainPosts, cirqueHamlet, cirqueIce, contains, containsBeveled,
-  elevationAt, forts, frostpassBounds, frostPoolAt, glacier, groundAt, hamlets, iceBasins, iceCenterAt, iceFieldAt, iceFields, landmarks,
-  ledgeBoardwalk, mineEntrances, mineFloorAt, mineInteriors,
+  elevationAt, forts, frostpassBounds, frostPoolAt, glacier, groundAt, hamlets, houses, iceBasins, iceCenterAt, iceFieldAt,
+  iceFields, landmarks, ledgeBoardwalk, lowerBasin, lowerBasinRoads, mineEntrances, mineFloorAt, mineInteriors,
   northBridge, northBridgePoint, northBunkers, objectives, passes, pineGorgeRoad, plainSouthSlope, plainTerrace,
-  playableBounds, reliefNoise, ridgeRedoubt, rimeFalls, roadSegments, shaleHamlet, snowfield, snowfieldAt, snowlineBridge, southRampRoad,
+  playableBounds, reliefNoise, ridgeLodge, ridgeRedoubt, rimeFalls, roadSegments, shaleHamlet, snowfield, snowfieldAt,
+  snowlineBridge, southRampRoad, stoneWorkshop,
   terrainElevationAt as sceneryElevation, towerBuildings,
   valleyCenterAt, valleySideWidthAt, westSummit,
 } from './frostpass-layout.js';
@@ -27,7 +28,6 @@ const lerp = THREE.MathUtils.lerp;
 const woodline = glacier.y - glacier.halfLength - 105;
 const [, ridgeShelf] = landmarks;
 const mines = Object.values(mineInteriors);
-const houses = hamlets.flatMap(hamlet => hamlet.houses);
 const roofSnowCover = 0.74;
 const hipRidge = 0.26;
 const hipSnowDepth = 2 * (hipRidge + (0.5 - hipRidge) * roofSnowCover);
@@ -250,8 +250,8 @@ function iceSurfaceTexture() {
       minZ: Math.min(...fields.map(field => field.y - field.halfLength * 1.1 - 5)),
       maxZ: Math.max(...fields.map(field => field.y + field.halfLength * 1.1 + 5)),
     };
-    return { ...limits, fields, baseTint: index === 0 ? 0.21 : 0.28,
-      seamAt: iceSeams(limits, index === 0 ? 34 : 26, 9134 + index * 731) };
+    return { ...limits, fields, baseTint: [0.21, 0.28, 0.20][index],
+      seamAt: iceSeams(limits, [39, 26, 44][index], 9134 + index * 731) };
   });
   const minX = Math.floor(Math.min(...layers.map(layer => layer.minX)));
   const minZ = Math.floor(Math.min(...layers.map(layer => layer.minZ)));
@@ -468,6 +468,8 @@ function buildAlpineScenery(subject, camps) {
     [-1, 2035, 95, 132, 71, 730], [1, 2189, 87, 151, 65, 1333],
     [-1, 2329, 98, 139, 60, 682], [1, 2424, 76, 109, 58, 1080],
     [-1, 2613, 94, 122, 61], [1, 2704, 95, 117, 63], [-1, 2841, 83, 128, 60],
+    [-1, 3080, 85, 124, 73], [-1, 3332, 81, 145, 80, 784], [1, 3338, 77, 147, 86, 1518],
+    [1, 3468, 94, 113, 65], [-1, 3487, 79, 105, 67, 967],
   ];
   for (const [side, center, rx, rz, count, shore] of groves) {
     const south = center > woodline;
@@ -568,6 +570,8 @@ function buildOutcrops(root) {
     [806, 1998, 82, 73, 100, -0.33], [1448, 2049, 94, 73, 103, 0.35],
     [591, 2241, 89, 62, 98, 0.19], [1290, 2280, 78, 73, 80, -0.35],
     [604, 2703, 83, 73, 97, 0.16], [1057, 2801, 70, 67, 91, -0.36],
+    [762, 3095, 67, 59, 93, 0.22], [1382, 3078, 76, 64, 95, -0.42],
+    [1571, 3310, 97, 90, 99, 0.27], [917, 3494, 69, 48, 83, -0.43],
   ]) {
     if (onRoad(x, z, 12) > 0.12 || snowfieldAt(x, z) > 0.16
         || iceFields.some(field => iceFieldAt(field, x, z) > 0.3)
@@ -641,6 +645,15 @@ function cirqueViewBounds() {
 
 function mainIceViewBounds() {
   return iceBasins[0].flatMap(field => iceViewBounds(field, 36));
+}
+
+function lowerBasinViewBounds(buildings) {
+  return [
+    ...iceViewBounds(lowerBasin),
+    ...lowerBasinRoads.flat().map(({ x, y }) => new THREE.Vector3(x, groundAt(x, y) + 9, y)),
+    ...[ridgeLodge, stoneWorkshop].flatMap(layout =>
+      roomBounds(layout.bounds, layout.base, buildings.get(layout.id).model.exteriorHeight + 13, 12)),
+  ];
 }
 
 function viewBounds(buildings) {
@@ -1514,7 +1527,8 @@ function buildRidgeRedoubt(root, batch) {
 
 function buildHamlets(root, batch) {
   const paint = shades.e;
-  for (const [index, { x, y: z, name, bounds, base, height, roofRise, walls }] of houses.entries()) {
+  const cottages = hamlets.flatMap(hamlet => hamlet.houses);
+  for (const [index, { x, y: z, name, bounds, base, height, roofRise, walls }] of cottages.entries()) {
     const width = bounds.maxX - bounds.minX, depth = bounds.maxY - bounds.minY;
     batch.add('box', paint.stone[1], x, base + 1.4, z, width + 3, 6, depth + 3);
     batch.add('box', index % 3 ? paint.wall : 0x756650, x, base + height / 2, z, width, height, depth);
@@ -1541,6 +1555,70 @@ function buildHamlets(root, batch) {
     }
     if (name) label(root, name, x, base + height + roofRise + 12, z, 0.86);
   }
+}
+
+function buildRidgeLodge(batch, lodge) {
+  const { x, y: z, bounds, base, height, roofRise, walls } = lodge;
+  const width = bounds.maxX - bounds.minX, depth = bounds.maxY - bounds.minY;
+  const stone = [0x71878d, 0x586c73, 0x627880, 0x889797];
+  const timber = 0x3b403e, shingles = 0x35595e;
+  floorSlab(batch, bounds, base + 11, stone[1], 16);
+  for (const wall of walls) stoneCourses(batch, wall, base - 1, 12, stone, 4.5);
+
+  const hallWidth = width * 0.65, wingWidth = width - hallWidth;
+  const hallX = bounds.minX + hallWidth / 2, wingX = bounds.maxX - wingWidth / 2;
+  const wingHeight = 25;
+  batch.add('box', 0x666b62, hallX, base + height / 2, z, hallWidth, height, depth);
+  batch.add('box', 0x4b5a55, wingX, base + wingHeight / 2, z, wingWidth, wingHeight, depth);
+  batch.add('box', timber, hallX, base + height - 1, z, hallWidth + 2, 4, depth + 2);
+  roof(batch, shingles, hallX, base + height, z, depth + 9, hallWidth + 7, roofRise, -Math.PI / 2);
+  roof(batch, 0x485f5e, wingX, base + wingHeight, z, wingWidth + 9, depth + 9, 16, 0, 'hip');
+
+  const entry = bounds.minX;
+  batch.add('quoin', 0x302d2a, entry - 0.9, base + 10, z, 16, 20, 2, -Math.PI / 2);
+  stonePortal(batch, stone[1], stone, entry - 2, base + 0.5, z, 26, 25, 5, -Math.PI / 2);
+  batch.add('quoin', stone[0], entry - 4.6, base + 1.4, z, 9, 3.6, 28);
+  batch.add('quoin', stone[2], entry - 7.8, base + 0.8, z, 5, 2, 29);
+  windowInset(batch, entry - 3.8, base + height + 7, z, 9, 10, -Math.PI / 2, 0xffc488);
+  for (const side of [-1, 1]) {
+    const edge = z + side * depth / 2;
+    batch.add('battered', stone[1], entry + 2.8, base + 10.5, edge - side * 3, 9, 22, 10);
+    windowInset(batch, entry - 1.4, base + 27, z + side * 19, 6.6, 10, -Math.PI / 2, 0xe5b379);
+    lantern(batch, entry - 3.2, base + 16, z + side * 17);
+    for (const fraction of [0.25, 0.66]) {
+      windowInset(batch, bounds.minX + hallWidth * fraction, base + 25, edge + side,
+        8.4, 11, side > 0 ? 0 : Math.PI, 0xe5b379);
+    }
+    batch.add('box', timber, x, base + 11.5, edge, width, 2.7, 3);
+    windowInset(batch, wingX, base + 17.5, edge + side, 6.5, 6, side > 0 ? 0 : Math.PI, 0xffbf7b);
+  }
+}
+
+function buildStoneWorkshop(batch, workshop) {
+  const { x, y: z, bounds, base, height, roofRise, walls } = workshop;
+  const width = bounds.maxX - bounds.minX, depth = bounds.maxY - bounds.minY;
+  const stone = [0x73635a, 0x8b786b, 0x686360, 0x847c70];
+  const timber = 0x4b3630, top = base + height;
+  batch.add('box', 0x766552, x, base + height / 2, z, width, height, depth);
+  floorSlab(batch, bounds, base + 8, stone[0], 13);
+  for (const wall of walls) {
+    stoneCourses(batch, wall, base - 1, 10, stone, 4.5);
+    timberFrame(batch, wall, base + 9, height - 9, timber);
+  }
+  roof(batch, 0x794736, x, top, z, depth + 9, width + 8, roofRise, Math.PI / 2);
+
+  const entry = bounds.maxX;
+  batch.add('quoin', timber, entry + 1.8, base + 8, z, 18, 17, 2.9, Math.PI / 2);
+  for (const offset of [-5, 0, 5]) {
+    batch.add('box', 0x5d4840, entry + 3.4, base + 8, z + offset, 1.1, 13.8, 1.2);
+  }
+  roof(batch, 0x725047, entry + 2.6, base + 17.5, z, 24, 11, 6.5, Math.PI / 2, 'hip');
+  lantern(batch, entry + 3.2, base + 11.8, z + 13);
+  windowInset(batch, x + 12, base + 15, bounds.maxY + 2.2, 8.6, 6.4, 0, 0xffa461);
+  const chimneyX = x - 18, chimneyZ = z - 14;
+  batch.add('battered', stone[1], chimneyX, top + 3, chimneyZ, 11, 36, 12);
+  batch.add('quoin', stone[2], chimneyX, top + 22, chimneyZ, 12.2, 2.8, 13.1);
+  batch.add('quoin', snow, chimneyX, top + 24, chimneyZ, 12.2, 1.3, 13.1);
 }
 
 function buildRimeFalls(root, batch) {
@@ -2203,8 +2281,8 @@ function observeBuildings(view, buildings) {
     const rect = (next ? hall : building.model.exteriorBounds) ?? bounds;
     const size = next ? hallHeight ?? (next === 2 ? upperWalls[0].height : rise) : building.model.exteriorHeight;
     const towardValley = Math.sign(valleyCenterAt(y) - x) || 1;
-    const exteriorOffset = direction ? [direction * 310, 232, side === 'p' ? 218 : -218]
-      : side === 'p' ? [towardValley * 255, 212, -235] : [towardValley * 302, 230, 171];
+    const exteriorOffset = building.model.exteriorOffset ?? (direction ? [direction * 310, 232, side === 'p' ? 218 : -218]
+      : side === 'p' ? [towardValley * 255, 212, -235] : [towardValley * 302, 230, 171]);
     view.focusBounds(roomBounds(rect, elevation, size, next ? 0 : 18).map(point => point.multiplyScalar(frostpassScale)),
       next ? undefined : exteriorOffset);
   }
@@ -2329,6 +2407,15 @@ export function mountFrostpassScene(view, root) {
   const gates = {}, lamps = {}, recon = {}, posts = {}, captainMarkers = {};
   const buildings = new Map();
   buildings.set(ridgeRedoubt.id, { layout: ridgeRedoubt, model: buildRidgeRedoubt(landscape, batch) });
+  for (const [layout, build, exteriorOffset] of [
+    [ridgeLodge, buildRidgeLodge, [-310, 223, 170]],
+    [stoneWorkshop, buildStoneWorkshop, [310, 215, 175]],
+  ]) {
+    build(batch, layout);
+    const exteriorHeight = layout.height + layout.roofRise + 0.7;
+    buildings.set(layout.id, { layout, model: { exteriorHeight, exteriorOffset } });
+    label(landscape, layout.name, layout.x, layout.base + exteriorHeight + 12, layout.y, 0.87);
+  }
   const wagons = new Map(), markers = new Map(), towers = new Map();
   const cargo = salvageModels(root);
   const cloth = bannerTexture();
@@ -2373,6 +2460,7 @@ export function mountFrostpassScene(view, root) {
     [blueLake.id, { bounds: mainIceViewBounds(), offset: [130, 1480, 415] }],
     [shaleHamlet.id, { bounds: southFortViewBounds(buildings), offset: [380, 1430, -370] }],
     [cirqueHamlet.id, { bounds: cirqueViewBounds(), offset: [160, 1080, -540] }],
+    [lowerBasin.id, { bounds: lowerBasinViewBounds(buildings), offset: [48, 1470, 470] }],
   ]);
   for (const { bounds: points } of areas.values()) {
     for (const point of points) point.multiplyScalar(frostpassScale);
