@@ -84,24 +84,23 @@ export const captainPosts = Object.fromEntries(Object.entries(layout.captainPost
   side, worldPoint(post, { range: post.range * frostpassScale, bounds: worldBounds(post.bounds) }),
 ]));
 export const landmarks = layout.landmarks.map(site => worldPoint(site));
+export const ridgeRedoubt = worldPoint(layout.ridgeRedoubt.yard, {
+  id: layout.ridgeRedoubt.id, name: layout.ridgeRedoubt.name, cameraBuilding: layout.ridgeRedoubt.id,
+});
 export const westSummit = worldPoint(layout.westSummit, {
   height: layout.terrainElevationAt(layout.westSummit.x, layout.westSummit.y) * frostpassScale,
 });
 export const passes = layout.passes.map(pass => worldPoint(pass));
-export const crossings = layout.crossings.map(crossing => worldPoint(crossing, {
-  width: crossing.width * frostpassScale,
-  span: crossing.span * frostpassScale,
-}));
+export const northBridge = worldPoint(layout.northBridge, {
+  a: worldPoint(layout.northBridge.a), b: worldPoint(layout.northBridge.b),
+  width: layout.northBridge.width * frostpassScale, span: layout.northBridge.span * frostpassScale,
+});
 export const roadSegments = layout.roadSegments.map(road => ({
   ...road, a: worldPoint(road.a), b: worldPoint(road.b), width: road.width * frostpassScale,
 }));
 
-export const riverHalfWidth = layout.riverHalfWidth * frostpassScale;
 export const valleyCenterAt = y => layout.valleyCenterAt(y / frostpassScale) * frostpassScale;
 export const valleyHalfWidthAt = y => layout.valleyHalfWidthAt(y / frostpassScale) * frostpassScale;
-export const riverCenterAt = y => layout.riverCenterAt(y / frostpassScale) * frostpassScale;
-export const riverHalfWidthAt = y => layout.riverHalfWidthAt(y / frostpassScale) * frostpassScale;
-export const iceAt = (x, y) => layout.iceAt(x / frostpassScale, y / frostpassScale);
 export const groundAt = (x, y) => layout.groundAt(x / frostpassScale, y / frostpassScale) * frostpassScale;
 export const elevationAt = (x, y, entity) =>
   layout.elevationAt(x / frostpassScale, y / frostpassScale, entity) * frostpassScale;
@@ -167,7 +166,7 @@ const keeps = Object.entries(forts).map(([side, fort]) => ({
   id: 'commander-' + side, approach: fort.approach,
   interior: marchLength(fort.approach, fort.commander, false),
 }));
-const roadDestinations = [...objectives, ...Object.values(captainPosts), ...landmarks, ...passes, ...crossings,
+const roadDestinations = [...objectives, ...Object.values(captainPosts), ...landmarks, ridgeRedoubt, northBridge, ...passes,
   ...Object.values(forts).map(fort => fort.supply)];
 
 export const approachDistances = Object.fromEntries(Object.entries(forts).map(([side, { spawn }]) => [

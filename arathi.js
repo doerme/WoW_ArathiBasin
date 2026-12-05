@@ -36,8 +36,9 @@ function walkingSpeedFactor(unit, dx, dy, layer) {
   const length = Math.hypot(dx, dy);
   if (length === 0) return 1;
   const step = Math.min(ArathiMap.heightCell, length);
-  const ahead = ArathiMap.groundAt(x + dx * step / length, y + dy * step / length);
-  const grade = (ahead - ArathiMap.groundAt(x, y)) / step;
+  const surface = ArathiMap.onBridgeAt(x, y)?.channel ? ArathiMap.elevationAt : ArathiMap.groundAt;
+  const ahead = surface(x + dx * step / length, y + dy * step / length);
+  const grade = (ahead - surface(x, y)) / step;
   if (Math.abs(grade) >= 0.15 && ArathiMap.rimRiseAt(x, y) >= 4 * ARATHI_HEIGHT_UNIT) {
     return 1 / (1.8 + 0.7 * smoothElevation((Math.abs(grade) - 0.15) / 0.60));
   }
@@ -1821,29 +1822,38 @@ var ArathiRules = {
     const stayOnBank = hostileIsland && ArathiMap.crossesLakeOrBridge(u.x, u.y, tx, ty);
     if (!stayOnBank && !crossesIsland && !ArathiMap.crossesWater(u.x, u.y, tx, ty)) return { ...target, water: false };
 
+    const targetBridge = ArathiMap.onBridgeAt(tx, ty);
+    const reachIslandBridge = targetBridge && !targetBridge.channel;
     const r = ArathiMap.bridgeRoute(u.x, u.y, tx, ty);
-    if (!fromIsland && !toIsland && (stayOnBank || !r)) {
-      const [waypoint] = arathiObstacleRoute(u, target, ArathiMap.shoreTrail, true);
+    if (!fromIsland && !toIsland && (stayOnBank || !r || reachIslandBridge)) {
+      const [waypoint] = arathiObstacleRoute(u, target, ArathiMap.shoreTrail, !reachIslandBridge);
       if (waypoint) return { ...waypoint, water: false };
     }
     const shallowCost = dist(u.x, u.y, tx, ty) * ARATHI_WATER_COST;
-    if (!mustBridge && !fromIsland && !toIsland && !crossesIsland && !ArathiMap.onBridgeAt(tx, ty)
+    if (!mustBridge && !fromIsland && !toIsland && !crossesIsland && !targetBridge
         && (!r || shallowCost < r.cost) && ArathiMap.clearSegment(u, target)) {
       return { ...target, water: true };
     }
     if (!r) {
-      // 直达不了桥时先去同一岸的桥头，弯曲的外岸用岸边小道相连。
-      let best = null, bd = 1e9;
+      // 沿岸找得到的桥头，比较实际的绕行距离。
+      let next = null, bestCost = Infinity;
       for (const b of ArathiMap.bridges) {
+        if (b.channel && (fromIsland || toIsland)) continue;
         for (const p of [{ x: b.x1, y: b.y1 }, { x: b.x2, y: b.y2 }]) {
           if (ArathiMap.inIsland(p.x, p.y) !== fromIsland) continue;
-          const d = Math.hypot(u.x - p.x, u.y - p.y);
-          if (d < bd) { bd = d; best = p; }
+          const path = fromIsland ? [p] : arathiObstacleRoute(u, p, ArathiMap.shoreTrail);
+          if (!path.length) continue;
+          let cost = 0, previous = u;
+          for (const point of path) {
+            cost += dist(previous.x, previous.y, point.x, point.y);
+            previous = point;
+          }
+          if (cost >= bestCost) continue;
+          bestCost = cost;
+          next = path[0];
         }
       }
-      if (!best) return { ...target, water: true };
-      const [waypoint] = fromIsland ? [] : arathiObstacleRoute(u, best, ArathiMap.shoreTrail);
-      return { ...(waypoint || best), water: false };
+      return next ? { ...next, water: false } : { ...target, water: true };
     }
 
     if (Math.hypot(u.x - r.ax, u.y - r.ay) > 18 * ARATHI_SCALE) return { x: r.ax, y: r.ay, water: false };

@@ -935,7 +935,9 @@ export function createFrostpassRules(profile = 'standard') {
           .map(n => ({ id: n.id, aliases: [n.name] })),
         { id: 'iron-mine', aliases: ['铁脊', '铁矿'] },
         { id: 'silver-mine', aliases: ['银凿', '银矿'] },
-        { id: 'bridge-armory', aliases: ['军械', '石桥', 'buff'] },
+        { id: 'bridge-armory', aliases: ['军械', '石桥', '石桥军械站', 'buff'] },
+        { id: 'cairn-guard', aliases: ['石垒', '石垒哨塔'] },
+        { id: 'drift-guard', aliases: ['雪门', '雪门哨塔'] },
         { id: 'north-frontline', aliases: ['白杉', '前线北', '北线'] },
         { id: 'south-frontline', aliases: ['玄石', '前线南', '南线'] },
         { id: 'spruce-staging', aliases: ['雁松', '集结点'] },
@@ -969,7 +971,7 @@ export function createFrostpassRules(profile = 'standard') {
 
     playerHelp() {
       return '格式：谁 + 干什么 + 去哪 ｜ 例「6人 突击 敌堡」「3人 驻守 铁脊矿场」'
-        + '「治疗 支援 石桥军械站」「全员 集结 谷心救护站」「3人 撤回 松根营地」'
+        + '「治疗 支援 谷心军械站」「全员 集结 谷心救护站」「3人 撤回 松根营地」'
         + ' ｜ 目标：各据点（塔/墓地/矿场/军械站）+ 敌堡'
         + ' ｜ 动词：突击/驻守/偷点/支援/集结/撤退'
         + ' ｜ 选人：N人/全员/性格名/近战·远程·治疗/一队·二队·三队/#序号';

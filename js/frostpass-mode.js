@@ -1,7 +1,7 @@
 import { createFrostpassRules, Frostpass } from '../frostpass.js';
 import {
-  approachDistances, captainPosts, crossings, elevationAt, forts, landmarks, mineInteriors,
-  objectives, passes, referenceElevation, westSummit,
+  approachDistances, captainPosts, elevationAt, forts, landmarks, mineInteriors,
+  northBridge, objectives, passes, referenceElevation, ridgeRedoubt, westSummit,
 } from './frostpass-map.js';
 import { mountFrostpassScene } from './frostpass-scene.js';
 import { revivalService, secondsUntil as secondsLeft } from './battlefield-services.js';
@@ -81,13 +81,26 @@ function row(id, name, point) {
     '<span class="frost-objective-state" id="frost-state-' + id + '"></span></button>';
 }
 
-const routes = [...crossings, ...passes].sort((a, b) => a.y - b.y);
+const routes = [northBridge, ...passes].sort((a, b) => a.y - b.y);
+const ironMine = objectives.find(site => site.id === 'iron-mine');
+const [snowfield] = landmarks;
+const keySites = [
+  { ...snowfield, cameraArea: snowfield.id },
+  { ...forts.p.commander, id: 'commander-p', name: forts.p.name + '高地', cameraArea: 'north-stronghold' },
+  ridgeRedoubt,
+  ...landmarks.filter(site => site.id === 'plain-terrace' || site.id === 'plain-south-slope'),
+  { ...ironMine, name: '铁脊矿洞', cameraBuilding: ironMine.id },
+];
+const keySiteIds = new Set(keySites.map(site => site.id));
 
 function routeRow(route) {
-  const range = route.id === westSummit.id ? ' data-camera-range="2.6"' : '';
+  const range = route.focusRange ? ' data-camera-range="' + route.focusRange + '"' : '';
+  const building = route.cameraBuilding ? ' data-camera-building="' + route.cameraBuilding + '" data-camera-view="exterior"' : '';
+  const area = route.cameraArea ? ' data-camera-area="' + route.cameraArea + '"' : '';
+  const size = route.id === northBridge.id ? ' · 桥长 ' + Math.round(route.span) + ' · 宽 ' + Math.round(route.width) + ' 世界单位' : '';
   return '<button type="button" class="nrow frost-objective" data-camera-x="' + route.x +
     '" data-camera-y="' + route.y + '" data-camera-height="' + (route.height ?? elevationAt(route.x, route.y)) +
-    '"' + range + ' title="定位' + route.name + heightHint(route) + distanceHint(route.id) + '">' +
+    '"' + range + building + area + ' title="定位' + route.name + size + heightHint(route) + distanceHint(route.id) + '">' +
     '<span class="nn">' + route.name + '</span></button>';
 }
 
@@ -148,7 +161,7 @@ export const frostpassMode = {
   objectiveHint: '点击定位',
   compactFeed: true,
   castLabelDistance: 850,
-  overviewOffset: [225, 1500, 600],
+  overviewOffset: [42, 1700, 460],
   overviewZoomLimit: 1.2,
   focusOffset: [55, 475, 320],
   createSimulation: profile => createSimulation(createFrostpassRules(profile)),
@@ -180,14 +193,15 @@ export const frostpassMode = {
     const commanders = sides.map(side =>
       row('commander-' + side, sim.commanders[side].npcName, forts[side].commander)).join('');
     const captains = sides.map(side => row(captainPosts[side].id, sim.captains[side].npcName, captainPosts[side])).join('');
-    const groups = [['tower', '哨塔'], ['graveyard', '复活点'], ['mine', '矿场'], ['armory', '军械']];
+    const groups = [['tower', '哨塔与堡垒'], ['graveyard', '复活点'], ['mine', '矿场'], ['armory', '军械']];
     const supplies = sides.map(side => row('supply-' + side, forts[side].supply.name, forts[side].supply)).join('');
     const objectives = groups.map(([kind, title]) => {
       const nodes = sim.nodes.filter(node => node.kind === kind).sort((a, b) => a.y - b.y);
       return nodes.length ? group(title, nodes.map(node => row(node.id, node.name, node)).join('')) : '';
     }).join('');
-    $('node-list').innerHTML = group('指挥官', commanders) + group('前线队长', captains) + objectives + group('军资交付', supplies) +
-      group('地标', [...landmarks, westSummit].map(routeRow).join('')) +
+    $('node-list').innerHTML = group('重点地形与建筑', keySites.map(routeRow).join('')) +
+      group('指挥官', commanders) + group('前线队长', captains) + objectives + group('军资交付', supplies) +
+      group('地标', [...landmarks.filter(site => !keySiteIds.has(site.id)), westSummit].map(routeRow).join('')) +
       group('通道', routes.map(routeRow).join('')) +
       '<div class="frost-readiness"><span id="frost-readiness-p"></span><span id="frost-readiness-e"></span></div>' +
       '<div class="frost-recon" id="frost-recon" hidden></div>';

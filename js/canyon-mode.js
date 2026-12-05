@@ -1,5 +1,5 @@
 import { Canyon, createCanyonRules } from '../canyon.js';
-import { canyonBounds, canyonHollows, canyonYard, elevationAt, headquarters, midfield } from './canyon-map.js';
+import { canyonBounds, canyonHollows, canyonScale, canyonYard, elevationAt, headquarters, midfield } from './canyon-map.js';
 import { mountCanyonScene } from './canyon-scene.js';
 import { revivalService, secondsUntil } from './battlefield-services.js';
 
@@ -8,7 +8,7 @@ const services = Object.values(headquarters).flatMap(camp => {
   const team = Canyon.teamNames[side];
   return [
     {
-      ...camp.altar, id: camp.grave.serviceId, role: 'revival', modelLift: 10.5,
+      ...camp.altar, id: camp.grave.serviceId, role: 'revival', modelLift: 10.5 * canyonScale,
       name: team + ' · 灵魂医者',
       status: sim => revivalService(sim, camp.grave.serviceId, side),
     },
@@ -41,10 +41,14 @@ function terrainCallouts() {
     Canyon.sides.map(side => {
       const camp = headquarters[side];
       const hollow = canyonHollows[1];
+      const road = camp.gradedRoad;
+      const crest = road && road.path[road.elevations.indexOf(Math.max(...road.elevations))];
       return '<div class="canyon-terrain-side">' + (side === 'p' ? '北 · 银翼要塞' : '南 · 战歌伐木场') + '</div>' +
         terrainRow('楼上', camp.lookouts[0], side + '-loft') +
         terrainRow('旗房 / 旗台', camp.flag, side + '-flag') +
         terrainRow('墓地台', camp.grave) +
+        camp.outbuildings.map(site => terrainRow(site.name, site, site.id)).join('') +
+        (crest ? terrainRow('运材坡道', crest) : '') +
         camp.buffs.map(buff => terrainRow(buff.name, buff, buff.hut ? '' : side + '-tunnel')).join('') +
         terrainRow('沟里', { x: hollow.x, y: side === 'p' ? hollow.y : canyonBounds.h - hollow.y });
     }).join('') + '</details>';
@@ -62,6 +66,7 @@ export const canyonMode = {
   objectiveLabel: '旗帜',
   objectiveHint: '己旗归位才可交旗',
   compactFeed: true,
+  overviewOffset: [0, 900 * canyonScale, canyonBounds.h / 2 + 380 * canyonScale],
   createSimulation: profile => createSimulation(createCanyonRules(profile)),
   mountScene: viewMount,
   services,

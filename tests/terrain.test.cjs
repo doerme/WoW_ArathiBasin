@@ -126,7 +126,7 @@ function unitAt(side, point, task) {
   return unit;
 }
 
-function walkTo(side, from, target, radius, hostileIsland = false) {
+function walkTo(side, from, target, radius, hostileIsland = false, visit) {
   Sim.reset();
   if (hostileIsland) Sim.nodes.find(n => n.id === 'bs').owner = side === 'p' ? 'e' : 'p';
   const unit = Sim.add(side, 'melee', 'steady', null, 'warrior');
@@ -140,6 +140,7 @@ function walkTo(side, from, target, radius, hostileIsland = false) {
     if (hostileIsland) {
       assert.ok(!ArathiMap.inIsland(unit.x, unit.y) && !inRiver(unit.x, unit.y), 'AI 偏离外岸绕行路线');
     }
+    visit?.(unit);
     if (Math.hypot(unit.x - target.x, unit.y - target.y) <= radius &&
         heightAt(unit.x, unit.y) === heightAt(target.x, target.y)) return Sim.t;
   }
@@ -168,7 +169,7 @@ test('阿拉希保留双倍场地，以铁匠铺为零校准据点高程和桥�
 });
 
 test('南北木桥从外岸到铁匠铺连续上升，桥面两端与地面齐平', () => {
-  for (const bridge of ArathiMap.bridges) {
+  for (const bridge of ArathiMap.bridges.filter(bridge => !bridge.channel)) {
     const north = bridge.y1 < WATER.cy;
     const outer = north ? bridge.y1 : bridge.y2;
     const inner = north ? bridge.y2 : bridge.y1;
@@ -187,6 +188,38 @@ test('南北木桥从外岸到铁匠铺连续上升，桥面两端与地面齐�
   }
 });
 
+test('农场与矿洞之间的桥跨过实际河床，两侧浅水仍可上岸', () => {
+  const bridge = ArathiMap.bridges.find(bridge => bridge.channel);
+  const { x1, y1, x2, y2 } = bridge;
+  const north = { x: x1, y: y1 }, south = { x: x2, y: y2 };
+  for (const { x, y } of [north, south]) {
+    assert.equal(surfaceElevationAt(x, y), terrainElevationAt(x, y));
+    assert.ok(!inRiver(x, y));
+  }
+  const x = (x1 + x2) / 2, y = (y1 + y2) / 2;
+  assert.equal(ArathiMap.onBridgeAt(x, y), bridge);
+  assert.ok(terrainElevationAt(x, y) < WATER_LEVEL && surfaceElevationAt(x, y) > WATER_LEVEL);
+  assert.ok(!inRiver(x, y));
+  assert.ok(ArathiMap.clearSegment(north, south) && ArathiMap.clearSegment(south, north));
+
+  const shallows = world(1300, 763), deep = world(1300, 734);
+  assert.ok(inRiver(shallows.x, shallows.y) && !ArathiMap.deepWaterAt(shallows.x, shallows.y));
+  assert.equal(ArathiMap.traceGround(shallows.x, shallows.y, deep.x, deep.y).block, 'deep-water');
+  const bank = waterShorePoint(shallows.x, shallows.y);
+  assert.ok(!inRiver(bank.x, bank.y) && ArathiMap.clearSegment(shallows, bank));
+});
+
+test('湖心敌占时 AI 仍能沿支流桥双向增援农场和矿洞', () => {
+  for (const [from, to] of [['farm', 'mine'], ['mine', 'farm']]) {
+    const target = node(to).flag;
+    let crossed = false;
+    walkTo('e', node(from), target, target.r, true, unit => {
+      crossed ||= ArathiMap.onBridgeAt(unit.x, unit.y)?.channel === true;
+    });
+    assert.ok(crossed, from + ' 到 ' + to);
+  }
+});
+
 test('伐木场与矿场的四条坡道以可走坡度连接两层，可双向通行', () => {
   const ramps = RAMPS.filter(ramp => ramp.region === 'hill' || ramp.region === 'pit');
   assert.equal(ramps.length, 4);
@@ -202,6 +235,19 @@ test('伐木场与矿场的四条坡道以可走坡度连接两层，可双向�
     assert.ok(ArathiMap.clearSegment(inside, outside) && ArathiMap.clearSegment(outside, inside), ramp.region);
     walkTo('p', inside, outside, 8);
     walkTo('p', outside, inside, 8);
+  }
+});
+
+test('弯道、桥头和坡口的道路中心线连续可通行', () => {
+  for (const [x, y, tx, ty] of ArathiMap.roads) {
+    const segment = '(' + x.toFixed(1) + ', ' + y.toFixed(1) + ')';
+    assert.equal(ArathiMap.traceGround(x, y, tx, ty).block, null, segment);
+    assert.equal(ArathiMap.traceGround(tx, ty, x, y).block, null, segment);
+    const steps = Math.ceil(Math.hypot(tx - x, ty - y) / (ArathiMap.heightCell / 2));
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      assert.ok(!inRiver(x + (tx - x) * t, y + (ty - y) * t), segment);
+    }
   }
 });
 

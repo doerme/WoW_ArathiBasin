@@ -358,13 +358,15 @@
   .frost-objective-state[data-state=lost]{color:#9a9388}
   .frost-build-view{
     position:absolute; top:10px; left:50%; transform:translateX(-50%); z-index:3;
-    display:flex; align-items:center; gap:4px; padding:5px;
+    display:grid; gap:3px; padding:5px;
     background:#151d18eb; border:1px solid #697261; border-radius:4px;
     white-space:nowrap; font-size:11px; color:#eee6ca;
   }
   .frost-build-view[hidden]{display:none}
   .stagewrap:has(.cmdbar:not(.hidden)) .frost-build-view{top:40px}
+  .frost-build-tabs{display:flex; align-items:center; justify-content:center; gap:4px}
   .frost-build-view span{padding:0 4px}
+  .frost-build-view small{text-align:center; padding:0 3px; color:#c3c7b9; font-size:10px}
   .frost-build-view button{
     min-height:28px; padding:3px 6px; border:1px solid #697261; border-radius:3px;
     background:#1d2820; color:inherit; font:inherit; cursor:pointer;

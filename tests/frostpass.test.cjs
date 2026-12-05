@@ -5,8 +5,8 @@ const { join } = require('node:path');
 
 const { Frostpass, createFrostpassRules } = require('../frostpass.js');
 const {
-  approachDistances, canWalk, captainPosts, contains, crossings, elevationAt, forts, frostpassBounds, groundAt,
-  landmarks, mineInteriors, objectives, passes, playableBounds, referenceElevation, riverCenterAt, riverHalfWidthAt,
+  approachDistances, canWalk, captainPosts, contains, elevationAt, forts, frostpassBounds, groundAt,
+  landmarks, mineInteriors, northBridge, objectives, passes, playableBounds, referenceElevation,
   roadSegments, routeBetween, stairBetween, towerBuildings, transitionBetween, valleyCenterAt, valleyHalfWidthAt, westSummit,
 } = require('../js/frostpass-map.js');
 const layout = require('../js/frostpass-layout.js');
@@ -116,11 +116,11 @@ function walkTo(sim, unit, goal, seconds = 30) {
   assert.fail('单位未抵达目标楼层和坐标 ' + (goal.name ?? JSON.stringify(goal)));
 }
 
-test('霜狼山谷南北扩展，堡垒和两类哨塔按各自尺寸生成', () => {
+test('堡垒和哨塔的占地、门宽与通行楼层按各自尺寸生成', () => {
   const previousHeight = 2320 * previousScale;
   const scale = 2 * previousScale;
-  assert.deepEqual(frostpassBounds, { w: 1520 * scale, h: 2600 * scale });
-  const fortDimensions = { p: [250, 245], e: [260, 235] };
+  assert.deepEqual(frostpassBounds, { w: 1760 * scale, h: 2720 * scale });
+  const fortDimensions = { p: [220, 200], e: [280, 256] };
   for (const side of Frostpass.sides) {
     const { gate, hall } = forts[side];
     const authored = layout.forts[side];
@@ -130,12 +130,16 @@ test('霜狼山谷南北扩展，堡垒和两类哨塔按各自尺寸生成', ()
     assert.ok(Math.abs(hall.maxX - hall.minX - (authored.hall.maxX - authored.hall.minX) * scale) < 1e-9);
     assert.ok(Math.abs(hall.maxY - hall.minY - (authored.hall.maxY - authored.hall.minY) * scale) < 1e-9);
   }
+  const towerDimensions = {
+    p: { front: [88, 80, 42], rear: [84, 76, 32] },
+    e: { front: [76, 72, 44], rear: [58, 54, 31] },
+  };
   for (const flag of objectives.filter(node => node.kind === 'tower')) {
     const authored = layout.towerBuildings[flag.id];
     const { approach, stair } = towerBuildings[flag.id];
     const { bounds, door, rise } = authored;
     assert.deepEqual([bounds.maxX - bounds.minX, bounds.maxY - bounds.minY, rise],
-      flag.supplyTower ? [72, 68, 34] : [92, 88, 46]);
+      towerDimensions[flag.owner][flag.supplyTower ? 'rear' : 'front']);
     assert.ok(Math.abs(pathLength([stair.a, stair.b]) - pathLength([authored.stair.a, authored.stair.b]) * scale) < 1e-9);
     assert.equal(elevationAt(flag.x, flag.y, flag), (authored.base + authored.rise) * scale);
     assert.ok(Math.abs(groundAt(flag.x, flag.y) - layout.groundAt(authored.flag.x, authored.flag.y) * scale) < 1e-9);
@@ -183,6 +187,65 @@ test('谷底、复活高台、塔顶、堡垒大厅和西脊峰采用同一参�
   assert.equal(layout.canWalk(layout.landmarks[0], peak), false);
 });
 
+test('南坡冰原处于低洼谷地，实冰可通行且可从两端抵达', () => {
+  const { x, y } = layout.glacier;
+  const site = landmarks.find(point => point.id === layout.glacier.id);
+  const shelf = { x: x + 65, y: y + 15 };
+  assert.equal(layout.glacierAt(x, y), 1);
+  assert.equal(layout.glacierAt(822, 1270), 0);
+  assert.ok(layout.canWalk(layout.glacier, shelf) && layout.canWalk(shelf, layout.glacier));
+  assert.ok(layout.groundAt(x, y) + 30 < layout.groundAt(x + 150, y));
+  for (const side of Frostpass.sides) assert.ok(Number.isFinite(approachDistances[side].get(site.id)));
+});
+
+test('风凇战场平原越过旧西界，可横纵穿行并连到外围台地和南坡', () => {
+  const { snowfield, plainTerrace, plainSouthSlope } = layout;
+  const west = { x: snowfield.x - 175, y: snowfield.y };
+  const east = { x: snowfield.x + 175, y: snowfield.y };
+  const north = { x: snowfield.x, y: snowfield.y - 135 };
+  const south = { x: snowfield.x, y: snowfield.y + 135 };
+  assert.ok(west.x < 345);
+  for (const [a, b] of [[west, east], [north, south]]) {
+    assert.ok(layout.canWalk(a, b) && layout.canWalk(b, a));
+  }
+  const floor = layout.groundAt(snowfield.x, snowfield.y);
+  for (const shoulder of [plainTerrace, plainSouthSlope]) {
+    assert.ok(layout.groundAt(shoulder.x, shoulder.y) - floor > 30);
+    const path = layout.routeBetween(snowfield, shoulder, undefined, true);
+    assert.equal(path.at(-1), shoulder);
+    assert.ok(path.every((point, i) => layout.canWalk(path[i - 1] ?? snowfield, point)));
+  }
+});
+
+test('北桥内侧连通两座独立堡垒和主堡', () => {
+  assert.equal(layout.northBunkers.length, 2);
+  const { a, b } = layout.northBridge;
+  const fort = layout.forts.p;
+  for (const site of [fort.approach, ...layout.northBunkers.map(bunker => bunker.approach)]) {
+    const path = layout.routeBetween(b, site, undefined, true);
+    assert.ok(path.includes(a) && path.at(-1) === site);
+    assert.ok(path.every((point, i) => layout.canWalk(path[i - 1] ?? b, point)));
+  }
+  for (const bunker of layout.northBunkers) {
+    assert.ok(Math.abs(bunker.base - fort.base) < 16);
+    assert.ok(bunker.bounds.maxY < fort.bounds.minY || bunker.bounds.minY > fort.bounds.maxY
+      || bunker.bounds.maxX < fort.bounds.minX || bunker.bounds.minX > fort.bounds.maxX);
+  }
+});
+
+test('鸦梁要塞和砾尾聚落有接入路线，西侧要塞能从堡门进入且墙体阻挡直穿', () => {
+  const { ridgeRedoubt, shaleHamlet, passes } = layout;
+  const { approach, yard, bounds } = ridgeRedoubt;
+  const path = layout.routeBetween(passes[0], yard, undefined, true);
+  assert.deepEqual(path, [approach, yard]);
+  assert.ok(layout.canWalk(yard, approach));
+  assert.equal(layout.canWalk({ x: yard.x, y: bounds.minY - 8 }, yard), false);
+  for (const side of Frostpass.sides) {
+    assert.ok(Number.isFinite(approachDistances[side].get(ridgeRedoubt.id)));
+    assert.ok(Number.isFinite(approachDistances[side].get(shaleHamlet.id)));
+  }
+});
+
 test('双方从出生区沿实际寻路到谷心的开局耗时差不超过 15%', () => {
   const sim = start();
   const unit = add(sim, 'p');
@@ -215,19 +278,18 @@ test('五处复活营地和两端出生区的落点均为可通行平地', () =>
   }
 });
 
-test('两翼通道能绕过谷心，双向连接各自河岸的战术据点', () => {
-  const upper = crossings[0];
-  const eastBank = { x: upper.x + upper.span / 2, y: upper.y };
+test('两翼通道绕过谷心，双向连接各自山侧的战术据点', () => {
+  const eastApproach = { x: 907 * layout.frostpassScale, y: 1091 * layout.frostpassScale };
   const routes = [
     [passes[0], towerBuildings['snow-beacon'].approach, landmarks[0], -1],
-    [passes[1], eastBank, towerBuildings['rime-beacon'].approach, 1],
+    [passes[1], eastApproach, towerBuildings['rime-beacon'].approach, 1],
   ];
-  for (const [pass, north, south, bank] of routes) {
+  for (const [pass, north, south, side] of routes) {
     for (const [from, to] of [[north, pass], [pass, south], [south, pass], [pass, north]]) {
       const path = routeBetween(from, to, undefined, true);
       assert.equal(path.at(-1), to);
       assert.ok(path.every((p, i) => canWalk(path[i - 1] ?? from, p)));
-      assert.ok(path.every(p => bank * (p.x - riverCenterAt(p.y)) > riverHalfWidthAt(p.y)));
+      assert.ok(path.every(p => side * (p.x - valleyCenterAt(p.y)) > 0));
     }
   }
 });
@@ -292,8 +354,9 @@ test('两端营地通过纵深谷道相通，两侧山岭高出谷底并阻挡�
     }
   }
 
-  const valley = crossings[1];
-  const center = valleyCenterAt(valley.y);
+  const valleyY = 1270 * layout.frostpassScale;
+  const center = valleyCenterAt(valleyY);
+  const valley = { x: center, y: valleyY };
   const slopeOffset = valleyHalfWidthAt(valley.y) + 2 * 115;
   for (const direction of [-1, 1]) {
     const ridge = { x: center + slopeOffset * direction, y: valley.y };
@@ -339,34 +402,25 @@ test('谷心高台是唯一中立复活点，控制方改变时交接复活资�
   }
 });
 
-test('冰沟经桥面或冰渡穿越，隔岸寻路会绕开冰面', () => {
-  for (const crossing of crossings) {
-    const { x, y, span, width, kind } = crossing;
-    const banks = [{ x: x - span / 2, y }, { x: x + span / 2, y }];
-    assert.ok(canWalk(...banks));
-    const aboveBed = elevationAt(x, y) - groundAt(x, y);
-    if (kind === 'ford') assert.equal(aboveBed, 0);
-    else assert.ok(aboveBed > 50, crossing.name + '桥面应架在冰沟上方');
-    for (const bank of banks) assert.ok(elevationAt(bank.x, bank.y) - groundAt(bank.x, bank.y) < 3);
-    const beyondDeck = y + width / 2 + 1;
-    assert.equal(elevationAt(x, beyondDeck), groundAt(x, beyondDeck));
+test('松脊大桥架在干峡谷上，可双向走桥面且中段不能跨出护栏', () => {
+  const { a, b, x, y } = northBridge;
+  assert.ok(canWalk(a, b) && canWalk(b, a));
+  assert.ok(elevationAt(x, y) - groundAt(x, y) > 200);
+  for (const landing of [a, b]) assert.ok(elevationAt(landing.x, landing.y) - groundAt(landing.x, landing.y) < 4);
+  for (const side of [-1, 1]) {
+    const outside = layout.northBridgePoint(0.5, side * (layout.northBridge.width / 2 + 6));
+    assert.equal(layout.elevationAt(outside.x, outside.y), layout.groundAt(outside.x, outside.y));
+    assert.equal(layout.canWalk(layout.northBridge, outside), false);
   }
+});
 
-  const [upstream, middle] = crossings;
-  const end = upstream.y + upstream.width / 2;
-  const start = middle.y - middle.width / 2;
-  assert.ok(end < start);
-  const y = (start + end) / 2;
-  const x = riverCenterAt(y);
-  const ice = riverHalfWidthAt(y);
-  assert.ok(ice > 0);
-  const west = { x: x - ice - 12, y };
-  const east = { x: x + ice + 12, y };
-  assert.equal(canWalk(west, east), false);
-  const path = routeBetween(west, east);
-  assert.ok(path.length > 1);
-  assert.deepEqual(path.at(-1), east);
-  assert.ok(path.every((point, i) => canWalk(path[i - 1] ?? west, point)));
+test('谷心的旧河道区域为连通雪地，能够多处直接横穿', () => {
+  for (const y of [1115, 1270, 1417, 1480, 1550]) {
+    const west = { x: 754, y }, east = { x: 894, y };
+    assert.ok(layout.canWalk(west, east) && layout.canWalk(east, west), '横穿谷底 ' + y);
+    assert.deepEqual(layout.routeBetween(west, east), [east]);
+    assert.equal(layout.groundAt(822, y), layout.elevationAt(822, y));
+  }
 });
 
 test('两座矿洞从地面双向通行，转角能挡弹，宠物跟随单位进出', () => {
@@ -1078,7 +1132,7 @@ test('常规 40 对 40 的 AI 分配战线、争夺目标并正常结算', () =>
     const camps = sim.graveyards.filter(node => node.frontline || node.id === 'bridge-camp');
     const reached = new Set();
     const flanks = new Set();
-    const centerY = crossings[1].y;
+    const centerY = 1258 * layout.frostpassScale;
     let foughtUpstairs = false, foughtInHall = false;
     const events = [...playThrough(sim, sim.timeLimit + 1, () => {
       for (const unit of sim.units) {
@@ -1092,14 +1146,14 @@ test('常规 40 对 40 的 AI 分配战线、争夺目标并正常结算', () =>
         for (const camp of camps) {
           if (Math.hypot(unit.x - camp.x, unit.y - camp.y) <= camp.radius) reached.add(camp.id);
         }
-        const across = unit.x - riverCenterAt(unit.y);
+        const across = unit.x - valleyCenterAt(unit.y);
         if (Math.abs(unit.y - centerY) <= 2 * 190 && Math.abs(across) >= 2 * 98) flanks.add(Math.sign(across));
       }
     })];
     for (const camp of camps) assert.ok(reached.has(camp.id), '首轮没有抵达' + camp.name);
     assert.equal(flanks.size, 2);
     assert.ok(foughtUpstairs && foughtInHall);
-    assert.ok(events.some(event => /点燃.+哨塔/.test(event)));
+    assert.ok(events.some(event => /点燃.+(?:哨塔|堡垒)/.test(event)));
     assert.ok(events.some(event => /军械站开放/.test(event)));
     assert.ok(events.some(event => event.includes('矿车到站')));
     assert.ok(events.some(event => event.includes('运抵军资')));

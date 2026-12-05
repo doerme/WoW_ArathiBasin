@@ -1,10 +1,9 @@
 import { groundSamplesClear, groundSlope } from './ground-slope.js';
 
-export const frostpassBounds = { w: 1520, h: 2600 };
-export const playableBounds = { minX: 345, maxX: 1180, minY: 60, maxY: 2540 };
+export const frostpassBounds = { w: 1760, h: 2720 };
+export const playableBounds = { minX: 84, maxX: 1270, minY: 60, maxY: 2645 };
 export const frostpassExpansion = 2;
 export const frostpassScale = Math.sqrt(17 / 7) * 1.12 * frostpassExpansion;
-export const riverHalfWidth = 24;
 
 const { w, h } = frostpassBounds;
 // Reference elevations use the simulation's three world units per yard, with a common datum.
@@ -27,16 +26,50 @@ function atGrade(location, elevation) {
 
 const waypoint = (x, y, elevation) => atGrade(point(x, y), elevation);
 
+const bridgeStart = waypoint(817, 291, 167), bridgeEnd = waypoint(884, 467, 134);
+const bridgeSpan = distance(bridgeStart, bridgeEnd);
+const bridgeAxis = point((bridgeEnd.x - bridgeStart.x) / bridgeSpan, (bridgeEnd.y - bridgeStart.y) / bridgeSpan);
+export const northBridge = {
+  id: 'pine-bridge', name: '松脊大桥', a: bridgeStart, b: bridgeEnd, span: bridgeSpan, width: 54,
+  x: (bridgeStart.x + bridgeEnd.x) / 2, y: (bridgeStart.y + bridgeEnd.y) / 2, focusRange: 1.6,
+};
+
+function bridgeAlong(x, y) {
+  return ((x - bridgeStart.x) * bridgeAxis.x + (y - bridgeStart.y) * bridgeAxis.y) / bridgeSpan;
+}
+
+function bridgeAcross(x, y) {
+  return (y - bridgeStart.y) * bridgeAxis.x - (x - bridgeStart.x) * bridgeAxis.y;
+}
+
+export function northBridgePoint(fraction, offset = 0) {
+  return point(bridgeStart.x + fraction * bridgeSpan * bridgeAxis.x - offset * bridgeAxis.y,
+    bridgeStart.y + fraction * bridgeSpan * bridgeAxis.y + offset * bridgeAxis.x);
+}
+
+export function onNorthBridge(x, y) {
+  const halfWidth = northBridge.width / 2;
+  if (x < bridgeStart.x - halfWidth || x > bridgeEnd.x + halfWidth
+      || y < bridgeStart.y - halfWidth || y > bridgeEnd.y + halfWidth) return false;
+  const along = bridgeAlong(x, y);
+  return along >= -1e-6 && along <= 1 + 1e-6 && Math.abs(bridgeAcross(x, y)) <= halfWidth;
+}
+
+export function bridgeDeckAt(x, y) {
+  const start = grades.get(bridgeStart);
+  return start + (grades.get(bridgeEnd) - start) * unitFraction(bridgeAlong(x, y));
+}
+
 // y, center x, half-width, and base elevation of each glacial valley section.
 const valleySections = [
-  [0, 638, 234, 168], [205, 670, 260, 166], [330, 713, 268, 148],
-  [470, 755, 234, 119], [605, 779, 220, 78], [735, 789, 224, 48],
-  [855, 763, 241, 36], [955, 758, 222, 34], [1060, 746, 302, 24],
-  [1200, 762, 340, 20], [1320, 781, 355, 18], [1435, 785, 340, 21],
-  [1550, 815, 285, 30], [1640, 839, 233, 36], [1720, 854, 227, 39],
-  [1810, 842, 259, 30], [1940, 835, 278, 28], [2060, 822, 294, 35],
-  [2140, 803, 292, 56], [2240, 822, 274, 111], [2320, 859, 261, 164],
-  [2410, 903, 250, 200], [2600, 915, 233, 210],
+  [0, 638, 206, 168], [205, 670, 243, 166], [330, 713, 256, 148],
+  [470, 755, 220, 119], [605, 779, 201, 78], [735, 789, 209, 48],
+  [855, 763, 258, 36], [955, 758, 230, 34], [1060, 746, 305, 24],
+  [1200, 762, 354, 20], [1320, 781, 365, 18], [1435, 785, 343, 21],
+  [1550, 815, 281, 30], [1640, 839, 233, 36], [1720, 854, 217, 39],
+  [1810, 842, 253, 30], [1940, 835, 308, 28], [2060, 822, 325, 35],
+  [2140, 803, 317, 56], [2240, 822, 280, 111], [2320, 859, 265, 164],
+  [2410, 903, 250, 200], [2600, 915, 233, 210], [2720, 888, 178, 239],
 ];
 
 function profileAt(sections, y, column) {
@@ -54,24 +87,6 @@ function profileAt(sections, y, column) {
 export const valleyCenterAt = y => profileAt(valleySections, y, 1);
 export const valleyHalfWidthAt = y => profileAt(valleySections, y, 2);
 const valleyFloorAt = y => profileAt(valleySections, y, 3);
-
-// The ice channel cuts across the valley floor independently of the mountain walls.
-const riverSections = [
-  [885, 794, 0], [940, 789, 12], [990, 783, riverHalfWidth], [1080, 786, 29],
-  [1170, 822, 34], [1270, 829, 40], [1370, 803, 35], [1480, 779, 29],
-  [1540, 794, 23], [1640, 824, 25], [1700, 843, 21], [1750, 854, 10], [1810, 863, 0],
-];
-
-export const riverCenterAt = y => profileAt(riverSections, y, 1);
-export const riverHalfWidthAt = y => profileAt(riverSections, y, 2);
-
-export const crossings = [
-  { id: 'upper', name: '松坡栈桥', kind: 'timber', y: 990, width: 48, bank: 30 },
-  { id: 'center', name: '冷杉石桥', kind: 'stone', y: 1270, width: 58, bank: 38 },
-  { id: 'lower', name: '银滩冰渡', kind: 'ford', y: 1690, width: 69, bank: 27 },
-].map(crossing => ({
-  ...crossing, x: riverCenterAt(crossing.y), span: 2 * (riverHalfWidthAt(crossing.y) + crossing.bank),
-}));
 
 const pineGorge = atGrade({ id: 'pine-gorge', name: '松脊关道', x: 836, y: 594 }, 86);
 export const passes = [
@@ -134,7 +149,7 @@ function perimeter(bounds, height, thickness, doorFace, bevel = 0) {
   return walls;
 }
 
-function makeFort(side, name, x, y, direction, { width, depth, base }) {
+function makeFort(side, name, x, y, direction, { width, depth, base, spawn, rally, supply }) {
   const alongScale = width / 200;
   const acrossScale = depth / 196;
   const at = (along, across = 0) => point(x + along * alongScale * direction, y + across * acrossScale);
@@ -147,13 +162,17 @@ function makeFort(side, name, x, y, direction, { width, depth, base }) {
   const gate = { ...at(100), width: 68 * acrossScale };
   const hall = footprint(-88, -70, -20, 70);
   const gallery = footprint(-20, -65, 16, 65);
-  const hallHeight = 50, galleryHeight = 32;
+  const masonry = side === 'p';
+  const hallHeight = masonry ? 44 : 54;
+  const galleryHeight = masonry ? 28 : 33;
   const galleryPosts = [-57, -13, 13, 57].map(across => at(13, across));
   const doors = [-36, 36].map(across => ({ center: at(-20, across).y, width: 32 * acrossScale }));
-  const bastions = [
-    [81, -71, 36, 37, side === 'p' ? 61 : 70], [81, 71, 36, 37, side === 'p' ? 61 : 70],
-    [-81, -84, 33, 24, side === 'p' ? 51 : 48], [-81, 84, 33, 24, side === 'p' ? 44 : 53],
-  ].map(([along, across, span, length, height]) => {
+  const corners = masonry ? [
+    [80, -72, 35, 33, 51], [80, 72, 35, 33, 51], [-80, -85, 31, 23, 43], [-80, 85, 31, 23, 43],
+  ] : [
+    [78, -69, 39, 34, 61], [79, 70, 42, 37, 73], [-80, -86, 34, 24, 49], [-76, 85, 33, 25, 55],
+  ];
+  const bastions = corners.map(([along, across, span, length, height]) => {
     const center = at(along, across);
     const width = span * alongScale, depth = length * acrossScale;
     const bounds = rectangle(center.x - width / 2, center.y - depth / 2, center.x + width / 2, center.y + depth / 2);
@@ -163,15 +182,17 @@ function makeFort(side, name, x, y, direction, { width, depth, base }) {
   return {
     id, side, name, x, y, direction, width, depth, base, bounds, gate, hall, gallery, hallHeight, galleryHeight,
     bastions, galleryPosts,
-    walls: perimeter(bounds, 36, 8, { vertical: true, fixed: gate.x, doors: [{ center: y, width: gate.width, gateSide: side }] }),
+    walls: perimeter(bounds, masonry ? 32 : 35, 8, {
+      vertical: true, fixed: gate.x, doors: [{ center: y, width: gate.width, gateSide: side }],
+    }),
     hallWalls: perimeter(hall, hallHeight, 6, { vertical: true, fixed: at(-20).x, doors }),
     galleryWall: wallSegment(at(12, -17), at(12, 17), 16, 6),
     approach: at(120), yard: at(57),
     entries: [-36, 36].map(across => [at(29, across), at(-6, across), at(-34, across)]),
     commander: { ...at(-65), building: id },
-    spawn: { ...at(148, 38 * direction), spread: 15 },
-    rally: at(140),
-    supply: { ...at(162, 69 * direction), id: side + '-supply', name: name + '补给营', radius: 38 },
+    spawn: { ...point(...spawn), spread: 15 },
+    rally: point(...rally),
+    supply: { ...point(...supply), id: side + '-supply', name: name + '补给营', radius: 38 },
     guardPosts: [
       { ...at(82, -32), id: side + '-gate-guard', name: '隘门卫长', range: 87 },
       { ...at(-28, 36), id: side + '-hall-guard', name: '军帐副卫', range: 108, hall: true },
@@ -180,28 +201,39 @@ function makeFort(side, name, x, y, direction, { width, depth, base }) {
 }
 
 export const forts = {
-  p: makeFort('p', '松脊堡', 580, 205, 1, { width: 250, depth: 245, base: heightForYards(220) }),
-  e: makeFort('e', '霜砾堡', 965, 2390, -1, { width: 260, depth: 235, base: heightForYards(260) }),
+  p: makeFort('p', '松脊堡', 580, 205, 1, {
+    width: 220, depth: 200, base: heightForYards(220), spawn: [777, 251], rally: [737, 205], supply: [744, 277],
+  }),
+  e: makeFort('e', '霜砾堡', 965, 2390, -1, {
+    width: 280, depth: 256, base: heightForYards(260), spawn: [767, 2344], rally: [776, 2390], supply: [751, 2308],
+  }),
 };
 
-function makeTower(id, name, side, x, y, { base, crownYards, supplyTower = false, bypassSide = 1 }) {
-  const width = supplyTower ? 72 : 92, depth = supplyTower ? 68 : 88;
+const towerDimensions = {
+  p: {
+    front: { width: 88, depth: 80, rise: 42, upperHeight: 30, roofRise: 0 },
+    rear: { width: 84, depth: 76, rise: 32, upperHeight: 20, roofRise: 0 },
+  },
+  e: {
+    front: { width: 76, depth: 72, rise: 44, upperHeight: 32, roofRise: 34 },
+    rear: { width: 58, depth: 54, rise: 31, upperHeight: 23, roofRise: 24 },
+  },
+};
+
+function makeTower(id, name, side, x, y, { base, crownYards, supplyTower = false, bypassSide = 1, front = side === 'p' ? -1 : 1 }) {
+  const { width, depth, rise, upperHeight, roofRise } = towerDimensions[side][supplyTower ? 'rear' : 'front'];
   const scaleX = width / 80, scaleY = depth / 76;
   const at = (dx, dy) => point(x + dx * scaleX, y + dy * scaleY);
   const footprint = (left, top, right, bottom) => {
     const a = at(left, top), b = at(right, bottom);
     return rectangle(a.x, a.y, b.x, b.y);
   };
-  const front = side === 'p' ? -1 : 1;
   const bounds = rectangle(x - width / 2, y - depth / 2, x + width / 2, y + depth / 2);
   const platform = footprint(-37, -35, 37, 35);
   const opening = footprint(-37, -22, -15, 25);
   const bevel = (side === 'p' ? 16 : 13) * scaleX;
   const platformBevel = bevel - 3 * scaleX;
-  const rise = supplyTower ? 34 : 46;
-  const upperHeight = supplyTower ? 28 : 35;
-  const roofRise = side === 'p' ? 12 : supplyTower ? 28 : 36;
-  const crown = rise + upperHeight + 1 + roofRise + (side === 'p' ? 2 : 4);
+  const crown = rise + upperHeight + (side === 'p' ? 15 : roofRise + 5);
   if (crownYards !== undefined) base = heightForYards(crownYards) - crown;
   const door = { x, y: y + front * depth / 2, width: 40 * scaleX, front };
   return {
@@ -227,9 +259,9 @@ export const towerBuildings = Object.fromEntries([
   makeTower('slate-beacon', '折岩哨塔', 'e', 688, 1763, { base: 65 }),
   makeTower('snow-beacon', '雪垛哨塔', 'p', 623, 865, { crownYards: 180 }),
   makeTower('rime-beacon', '雾凇哨塔', 'e', 989, 1575, { base: 52, bypassSide: -1 }),
-  makeTower('drift-guard', '雪门哨塔', 'p', 925, 386, { base: 151, supplyTower: true, bypassSide: -1 }),
+  makeTower('drift-guard', '雪门堡垒', 'p', 560, 369, { base: 160, supplyTower: true, front: 1 }),
   makeTower('flint-guard', '火石哨塔', 'e', 971, 2180, { base: 81, supplyTower: true, bypassSide: -1 }),
-  makeTower('cairn-guard', '石垒哨塔', 'p', 802, 151, { base: 164, supplyTower: true }),
+  makeTower('cairn-guard', '石垒堡垒', 'p', 755, 126, { base: 166, supplyTower: true }),
   makeTower('ember-guard', '余烬哨塔', 'e', 755, 2478, { base: 187, supplyTower: true, bypassSide: -1 }),
 ].map(tower => [tower.id, tower]));
 
@@ -237,16 +269,18 @@ function objective(id, name, kind, owner, x, y, radius, elevation, options) {
   return atGrade({ id, name, kind, owner, x, y, radius, ...options }, elevation);
 }
 
+export const northBunkers = Object.values(towerBuildings).filter(tower => tower.side === 'p' && tower.supplyTower);
+
 export const objectives = [
   ...Object.values(towerBuildings).map(tower => tower.flag),
-  objective('pine-camp', '松根营地', 'graveyard', 'p', 761, 331, 45, 153),
+  objective('pine-camp', '松根营地', 'graveyard', 'p', 965, 479, 45, 136),
   objective('shale-camp', '砾尾营地', 'graveyard', 'e', 657, 2298, 45, 154),
   objective('bridge-camp', '谷心救护站', 'graveyard', null, 642, 1375, 44, heightForYards(80)),
   objective('north-frontline', '白杉前哨', 'graveyard', 'p', 768, 764, 43, 54, { frontline: true }),
   objective('south-frontline', '玄石前哨', 'graveyard', 'e', 949, 1814, 43, 43, { frontline: true }),
-  objective('iron-mine', '铁脊矿场', 'mine', null, 537, 461, 49, 141, { homeSide: 'p' }),
+  objective('iron-mine', '铁脊矿场', 'mine', null, 658, 474, 49, 141, { homeSide: 'p' }),
   objective('silver-mine', '银凿矿场', 'mine', null, 1090, 2136, 49, 73, { homeSide: 'e' }),
-  objective('bridge-armory', '石桥军械站', 'armory', null, 923, 1352, 48, 30),
+  objective('bridge-armory', '谷心军械站', 'armory', null, 923, 1352, 48, 30),
 ];
 
 function captainPost(side, name, x, y, elevation) {
@@ -260,13 +294,52 @@ export const captainPosts = {
 };
 
 const spruce = waypoint(997, 1100, 43), meltwater = waypoint(609, 1480, 38);
-const snowfield = atGrade({ id: 'windplain', name: '风凇雪原', x: 709, y: 1436 }, heightForYards(50));
+export const snowfield = atGrade({
+  id: 'windplain', name: '风凇战场平原', x: 473, y: 1518, halfWidth: 258, halfLength: 248,
+}, heightForYards(50));
+export const plainTerrace = atGrade({ id: 'plain-terrace', name: '平原西缘台地', x: 245, y: 1407, focusRange: 1.6 }, 66);
+export const plainSouthSlope = atGrade({ id: 'plain-south-slope', name: '平原南坡', x: 509, y: 1741, focusRange: 1.7 }, 60);
 const ridgeShelf = atGrade({ id: 'ashridge', name: '灰岩眺台', x: 1022, y: 1881 }, 66);
-export const landmarks = [snowfield, ridgeShelf];
-export const westSummit = { id: 'west-summit', name: '西脊峰', x: 174, y: 1360, height: heightForYards(360) };
+export const glacier = {
+  id: 'south-glacier', name: '南坡冰原', x: 1009, y: 1994, halfWidth: 146, halfLength: 191, focusRange: 2.5,
+};
+export const frostPool = { id: 'frost-pool', name: '松谷冰潭', x: 791, y: 839, focusRange: 2.2 };
+export const shaleHamlet = atGrade({
+  id: 'shale-hamlet', name: '砾尾聚落', x: 634, y: 2353, focusRange: 1.5,
+  houses: [
+    [622, 2335, 24, 21, 162], [603, 2367, 30, 23, 181], [638, 2373, 22, 25, 181],
+  ].map(([x, y, width, depth, base]) => {
+    const bounds = rectangle(x - width / 2, y - depth / 2, x + width / 2, y + depth / 2);
+    return { location: waypoint(x, y, base), bounds, base, walls: perimeter(bounds, 13, 2, null) };
+  }),
+}, 173);
+export const landmarks = [snowfield, ridgeShelf, glacier, frostPool, shaleHamlet, plainTerrace, plainSouthSlope];
+export const westSummit = { id: 'west-summit', name: '西脊峰', x: 47, y: 1306, height: heightForYards(360), focusRange: 2.6 };
+
+const redoubtBase = 75;
+const redoubtBounds = rectangle(515, 1155, 611, 1239);
+const redoubtDoor = { x: redoubtBounds.minX, y: 1194, width: 26 };
+const redoubtBevel = 11;
+const blockhouseBounds = rectangle(564, 1170, 595, 1225);
+const blockhouseHeight = 23;
+export const ridgeRedoubt = {
+  id: 'ridge-redoubt', name: '鸦梁要塞', x: 563, y: 1197, side: 'p', direction: -1, base: redoubtBase,
+  bounds: redoubtBounds, gate: redoubtDoor, bevel: redoubtBevel,
+  approach: waypoint(502, 1194, 73), yard: waypoint(546, 1194, redoubtBase),
+  exteriorHeight: 40,
+  walls: perimeter(redoubtBounds, 18, 5, {
+    vertical: true, fixed: redoubtDoor.x, doors: [{ center: redoubtDoor.y, width: redoubtDoor.width }],
+  }, redoubtBevel),
+  blockhouse: {
+    bounds: blockhouseBounds, height: blockhouseHeight,
+    walls: perimeter(blockhouseBounds, blockhouseHeight, 4, {
+      vertical: true, fixed: blockhouseBounds.minX, doors: [{ center: 1194, width: 15 }],
+    }),
+  },
+};
 
 export const mineEntrances = {
-  'iron-mine': { x: 476, y: 461, facing: 1 },
+  'iron-mine': { x: 597, y: 474, facing: 1 },
   'silver-mine': { x: 1152, y: 2139, facing: -1 },
 };
 
@@ -303,7 +376,8 @@ function makeMine(id, turns, chamber, halfWidth) {
     id, name: site.name, entrance, floor, base, bounds, cover, mouth, room, spaces, path,
     loading, loadingBounds: volume(-65, -32, -12, 32),
     attendant: at(-55, entrance.facing * 15),
-    height: 29, chamber: path.at(-1),
+    height: 29, entranceWidth: halfWidth * 2 + 27, entranceHeight: entrance.facing > 0 ? 38 : 43,
+    chamber: path.at(-1),
     portal: { id: floor, a: atGrade(apron, base), b: path[0] },
   };
 }
@@ -322,64 +396,88 @@ export function mineFloorAt(mine, x) {
   return mine.base - Math.min(26, Math.max(0, depth + 12) * 0.17);
 }
 
-export function iceAt(x, y) {
-  const half = riverHalfWidthAt(y);
-  return half > 0 && Math.abs(x - riverCenterAt(y)) <= half;
-}
-
-function crossingAt(x, y) {
-  return crossings.find(crossing => Math.abs(y - crossing.y) <= crossing.width / 2
-    && Math.abs(x - crossing.x) <= crossing.span / 2);
-}
-
 function bump(x, y, cx, cy, rx, ry, height) {
   const dx = (x - cx) / rx;
   const dy = (y - cy) / ry;
   return height * smooth(1 - dx * dx - dy * dy);
 }
 
-// Rock ribs divide the north approach and frame the passes around the open basin.
+export function reliefNoise(x, y) {
+  const col = Math.floor(x), row = Math.floor(y);
+  const u = smooth(x - col), v = smooth(y - row);
+  function sample(i, j) {
+    const key = Math.imul(i, 0x45d9f3b) ^ Math.imul(j, 0x119de1f3);
+    return (Math.imul(key ^ (key >>> 16), 0x45d9f3b) >>> 0) / 2147483648 - 1;
+  }
+  const a = sample(col, row) * (1 - u) + sample(col + 1, row) * u;
+  const b = sample(col, row + 1) * (1 - u) + sample(col + 1, row + 1) * u;
+  return a * (1 - v) + b * v;
+}
+
+export function glacierAt(x, y) {
+  const along = (y - glacier.y) / glacier.halfLength;
+  const across = (x - glacier.x - 26 * along) / glacier.halfWidth;
+  const edge = Math.hypot(across, along);
+  if (edge > 1.10) return 0;
+  return 1 - smooth((edge + reliefNoise(x / 53, y / 64) * 0.095 - 0.60) / 0.40);
+}
+
+export function snowfieldAt(x, y) {
+  const { x: cx, y: cy, halfWidth, halfLength } = snowfield;
+  const along = (y - cy) / halfLength;
+  const across = (x - cx - 37 * along) / halfWidth;
+  const edge = Math.hypot(across, along);
+  return 1 - smooth((edge - 0.77) / 0.39);
+}
+
+export function frostPoolAt(x, y) {
+  const across = (x - frostPool.x - (y - frostPool.y) * 0.24) / 26;
+  return 1 - smooth((Math.hypot(across, (y - frostPool.y) / 39) - 0.58) / 0.42);
+}
+
+// Irregular moraine ridges separate the benches, passes and valley floor.
 const landforms = [
   [580, 192, 219, 170, 15], [1000, 381, 127, 149, 43],
-  [463, 445, 87, 114, 61], [728, 559, 139, 181, 113], [1002, 651, 134, 167, 88],
-  [777, 605, 61, 91, 66], [905, 583, 64, 107, 82],
-  [566, 825, 122, 163, 92], [907, 887, 134, 147, 113],
-  [579, 1105, 113, 151, 97], [995, 1130, 86, 120, 71],
-  [551, 1283, 102, 149, 105], [625, 1363, 72, 88, 31], [1030, 1309, 81, 148, 104],
-  [605, 1592, 101, 140, 86], [1067, 1697, 116, 162, 98],
-  [586, 1855, 110, 176, 75], [729, 1940, 122, 142, 104], [1090, 1900, 97, 86, 71],
+  [499, 507, 131, 141, 94], [565, 514, 92, 118, 53], [728, 559, 139, 181, 99], [1007, 630, 142, 183, 94],
+  [777, 605, 61, 91, 66], [905, 583, 67, 107, 87],
+  [549, 790, 126, 159, 82], [602, 880, 83, 138, 44], [920, 881, 128, 171, 105],
+  [571, 1081, 125, 147, 93], [1004, 1139, 104, 142, 74],
+  [546, 1265, 116, 155, 103], [605, 1355, 83, 88, 34], [1040, 1293, 94, 171, 99],
+  [570, 1564, 108, 158, 91], [646, 1616, 69, 108, 37], [1080, 1698, 114, 167, 106],
+  [568, 1837, 129, 166, 91], [720, 1931, 134, 154, 104], [1118, 1869, 96, 115, 78],
   [1170, 2141, 117, 127, 60],
   [754, 2235, 114, 141, 120], [994, 2354, 169, 161, 27],
 ];
-const ford = crossings.find(crossing => crossing.kind === 'ford');
-
 function valleyTerrain(x, y) {
   const center = valleyCenterAt(y);
   const half = valleyHalfWidthAt(y);
   const floor = valleyFloorAt(y);
-  const west = x < center ? 1 : -1;
-  const shoulder = Math.abs(x - center) - half;
-  const gully = 16 * Math.sin(y / 77 + west) + 10 * Math.cos(y / 31 + x / 39);
-  const rise = smooth((shoulder + gully * 0.33) / 133);
-  const fault = Math.abs(Math.sin(y / 113 - west * x / 207 + Math.sin(y / 263)));
-  const crest = 144 + 88 * fault + 22 * Math.cos(y / 189 + west * x / 119) + gully;
-  const foothills = landforms.reduce((height, feature) => height + bump(x, y, ...feature), 0);
-  const moraine = 4.8 * Math.sin((x + y * 0.44) / 43) + 3.5 * Math.cos(y / 79 - x / 65);
-  const riverWidth = riverHalfWidthAt(y);
-  const riverDistance = Math.abs(x - riverCenterAt(y));
-  const trench = (23 + 0.40 * riverWidth) * smooth(riverWidth / 17)
-    * smooth((riverWidth + 25 - riverDistance) / 37);
-  const fordCut = 0.10 + 0.90 * smooth((Math.abs(y - ford.y) - ford.width * 0.39) / 34);
-  return floor + moraine + crest * rise + foothills - trench * fordCut;
+  const folds = reliefNoise(x / 117, y / 152);
+  const gullies = reliefNoise((x + y * 0.21) / 48, y / 93);
+  const shoulder = Math.abs(x - center) - half + 34 * folds + 18 * gullies;
+  const scree = smooth((shoulder + 26) / 89) * (51 + 19 * gullies);
+  const ridge = smooth((shoulder - 19) / 141) * (144 + 45 * folds + 19 * gullies);
+  let foothills = 0;
+  for (const feature of landforms) foothills += bump(x + 19 * gullies, y + 13 * folds, ...feature);
+  const moraine = reliefNoise(x / 39, y / 58) * 8 + gullies * (5 + 10 * smooth(foothills / 90));
+  const northRavine = bump(x, y, 598, 414, 147, 108, 40);
+  let terrain = floor + moraine + scree + ridge + foothills - northRavine - 13 * frostPoolAt(x, y);
+  const shelf = 1 - smooth((Math.hypot((x - 652) / 242, (y - 232) / 198) - 0.78) / 0.29);
+  terrain += (168 - 0.029 * (y - 205) - terrain) * shelf;
+  const cutAlong = (bridgeAlong(x, y) - 0.5) / 0.56;
+  const cutAcross = bridgeAcross(x, y) / 192;
+  terrain -= 121 * smooth(1 - cutAlong * cutAlong - cutAcross * cutAcross);
+  const village = bump(x, y, shaleHamlet.x - 13, shaleHamlet.y, 73, 80, 1);
+  const villageSlope = 173 + (y - shaleHamlet.y) * 0.48;
+  terrain += (villageSlope - terrain) * village;
+  const plain = snowfieldAt(x, y);
+  const plainHeight = grades.get(snowfield) + (y - snowfield.y) * 0.013 + 2.5 * gullies;
+  const elevation = terrain + (plainHeight - terrain) * plain;
+  const glacierCover = glacierAt(x, y);
+  return elevation + (floor - 9 + 4 * gullies - elevation) * glacierCover * 0.87;
 }
 
 const byId = Object.fromEntries(objectives.map(node => [node.id, node]));
-const crossingGrades = [35, 26, 39];
-const bridgeEnds = crossings.map(({ x, y, span }, i) => ({
-  p: waypoint(x - span / 2, y, crossingGrades[i]),
-  e: waypoint(x + span / 2, y, crossingGrades[i]),
-}));
-
 const roads = [];
 const gradedRoads = [];
 const footpaths = [];
@@ -401,10 +499,7 @@ function addFootpath(a, b, options) {
   footpaths.push({ a, b, ...options });
 }
 
-for (const [i, ends] of bridgeEnds.entries()) {
-  const { kind, width } = crossings[i];
-  addRoad(ends.p, ends.e, width - 5, kind !== 'ford');
-}
+addRoad(bridgeStart, bridgeEnd, northBridge.width - 5, true);
 for (const fort of Object.values(forts)) {
   atGrade(fort.approach, fort.base);
   atGrade(fort.rally, fort.base - 1);
@@ -422,8 +517,8 @@ for (const fort of Object.values(forts)) {
   }
 }
 for (const tower of Object.values(towerBuildings)) {
-  const { approach, entry, bypass, stairApproach, stair, landing, flag, side } = tower;
-  const front = bypass[side === 'p' ? 0 : 1];
+  const { approach, entry, bypass, stairApproach, stair, landing, flag, door } = tower;
+  const front = bypass[door.front < 0 ? 0 : 1];
   for (const location of [approach, ...bypass]) atGrade(location, tower.base);
   addRoad(front, approach, 34);
   addFootpath(approach, entry);
@@ -441,7 +536,10 @@ for (const mine of Object.values(mineInteriors)) {
   for (let i = 1; i < mine.path.length; i++) addFootpath(mine.path[i - 1], mine.path[i]);
 }
 
-const [upper, middle, lower] = bridgeEnds;
+const upper = { p: waypoint(730, 984, 36), e: waypoint(849, 1000, 35) };
+const middle = { p: waypoint(749, 1258, 26), e: waypoint(900, 1276, 29) };
+const lower = { p: waypoint(794, 1686, 39), e: waypoint(892, 1703, 39) };
+for (const [junction, width] of [[upper, 35], [middle, 43], [lower, 43]]) addRoad(junction.p, junction.e, width);
 
 function addTrail(points, width) {
   for (let i = 1; i < points.length; i++) addRoad(points[i - 1], points[i], width);
@@ -449,34 +547,42 @@ function addTrail(points, width) {
 
 const { 'drift-guard': drift, 'pine-beacon': pine, 'snow-beacon': snowBank, 'rime-beacon': rime,
   'slate-beacon': slate, 'flint-guard': flint, 'cairn-guard': cairn, 'ember-guard': ember } = towerBuildings;
-const northFork = waypoint(813, 347, 151), northBend = waypoint(859, 545, 101);
-const northMouth = waypoint(727, 752, 47), mineJunction = waypoint(620, 514, 129);
+const northBend = waypoint(859, 545, 101);
+const northMouth = waypoint(727, 752, 47), mineJunction = waypoint(739, 522, 125);
 export const pineGorgeRoad = [northBend, pineGorge, waypoint(817, 635, 69)];
-addTrail([forts.p.spawn, northFork, waypoint(846, 448, 125), ...pineGorgeRoad,
-  northMouth, waypoint(714, 830, 41), waypoint(705, 900, 36), upper.p], 49);
-addTrail([northFork, waypoint(689, 401, 149), mineJunction, waypoint(615, 616, 97),
-  waypoint(663, 691, 72), northMouth], 28);
-addTrail([northFork, byId['pine-camp']], 31);
-addTrail([forts.p.spawn, waypoint(876, 233, 164), cairn.bypass[1], cairn.bypass[0]], 30);
-addTrail([northFork, drift.bypass[0]], 29);
+addRoad(forts.p.spawn, bridgeStart, 48);
+addTrail([bridgeEnd, ...pineGorgeRoad, northMouth,
+  waypoint(714, 830, 41), waypoint(705, 900, 36), upper.p], 49);
+addTrail([bridgeEnd, waypoint(817, 507, 127), mineJunction, waypoint(684, 623, 88),
+  waypoint(671, 701, 67), northMouth], 28);
+addTrail([bridgeEnd, byId['pine-camp']], 31);
+addTrail([forts.p.spawn, waypoint(809, 220, 166), cairn.bypass[1], cairn.bypass[0]], 30);
+addTrail([forts.p.spawn, waypoint(729, 331, 163), waypoint(647, 356, 160), drift.bypass[1]], 29);
 addTrail([northBend, pine.bypass[0]], 29);
-addTrail([mineJunction, waypoint(580, 463, 139), byId['iron-mine']], 34);
+addRoad(mineJunction, byId['iron-mine'], 34);
 addTrail([northMouth, byId['north-frontline'], captainPosts.p], 31);
 
 const armory = byId['bridge-armory'];
-const westJunction = waypoint(713, 1240, 26), icebankRoad = waypoint(688, 1469, 29);
+const westJunction = waypoint(713, 1240, 26), plainEastRoad = waypoint(688, 1469, 29);
 const eastJunction = waypoint(907, 1091, 32);
-const westBank = waypoint(693, 1367, 24);
+const rescueJunction = waypoint(693, 1367, 24);
 addTrail([upper.p, waypoint(704, 1060, 29), waypoint(686, 1176, 25), westJunction, middle.p], 44);
-addTrail([westBank, byId['bridge-camp']], 33);
-addTrail([westJunction, westBank, snowfield, icebankRoad, waypoint(744, 1570, 35),
+addTrail([rescueJunction, byId['bridge-camp']], 33);
+addTrail([westJunction, rescueJunction, plainEastRoad, waypoint(744, 1570, 35),
   waypoint(773, 1640, 38), lower.p], 43);
+addRoad(meltwater, snowfield, 23);
 addTrail([upper.e, waypoint(874, 1031, 34), eastJunction, waypoint(929, 1198, 29), middle.e, armory,
   waypoint(899, 1434, 33), ...rime.bypass, lower.e], 40);
 
 addTrail([northMouth, snowBank.bypass[0]], 28);
+const westRidgeBend = waypoint(493, 1285, 66);
 addTrail([snowBank.approach, waypoint(550, 799, 60), waypoint(531, 909, 64), waypoint(490, 1036, 66),
-  passes[0], waypoint(493, 1285, 66), waypoint(528, 1390, 50), meltwater, icebankRoad], 28);
+  passes[0], westRidgeBend, waypoint(528, 1390, 50), meltwater, plainEastRoad], 28);
+addRoad(passes[0], ridgeRedoubt.approach, 19);
+addRoad(ridgeRedoubt.approach, ridgeRedoubt.yard, ridgeRedoubt.gate.width - 6);
+const terraceFork = waypoint(330, 1422, 42);
+addTrail([westRidgeBend, waypoint(413, 1337, 47), terraceFork, waypoint(322, 1515, 28), snowfield], 23);
+addRoad(terraceFork, plainTerrace, 21);
 addTrail([eastJunction, spruce, waypoint(1048, 1126, 49), ...ledgeBoardwalk,
   waypoint(1067, 1505, 54), waypoint(1047, 1637, 50), rime.approach], 28);
 
@@ -488,31 +594,40 @@ addTrail([lower.e, southApproach, southFork, waypoint(841, 1939, 32), southMineF
   slopeFoot, waypoint(705, 2164, 69), waypoint(652, 2249, 116), waypoint(678, 2301, 153),
   slopeTurn, forts.e.spawn], 49);
 addTrail([lower.p, waypoint(786, 1727, 43), ...slate.bypass, southFork], 32);
+addTrail([snowfield, waypoint(430, 1619, 35), waypoint(452, 1684, 49), plainSouthSlope,
+  waypoint(620, 1696, 49), slate.bypass[0]], 23);
 addTrail([southApproach, captainPosts.e, byId['south-frontline'], southFork], 31);
 addTrail([byId['south-frontline'], waypoint(1003, 1837, 51), ridgeShelf], 27);
 addTrail([southMineFork, waypoint(929, 2034, 43), mineBench, byId['silver-mine']], 34);
 addTrail([forts.e.spawn, waypoint(783, 2238, 136), waypoint(892, 2117, 57), mineBench], 32);
 addTrail([slopeFoot, flint.bypass[1]], 29);
 addTrail([slopeTurn, byId['shale-camp'], waypoint(675, 2424, 190), ...ember.bypass], 31);
+addTrail([byId['shale-camp'], waypoint(659, 2348, 166), shaleHamlet], 15);
 
 export const roadSegments = roads;
 
-const buildings = [...Object.values(forts), ...Object.values(towerBuildings)];
+const buildings = [...Object.values(forts), ...Object.values(towerBuildings), ridgeRedoubt];
 const gradedPads = [
   { location: northMouth, radius: 43 },
+  { location: bridgeStart, radius: 29, shoulder: 19 },
+  { location: bridgeEnd, radius: 29, shoulder: 19 },
   { location: southApproach, radius: 43 },
+  { location: snowfield, radius: 15, shoulder: 12 },
+  { location: plainTerrace, radius: 39, shoulder: 40 },
+  { location: plainSouthSlope, radius: 31, shoulder: 35 },
+  ...shaleHamlet.houses.map(({ location }) => ({ location, radius: 20, shoulder: 9 })),
   ...Object.values(towerBuildings).map(tower => ({ location: tower.approach, radius: 26 })),
   ...Object.values(captainPosts).map(location => ({ location, radius: 22 })),
   ...objectives.filter(node => node.kind === 'mine').map(location => ({ location, radius: 25 })),
   ...Object.values(mineInteriors).map(mine => ({ location: mine.loading, radius: 59, shoulder: 40 })),
   ...objectives.filter(node => node.kind === 'graveyard').map(node => ({
     location: node, radius: node.owner ? node.radius * 0.62 : node.radius + 4,
+    shoulder: node.owner ? 22 : 60,
   })),
   ...Object.values(forts).map(fort => ({ location: fort.spawn, radius: 30 })),
 ];
 
 function roadGround(x, y, elevation) {
-  if (iceAt(x, y) && crossingAt(x, y)?.kind !== 'ford') return elevation;
   const location = point(x, y);
   let strength = 0, total = 0, weight = 0;
   for (const road of gradedRoads) {
@@ -536,6 +651,11 @@ function valleyGround(x, y) {
     if (gap >= radius + shoulder) continue;
     const base = grades.get(location);
     elevation = base + (elevation - base) * smooth((gap - radius) / shoulder);
+  }
+  const alongBridge = bridgeAlong(x, y);
+  if (alongBridge > 0 && alongBridge < 1) {
+    const shoulder = 1 - smooth((Math.abs(bridgeAcross(x, y)) - northBridge.width / 2 - 3) / 14);
+    elevation -= Math.max(0, elevation - bridgeDeckAt(x, y)) * shoulder;
   }
   for (const { base, bounds } of buildings) {
     const edge = Math.max(bounds.minX - x, x - bounds.maxX, bounds.minY - y, y - bounds.maxY);
@@ -571,12 +691,16 @@ export function groundAt(x, y) {
 }
 
 const summits = [
-  [-1, 85, 263, 438, 405, 262], [1, 280, 320, 562, 421, 208],
-  [-1, 620, 240, 457, 420, 238], [1, 791, 268, 416, 356, 285],
-  [-1, 1151, 328, 553, 487, 181], [1, 1328, 265, 425, 463, 205],
-  [-1, 1685, 249, 443, 359, 269], [1, 1779, 274, 561, 403, 195],
-  [-1, 2150, 302, 531, 405, 172], [1, 2244, 238, 438, 446, 235],
-  [-1, 2515, 278, 366, 304, 182],
+  [-1, -193, 113, 316, 268, 229], [1, -151, 100, 329, 278, 234],
+  [-1, 71, 235, 382, 305, 238], [1, 245, 230, 375, 333, 216],
+  [-1, 444, 151, 292, 238, 176], [-1, 710, 243, 368, 338, 269],
+  [1, 618, 245, 377, 279, 244], [1, 922, 192, 314, 279, 181],
+  [-1, 1014, 237, 331, 255, 154], [1, 1248, 244, 392, 379, 217],
+  [-1, 1628, 239, 383, 323, 240], [1, 1568, 157, 285, 281, 191],
+  [-1, 1904, 178, 297, 318, 186], [1, 1881, 254, 347, 307, 221],
+  [-1, 2264, 242, 352, 314, 209], [1, 2302, 212, 362, 363, 237],
+  [-1, 2519, 223, 325, 314, 233], [1, 2668, 124, 338, 341, 216],
+  [-1, 2814, 92, 366, 353, 185],
 ].map(([side, y, offset, rx, ry, height]) => ({
   x: valleyCenterAt(y) + side * (valleyHalfWidthAt(y) + offset), y, rx, ry, height,
 }));
@@ -585,53 +709,36 @@ export function terrainElevationAt(x, y) {
   const ground = groundAt(x, y);
   if (contains(playableBounds, { x, y })) return ground;
   const { minX, maxX, minY, maxY } = playableBounds;
-  const center = valleyCenterAt(y);
-  const shoulder = Math.abs(x - center) - valleyHalfWidthAt(y);
-  const beyondValley = Math.max(minY - y, y - maxY, 0);
-  const endRidge = smooth(beyondValley / 245) *
-    (179 + 48 * Math.cos((x - center) / 105) + 12 * Math.sin(y / 42 + x / 51));
-  const beyondSides = Math.max(minX - x, x - maxX, 0);
-  const skirt = smooth((shoulder - 82) / 187) * smooth(beyondSides / 135);
+  const outside = Math.max(minX - x, x - maxX, minY - y, y - maxY);
+  const folds = reliefNoise(x / 155, y / 184);
   let peak = 0;
-  if (skirt) {
-    for (const massif of summits) {
-      const dy = (y - massif.y) / massif.ry;
-      if (Math.abs(dy) >= 1) continue;
-      const dx = (x - massif.x) / massif.rx;
-      peak = Math.max(peak, unitFraction(1 - Math.hypot(dx + dy * 0.25, dy)) ** 1.2 * massif.height);
-    }
+  for (const massif of summits) {
+    const dy = (y - massif.y) / massif.ry;
+    if (Math.abs(dy) >= 1) continue;
+    const dx = (x - massif.x) / massif.rx;
+    const edge = Math.hypot(dx + dy * 0.32 + folds * 0.15, dy);
+    peak = Math.max(peak, (1 - smooth(edge)) * massif.height);
   }
-  const ribs = 20 * Math.sin(y / 62 + x / 104) + 12 * Math.sin(y / 31 - x / 79);
-  const headroom = westSummit.height - ground;
-  if (headroom <= 0) return ground;
-  const relief = Math.max(0, endRidge + skirt * (peak + ribs));
-  const shoulderHeight = ground - headroom * Math.expm1(-relief / headroom);
+  const backdrop = 118 + 33 * reliefNoise(x / 390, y / 424) + 22 * folds + peak * 0.67;
+  const shoulderHeight = ground + (backdrop - ground) * smooth(outside / 256);
   const toSummit = Math.hypot((x - westSummit.x) / 155, (y - westSummit.y) / 212);
   const summit = unitFraction(1 - toSummit) ** 1.2;
   return shoulderHeight + (westSummit.height - shoulderHeight) * summit;
 }
 
-const bridgeHeights = Object.fromEntries(crossings.map((crossing, i) => [
-  crossing.id, [bridgeEnds[i].p, bridgeEnds[i].e].map(bank => groundAt(bank.x, bank.y)),
-]));
-
-export function bridgeDeckAt(crossing, x) {
-  const [west, east] = bridgeHeights[crossing.id];
-  const fraction = unitFraction((x - crossing.x) / crossing.span + 0.5);
-  return west + (east - west) * fraction + 0.6;
-}
-
-const structures = buildings.map(building => ({
+const structures = [...buildings, ...shaleHamlet.houses].map(building => ({
   base: building.base,
   stairs: building.opening,
   walls: building.hall ? [
     ...building.walls, ...building.hallWalls, building.galleryWall, ...building.bastions.flatMap(bastion => bastion.walls),
     ...building.galleryPosts.map(({ x, y }) => wallSegment(point(x, y - 1), point(x, y + 1), building.galleryHeight, 5)),
-  ] : building.walls,
+  ] : [...building.walls, ...(building.blockhouse?.walls ?? [])],
   slabs: building.hall ? [
     { bounds: building.hall, y: building.base + building.hallHeight },
     { bounds: building.gallery, y: building.base + building.galleryHeight },
-  ] : [{ bounds: building.platform, bevel: building.platformBevel, opening: building.opening, y: building.base + building.rise }],
+  ] : building.platform ? [
+    { bounds: building.platform, bevel: building.platformBevel, opening: building.opening, y: building.base + building.rise },
+  ] : building.blockhouse ? [{ bounds: building.blockhouse.bounds, y: building.base + building.blockhouse.height }] : [],
 })).map(structure => {
   const endpoints = structure.walls.flatMap(({ a, b }) => [a, b]);
   return { ...structure, bounds: rectangle(
@@ -667,8 +774,7 @@ export function elevationAt(x, y, entity) {
   const tower = towerBuildings[entity?.floor];
   if (tower) return tower.base + tower.rise;
   const ground = groundAt(x, y);
-  const crossing = crossingAt(x, y);
-  return crossing && crossing.kind !== 'ford' ? Math.max(ground, bridgeDeckAt(crossing, x)) : ground;
+  return onNorthBridge(x, y) ? Math.max(ground, bridgeDeckAt(x, y)) : ground;
 }
 
 export function transitionFraction({ a, b }, location) {
@@ -735,9 +841,7 @@ const walkCorridors = [...roads, ...footpaths]
       bounds: rectangle(a.x, a.y, b.x, b.y) };
   });
 const steepGround = groundSlope(w, h, groundAt, (x, y) => {
-  if (crossingAt(x, y)) return true;
-  const river = riverHalfWidthAt(y);
-  if (river && Math.abs(x - riverCenterAt(y)) <= river + 24) return true;
+  if (onNorthBridge(x, y)) return true;
   const location = point(x, y);
   if (buildings.some(({ bounds }) => contains(bounds, location, -12))) return true;
   if (gradedPads.some(({ location: center, radius }) => distance(location, center) <= radius)) return true;
@@ -771,11 +875,14 @@ export function canWalk(a, b, gates = bothOpen) {
     }
   }
   const steps = Math.max(1, Math.ceil(distance(a, b) / 12));
+  const dx = (b.x - a.x) / steps, dy = (b.y - a.y) / steps;
+  let previousDeck = onNorthBridge(a.x, a.y);
   for (let i = 1; i <= steps; i++) {
-    const x = a.x + (b.x - a.x) * i / steps;
-    const y = a.y + (b.y - a.y) * i / steps;
-    if (groundAt(x, y) - valleyFloors[Math.round(y)] > 62) return false;
-    if (iceAt(x, y) && !crossingAt(x, y)) return false;
+    const x = a.x + dx * i, y = a.y + dy * i;
+    const deck = onNorthBridge(x, y);
+    if (!deck && groundAt(x, y) - valleyFloors[Math.round(y)] > 62) return false;
+    if (deck !== previousDeck && Math.abs(elevationAt(x, y) - elevationAt(x - dx, y - dy)) > 20) return false;
+    previousDeck = deck;
   }
   return groundSamplesClear(a, b, clearGroundSlope);
 }

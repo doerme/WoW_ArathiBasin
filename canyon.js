@@ -1,6 +1,6 @@
 /* 峡谷夺旗规则。旗帜、AI、路线和楼层状态属于当前对局。 */
 import { headquarters, groundAt, elevationAt, sight, canMountAt, canWalk, onSameFloor,
-  routes, midfield, findLink, routeBetween, segmentDistance, canyonBuffs,
+  routes, midfield, findLink, routeBetween, segmentDistance, canyonBuffs, canyonScale,
   canyonBounds as FIELD } from './js/canyon-map.js';
 
 const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
@@ -12,6 +12,8 @@ const controlLinks = ramps.filter(ramp => !ramp.outer);
 const controlJumps = Object.values(headquarters).flatMap(camp => camp.jumps);
 const buffTimers = { spd: 'spdT', heal: 'healT', dmg: 'dmgT' };
 const buffDuration = 15, buffRespawn = 24;
+const interceptOffset = 102 * canyonScale;
+const baseDefenseRadius = 240 * canyonScale, guardRadius = 160 * canyonScale;
 
 function escortPoint(carrier, xOffset, yOffset) {
   if (carrier.transit) return carrier.transit.to;
@@ -209,6 +211,7 @@ const Canyon = {
 
   safeLane(sim, carrier) {
     let best = 0, bestCost = Infinity;
+    const threatRadius = 135 * canyonScale;
     for (let lane = 0; lane < this.lanes.length; lane++) {
       const points = [carrier, ...this.remainingPath(carrier, true, lane)];
       let cost = 0;
@@ -222,13 +225,13 @@ const Canyon = {
       }
       for (const enemy of sim.units) {
         if (enemy.dead || enemy.stealth || enemy.side === carrier.side) continue;
-        let nearest = 135;
+        let nearest = threatRadius;
         for (let i = 1; i < points.length; i++) {
           const a = points[i - 1], b = points[i];
           if (!onSameFloor(enemy, a) || !onSameFloor(enemy, b)) continue;
           nearest = Math.min(nearest, segmentDistance(enemy, a, b));
         }
-        cost += 235 * (1 - nearest / 135);
+        cost += 235 * canyonScale * (1 - nearest / threatRadius);
       }
       if (cost >= bestCost) continue;
       best = lane;
@@ -295,7 +298,7 @@ const Canyon = {
     for (const u of sim.units) {
       if (u.dead || u.side === side || u.stealth) continue;
       for (const p of path) {
-        if (dist(u.x, u.y, p.x, p.y) < 140) { threat += 1; break; }
+        if (dist(u.x, u.y, p.x, p.y) < 140 * canyonScale) { threat += 1; break; }
       }
     }
     return threat;
@@ -327,7 +330,7 @@ const Canyon = {
     const verb = unit.order.verb, node = unit.order.node;
     if (verb === 'retreat' || node === 'base') return { kind: 'guard', point: base };
     if (verb === 'regroup' || node === 'mid') {
-      return { kind: 'intercept', point: { x: mid.x, y: mid.y - 102 * direction } };
+      return { kind: 'intercept', point: { x: mid.x, y: mid.y - interceptOffset * direction } };
     }
     if (node === 'hf') {
       if (hf.status === 'dropped') return { kind: 'recover', point: hf, rush: true };
@@ -362,7 +365,7 @@ const Canyon = {
     /* lane 越界兜底：守备组 lane 按 10 人编制设计，人数一旦超编 lane 可能超出
        midfield 范围，裸取 midfield[slot] 会直接崩。 */
     const mid = () => midfield[slot] || midfield[0];
-    const intercept = { x: mid().x, y: mid().y - 102 * direction };
+    const intercept = { x: mid().x, y: mid().y - interceptOffset * direction };
     /* 优势判断：可用人数差 ≥2 才算明确的优/劣。
        劣势收缩防守（突击组压回中场，不强行进攻）；优势全军压上冲旗。 */
     const alive = s => sim.units.filter(u => !u.dead && u.side === s).length;
@@ -373,7 +376,7 @@ const Canyon = {
       const base = this.bases[side];
       const wait = home.status !== 'home';
       const point = this.routePoint(unit, true, unit.canyonReturnLane);
-      const inside = point === base && onSameFloor(unit, base) && distance(unit, base) < 77;
+      const inside = point === base && onSameFloor(unit, base) && distance(unit, base) < 77 * canyonScale;
       const destination = wait && inside ? headquarters[side].holding : point;
       return { kind: wait && inside ? 'wait' : 'return', point: destination, rush: !wait || !inside };
     }
@@ -384,10 +387,10 @@ const Canyon = {
         // 持旗者已安全回营仍无法交旗时，拆出先遣队取回己旗。
         const relief = unit.canyonPriority < 3 && home.status !== 'home'
           && sim.t >= enemyFlag.pickedAt + 20
-          && distance(carrier, this.bases[side]) < 157;
+          && distance(carrier, this.bases[side]) < 157 * canyonScale;
         if (relief && home.status === 'dropped') return { kind: 'recover', point: home, rush: true };
         if (relief && home.carrier) {
-          const acrossField = (home.carrier.y - unit.y) * direction > 400;
+          const acrossField = (home.carrier.y - unit.y) * direction > 400 * canyonScale;
           const point = acrossField ? this.routePoint(unit, false, slot) : home.carrier;
           return { kind: 'pursue', point, rush: dist(unit.x, unit.y, home.carrier.x, home.carrier.y) > 190 };
         }
@@ -417,14 +420,14 @@ const Canyon = {
       if (home.status === 'dropped') return { kind: 'recover', point: home, rush: true };
       return { kind: 'intercept', point: intercept };
     }
-    if (home.status === 'dropped' && dist(unit.x, unit.y, home.x, home.y) < 260) {
+    if (home.status === 'dropped' && dist(unit.x, unit.y, home.x, home.y) < 260 * canyonScale) {
       return { kind: 'recover', point: home, rush: true };
     }
     /* 2 号哨位平时站楼上观察哨，但敌方压到旗座附近（或己旗被扛走）时
        必须下楼参战 —— 否则楼下开战他永远在楼上发呆（守旗 pickEnemy
-       只认岗位点 160 码内的同层敌人）。 */
+       只认岗位附近的同层敌人）。 */
     const enemyNearBase = sim.units.some(u => !u.dead && u.side !== side
-      && dist(u.x, u.y, home.x, home.y) < 240) || home.carrier;
+      && dist(u.x, u.y, home.x, home.y) < baseDefenseRadius) || home.carrier;
     const point = enemyNearBase ? home
       : slot ? headquarters[side].lookouts[0] : headquarters[side].guard;
     return { kind: 'guard', point };
@@ -436,7 +439,7 @@ const Canyon = {
     const home = sim.flags[unit.side];
     if (order.kind === 'guard') {
       const pressed = sim.units.some(u => !u.dead && u.side !== unit.side
-        && dist(u.x, u.y, home.x, home.y) < 240) || home.carrier;
+        && dist(u.x, u.y, home.x, home.y) < baseDefenseRadius) || home.carrier;
       if (pressed) return null;
     }
     const healer = sim.isHealer(unit);
@@ -483,7 +486,7 @@ const Canyon = {
       const priority = target === carrier;
       const reach = carrying ? 110 : marching ? marchReach : priority ? 200 : unit.range + 48;
       if (distance > reach || (order.kind === 'guard'
-          && (!onSameFloor(order.point, target) || dist(order.point.x, order.point.y, target.x, target.y) > 160))) continue;
+          && (!onSameFloor(order.point, target) || dist(order.point.x, order.point.y, target.x, target.y) > guardRadius))) continue;
       if (sim.isHidden(target, unit) || !sim.canHit(unit, target)) continue;
       if (priority) return target;
       const score = distance
@@ -566,7 +569,7 @@ export function createCanyonRules(profile) {
       const goal = unit.canyonGoal;
       if (this.orderActive(unit) && goal && distance(unit, goal) > 90) return false;
       if (unit.canyonOrder === 'pursue' || unit.canyonOrder === 'recover' || unit.canyonOrder === 'return') return false;
-      return unit.canyonOrder !== 'guard' || !goal || (onSameFloor(goal, target) && distance(goal, target) <= 160);
+      return unit.canyonOrder !== 'guard' || !goal || (onSameFloor(goal, target) && distance(goal, target) <= guardRadius);
     },
     canMountAt,
     allocate() { Canyon.allocate(this); },

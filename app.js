@@ -1255,10 +1255,11 @@ function bind() {
   $('node-list').addEventListener('click', e => {
     const button = e.target.closest('[data-camera-x]');
     if (button) {
-      const { cameraBuilding, cameraX, cameraY, cameraHeight, cameraRange, supplyId } = button.dataset;
+      const { cameraArea, cameraBuilding, cameraView, cameraX, cameraY, cameraHeight, cameraRange, supplyId } = button.dataset;
       const view = window.V3;
+      if (cameraArea && view?.focusArea(cameraArea)) return;
       const service = button.classList.contains('service-row');
-      if (!cameraBuilding || !view?.focusBuilding(cameraBuilding)) {
+      if (!cameraBuilding || !view?.focusBuilding(cameraBuilding, cameraView)) {
         const supply = supplyId && mode.services.find(site => site.id === supplyId);
         const point = supply ? supply.status(Sim).point : null;
         const x = point?.x ?? Number(cameraX), y = point?.y ?? Number(cameraY);
@@ -1374,7 +1375,15 @@ window.addEventListener('DOMContentLoaded', async () => {
     } else {
       let savedBattlefield;
       try { savedBattlefield = localStorage.getItem(BATTLEFIELD_KEY); } catch (error) {}
-      await selectBattlefield(savedBattlefield);
+      const query = new URLSearchParams(location.search);
+      const requestedBattlefield = query.get('battlefield');
+      await selectBattlefield(Object.hasOwn(loadBattlefields, requestedBattlefield) ? requestedBattlefield : savedBattlefield);
+      const area = query.get('area');
+      if (area && V3.focusArea(area)) {
+        finishBattleEntry();
+        Engine.setSpeed(0);
+        renderBottom();
+      }
       $('rules-profile').disabled = false;
     }
     refreshFollowState();

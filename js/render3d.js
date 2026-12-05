@@ -357,7 +357,9 @@ var V3 = {
     this.focusBounds(bounds, undefined, viewMode);
   },
 
-  focusBuilding(id) { return this.map?.focusBuilding?.(id) ?? false; },
+  focusBuilding(id, view) { return this.map?.focusBuilding?.(id, view) ?? false; },
+
+  focusArea(id) { return this.map?.focusArea?.(id) ?? false; },
 
   overview() {
     this.map?.clearCutaway?.();
