@@ -167,7 +167,7 @@ export const frostpassMode = {
   objectiveHint: '点击定位',
   compactFeed: true,
   castLabelDistance: 850,
-  overviewOffset: [12, 1770, 220],
+  overviewOffset: [0, 1770, 108],
   overviewZoomLimit: 1.2,
   focusOffset: [55, 475, 320],
   createSimulation: profile => createSimulation(createFrostpassRules(profile)),

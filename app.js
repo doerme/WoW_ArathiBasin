@@ -8,6 +8,7 @@ var mode;
 var Sim;
 var selection = 0;
 var arathiMode;
+var setBattlefieldMusic;
 var loadBattlefields = {
   arathi: () => Promise.resolve(arathiMode),
   canyon: () => import('./js/canyon-mode.js').then(module => module.canyonMode),
@@ -138,6 +139,7 @@ async function selectBattlefield(key) {
   closeLineup();
   $('result').classList.add('hidden');
   newRun(loadRun());
+  setBattlefieldMusic(battlefield);
 }
 
 function generateLineup(kind) {
@@ -1364,10 +1366,12 @@ window.addEventListener('DOMContentLoaded', async () => {
     arathiMode = module.arathiMode;
     const { V3 } = await import('./js/render3d.js');
     const { CharacterControls } = await import('./js/character-controls.js');
+    const { bindBattleMusic } = await import('./js/battle-music.js');
     V3.init($('stage3d'), $('camera-pan'));
     window.V3 = V3;
     characterControls = new CharacterControls(V3, () => ({ sim: Sim, playing: phase === 'fight' && !window.FXDEMO,
       paused: Engine.speed === 0 }));
+    setBattlefieldMusic = bindBattleMusic($('btn-music'));
     bind();
     if (/[?&]fxdemo/.test(location.search)) {
       mode = arathiMode;

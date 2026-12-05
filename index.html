@@ -59,17 +59,20 @@
   .obar #bar-e{background:linear-gradient(90deg,#8f3626,#e6a68e)}
   .tgt{font:700 9.5px ui-monospace,monospace; color:#6f775f; letter-spacing:.04em}
 
-  #btn-restart, #btn-fair, #btn-lineup, #btn-mode, #battlefield, #rules-profile{
+  #btn-restart, #btn-fair, #btn-lineup, #btn-mode, #btn-music, #battlefield, #rules-profile{
     background:transparent; border:1px solid var(--line2); color:#9aa287;
     padding:6px 12px; font-size:11px; letter-spacing:.08em; cursor:pointer; transition:.15s;
   }
-  #btn-restart:hover, #btn-fair:hover, #btn-lineup:hover, #btn-mode:hover{border-color:#6d7a5c; color:var(--gold)}
+  #btn-restart:hover, #btn-fair:hover, #btn-lineup:hover, #btn-mode:hover, #btn-music:hover:not(:disabled){border-color:#6d7a5c; color:var(--gold)}
   #battlefield, #rules-profile{color:var(--gold); background:var(--panel); font-family:inherit; max-width:100%}
-  #battlefield:focus-visible, #rules-profile:focus-visible{outline:1px solid var(--gold); outline-offset:2px}
+  #battlefield:focus-visible, #rules-profile:focus-visible, #btn-music:focus-visible{outline:1px solid var(--gold); outline-offset:2px}
   #btn-fair.on{color:#9fd4a8; border-color:#4d6a4a; background:rgba(110,170,120,.10)}
-  #btn-fair i, #btn-mode i{font-style:normal; opacity:.6; font-size:9.5px; letter-spacing:0; margin-left:4px}
+  #btn-fair i, #btn-mode i, #btn-music i{font-style:normal; opacity:.6; font-size:9.5px; letter-spacing:0; margin-left:4px}
   #btn-mode.on{color:#d8b878; border-color:#6a5c3a; background:rgba(220,190,106,.10)}
   #btn-restart.arm{border-color:var(--e); color:#f0a08e; background:rgba(196,85,60,.12)}
+  #btn-music{white-space:nowrap}
+  #btn-music[aria-pressed="true"]{color:#d8b878; border-color:#6a5c3a; background:rgba(220,190,106,.10)}
+  #btn-music:disabled{opacity:.55; cursor:default}
 
   /* ---------- 主体 ---------- */
   .main{
@@ -598,7 +601,7 @@
     flex-wrap:nowrap; gap:7px; height:32px; white-space:nowrap;
     border:1px solid var(--line2); border-radius:4px; background:var(--chase-panel-bg); pointer-events:none;
   }
-  .wrap[data-chase] .top > :not(#battle-name,.scorebox,.battle-clock){display:none}
+  .wrap[data-chase] .top > :not(#battle-name,.scorebox,.battle-clock,#btn-music){display:none}
   .wrap[data-chase] #battle-name{display:block; font-size:12px; color:var(--gold)}
   .wrap[data-chase] .scorebox{
     flex:none; order:0; margin:0; padding:0; gap:5px; border:0; background:none;
@@ -610,6 +613,7 @@
     border:0; border-left:1px solid var(--line2); background:none;
   }
   .wrap[data-chase] .battle-clock b{font-size:12px}
+  .wrap[data-chase] #btn-music{order:1; min-height:24px; padding:3px 5px; letter-spacing:0; pointer-events:auto}
   .wrap[data-chase] .main{
     position:absolute; inset:0; padding:var(--chase-side-top) var(--chase-gap) var(--chase-gap);
     grid-template-columns:var(--chase-side-width) minmax(0,1fr);
@@ -673,6 +677,8 @@
     .wrap[data-chase] #character-panel:not([hidden]){grid-column:1/-1; justify-self:stretch}
   }
   @media (max-width:520px){
+    .wrap[data-chase] #btn-music{font-size:0}
+    .wrap[data-chase] #btn-music::before{content:"♫"; font-size:13px}
     .wrap[data-chase] .srow{grid-template-columns:13px minmax(0,1fr) minmax(0,.85fr); gap:4px}
     .wrap[data-chase] .srow .st{display:none}
     .wrap[data-chase] .srow .sn{overflow:hidden; text-overflow:ellipsis}
@@ -778,6 +784,7 @@
     <button id="btn-lineup">配置职业</button>
     <button id="btn-mode">阵容模式<i>评级</i></button>
     <button id="btn-fair">公平模式<i>开</i></button>
+    <button type="button" id="btn-music" aria-label="背景音乐" aria-pressed="false" title="背景音乐" disabled>背景音乐<i aria-hidden="true">待播放</i></button>
     <button id="btn-restart">重开一局</button>
   </div>
 

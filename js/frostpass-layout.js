@@ -78,8 +78,8 @@ export function bridgeDeckAt(x, y, bridge = northBridge) {
 const valleySections = [
   [0, 733, 306, 155, 42], [210, 724, 362, 159, 54], [385, 808, 357, 145, 32],
   [525, 920, 315, 124, 38], [645, 982, 226, 92, 17], [765, 950, 173, 54, 7],
-  [899, 872, 169, 39, -12], [1005, 936, 219, 33, -10], [1125, 934, 291, 25, 23],
-  [1275, 876, 393, 18, 26], [1440, 839, 411, 19, 57], [1565, 869, 329, 27, 51],
+  [899, 872, 169, 39, -12], [1005, 936, 222, 33, 10], [1125, 934, 302, 25, 48],
+  [1275, 876, 419, 18, 64], [1440, 839, 428, 19, 96], [1565, 869, 340, 27, 76],
   [1670, 938, 217, 35, 34], [1790, 954, 149, 36, -10], [1870, 942, 167, 34, -28],
   [1970, 983, 245, 29, -89], [2075, 1030, 289, 27, -78], [2180, 1003, 269, 42, -81],
   [2255, 927, 230, 65, -59], [2355, 832, 222, 118, 5], [2452, 790, 235, 169, 35],
@@ -181,6 +181,7 @@ function makeFort(side, name, x, y, direction, { width, depth, base, spawn, rall
   const hall = footprint(-88, -70, -20, 70);
   const gallery = footprint(-20, -65, 16, 65);
   const masonry = side === 'p';
+  const bevel = masonry ? 0 : depth * 0.15;
   const hallHeight = masonry ? 44 : 54;
   const galleryHeight = masonry ? 28 : 33;
   const galleryPosts = [-57, -13, 13, 57].map(across => at(13, across));
@@ -198,11 +199,11 @@ function makeFort(side, name, x, y, direction, { width, depth, base, spawn, rall
     return { ...center, width, depth, height, walls: perimeter(bounds, height, 1, null, bevel) };
   });
   return {
-    id, side, name, x, y, direction, width, depth, base, bounds, gate, hall, gallery, hallHeight, galleryHeight,
+    id, side, name, x, y, direction, width, depth, base, bounds, bevel, gate, hall, gallery, hallHeight, galleryHeight,
     bastions, galleryPosts,
     walls: perimeter(bounds, masonry ? 32 : 35, 8, {
       vertical: true, fixed: gate.x, doors: [{ center: y, width: gate.width, gateSide: side }],
-    }),
+    }, bevel),
     hallWalls: perimeter(hall, hallHeight, 6, { vertical: true, fixed: at(-20).x, doors }),
     galleryWall: wallSegment(at(12, -17), at(12, 17), 16, 6),
     approach: at(120), yard: at(57),
@@ -328,9 +329,13 @@ export const blueLake = {
 export const cirqueIce = { x: 942, y: 2813, halfWidth: 46, halfLength: 151, drift: -34, bend: 17 };
 export const lowerBasin = {
   id: 'lower-basin', name: '沉冰谷', x: 1139, y: 3245,
-  halfWidth: 197, halfLength: 185, drift: 69, bend: -48, focusRange: 3.1,
+  halfWidth: 118, halfLength: 177, drift: -94, bend: 46, focusRange: 3.1,
 };
-export const iceBasins = [[blueLake, glacier], [cirqueIce], [lowerBasin]];
+const lowerIce = [lowerBasin,
+  { x: 1224, y: 3143, halfWidth: 79, halfLength: 103, drift: -30, bend: 18 },
+  { x: 1061, y: 3333, halfWidth: 87, halfLength: 101, drift: -59, bend: -20 },
+];
+export const iceBasins = [[blueLake, glacier], [cirqueIce], lowerIce];
 export const iceFields = iceBasins.flat();
 export const rimeFalls = atGrade({
   id: 'rime-falls', name: '霜流冰瀑', x: 975, y: 2894, foot: point(945, 2914), crest: point(1001, 2961), focusRange: 1.65,
@@ -549,6 +554,22 @@ const alpineCrests = ridgeSegments([
     [1487, 2999, 204, 160], [1653, 3154, 212, 201], [1660, 3370, 235, 176],
     [1500, 3528, 207, 178], [1410, 3670, 180, 139], [1119, 3825, 196, 124]],
 ]);
+// The surrounding massifs run crosswise to the valley and end in separate foothills.
+const outerMassifs = ridgeSegments([
+  [[-555, -110, 284, 172], [-303, 72, 242, 164], [-61, 190, 205, 126], [176, 251, 151, 83]],
+  [[-637, 543, 309, 190], [-372, 726, 268, 215], [-147, 779, 196, 152], [59, 730, 165, 96]],
+  [[-531, 1178, 286, 214], [-314, 1069, 228, 169], [-90, 1139, 208, 125], [105, 1227, 171, 99]],
+  [[-785, 1761, 360, 227], [-516, 1567, 281, 211], [-318, 1565, 242, 172], [-106, 1660, 184, 122]],
+  [[-436, 2209, 242, 188], [-192, 2196, 224, 194], [35, 2087, 170, 124], [212, 2184, 152, 88]],
+  [[-242, 2679, 221, 188], [38, 2674, 233, 159], [195, 2783, 177, 141], [413, 2700, 143, 94]],
+  [[15, 3254, 252, 211], [245, 3091, 193, 184], [444, 3156, 184, 114], [597, 3280, 138, 82]],
+  [[1996, -156, 277, 158], [1921, 114, 239, 199], [1706, 244, 210, 164], [1506, 205, 177, 101]],
+  [[2203, 747, 328, 211], [1936, 692, 255, 181], [1777, 819, 218, 154], [1547, 905, 158, 91]],
+  [[2298, 1395, 302, 208], [2047, 1436, 249, 179], [1820, 1370, 194, 138], [1633, 1453, 144, 89]],
+  [[2310, 1971, 301, 213], [2020, 2062, 271, 206], [1847, 1919, 201, 137], [1659, 1877, 147, 103]],
+  [[1986, 2530, 250, 174], [1788, 2627, 222, 190], [1553, 2512, 189, 124], [1398, 2572, 132, 89]],
+  [[2164, 3138, 279, 217], [1998, 3280, 237, 167], [1808, 3264, 176, 123], [1641, 3385, 158, 92]],
+]);
 const valleySpurs = ridgeSegments([
   [[289, 329, 99, 54], [396, 436, 109, 61], [474, 549, 91, 76], [574, 594, 83, 65], [660, 720, 71, 37]],
   [[1215, 320, 105, 56], [1286, 439, 94, 75], [1272, 581, 99, 83], [1139, 702, 68, 58]],
@@ -576,13 +597,20 @@ const basinMoraines = ridgeSegments([
   [[1009, 2041, 39, 16], [1019, 2082, 45, 28], [983, 2144, 35, 19]],
   [[1101, 2314, 37, 16], [1152, 2315, 43, 22], [1207, 2274, 39, 14]],
   [[982, 3029, 43, 25], [1068, 3059, 58, 32], [1117, 3092, 47, 18]],
-  [[963, 3279, 42, 20], [1016, 3322, 55, 28], [1055, 3374, 39, 17]],
+  [[950, 3289, 38, 19], [984, 3318, 48, 23], [1024, 3310, 33, 16]],
+  [[1260, 3291, 55, 31], [1228, 3345, 69, 41], [1186, 3391, 47, 25]],
   [[1275, 3178, 38, 17], [1311, 3223, 47, 24], [1335, 3283, 35, 16]],
 ]);
 
-function alpineElevation(x, y, floor, folds, gullies) {
-  const peak = ridgeHeightAt(alpineCrests, x + 26 * folds, y + 14 * gullies);
-  return 97 + floor * 0.16 + 33 * reliefNoise(x / 262, y / 307) + 24 * folds + peak;
+function alpineElevation(x, y, floor, folds, gullies, rock) {
+  const crest = ridgeHeightAt(alpineCrests, x + 31 * folds, y + 23 * gullies);
+  const massif = ridgeHeightAt(outerMassifs, x + 39 * gullies, y + 34 * folds);
+  const relief = Math.max(crest, massif) + Math.min(crest, massif) * 0.2;
+  const { minX, maxX, minY, maxY } = playableBounds;
+  const outside = Math.max(minX - x, x - maxX, minY - y, y - maxY);
+  const detail = 1 - 0.84 * smooth((outside - 270) / 530);
+  return 84 + floor * 0.16 + 27 * reliefNoise(x / 262, y / 307)
+    + (24 * folds + 23 * gullies + 14 * rock) * detail + relief;
 }
 
 // Rounded knolls interrupt the ridges near passes and terraces.
@@ -607,17 +635,19 @@ function valleyTerrain(x, y) {
   const folds = reliefNoise(x / 117, y / 152);
   const gullies = reliefNoise((x + y * 0.21) / 48, y / 93);
   const rock = reliefNoise((x + y * 0.36) / 28, y / 57);
-  const shoulder = Math.abs(x - center) - half + 31 * folds + 20 * gullies + 10 * rock;
-  const scree = smooth((shoulder + 37) / 101) * (45 + 17 * gullies + 8 * rock);
-  const ridge = smooth((shoulder - 15) / 133) * (132 + 41 * folds + 22 * gullies);
+  const outcrop = reliefNoise((x - y * 0.34) / 64, (y + x * 0.23) / 118);
+  const shoulder = Math.abs(x - center) - half + 34 * folds + 20 * gullies + 10 * rock + 22 * outcrop;
+  const scree = smooth((shoulder + 46) / 139) * (55 + 20 * gullies + 12 * rock);
+  const ridge = smooth((shoulder - 16) / 173) * (106 + 42 * folds + 21 * gullies + 43 * outcrop);
   let foothills = 0;
   for (const feature of landforms) foothills += bump(x + 19 * gullies, y + 13 * folds, ...feature);
   const spur = ridgeHeightAt(valleySpurs, x + 14 * gullies, y + 8 * folds);
+  const rockBand = smooth((shoulder + 100) / 221);
   const moraine = reliefNoise(x / 39, y / 58) * 7 + gullies * (5 + 10 * smooth(foothills / 90))
-    + rock * 9 * smooth((shoulder + 48) / 88);
+    + (16 * rock + 17 * reliefNoise((x + y * 0.63) / 29, (y - x * 0.21) / 37)) * rockBand;
   let terrain = floor + moraine + scree + ridge + Math.max(foothills, spur) + Math.min(foothills, spur) * 0.30;
-  const highland = Math.max(smooth((shoulder - 109) / 272), smooth((-45 - y) / 310), smooth((y - h + 75) / 290));
-  if (highland > 0) terrain += (alpineElevation(x, y, floor, folds, gullies) - terrain) * highland;
+  const highland = Math.max(smooth((shoulder - 75) / 258), smooth((-45 - y) / 310), smooth((y - h + 75) / 290));
+  if (highland > 0) terrain += (alpineElevation(x, y, floor, folds, gullies, rock) - terrain) * highland;
   const notch = bump(x - 0.36 * (y - eastSaddle.y), y, eastSaddle.x, eastSaddle.y - 44, 126, 153, 1);
   terrain += (64 + 8 * gullies - terrain) * smooth(notch * 1.24);
   const basinX = blueLake.x + 13 - 0.43 * (y - blueLake.y) + 14 * Math.sin((y - blueLake.y) / 93);
@@ -625,7 +655,7 @@ function valleyTerrain(x, y) {
   terrain += (floor - 5 + 5 * gullies - terrain) * smooth(basin * 1.47);
   if (Math.abs(y - lowerBasin.y) < 247) {
     const lowerCenter = iceCenterAt(lowerBasin, (y - lowerBasin.y) / lowerBasin.halfLength);
-    const lowerBowl = bump(x + 16 * gullies, y, lowerCenter, lowerBasin.y, 275, 247, 1);
+    const lowerBowl = bump(x + 16 * gullies, y, lowerCenter, lowerBasin.y, 219, 247, 1);
     terrain += (floor - 11 + 5 * gullies - terrain) * smooth(lowerBowl * 1.25);
     const lodgeBench = bump(x, y, ridgeLodge.x + 12, ridgeLodge.y, 143, 122, 1);
     const benchGrade = ridgeLodge.base + 0.25 * (x - ridgeLodge.x) + 4 * gullies;
@@ -815,16 +845,16 @@ const lowerFork = waypoint(1161, 3022, 195);
 const lowerJunction = waypoint(1135, 3454, 191);
 const lowerEastShelf = waypoint(1411, 3243, 189);
 export const lowerBasinRoads = [
-  [lowerFork, waypoint(1060, 3066, 190), waypoint(966, 3111, 181), waypoint(915, 3164, 175),
-    leeHamlet, waypoint(922, 3305, 174), waypoint(982, 3373, 177), waypoint(1043, 3423, 184), lowerJunction],
-  [lowerFork, waypoint(1288, 3090, 191), waypoint(1348, 3140, 194), waypoint(1388, 3185, 190),
-    lowerEastShelf, waypoint(1400, 3308, 193), waypoint(1373, 3364, 187), waypoint(1307, 3412, 187),
-    waypoint(1240, 3441, 189), lowerJunction],
+  [lowerFork, waypoint(1071, 3081, 190), waypoint(995, 3118, 181), waypoint(921, 3184, 175),
+    leeHamlet, waypoint(938, 3324, 176), waypoint(923, 3377, 181), waypoint(1027, 3412, 186), lowerJunction],
+  [lowerFork, waypoint(1275, 3057, 193), waypoint(1326, 3119, 194), waypoint(1389, 3175, 190),
+    lowerEastShelf, waypoint(1434, 3300, 196), waypoint(1394, 3367, 195), waypoint(1308, 3397, 190),
+    waypoint(1249, 3457, 189), lowerJunction],
 ];
 addTrail([rimeTurn, waypoint(1073, 2893, 208), waypoint(1119, 2955, 202), lowerFork], 28, { shoulder: 34 });
 const [westShore, eastShore] = lowerBasinRoads;
-addTrail(westShore, 27, { shoulder: 31 });
-addTrail(eastShore, 27, { shoulder: 44 });
+addTrail(westShore, 25, { shoulder: 35 });
+addTrail(eastShore, 21, { shoulder: 45 });
 addRoad(leeHamlet, waypoint(874, 3216, 181), 18);
 addRoad(lowerEastShelf, waypoint(1428, 3219, 197), 19);
 addRoad(lowerEastShelf, waypoint(1343, 3243, 172), 18);
@@ -909,7 +939,8 @@ function valleyGround(x, y) {
 }
 
 // A shared height grid keeps ray and navigation queries cheap during 40v40.
-const gridSize = 7;
+export const groundGridSpacing = 7;
+const gridSize = groundGridSpacing;
 const columns = Math.ceil(w / gridSize) + 1;
 const rows = Math.ceil(h / gridSize) + 1;
 const heights = new Float32Array(columns * rows);
