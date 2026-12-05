@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <title>阿拉希盆地 · 战场模拟</title>
 <link rel="icon" href="data:,">   <!-- 避免浏览器自动请求 /favicon.ico 造成 404 -->
+<link rel="stylesheet" href="js/selection.css">
 <style>
   :root{
     --bg:#0a0d09; --panel:#141813; --panel2:#1a2019;
@@ -91,9 +92,6 @@
     min-height:min(420px, max(0px, calc(100vh - 160px)));
     cursor:grab;
     touch-action:none;
-    -webkit-user-select:none;
-    user-select:none;
-    -webkit-touch-callout:none;
   }
   #battlefield-status{padding:7px 10px;color:#ffd589;background:#2a2118}
   #stage3d > canvas{position:absolute; inset:0; display:block; width:100%; height:100%}
@@ -141,7 +139,7 @@
       position:absolute; z-index:4; left:90px; right:7px; bottom:7px;
       display:flex; flex-wrap:wrap; justify-content:space-between; gap:4px 8px; pointer-events:none;
     }
-    .character-touch button{min-width:44px; min-height:44px; padding:0 5px; touch-action:none; user-select:none; pointer-events:auto}
+    .character-touch button{min-width:44px; min-height:44px; padding:0 5px; touch-action:none; pointer-events:auto}
     .character-touch button:active{border-color:var(--gold); background:#373324!important}
     .character-touch > div{display:flex; flex-wrap:wrap; gap:3px}
   }
@@ -202,7 +200,7 @@
   .raid-slot{position:relative; flex:1 1 0; min-width:0; height:25px; padding:2px 0 4px;
     border:1px solid #343c30; border-radius:2px; background:#111710;
     color:#d8d8c4; font:600 9px ui-monospace,monospace; text-align:center;
-    cursor:grab; user-select:none; overflow:hidden}
+    cursor:grab; overflow:hidden}
   .raid-slot:active{cursor:grabbing}
   .raid-slot.empty{border-style:dashed; color:#454d3d; cursor:default}
   .raid-slot.dead{opacity:.38; filter:grayscale(1)}
@@ -265,7 +263,7 @@
   .camera-controls{position:absolute; z-index:3; left:9px; bottom:8px; display:flex; align-items:end; gap:6px}
   .camera-pan:not([hidden]){
     display:grid; grid-template-columns:repeat(3,44px); grid-template-areas:". forward ." "left backward right";
-    gap:3px; touch-action:none; user-select:none; -webkit-touch-callout:none;
+    gap:3px; touch-action:none;
   }
   .camera-pan [data-camera-pan="forward"]{grid-area:forward}
   .camera-pan [data-camera-pan="backward"]{grid-area:backward}
