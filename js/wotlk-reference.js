@@ -23,10 +23,9 @@ export const wotlkSpells = {
     "神圣风暴": { spellId: 53385, castMs: 0, rangeYards: [0, 0] },
   },
   "猎人": {
-    "奥术射击": { spellId: 49045, castMs: 0, rangeYards: [0, 35] },
     "稳固射击": { spellId: 49052, castMs: 2000, rangeYards: [0, 35] },
+    "多重射击": { spellId: 49048, castMs: 0, rangeYards: [0, 35] },
     "瞄准射击": { spellId: 49050, castMs: 0, rangeYards: [0, 35] },
-    "逃脱": { spellId: 781, castMs: 0, rangeYards: [0, 50000] },
     "冰冻陷阱": { spellId: 14311, castMs: 0, rangeYards: [0, 0] },
     "猎人印记": { spellId: 53338, castMs: 0, rangeYards: [0, 100] },
     "猫鼬撕咬": { spellId: 53339, castMs: 0, rangeYards: [0, 5] },

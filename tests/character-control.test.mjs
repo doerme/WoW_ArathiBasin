@@ -39,13 +39,15 @@ function use(sim, actor, id, target) {
   sim.updateUnit(actor, 1 / 60);
 }
 
-test('每个专精的六个主动技能可从接管入口施放并触发已配特效', () => {
+test('每个专精的全部主动技能可从接管入口施放并触发已配特效（数量=设计拍板值）', () => {
+  /* 主动技数量由设计拍板决定，不默认补齐：默认 6 键，邪DK（udk）拍板 5 键。 */
+  const DECIDED_SKILL_COUNTS = { udk: 5 };
   const expectedSlots = ['attacks', 'heal', 'burst', 'survival', 'tactical', 'interrupt', 'support',
     'mobility', 'mitigate', 'taunt', 'breath', 'fur', 'springTotem'];
   for (const cls of CLASS_ORDER) {
     const initial = setup(cls);
     const entries = initial.sim.controlSkills(initial.actor);
-    assert.equal(entries.length, cls === 'retpal' ? 7 : 6, cls);
+    assert.equal(entries.length, DECIDED_SKILL_COUNTS[cls] ?? 6, cls);
     assert.equal(entries.length, expectedSlots.flatMap(slot => CLASSES[cls].skills?.[slot] || []).length, cls);
     assert.equal(new Set(entries.map(entry => entry.id)).size, entries.length, cls);
     for (const { id, skill, target, slot } of entries) {
@@ -113,10 +115,9 @@ function castAndResolve(sim, actor, id, target) {
   sim.updateShots(1);
 }
 
-test('压制与瞄准射击的强化在原目标的对应终结技命中时消耗', () => {
+test('压制强化在原目标的对应终结技命中时消耗', () => {
   for (const [cls, lead, follow] of [
     ['warrior', 'attacks:压制', 'attacks:致死打击'],
-    ['markhunter', 'burst', 'attacks:奥术射击'],
   ]) {
     const { sim, actor, enemy } = setup(cls);
     const otherEnemy = sim.add('e', 'melee', 'steady', null, 'warrior');
@@ -130,6 +131,21 @@ test('压制与瞄准射击的强化在原目标的对应终结技命中时消�
     castAndResolve(sim, actor, follow, enemy);
     assert.equal(actor.attackCombo, null);
   }
+});
+
+test('射击猎百发百中窗口：读条瞬发', () => {
+  const { sim, actor, enemy } = setup('markhunter');
+  use(sim, actor, 'burst');                          // 手动开窗不受 AI 集火门槛约束
+  assert.equal(actor.trueshotT, sim.t + CLASSES.markhunter.skills.burst.burstT);
+  actor.cd = 0;                                      // 过开窗公共 CD（测试跳帧跳表），仍在 10s 窗口内
+  use(sim, actor, 'attacks:瞄准射击', enemy);        // 窗口内读条瞬发
+  assert.ok(!actor.castKind);                        // 没有进入读条状态
+  assert.equal(sim.control.message, '瞄准射击');
+  for (let i = 0; i < 8; i++) {                      // 弹道飞行结算
+    sim.updateUnit(actor, 1 / 60);
+    sim.updateShots(1 / 60);
+  }
+  assert.ok(enemy.hp < enemy.maxHp || sim.shots.length);
 });
 
 test('神圣震击触发一次瞬发圣光闪现，治疗链读取首跳目标上的本方激流', () => {
@@ -162,16 +178,16 @@ test('惩戒骑按人数选择圣能终结技，敏锐贼可在暗影之舞中�
   // v3：大招神罚天降 CD 好就优先（不吃圣能）
   assert.equal(paladin.sim.chooseSkill(paladin.actor, paladin.enemy).s.name, '神罚天降');
   paladin.actor.burstCd = paladin.sim.t + 40;
-  // 单目标无标记 → 风暴让位给裁决（裁决饥饿修复：风暴不再单目标吃光圣能）
-  assert.equal(paladin.sim.chooseSkill(paladin.actor, paladin.enemy).s.name, '裁决');
-  // 锥内 ≥2 敌 → 神圣风暴优先（喂进引爆池/多目标收益才值 3 圣能）
-  const mob = paladin.sim.add('e', 'melee', 'steady', null, 'warrior');
-  Object.assign(mob, { x: 300 + 40, y: 300, castKind: 'attack' });
+  // 风暴是唯一耗能口（无 CD，纯资源门槛）：攒满 3 圣能就放，单目标触发圣光裁决 +0.75
   assert.equal(paladin.sim.chooseSkill(paladin.actor, paladin.enemy).s.name, '神圣风暴');
-  paladin.actor.atkCd['神圣风暴'] = paladin.sim.t + 15;
-  // 风暴进 CD → 贴脸裁决
-  assert.equal(paladin.sim.chooseSkill(paladin.actor, paladin.enemy).s.name, '裁决');
+  // 圣能不满 → 攒能键，风暴不抢
+  paladin.actor.rage = 2;
+  assert.notEqual(paladin.sim.chooseSkill(paladin.actor, paladin.enemy).s.name, '神圣风暴');
+  paladin.actor.rage = 3;
+  castAndResolve(paladin.sim, paladin.actor, 'attacks:神圣风暴', paladin.enemy);
+  assert.equal(paladin.actor.rage, 0);  // 风暴耗 3
   paladin.actor.burstCd = 0;
+  paladin.actor.rage = 3;
   castAndResolve(paladin.sim, paladin.actor, paladinSkills.burst.visualId, paladin.enemy);
   assert.equal(paladin.actor.rage, 3);  // 神罚不吃圣能
 
@@ -528,10 +544,10 @@ test('错误目标、射程、遮挡、隐身、资源与冷却均阻止施放',
 test('沉默阻止法术，仍可使用瞬发物理射击', () => {
   const { sim, actor, enemy } = setup('markhunter');
   actor.silenceT = sim.t + 5;
-  use(sim, actor, 'attacks:奥术射击', enemy);
-  assert.equal(sim.control.message, '沉默中');
-  use(sim, actor, 'attacks:稳固射击', enemy);
-  assert.equal(sim.shots.at(-1).tgt, enemy);
+  use(sim, actor, 'attacks:瞄准射击', enemy);
+  assert.equal(sim.control.message, '沉默中');   // 奥术伤害的重炮读条被沉默拦
+  use(sim, actor, 'attacks:多重射击', enemy);
+  assert.equal(sim.shots.at(-1).tgt, enemy);     // 物理弹幕不受沉默影响
 });
 
 test('方向引导无需目标，移动取消后保留已经命中的伤害并停止后续跳数', () => {
