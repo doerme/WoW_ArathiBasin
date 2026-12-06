@@ -70,7 +70,7 @@ export const canyonMode = {
   startingExit: headquarters.p.tunnel.points[0],
   startingPitch: 65,
   overviewOffset: [0, 900 * canyonScale, canyonBounds.h / 2 + 380 * canyonScale],
-  createSimulation: profile => createSimulation(createCanyonRules(profile)),
+  createSimulation: () => createSimulation(createCanyonRules()),
   mountScene: viewMount,
   services,
   clock: remaining => Math.floor(remaining / 60) + ':' + String(remaining % 60).padStart(2, '0'),

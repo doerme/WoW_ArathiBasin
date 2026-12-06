@@ -1,6 +1,16 @@
 import * as THREE from '../lib/three/three.module.min.js';
 import { LANDMARKS, buildSpawnShelter } from './landmarks.js';
 
+function animateFlagCloth(flag, now) {
+  const vertices = flag.geometry.attributes.position;
+  const halfWidth = flag.geometry.parameters.width / 2;
+  for (let i = 0; i < vertices.count; i++) {
+    const x = vertices.getX(i);
+    vertices.setZ(i, Math.sin(x * 0.16 - now / 160) * (x + halfWidth) * 0.11);
+  }
+  vertices.needsUpdate = true;
+}
+
 const roadSegments = ARATHI_ROADS.flatMap(({ halfWidth, segments }) => segments.map(([x1, z1, x2, z2]) => ({
   x1, z1, x2, z2, halfWidth,
   minX: Math.min(x1, x2), maxX: Math.max(x1, x2),
@@ -547,7 +557,7 @@ const ArathiScene = {
       pole.position.y = 29;
       g.add(pole);
       const flagMat = new THREE.MeshLambertMaterial({ color: 0xd0ba84, side: THREE.DoubleSide });
-      const flag = new THREE.Mesh(new THREE.PlaneGeometry(20, 12), flagMat);
+      const flag = new THREE.Mesh(new THREE.PlaneGeometry(20, 12, 8, 3), flagMat);
       flag.position.set(10, 50, 0);
       g.add(flag);
       const x = site.x / ARATHI_SCALE, z = site.y / ARATHI_SCALE;
@@ -574,9 +584,10 @@ const ArathiScene = {
       pole.castShadow = true;
       this.landscape.add(pole);
       const flagMat = new THREE.MeshLambertMaterial({ color: col, side: THREE.DoubleSide });
-      const flag = new THREE.Mesh(new THREE.PlaneGeometry(26, 16), flagMat);
+      const flag = new THREE.Mesh(new THREE.PlaneGeometry(26, 16, 8, 3), flagMat);
       flag.position.set(b.x + 13, baseY + 38, b.y);
       this.landscape.add(flag);
+      this.baseFlagMeshes.push(flag);
 
       const { x: gateX, y: gateZ, yaw, halfWidth, postWidth, height, leafDepth, leafHeight } = ARATHI_START_GATES[side];
       const gate = new THREE.Group();
@@ -615,6 +626,7 @@ const ArathiScene = {
   groundY: terrainElevationAt,
 
   update(sim, now) {
+    for (const flag of this.baseFlagMeshes) animateFlagCloth(flag, now);
     const closed = sim.startGatesClosed && sim.t === 0;
     for (const { leaves } of this.startGateMeshes) {
       for (const { leaf, end } of leaves) leaf.rotation.y = closed ? 0 : end * Math.PI / 2;
@@ -635,7 +647,7 @@ const ArathiScene = {
         } else {
           fm.mat.emissive.setScalar(0);
         }
-        fm.flag.rotation.y = Math.sin(now / 620 + n.i) * 0.06;
+        animateFlagCloth(fm.flag, now);
       }
     }
 
@@ -688,7 +700,7 @@ export function mountArathiScene(view, root) {
   root.add(landscape);
 
   const map = Object.assign(Object.create(ArathiScene), {
-    W: FIELD.w, H: FIELD.h, mapRoot: root, landscape, flagMeshes: new Map(), startGateMeshes: [],
+    W: FIELD.w, H: FIELD.h, mapRoot: root, landscape, flagMeshes: new Map(), baseFlagMeshes: [], startGateMeshes: [],
     overviewScale: ARATHI_SCALE, focusScale: ARATHI_SCALE,
     placeGroundRing: view.placeGroundRing.bind(view),
     focusBuilding(id) {

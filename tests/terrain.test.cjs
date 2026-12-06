@@ -27,39 +27,28 @@ const dt = 1 / 60;
 const node = id => NODES.find(n => n.id === id);
 const objective = id => Sim.nodes.find(n => n.id === id);
 
-test('3.3.5a 参考规则分队结算占点档位，争夺中的据点暂停产分', () => {
+test('模拟器规则按每秒每据点 5 分结算，争夺中的据点暂停产分', () => {
   const sim = createSimulation(ArathiRules);
   sim.reset();
-  assert.equal(sim.scoreTarget, 1600);
-  assert.equal(sim.timeLimit, Infinity);
-  assert.equal(sim.nextRespawn, 30);
-  assert.equal(sim.respawnEvery, 30);
-  assert.equal(sim.startGatesClosed, true);
-  sim.openStartGates();
-  assert.equal(sim.startGatesClosed, false);
-
+  assert.equal(sim.scoreTarget, 2000);
+  assert.equal(sim.timeLimit, 200);
+  assert.equal(sim.nextRespawn, 3);
+  assert.equal(sim.respawnEvery, 10);
+  assert.equal(sim.assaultWindow, 12);
   const [first, second, third, fourth, last] = sim.nodes;
   first.owner = second.owner = third.owner = 'p';
   fourth.owner = last.owner = 'e';
-  sim.updateResourceScore(2.99);
+  sim.updateResourceScore(0.49);
   assert.deepEqual(sim.score, { p: 0, e: 0 });
-  sim.updateResourceScore(0.01);
-  assert.deepEqual(sim.score, { p: 10, e: 10 });
+  sim.updateResourceScore(0.02);
+  assert.deepEqual(sim.score, { p: 15, e: 10 });
   sim.finishCap(second, { side: 'e' });
-  assert.equal(second.assaultUntil, 60);
-  sim.updateResourceScore(5);
-  assert.deepEqual(sim.score, { p: 10, e: 10 });
+  assert.equal(second.assaultUntil, 12);
   sim.updateResourceScore(1);
-  assert.deepEqual(sim.score, { p: 20, e: 10 });
-  sim.updateResourceScore(3);
-  assert.deepEqual(sim.score, { p: 20, e: 20 });
-
+  assert.deepEqual(sim.score, { p: 25, e: 20 });
   for (const node of sim.nodes) Object.assign(node, { owner: 'p', assaultBy: null });
-  sim.score.p = 1580;
-  sim.updateResourceScore(5);
-  assert.equal(sim.score.p, 1580);
+  sim.score.p = 1980;
   sim.updateResourceScore(1);
-  assert.equal(sim.score.p, 1600);
   sim.checkEnd();
   assert.equal(sim.winner, 'p');
 });
@@ -78,15 +67,13 @@ test('阿拉希双方营门在开战前阻挡通行，开战后开放', () => {
   for (const [a, b] of passages) assert.equal(sim.traceGround(a.x, a.y, b.x, b.y).block, null);
 });
 
-test('3.3.5a 补给使用可通行的固定位置和各自的刷新间隔', () => {
+test('模拟器补给在据点附近可通行位置刷新，统一间隔 24 秒', () => {
   const sim = createSimulation(ArathiRules);
-  for (const [kind, interval] of [['heal', 20], ['dmg', 120], ['spd', 150]]) {
+  for (const [kind, interval] of [['heal', 24], ['dmg', 24], ['spd', 24]]) {
     sim.reset();
     const crate = sim.crates[0];
     for (const spawn of sim.crates) {
-      const point = ArathiMap.supplies[sim.nodes[spawn.node].id];
-      assert.equal(spawn.x, point.x);
-      assert.equal(spawn.y, point.y);
+      const point = spawn;
       assert.ok(ArathiMap.canStand(point.x, point.y));
       assert.ok(!ArathiMap.inWater(point.x, point.y));
     }
@@ -101,7 +88,7 @@ test('3.3.5a 补给使用可通行的固定位置和各自的刷新间隔', () =
     sim.t = interval;
     sim.updateCrates(0);
     assert.equal(sim.crates[0].taken, false);
-    assert.deepEqual([sim.crates[0].x, sim.crates[0].y], [crate.x, crate.y]);
+    assert.ok(ArathiMap.canStand(sim.crates[0].x, sim.crates[0].y));
   }
   assert.equal(ARATHI_GRAVEYARDS.st.sourceId, 895);
   const stable = sim.nodes.find(node => node.id === 'st');
@@ -333,7 +320,7 @@ test('伐木场上下坡、矿洞坡口和深浅水域采用对应的移动代�
   }
 });
 
-test('开局从基地出生，阵亡按直线距离选择可用墓地，基地参与比较', () => {
+test('开局从基地出生，阵亡按行军代价选择可用墓地，基地参与比较', () => {
   Sim.reset();
   objective('bs').owner = objective('mine').owner = 'p';
   const unit = Sim.add('p', 'melee', 'steady', null, 'warrior');
@@ -371,7 +358,7 @@ test('七处墓地均在可通行地面，复活波落在墓地中心周围', ()
     Object.assign(unit, { x: origin.x, y: origin.y });
     Sim.kill(unit, null);
     assert.equal(unit.respawnGraveyard, id);
-    assert.equal(unit.respawnAt, 30);
+    assert.equal(unit.respawnAt, 3);
 
     for (let dx = -20; dx <= 20; dx++) {
       for (let dy = -20; dy <= 20; dy++) {
@@ -387,7 +374,7 @@ test('七处墓地均在可通行地面，复活波落在墓地中心周围', ()
     Sim.step(dt);
     assert.equal(unit.dead, false);
     assert.equal(unit.respawnGraveyard, null);
-    assert.equal(Sim.nextRespawn, 60);
+    assert.equal(Sim.nextRespawn, 13);
     assert.deepEqual([...Sim.revivalPulses], [[graveyard.serviceId, Sim.t]]);
     const rise = Sim.fx.find(effect => effect.kind === 'rise');
     assert.ok(rise, id);
@@ -430,8 +417,8 @@ test('开旗完成时转移失守墓地的队列，确认占领后墓地才对�
   assert.equal(displaced.respawnGraveyard, 'farm');
   assert.equal(teammate.respawnGraveyard, 'farm');
   assert.equal(elsewhere.respawnGraveyard, 'st');
-  assert.equal(displaced.respawnAt, 30);
-  assert.equal(teammate.respawnAt, 30);
+  assert.equal(displaced.respawnAt, 3);
+  assert.equal(teammate.respawnAt, 3);
 
   Sim.t = Sim.nextRespawn - dt;
   Sim.step(dt);
@@ -446,7 +433,7 @@ test('开旗完成时转移失守墓地的队列，确认占领后墓地才对�
     const { x, y } = ARATHI_GRAVEYARDS[id];
     assert.equal(rises.filter(rise => Math.hypot(rise.x - x, rise.y - y) <= 20 + 1e-9).length, count);
   }
-  assert.equal(Sim.nextRespawn, 60);
+  assert.equal(Sim.nextRespawn, 13);
 
   const waitingAtBase = killAt('e', blacksmith.x, blacksmith.y);
   assert.equal(waitingAtBase.respawnGraveyard, 'e');
@@ -456,7 +443,7 @@ test('开旗完成时转移失守墓地的队列，确认占领后墓地才对�
   assert.equal(blacksmith.owner, 'e');
   assert.equal(killAt('e', blacksmith.x, blacksmith.y).respawnGraveyard, 'bs');
   assert.equal(waitingAtBase.respawnGraveyard, 'e');
-  assert.equal(waitingAtBase.respawnAt, 60);
+  assert.equal(waitingAtBase.respawnAt, 13);
 });
 
 test('原守方反夺前暂停资源与墓地，反夺后恢复并沿用已经改派的队列', () => {
@@ -474,7 +461,7 @@ test('原守方反夺前暂停资源与墓地，反夺后恢复并沿用已经�
   assert.equal(Sim.beginCap(smith, raider), true);
   advanceObjectives(raider.capNeed);
   assert.equal(smith.assaultBy, 'e');
-  assert.equal(smith.assaultUntil, Sim.t + 60);
+  assert.equal(smith.assaultUntil, Sim.t + 12);
   assert.equal(Sim.score.p, 0);
   assert.equal(queued.respawnGraveyard, 'p');
   assert.equal(queued.respawnAt, 30);
@@ -492,11 +479,11 @@ test('原守方反夺前暂停资源与墓地，反夺后恢复并沿用已经�
   defender.state = 'idle';
   advanceObjectives(0.5);
   assert.equal(Sim.beginCap(smith, defender), true);
-  Sim.resourceDue.p = dt;
+  Sim.resTick = dt;
   advanceObjectives(defender.capNeed);
   assert.equal(smith.assaultBy, null);
   assert.equal(smith.owner, 'p');
-  assert.equal(Sim.score.p, 10);
+  assert.equal(Sim.score.p, 5);
   assert.equal(Sim.graveyardAt('p', defender.x, defender.y), 'bs');
   assert.equal(queued.respawnGraveyard, 'p');
   assert.equal(queued.respawnAt, 30);

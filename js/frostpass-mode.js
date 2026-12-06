@@ -175,7 +175,7 @@ export const frostpassMode = {
   overviewOffset: [0, 1770, 108],
   overviewZoomLimit: 1.2,
   focusOffset: [55, 475, 320],
-  createSimulation: profile => createSimulation(createFrostpassRules(profile)),
+  createSimulation: () => createSimulation(createFrostpassRules()),
   mountScene: mountFrostpassScene,
   services,
   clock: remaining => Math.floor(remaining / 60) + ':' + String(remaining % 60).padStart(2, '0'),

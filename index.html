@@ -59,14 +59,13 @@
   .obar #bar-e{background:linear-gradient(90deg,#8f3626,#e6a68e)}
   .tgt{font:700 9.5px ui-monospace,monospace; color:#6f775f; letter-spacing:.04em}
 
-  #btn-restart, #btn-fair, #btn-lineup, #btn-mode, #btn-music, #battlefield, #rules-profile{
+  #btn-restart, #btn-fair, #btn-lineup, #btn-mode, #btn-music, #battlefield{
     background:transparent; border:1px solid var(--line2); color:#9aa287;
     padding:6px 12px; font-size:11px; letter-spacing:.08em; cursor:pointer; transition:.15s;
   }
   #btn-restart:hover, #btn-fair:hover, #btn-lineup:hover, #btn-mode:hover, #btn-music:hover:not(:disabled){border-color:#6d7a5c; color:var(--gold)}
-  #battlefield, #rules-profile{color:var(--gold); background:var(--panel); font-family:inherit; max-width:100%}
-  #arathi-rules-label{color:var(--gold); font-size:12px}
-  #battlefield:focus-visible, #rules-profile:focus-visible, #btn-music:focus-visible{outline:1px solid var(--gold); outline-offset:2px}
+  #battlefield{color:var(--gold); background:var(--panel); font-family:inherit; max-width:100%}
+  #battlefield:focus-visible, #btn-music:focus-visible{outline:1px solid var(--gold); outline-offset:2px}
   #btn-fair.on{color:#9fd4a8; border-color:#4d6a4a; background:rgba(110,170,120,.10)}
   #btn-fair i, #btn-mode i, #btn-music i{font-style:normal; opacity:.6; font-size:9.5px; letter-spacing:0; margin-left:4px}
   #btn-mode.on{color:#d8b878; border-color:#6a5c3a; background:rgba(220,190,106,.10)}
@@ -710,16 +709,11 @@
       <option value="frostpass">霜狼山谷</option>
       <option value="duel">插旗决斗</option>
     </select>
-    <span id="arathi-rules-label">3.3.5a 参考规则</span>
-    <select id="rules-profile" aria-label="战场规则" title="切换规则会重开一局" disabled hidden>
-      <option value="standard">模拟器规则</option>
-      <option value="wotlk">3.3.5a 参考规则</option>
-    </select>
     <div class="stat"><i>战 次</i><b id="wave">1</b></div>
     <div class="scorebox">
       <b class="sp" id="sc-p">0</b>
       <span class="obar"><i id="bar-p"></i></span>
-      <span class="tgt" id="score-target">1600</span>
+      <span class="tgt" id="score-target">2000</span>
       <span class="obar"><i id="bar-e"></i></span>
       <b class="se" id="sc-e">0</b>
     </div>

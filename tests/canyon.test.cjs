@@ -182,9 +182,9 @@ test('最后一帧先处理伤害再交旗，超时以夺旗比分判胜负', t 
   assert.equal(arathi.battlefield, 'arathi');
   assert.equal(arathi.flags, null);
   assert.equal(arathi.nodes.length, 5);
-  assert.equal(arathi.scoreTarget, 1600);
-  assert.equal(arathi.timeLimit, Infinity);
-  assert.equal(arathi.respawnEvery, 30);
+  assert.equal(arathi.scoreTarget, 2000);
+  assert.equal(arathi.timeLimit, 200);
+  assert.equal(arathi.respawnEvery, 10);
 });
 
 test('双方可沿三条路线往返旗座，空路优先走中路，敌人堵中路时走侧路', () => {

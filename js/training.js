@@ -422,6 +422,7 @@ export class Training {
     this.view.render(now, dt, exercise.sim, exercise.mode, {
       showCastLabels: !exercise.commander,
       allowOccludedFreeView: Boolean(exercise.commander),
+      avoidObstacles: !exercise.commander,
     });
     this.placePin(target);
     const timer = exercise.commander ? exercise.commander.message : this.canOperate ? exercise.step.timer?.() : '';
@@ -441,6 +442,9 @@ export class Training {
     else if (this.required) this.hint.textContent = this.allComplete
       ? '五项训练均已完成。选择「进入战场」继续。' : '返回练习列表，继续完成其余训练。';
     else this.hint.textContent = `可在练习列表选择下一项，也可${this.exitButton.textContent}。`;
+    if (this.commanderExercise) {
+      this.hint.textContent += ' 镜头海拔保持不变；过高或过低时可手动调整。';
+    }
     this.retry.textContent = step ? '重试本项' : '重练本项';
     this.commandPanels.toggleAttribute('data-text-command', Boolean(step?.prompt));
     if (step?.focus && step.focus !== this.commandFocus) {

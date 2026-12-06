@@ -402,7 +402,12 @@ var V3 = {
     if (!bounds) return;
     this.cameraBounds = bounds;
     const center = bounds[0].clone().lerp(bounds.at(-1), 0.5);
-    this.fitCamera(0.05, center, 1 - Math.exp(-6 * dt));
+    const target = this.controls.target;
+    const previous = target.clone();
+    target.lerp(center, 1 - Math.exp(-6 * dt));
+    this.camera.position.x += target.x - previous.x;
+    this.camera.position.z += target.z - previous.z;
+    this.camera.lookAt(target);
     battleCamera.rememberPose();
   },
 
@@ -652,10 +657,12 @@ var V3 = {
 
   /* ================= 每帧渲染 ================= */
 
-  render(now, dt, sim, mode, { allowIdleFollow = false, allowOccludedFreeView = false, showCastLabels = true } = {}) {
+  render(now, dt, sim, mode, {
+    allowIdleFollow = false, allowOccludedFreeView = false, showCastLabels = true,
+    avoidObstacles = Boolean(this.battleWrap?.hasAttribute('data-training')),
+  } = {}) {
     if (!this.renderer || !this.figures) return;
     this.showBattle(mode, sim);
-    const avoidObstacles = Boolean(this.battleWrap?.hasAttribute('data-training'));
     const chaseUnit = this.battleCamera.chaseUnit(sim, () => this.overview());
     if (this.chaseViewer !== chaseUnit) {
       this.skillTrails.clear();

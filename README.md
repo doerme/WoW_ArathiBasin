@@ -60,11 +60,11 @@
 
 ## 战场规则
 
-阿拉希盆地固定使用 3.3.5a 参考规则。战歌峡谷和霜狼山谷可在顶部「战场规则」中切换，两张地图各自保存选择。切换时用当前阵容重新备战。
+三张战场均固定使用模拟器规则，界面不显示规则名称或切换入口。旧存档的规则选择不再生效。
 
-- **阿拉希盆地**　1600 分决胜，占领确认期 60 秒，30 秒一波复活。双方按稳定占领的据点数各自结算资源，墓地按直线距离选择。五个固定刷点按补给类型刷新，开战时双方营地开门。[计分和确认期](https://github.com/azerothcore/azerothcore-wotlk/blob/104e4e5fa41ccce4b3a9c523a558caad51375b01/src/server/game/Battlegrounds/Zones/BattlegroundAB.h) · [复活和补给配置](https://github.com/azerothcore/azerothcore-wotlk/blob/104e4e5fa41ccce4b3a9c523a558caad51375b01/src/server/apps/worldserver/worldserver.conf.dist)
-- **战歌峡谷**　限时 25 分钟。掉旗 10 秒后归位，每次有效交旗后两面旗帜等待 23 秒重刷。[旗帜计时](https://github.com/azerothcore/azerothcore-wotlk/blob/104e4e5fa41ccce4b3a9c523a558caad51375b01/src/server/game/Battlegrounds/Zones/BattlegroundWS.h)
-- **霜狼山谷**　双方从 600 援军开始。每个己方矿场每 45 秒补 1 援军，哨塔点燃后 240 秒焚毁并扣 75 援军，前线队长阵亡扣 100 援军。[奥山参考参数](https://github.com/azerothcore/azerothcore-wotlk/blob/104e4e5fa41ccce4b3a9c523a558caad51375b01/src/server/game/Battlegrounds/Zones/BattlegroundAV.h)
+- **阿拉希盆地**　2000 资源获胜，200 秒时限，12 秒占领确认期，每秒每个稳定据点产出 5 分。首波复活在第 3 秒，之后每 10 秒一波。补给统一 24 秒刷新，墓地按行军代价分配。
+- **战歌峡谷**　限时 5 分钟，掉旗 15 秒后归位，有效交旗后两面旗帜立即重刷。
+- **霜狼山谷**　限时 15 分钟，双方从 400 援军开始。每个己方矿场每 40 秒补 4 援军，哨塔点燃 30 秒后焚毁并扣 50 援军，前线队长阵亡扣 60 援军。
 
 ## AI 打法
 

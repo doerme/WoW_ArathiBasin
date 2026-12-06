@@ -32,7 +32,7 @@ export const arathiMode = {
   size: SQUAD_SIZE,
   saveKey: BATTLEFIELD_SAVE_KEYS.arathi,
   defaultLineup: DEFAULT_CLASS_LINEUP,
-  fixedRulesProfile: 'wotlk',
+  fixedRulesProfile: 'standard',
   objectiveLabel: '据 点',
   objectiveHint: '小圈开旗 · 大圈看战况',
   compactFeed: false,

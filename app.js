@@ -78,7 +78,6 @@ function saveRun(wave = run.wave) {
   try {
     localStorage.setItem(mode.saveKey, JSON.stringify({
       wave, comp: run.comp, fair: run.fair, lineup: run.lineup, mode: run.mode,
-      rulesProfile: run.rulesProfile,
     }));
   } catch (e) { /* 无痕模式忽略 */ }
 }
@@ -96,7 +95,6 @@ function loadRun() {
       comp: Object.assign({}, DEFAULT_COMP),
       fair: d.fair === undefined ? true : !!d.fair,
       mode: d.mode === 'random' ? 'random' : 'rated',
-      rulesProfile: d.rulesProfile,
       // 老存档里若还留着旧模型（paladin/rogue/dk），映射到当前专精，
       // 否则它们会绕过 CLASS_ORDER 混进赛场。
       lineup: lineup.length === size && lineup.every(playableClass)
@@ -140,8 +138,6 @@ async function selectBattlefield(key) {
   battleWrap.dataset.battlefield = battlefield;
   $('battle-name').textContent = mode.name;
   $('battle-subtitle').textContent = mode.subtitle;
-  $('rules-profile').hidden = Boolean(mode.fixedRulesProfile);
-  $('arathi-rules-label').hidden = !mode.fixedRulesProfile;
   document.title = mode.name + ' · 战场模拟';
   $('objective-label').textContent = mode.objectiveLabel;
   $('objective-hint').textContent = mode.objectiveHint;
@@ -168,7 +164,6 @@ function newRun(fromSave) {
        之后玩家自己在「配置职业」里改什么就是什么，只有对手每战重抽。 */
     lineup: s && s.lineup ? s.lineup.slice() : generateLineup(lineupMode),
     mode: lineupMode,
-    rulesProfile: mode.fixedRulesProfile ?? (s?.rulesProfile === 'wotlk' ? 'wotlk' : 'standard'),
     foeLineup: null,
     // 公平模式：双方数值完全对等，只比阵容和打法（默认开）
     fair: s && s.fair !== undefined ? !!s.fair : true,
@@ -190,7 +185,7 @@ function startBattle() {
   const pBuff = { hp: 1, atk: 1, spd: 1, cap: 1, respawn: 1, head: 0 };
   const eBuff = fair ? { hp: 1, atk: 1, spd: 1 } : enemyBuff(run.wave);
 
-  Sim = mode.createSimulation(run.rulesProfile);
+  Sim = mode.createSimulation();
   Sim.reset({
     wave: run.wave,
     headP: 0,
@@ -217,7 +212,6 @@ function startBattle() {
   Sim.interleave();
 
   phase = 'prep';
-  $('rules-profile').value = run.rulesProfile;
   Engine.speed = 1;
   resetRestartButton();
   saveRun();
@@ -1480,13 +1474,6 @@ function bind() {
     if (button) setBattleInfoTab(button.dataset.infoTab);
   });
   $('battlefield').addEventListener('change', e => selectBattlefield(e.target.value));
-  $('rules-profile').addEventListener('change', e => {
-    if (mode.fixedRulesProfile) return;
-    const profile = e.target.value === 'wotlk' ? 'wotlk' : 'standard';
-    if (profile === run.rulesProfile) return;
-    run.rulesProfile = profile;
-    startBattle();
-  });
   $('camera-overview').addEventListener('click', () => window.V3?.overview());
   $('camera-home').addEventListener('click', () => window.V3?.showStartingView());
   V3.battleCamera.bindRotationPad($('camera-rotate'));
@@ -1642,7 +1629,6 @@ async function startInitialGame() {
         Engine.setSpeed(0);
         renderBottom();
       }
-      $('rules-profile').disabled = false;
       $('btn-training').hidden = false;
     }
     refreshFollowState();

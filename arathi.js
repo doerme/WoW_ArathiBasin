@@ -1,11 +1,11 @@
 /* ==========================================================
-   阿拉希盆地：15 v 15 开旗战，采用 3.3.5a 参考规则。
+   阿拉希盆地：15 v 15 开旗战，采用模拟器规则。
 
    旗杆 14 码内同层站定可开旗。每个人独立读条，受伤或离开范围后进度清零。
-   开旗后有 60 秒确认期，其间暂停产分和墓地服务。原守方可读条反夺，
+   开旗后有 12 秒确认期，其间暂停产分和墓地服务。原守方可读条反夺，
    成功后立即恢复控制。确认期结束后，突袭方取得据点。
-   双方按稳定占领的据点数各自结算资源。
-   复活每 30 秒一波。基地和稳定占领的墓地按到阵亡处的直线距离比较。
+   每秒每个稳定占领的据点产出 5 点资源。
+   首波复活在第 3 秒，之后每 10 秒一波。墓地按行军代价比较。
    墓地失守时，等待队列统一从原墓地改派，沿用同一波倒计时。
    行军可沿桥、走外岸小道或游泳。水中移速为平地步行的三分之二。
    ========================================================== */
@@ -13,9 +13,10 @@
 var CAP_NEUTRAL = 3.6;
 var CAP_ENEMY = 3.6;
 
-// AzerothCore 3.3.5a. 下标为稳定占领的据点数，数对为间隔秒数和分值。
-const ARATHI_WOTLK_TICKS = [[3, 0], [12, 10], [9, 10], [6, 10], [3, 10], [1, 30]];
-const ARATHI_WOTLK_SUPPLY_RESPAWN = { heal: 20, dmg: 120, spd: 150 };
+var RES_TICK = 1;
+var RES_PER_NODE = 5;
+var RESPAWN_WAVE = 10;
+var CRATE_RESPAWN = 24;
 
 function walkingSpeedFactor(unit, dx, dy, layer) {
   const { x, y } = unit;
@@ -137,15 +138,72 @@ function arathiGroundCost(from, to) {
   return cost;
 }
 
+let arathiGraveyardRoutes;
+function buildArathiGraveyardRoutes() {
+  const { graveyards, detourPoints, bridges, islandShallows } = ArathiMap;
+  const points = [...new Map([
+    ...Object.values(graveyards), ...detourPoints, ...islandShallows,
+    ...bridges.flatMap(b => [{ x: b.x1, y: b.y1 }, { x: b.x2, y: b.y2 }]),
+  ].map(point => [point.x + ',' + point.y, point])).values()];
+  const links = points.map(() => []);
+  // 桥头、坡口、外岸路点及墙角均来自地图。长途利用相连的短路段。
+  for (let from = 0; from < points.length; from++) {
+    for (let to = from + 1; to < points.length; to++) {
+      const a = points[from], b = points[to];
+      if (dist(a.x, a.y, b.x, b.y) > 320 * ARATHI_SCALE) continue;
+      const forward = arathiGroundCost(a, b);
+      if (Number.isFinite(forward)) links[from].push({ to, cost: forward });
+      const reverse = arathiGroundCost(b, a);
+      if (Number.isFinite(reverse)) links[to].push({ to: from, cost: reverse });
+    }
+  }
+  const fromGraveyard = Object.fromEntries(Object.entries(graveyards).map(([id, graveyard]) => {
+    const origin = points.findIndex(point => point.x === graveyard.x && point.y === graveyard.y);
+    const costs = points.map(() => Infinity);
+    const visited = points.map(() => false);
+    costs[origin] = 0;
+    for (let step = 0; step < points.length; step++) {
+      let next = -1, best = Infinity;
+      for (let i = 0; i < points.length; i++) {
+        if (!visited[i] && costs[i] < best) { next = i; best = costs[i]; }
+      }
+      if (next === -1) break;
+      visited[next] = true;
+      for (const { to, cost } of links[next]) {
+        costs[to] = Math.min(costs[to], best + cost);
+      }
+    }
+    return [id, costs];
+  }));
+  return { points, fromGraveyard };
+}
+
+function closestArathiGraveyard(ids, destination) {
+  if (ids.length === 1) return ids[0];
+  const { points, fromGraveyard } = arathiGraveyardRoutes;
+  let closest = ids[0], best = Infinity;
+  for (let i = 0; i < points.length; i++) {
+    let id = closest, approach = best;
+    for (const candidate of ids) {
+      const cost = fromGraveyard[candidate][i];
+      if (cost < approach) { id = candidate; approach = cost; }
+    }
+    if (approach >= best) continue;
+    const total = approach + arathiGroundCost(points[i], destination);
+    if (total < best) { closest = id; best = total; }
+  }
+  return closest;
+}
+
 var ArathiRules = {
   battlefield: 'arathi',
   field: ArathiMap.field,
   supportsPlayerCommand: true,
-  defaultTarget: 1600,
-  defaultTime: Infinity,
-  defaultRespawn: 30,
-  firstRespawn: 30,
-  assaultWindow: 60,
+  defaultTarget: 2000,
+  defaultTime: 200,
+  defaultRespawn: RESPAWN_WAVE,
+  firstRespawn: 3,
+  assaultWindow: 12,
   startingTask: NODE_BS,
   startingScore(opts) { return opts.headP || 0; },
   home(side) { return ArathiMap.bases[side]; },
@@ -224,7 +282,8 @@ var ArathiRules = {
 
   resetObjectives() {
     this.flags = null;
-    this.resourceDue = { p: 3, e: 3 };
+    arathiGraveyardRoutes ??= buildArathiGraveyardRoutes();
+    this.resTick = 0.5;
     this.startGatesClosed = true;
     this.nodes = ArathiMap.nodes.map((n, i) => ({
       i, ...n,
@@ -252,13 +311,7 @@ var ArathiRules = {
 
   graveyardAt(side, dx, dy) {
     const available = [side, ...this.nodes.filter(n => n.owner === side && !n.assaultBy).map(n => n.id)];
-    let closest = side, nearest = Infinity;
-    for (const id of available) {
-      const { x, y } = ArathiMap.graveyards[id];
-      const distance = dist(dx, dy, x, y);
-      if (distance < nearest) { closest = id; nearest = distance; }
-    }
-    return closest;
+    return closestArathiGraveyard(available, { x: dx, y: dy });
   },
 
   relocateGraveyardQueue(node) {
@@ -2433,8 +2486,25 @@ var ArathiRules = {
 
   /* ---------------- 物资箱 ---------------- */
   spawnCrate(n, initial) {
-    return { ...ArathiMap.supplies[n.id], node: n.i, kind: rollCrateType(), taken: false, respawnAt: 0,
-      born: initial ? 0 : this.t, bob: 0, claimP: null, claimE: null };
+    const h0 = ArathiMap.layerAt(n.x, n.y);
+    const kind = rollCrateType();
+    for (let i = 0; i < 60; i++) {
+      const a = Math.random() * Math.PI * 2;
+      // 贴着旗圈外沿刷，进出据点的人自然会蹭到；太远就永远没人碰
+      const r = n.r + (2 + Math.random() * 26) * ARATHI_SCALE;
+      const x = n.x + Math.cos(a) * r, y = n.y + Math.sin(a) * r * 0.86;
+      if (x < 40 || x > this.field.w - 40 || y < 40 || y > this.field.h - 40) continue;
+      if (ArathiMap.inWater(x, y) || ArathiMap.layerAt(x, y) !== h0 || !ArathiMap.canStand(x, y)) continue;
+      let near = false;
+      for (const c of this.crates) if (c && c.node === n.i && dist(c.x, c.y, x, y) < 60) near = true;
+      if (near) continue;
+      return { node: n.i, x, y, kind, taken: false, respawnAt: 0, born: initial ? 0 : this.t,
+               bob: Math.random() * 6.28, claimP: null, claimE: null };
+    }
+    // 实在找不到（矿坑边上全是坑）就贴着旗放
+    const fallbackX = n.x + n.r * 0.7;
+    return { node: n.i, x: ArathiMap.canStand(fallbackX, n.y) ? fallbackX : n.x, y: n.y, kind, taken: false, respawnAt: 0,
+             born: initial ? 0 : this.t, bob: 0, claimP: null, claimE: null };
   },
 
   updateCrates(dt) {
@@ -2452,7 +2522,7 @@ var ArathiRules = {
         if (dist(u.x, u.y, c.x, c.y) > CRATE_PICK_R) continue;
         if (u.mounted || u.mountCastUntil) this.dismount(u);
         c.taken = true;
-        c.respawnAt = this.t + ARATHI_WOTLK_SUPPLY_RESPAWN[c.kind];
+        c.respawnAt = this.t + CRATE_RESPAWN;
         const ty = crateTypeOf(c.kind);
         if (ty.key === 'heal') u.healT = this.t + CRATE_BUFF;
         else if (ty.key === 'spd') u.spdT = this.t + CRATE_BUFF;
@@ -2565,18 +2635,12 @@ var ArathiRules = {
   },
 
   updateResourceScore(dt) {
-    const count = { p: 0, e: 0 };
-    for (const node of this.nodes) {
-      if (node.owner && !node.assaultBy) count[node.owner]++;
-    }
-    for (const side of ['p', 'e']) {
-      this.resourceDue[side] -= dt;
-      if (this.resourceDue[side] > 1e-9) continue;
-      // 易手会改变下一次产分的档位，已安排的结算时刻照常到达。
-      const [interval, points] = ARATHI_WOTLK_TICKS[count[side]];
-      const batches = 1 + Math.floor((-this.resourceDue[side] + 1e-9) / interval);
-      this.resourceDue[side] += batches * interval;
-      this.score[side] = Math.min(this.scoreTarget, this.score[side] + batches * points);
+    this.resTick -= dt;
+    if (this.resTick <= 0) {
+      this.resTick += RES_TICK;
+      for (const n of this.nodes) {
+        if (n.owner && !n.assaultBy) this.score[n.owner] += RES_PER_NODE;
+      }
     }
   },
 

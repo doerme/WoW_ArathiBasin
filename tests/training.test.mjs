@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import * as THREE from '../lib/three/three.module.min.js';
 import { createCanyonRules } from '../canyon.js';
 import { createFrostpassRules } from '../frostpass.js';
 import { canWalk, contains, towerBuildings } from '../js/frostpass-map.js';
@@ -13,6 +14,33 @@ const { CLASSES, createSimulation, ArathiRules } = new Function(
 )();
 const rules = { arathi: () => ArathiRules, canyon: createCanyonRules, frostpass: createFrostpassRules };
 const dt = 1 / 60;
+
+test('战场指挥持续跟随部队时保持镜头海拔，不重新缩放取景', () => {
+  const source = readFileSync(new URL('../js/render3d.js', import.meta.url), 'utf8');
+  const bounds = source.slice(source.indexOf('function formationBounds('), source.indexOf('\nvar V3'));
+  const method = source.slice(source.indexOf('  trackFriendlyFormation('), source.indexOf('\n  focusPoint('));
+  const track = new Function('THREE', 'unitModelHeight',
+    bounds + '\nreturn ({' + method + '}).trackFriendlyFormation;')(THREE, () => 30);
+  const unit = { id: 1, side: 'p', x: 1000, y: 1200 };
+  let elevation = 800;
+  const target = new THREE.Vector3(0, 0, 0);
+  const camera = new THREE.PerspectiveCamera();
+  camera.position.set(0, 380, 260);
+  const view = {
+    sim: { units: [unit], unitById: () => unit, elevationAt: () => elevation },
+    controls: { target }, camera, cameraBounds: [],
+    battleCamera: { fitOnResize: true, rememberPose() {} },
+    fitCamera() { assert.fail('持续跟随不应重新缩放取景'); },
+  };
+  for (const height of [800, -200, 1500]) {
+    elevation = height;
+    unit.x += 100;
+    for (let i = 0; i < 60; i++) track.call(view, [1], dt);
+    assert.equal(camera.position.y, 380);
+    assert.ok(Math.abs(camera.position.x - target.x) < 1e-9);
+    assert.ok(Math.abs(camera.position.z - target.z - 260) < 1e-9);
+  }
+});
 
 async function start(id) {
   const lesson = TRAINING_LESSONS.find(entry => entry.id === id);
@@ -89,9 +117,9 @@ test('阿拉希训练等待马厩确认归属', async () => {
   tick(exercise, 5);
   assert.equal(exercise.step.title, '确认占领');
   assert.equal(node.owner, null);
-  tick(exercise, 12);
+  tick(exercise, 6);
   assert.equal(exercise.step.title, '确认占领');
-  tick(exercise, 48);
+  tick(exercise, 6);
   assert.equal(exercise.step, undefined);
   assert.equal(node.owner, 'p');
 });
