@@ -3,6 +3,7 @@ import { projectileColors, spellSchool } from './combat-fx.js';
 import { drawMoonkin, drawQuadruped, drawTree, formAppearance, formHeight, modelScale, riderLift, unitForm, unitModelHeight } from './unit-forms.js';
 import { meleeLoadout, strikeMotion } from './melee-loadouts.js';
 import { BipedPose, drawBiped, isWearableForm } from './unit-biped.js';
+import { createRobeGeometries } from './unit-robe.js';
 import { hasDetailedEquipment } from './unit-wearables.js';
 import { hasSpecFormGear } from './spec-form-armor.js';
 import { EquipmentDetail } from './equipment-detail.js';
@@ -21,6 +22,7 @@ const RUN_STRIDE_RATE = 0.23;
 const MAX_PARTS = {
   block: 56, head: 76, shield: 2, taper: 24, panel: 60, blade: 32,
   face: 1, maleFace: 1, femaleFace: 1, maleHair: 1, femaleHair: 1, torso: 1, femaleTorso: 1, limb: 10, foot: 4,
+  robeCloth: 1, robeTrim: 1,
   ...WING_PARTS,
   ...MOUTH_PARTS,
   gearPlate: 28, gearArc: 26, gearRing: 24, gearEdge: 34, gearHook: 12, gearHookLeft: 8, gearKite: 20, gearPennon: 12, ring: 1,
@@ -444,6 +446,7 @@ export class UnitFigures {
         [0, -0.5], [-0.24, -0.48], [-0.46, -0.33], [-0.5, 0.14]]),
       ring: new THREE.RingGeometry(8.8, 10.1, 24).rotateX(-Math.PI / 2),
       handGlow: new THREE.PlaneGeometry(1, 1),
+      ...createRobeGeometries(),
       ...createWingGeometries(),
       ...Object.fromEntries(Object.keys(MOUTH_PARTS).map(shape => [shape, makeMouthGeometry(shape)])),
     };
@@ -489,6 +492,8 @@ export class UnitFigures {
       const mesh = new THREE.InstancedMesh(this.geometries[shape], material, capacity * partsPerUnit);
       mesh.name = `unit-figure-${label}-${shape}`;
       mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      // Three sizes the morph texture from the initial instance count.
+      if (mesh.count > 0 && mesh.geometry.morphAttributes.position) mesh.setMorphAt(0, this.biped.robeMorph);
       mesh.count = 0;
       mesh.visible = false;
       mesh.frustumCulled = false;
@@ -967,6 +972,7 @@ export class UnitFigures {
       if (!mesh.visible) continue;
       mesh.instanceMatrix.needsUpdate = true;
       mesh.instanceColor.needsUpdate = true;
+      if (mesh.morphTexture) mesh.morphTexture.needsUpdate = true;
     }
     return chasePose;
   }

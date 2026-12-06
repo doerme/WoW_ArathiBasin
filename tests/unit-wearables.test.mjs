@@ -131,6 +131,55 @@ function signature(figures) {
   ));
 }
 
+test('法袍的布面和饰边共用接缝，实例各自保留姿态和配色', () => {
+  const figures = new UnitFigures(new Scene(), 3, { showIndicators: false });
+  const actor = { cls: 'firemage', role: 'ranged' };
+  const outfit = equipment.resolve(equipment.specTemplateFor(actor.cls).slots);
+  const running = { stride: Math.PI / 3, gait: 1, run: 1 };
+  draw(figures, 'robe', outfit, actor, running);
+  draw(figures, 'robe', undefined, { ...actor, modelGender: 'female' });
+  draw(figures, 'robe', outfit, { ...actor, mounted: true });
+  draw(figures, 'humanoid', outfit, { ...actor, illusion: true });
+  draw(figures, 'robe', outfit, { ...actor, illusion: true }, running);
+
+  const morph = { morphTargetInfluences: Array(5) };
+  const weights = (mesh, index) => {
+    mesh.getMorphAt(index, morph);
+    return morph.morphTargetInfluences.slice();
+  };
+  const { robeCloth: cloth, robeTrim: trim } = figures.solid;
+  const clothVertices = new Set(cloth.geometry.index.array);
+  const rim = new Set([...trim.geometry.index.array].filter(index => clothVertices.has(index)));
+  assert.ok(rim.size > 8);
+  assert.equal(cloth.geometry.attributes.position, trim.geometry.attributes.position);
+  assert.equal(cloth.geometry.morphAttributes.position, trim.geometry.morphAttributes.position);
+  for (const mesh of [cloth, trim]) {
+    assert.equal(mesh.count, 3);
+    assert.equal(mesh.morphTexture.image.height, mesh.instanceMatrix.count);
+  }
+  assert.ok(weights(cloth, 0).slice(0, 2).every(weight => weight > 0));
+  assert.deepEqual(weights(cloth, 1), [0, 0, 0, 0, 0]);
+  assert.deepEqual(weights(cloth, 2), [0, 0, 0, 0, 1]);
+  for (let index = 0; index < cloth.count; index++) {
+    assert.deepEqual(weights(cloth, index), weights(trim, index));
+  }
+  assert.equal(figures.stealth.robeCloth.count, 1);
+  assert.deepEqual(weights(figures.stealth.robeCloth, 0), weights(cloth, 0));
+
+  const tint = new Color();
+  cloth.getColorAt(0, tint);
+  assert.equal(tint.getHex(), new Color(outfit.chest.color).getHex());
+  trim.getColorAt(0, tint);
+  assert.equal(tint.getHex(), new Color(outfit.chest.trim).getHex());
+  cloth.getColorAt(1, tint);
+  assert.equal(tint.getHex(), new Color(CLASSES.firemage.color).getHex());
+
+  reset(figures);
+  draw(figures, 'humanoid', outfit, actor);
+  assert.equal(cloth.count, 0);
+  assert.equal(trim.count, 0);
+});
+
 test('全部目录外观可绘制，同槽同类具有不同的实例几何', () => {
   const figures = new UnitFigures(new Scene(), 1, { showIndicators: false, forceEquipmentDetail: true });
   const groups = new Map();

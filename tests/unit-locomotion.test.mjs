@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { createCanyonRules } from '../canyon.js';
 import { createFrostpassRules } from '../frostpass.js';
-import { Matrix4, Scene } from '../lib/three/three.module.min.js';
+import { Matrix4, Scene, Vector3 } from '../lib/three/three.module.min.js';
 import { midfield } from '../js/canyon-map.js';
 import { forts } from '../js/frostpass-map.js';
 import { UnitFigures } from '../js/unit-figures.js';
@@ -114,4 +114,48 @@ test('跑步姿态区分各形态，并让骑乘、游泳、跳跃和跟随镜�
   for (const action of [{ castKind: 'attack' }, { weaponStrike: { time: 9.9, yaw: 0.2, hand: 1 } }]) {
     assert.equal(sample('humanoid', 1, action).pitch, sample('humanoid', 0, action).pitch);
   }
+});
+
+test('法袍静止时垂至靴口，走跑时下摆展开，坐姿和骑乘收起下摆', () => {
+  const figures = new UnitFigures(new Scene(), 1, { showIndicators: false });
+  const unit = { id: 1, cls: 'firemage', role: 'ranged', side: 'p', x: 0, y: 0, modelGender: 'female' };
+  const matrix = new Matrix4(), offset = new Vector3();
+  const morph = { morphTargetInfluences: Array(5) };
+  const sample = (pose = {}, action = {}) => {
+    for (const mesh of figures.meshes) mesh.count = 0;
+    figures.drawUnit({ ...unit, ...action },
+      { form: 'robe', yaw: 0, stride: 0, gait: 0, run: 0, revivedAt: -Infinity, ...pose },
+      10, 0, {}, undefined, false);
+    const { robeTrim, foot } = figures.solid;
+    const { geometry } = robeTrim;
+    robeTrim.getMatrixAt(0, matrix);
+    robeTrim.getMorphAt(0, morph);
+    const hem = [...new Set(geometry.index.array)].map(index => {
+      const point = new Vector3().fromBufferAttribute(geometry.attributes.position, index);
+      for (const [target, positions] of geometry.morphAttributes.position.entries()) {
+        point.addScaledVector(offset.fromBufferAttribute(positions, index), morph.morphTargetInfluences[target]);
+      }
+      return point.applyMatrix4(matrix);
+    });
+    foot.getMatrixAt(0, matrix);
+    return { hem, boot: new Vector3().setFromMatrixPosition(matrix) };
+  };
+  const low = hem => Math.min(...hem.map(point => point.y));
+  const span = (hem, axis) => Math.max(...hem.map(point => point[axis])) - Math.min(...hem.map(point => point[axis]));
+  const idle = sample();
+  assert.ok(low(idle.hem) > idle.boot.y && low(idle.hem) < idle.boot.y + 0.7);
+  assert.deepEqual(sample({}, { castKind: 'attack' }).hem, idle.hem);
+  const walking = sample({ stride: Math.PI / 3, gait: 1 });
+  const running = sample({ stride: Math.PI / 3, gait: 1, run: 1 });
+  assert.ok(span(running.hem, 'z') > span(walking.hem, 'z') && span(walking.hem, 'z') > span(idle.hem, 'z'));
+  for (let phase = 0; phase < Math.PI * 2; phase += Math.PI / 12) {
+    assert.ok(low(sample({ stride: phase, gait: 1, run: 1 }).hem) > 0);
+  }
+  assert.deepEqual(sample({ stride: Math.PI / 3 }).hem, idle.hem);
+
+  const seated = sample({}, { state: 'food' });
+  assert.ok(low(seated.hem) > 0 && Math.max(...seated.hem.map(point => point.z)) > Math.max(...idle.hem.map(point => point.z)));
+  const riding = sample({}, { mounted: true });
+  assert.ok(low(riding.hem) > riding.boot.y + 4);
+  assert.ok(span(riding.hem, 'x') > span(idle.hem, 'x'));
 });

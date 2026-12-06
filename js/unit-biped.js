@@ -1,8 +1,8 @@
 
 import { Color, Euler, MathUtils, Object3D, Quaternion, Vector3 } from '../lib/three/three.module.min.js';
-import { gearPalette } from './gear-parts.js';
 import { FEMALE_SKIN, MALE_SKIN } from './human-faces.js';
 import { drawDracthyr, dracthyrSkin, isHumanForm } from './unit-forms.js';
+import { createRobeMorph, ROBE_WIDTH, updateRobeMorph } from './unit-robe.js';
 import {
   drawChestArmor, drawCloak, drawGlove, drawHeldWeapon, drawHelmet, drawLegArmor, drawPauldron,
 } from './unit-wearables.js';
@@ -39,6 +39,8 @@ export class BipedPose {
     this.weaponAngles = new Euler(0, 0, 0, 'YXZ');
     this.readyWeaponRotation = new Quaternion();
     this.strikeWeaponRotation = new Quaternion();
+    this.robeAnkles = [new Vector3(), new Vector3()];
+    this.robeMorph = createRobeMorph();
   }
 
   place(name, parent, x, y, z, pitch = 0, roll = 0, yaw = 0) {
@@ -156,34 +158,27 @@ function drawDemonFeatures(rig, batch, head, stride, casting, color) {
   }
 }
 
-function drawRobe(rig, batch, root, side, width, item, clothing, stride, mounted, sitting) {
-  const span = width * (mounted ? 0.38 : 0.45);
-  const folded = mounted || sitting;
-  const length = folded ? 5.35 : 9.3;
-  const pitch = folded ? -0.74 : -0.13 + side * stride * 0.17;
-  const x = side * width * (mounted ? 0.25 : 0.19);
-  rig.drawPart(batch, root, 'panel', item?.color ?? clothing, x, 11.48 - length / 2, folded ? 2.5 : 2.0,
-    span, length, folded ? 3.55 : 5.55, pitch, -side * 0.11);
-  rig.drawPart(batch, root, 'panel', item?.trim ?? BELT, x, 11.73 - length * 0.83, folded ? 4.05 : 4.64,
-    span * 0.72, 0.73, 0.46, pitch, -side * 0.11);
-  if (item?.kit) {
-    const front = folded ? 4.06 : 4.9;
-    rig.drawPart(batch, root, 'gearPennon', gearPalette(item).shade, x + side * span * 0.13,
-      11.48 - length * 0.44, front, span * 0.58, length * 0.75, 0.35, pitch, -side * 0.08);
-    if (rig.equipmentDetail) rig.drawPart(batch, root, 'gearEdge', item.trim, x + side * span * 0.11,
-      11.48 - length * 0.57, front + 0.24, 0.3, length * 0.47, 0.22, pitch, -side * 0.12);
-  }
+function drawRobe(rig, batch, pose, root, width, item, clothing, stride, mounted, sitting) {
+  const [left, right] = pose.robeAnkles;
+  const morph = pose.robeMorph;
+  updateRobeMorph(morph, left, right, stride, mounted, sitting);
+  const widthScale = mounted ? 1 : width / ROBE_WIDTH;
+  rig.drawPart(batch, root, 'robeCloth', item?.color ?? clothing, 0, 0, 0, widthScale, 1, 1);
+  rig.drawPart(batch, root, 'robeTrim', item?.trim ?? BELT, 0, 0, 0, widthScale, 1, 1);
+  batch.robeCloth.setMorphAt(batch.robeCloth.count - 1, morph);
+  batch.robeTrim.setMorphAt(batch.robeTrim.count - 1, morph);
 }
 
-function drawLeg(rig, batch, pose, root, side, stride, run, recovery, mounted, eatingTime, width, clothing, skin, outfit, robe, female) {
+function drawLeg(rig, batch, pose, root, side, stride, run, recovery, mounted, sitting, width, clothing, skin, outfit, robe, female) {
   const dragon = Boolean(skin);
-  const sitting = eatingTime > 0;
   const step = side * stride;
-  const swing = mounted ? -0.62 : sitting ? (dragon ? -0.8 : -1.45) : step * (0.43 + 0.30 * run);
+  const sweep = robe ? 0.34 + 0.15 * run : 0.43 + 0.30 * run;
+  const swing = mounted ? -0.62 : sitting ? (dragon ? -0.8 : -1.45) : step * sweep;
   const forward = Math.max(0, -step);
-  const runningKnee = forward * 0.16 + Math.max(0, step) * 0.48 + Math.max(0, -side * recovery) * 1.34;
+  const runningKnee = forward * 0.16 + Math.max(0, step) * (robe ? 0.29 : 0.48)
+    + Math.max(0, -side * recovery) * (robe ? 0.49 : 1.34);
   const kneePitch = mounted ? 0.83 : sitting ? (dragon ? 0.6 : 0.83)
-    : MathUtils.lerp(forward * 0.53, runningKnee, run);
+    : MathUtils.lerp(forward * (robe ? 0.41 : 0.53), runningKnee, run);
   const hipHeight = dragon ? 11.5 : 11.8;
   const hipX = dragon ? 2.2 : mounted ? 5.05 : width * (female ? 0.26 : 0.23);
   const legBuild = female ? 0.93 : 1;
@@ -191,6 +186,10 @@ function drawLeg(rig, batch, pose, root, side, stride, run, recovery, mounted, e
   const shin = dragon ? 4.3 : 4.63;
   const hip = pose.place('hip', root, side * hipX, hipHeight, 0, swing, mounted ? side * 0.22 : 0);
   const knee = pose.place('knee', hip, 0, -thigh, dragon ? 0.23 : 0, kneePitch);
+  if (robe && !mounted && !sitting) {
+    pose.robeAnkles[side > 0 ? 1 : 0].set(0, -shin, 0)
+      .applyMatrix4(pose.bones.knee.matrix).applyMatrix4(pose.bones.hip.matrix);
+  }
   const trousers = outfit.legs ? pose.trousers.set(outfit.legs.color).multiplyScalar(0.72) : clothing;
   const legColor = dragon ? skin.scale : trousers;
   const shinColor = dragon ? skin.scaleDark : trousers;
@@ -210,7 +209,6 @@ function drawLeg(rig, batch, pose, root, side, stride, run, recovery, mounted, e
     }
   }
   if (outfit.legs) drawLegArmor(rig, batch, hip, knee, outfit.legs, dragon, robe && !mounted);
-  if (robe) drawRobe(rig, batch, root, side, width, outfit.chest, clothing, stride * (1 + run * 0.35), mounted, sitting);
 }
 
 function drawStowedWeapon(rig, batch, pose, root, type, item, side, width, backDepth, mounted, sitting, heavy, team) {
@@ -330,7 +328,7 @@ export function drawBiped(rig, batch, unit, form, stride, casting, loadout, moti
   const variant = unit.cls === 'devastation' ? 'red' : 'teal';
   const skin = dragon ? dracthyrSkin(variant, color) : null;
   const face = demon ? DEMON_FACE : female ? FEMALE_SKIN : MALE_SKIN;
-  const baseWidth = dragon ? 6.55 : demon ? 10.8 : robe ? 8.25 : unit.role === 'melee' ? 9.55 : unit.role === 'scout' ? 7.9 : 8.65;
+  const baseWidth = dragon ? 6.55 : demon ? 10.8 : robe ? ROBE_WIDTH : unit.role === 'melee' ? 9.55 : unit.role === 'scout' ? 7.9 : 8.65;
   const width = baseWidth * (female ? 0.90 : 1);
   const shoulderSpan = dragon ? 4.05 : width * 0.44 + 0.36;
   const shoulderY = dragon ? 20.65 : 21.85;
@@ -376,8 +374,9 @@ export function drawBiped(rig, batch, unit, form, stride, casting, loadout, moti
   const armRun = casting || release || motion.force > 0 ? 0 : run;
   const recovery = Math.cos(phase);
   for (const side of [-1, 1]) {
-    drawLeg(rig, batch, pose, root, side, stride, run, recovery, mounted, eatingTime, width, clothing, skin, outfit, robe, female);
+    drawLeg(rig, batch, pose, root, side, stride, run, recovery, mounted, sitting, width, clothing, skin, outfit, robe, female);
     drawArm(rig, batch, pose, root, side, stride, armRun, loadout, motion, mounted, stowed, staffOnBack,
       eatLift, eatingTime, shoulderSpan, shoulderY, undershirt, team, skin, face, outfit, twoHanded, ranged, mainType, handGlow, release, swim, female);
   }
+  if (robe) drawRobe(rig, batch, pose, root, width, outfit.chest, clothing, stride, mounted, sitting);
 }
