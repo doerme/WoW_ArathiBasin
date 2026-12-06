@@ -33,7 +33,7 @@ test('观战自由镜头穿过地形和模型时保持玩家设置的镜位', ()
 
 test('观战自动跟随遇到高地和模型遮挡时不抬高镜头或解除跟随', () => {
   const { rig, camera, controls, sim, frame } = setupIdleFollow();
-  const distance = camera.position.distanceTo(controls.target);
+  const altitude = camera.position.y;
   const options = {
     avoidObstacles: false,
     getOcclusion: () => { throw new Error('观战不应查询模型遮挡'); },
@@ -48,7 +48,33 @@ test('观战自动跟随遇到高地和模型遮挡时不抬高镜头或解除�
   frame(6016, options);
   assert.equal(rig.viewMode, 'auto-follow');
   assert.deepEqual(camera.position.toArray(), baseline.camera.position.toArray());
-  assert.ok(Math.abs(camera.position.distanceTo(controls.target) - distance) < 1e-9);
+  assert.equal(camera.position.y, altitude);
+  sim.elevationAt = () => 800;
+  for (let now = 6032; now <= 10000; now += 16) frame(now, options);
+  assert.equal(camera.position.y, altitude);
+});
+
+test('观战自由平移经过高地时保持镜头与焦点海拔', () => {
+  const { camera, controls, sim, tick, press, release } = setup();
+  const altitude = camera.position.y;
+  const targetAltitude = controls.target.y;
+  sim.groundAt = (x, z) => z * 2;
+  press('forward');
+  release('forward');
+  tick({ avoidObstacles: false });
+  assert.equal(camera.position.y, altitude);
+  assert.equal(controls.target.y, targetAltitude);
+});
+
+test('观战主动跟随角色升降时保持镜头海拔', () => {
+  const { rig, camera, sim, tick } = setup();
+  const unit = { id: 1, x: 1000, y: 1000, dead: false };
+  sim.unitById = () => unit;
+  rig.follow(unit, sim);
+  const altitude = camera.position.y;
+  sim.elevationAt = () => 800;
+  for (let i = 0; i < 100; i++) tick({ avoidObstacles: false });
+  assert.equal(camera.position.y, altitude);
 });
 
 function dispatch(target, type, properties) {

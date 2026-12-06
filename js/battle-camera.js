@@ -785,6 +785,8 @@ export class BattleCamera {
     for (const pitch of [preferredPitch, pose.pitch, ...FOLLOW_CLEARANCE_PITCHES]) {
       if (pitch < preferredPitch) continue;
       const eye = rearOffset(this.followEye, yaw, pitch, pose.distance).add(this.desired);
+      // Spectating follows horizontally without changing the camera's altitude.
+      if (!avoidObstacles) eye.y = this.camera.position.y;
       if (avoidObstacles && eye.x >= 0 && eye.x <= width && eye.z >= 0 && eye.z <= depth
         && eye.y < sim.groundAt(eye.x, eye.z) + 30) continue;
       if (occlusion) {
@@ -865,11 +867,12 @@ export class BattleCamera {
       if (this.followedUnitId !== null) this.stopFollowing();
       const x = MathUtils.clamp(target.x, 0, width);
       const z = MathUtils.clamp(target.z, 0, depth);
-      const dy = x === this.lastTarget.x && z === this.lastTarget.z ? 0
+      const dy = !avoidObstacles || x === this.lastTarget.x && z === this.lastTarget.z ? 0
         : sim.groundAt(x, z) - sim.groundAt(this.lastTarget.x, this.lastTarget.z);
       this.desired.set(x, target.y + dy, z);
     }
     this.delta.copy(this.desired).sub(target);
+    if (!avoidObstacles) this.delta.y = 0;
     position.add(this.delta);
     target.copy(this.desired);
 
