@@ -1470,7 +1470,7 @@ function bind() {
   });
   $('camera-overview').addEventListener('click', () => window.V3?.overview());
   $('camera-home').addEventListener('click', () => window.V3?.showStartingView());
-  $('camera-rotate').addEventListener('click', () => V3.battleCamera.rotateTactical(V3.sim));
+  V3.battleCamera.bindRotationPad($('camera-rotate'));
   $('camera-perspective').addEventListener('click', () => window.V3?.toggleChaseView());
   $('camera-release').addEventListener('click', () => window.V3?.followUnit(null));
   $('stage3d').addEventListener('battle-camera-change', refreshFollowState);

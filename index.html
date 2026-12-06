@@ -801,7 +801,10 @@
           <div class="camera-actions">
             <button type="button" id="camera-overview">全图</button>
             <button type="button" id="camera-home">己方出生点</button>
-            <button type="button" id="camera-rotate" hidden aria-label="旋转镜头 45 度">旋转</button>
+            <div id="camera-rotate" role="group" aria-label="旋转镜头" hidden>
+              <button type="button" data-camera-rotate="-1" aria-label="向左旋转镜头 15 度">左转</button>
+              <button type="button" data-camera-rotate="1" aria-label="向右旋转镜头 15 度">右转</button>
+            </div>
             <button type="button" id="camera-perspective" aria-pressed="false" hidden>背后视角</button>
             <button type="button" id="camera-release" hidden>解除跟随</button>
             <button type="button" id="character-control" aria-pressed="false" hidden>控制角色</button>
@@ -812,7 +815,7 @@
           <span id="camera-auto-status" role="status" hidden>自动跟随 · </span>
           <span id="orbit-viewhint">
             <span class="mouse-viewhint">边缘／WASD／方向键／右键或中键拖动平移 · 左键拖动旋转 · 滚轮缩放 · <span id="order-line-hint">H 去向虚线</span></span>
-            <span class="touch-viewhint">单指拖动平移 · 双指捏合缩放 · 小地图定位</span>
+            <span class="touch-viewhint">单指平移 · 捏合缩放 · 按住左右键横拖转向</span>
           </span>
           <span id="chase-viewhint" hidden>
             <span class="mouse-viewhint">背后视角 · 点击选人 · Tab 切换附近敌人 · Esc 解除跟随</span>

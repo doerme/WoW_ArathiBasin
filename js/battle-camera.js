@@ -13,6 +13,10 @@ const VIEW_DIRECTIONS = {
 };
 const PAN_STEP_SECONDS = 0.15;
 const PAN_HOLD_DELAY = 180;
+const ROTATION_STEP = MathUtils.degToRad(15);
+const ROTATION_PER_PIXEL = MathUtils.degToRad(0.75);
+const ROTATION_DRAG_THRESHOLD = 8;
+const ROTATION_TAP_LIMIT = 450;
 const EDGE_PAN_WIDTH = 16;
 const IDLE_FOLLOW_DELAY = 6000;
 const FOLLOW_SEARCH_INTERVAL = 250;
@@ -72,6 +76,7 @@ export class BattleCamera {
     this.keys = new Set();
     this.panSteps = new Vector3();
     this.panPress = null;
+    this.rotationPress = null;
     this.lastPosition = camera.position.clone();
     this.lastTarget = controls.target.clone();
     this.desired = new Vector3();
@@ -233,6 +238,65 @@ export class BattleCamera {
     if (press?.button.hasPointerCapture(press.id)) press.button.releasePointerCapture(press.id);
   }
 
+  bindRotationPad(pad) {
+    const doc = pad.ownerDocument;
+    const available = () => !pad.hidden && !this.isChaseView && this.inputAvailable();
+    const move = event => {
+      const press = this.rotationPress;
+      if (!press || press.id !== event.pointerId) return;
+      if (!available()) {
+        this.releaseRotation();
+        return;
+      }
+      const dx = event.clientX - press.startX;
+      if (!press.dragging) {
+        if (Math.hypot(dx, event.clientY - press.startY) >= ROTATION_DRAG_THRESHOLD) press.moved = true;
+        if (Math.abs(dx) <= ROTATION_DRAG_THRESHOLD) return;
+        press.dragging = true;
+        press.lastX = press.startX + Math.sign(dx) * ROTATION_DRAG_THRESHOLD;
+      }
+      this.rotateTactical((event.clientX - press.lastX) * ROTATION_PER_PIXEL);
+      press.lastX = event.clientX;
+    };
+    const cancel = event => {
+      if (this.rotationPress?.id === event.pointerId) this.releaseRotation();
+    };
+    pad.addEventListener('pointermove', move);
+    pad.addEventListener('pointercancel', cancel);
+    pad.addEventListener('lostpointercapture', cancel);
+    doc.defaultView.matchMedia?.('(orientation: portrait)')?.addEventListener('change', () => this.releaseRotation());
+
+    for (const button of pad.querySelectorAll('[data-camera-rotate]')) {
+      const step = Number(button.dataset.cameraRotate) * ROTATION_STEP;
+      button.addEventListener('pointerdown', event => {
+        if (event.button !== 0 || !event.isPrimary || this.rotationPress || !available()) return;
+        this.cancelRespawnView();
+        this.noteManualInput();
+        button.setPointerCapture(event.pointerId);
+        this.rotationPress = { button, id: event.pointerId, startX: event.clientX, startY: event.clientY,
+          startedAt: performance.now(), dragging: false, moved: false };
+      });
+      button.addEventListener('pointerup', event => {
+        move(event);
+        const press = this.rotationPress;
+        if (!press || press.id !== event.pointerId) return;
+        this.releaseRotation();
+        if (!press.moved && performance.now() - press.startedAt <= ROTATION_TAP_LIMIT
+          && button.contains(doc.elementFromPoint(event.clientX, event.clientY))) this.rotateTactical(step);
+      });
+      button.addEventListener('click', event => {
+        // Pointer release owns taps. Native keyboard and assistive clicks still take one step.
+        if (event.detail === 0 && !event.pointerType && available()) this.rotateTactical(step);
+      });
+    }
+  }
+
+  releaseRotation() {
+    const press = this.rotationPress;
+    this.rotationPress = null;
+    if (press?.button.hasPointerCapture(press.id)) press.button.releasePointerCapture(press.id);
+  }
+
   clearInput() {
     this.keys.clear();
     this.panSteps.set(0, 0, 0);
@@ -240,6 +304,7 @@ export class BattleCamera {
     this.orbitGesture = false;
     this.noteManualInput();
     this.releasePan();
+    this.releaseRotation();
   }
 
   readPanInput(dt) {
@@ -319,6 +384,7 @@ export class BattleCamera {
 
   selectUnit(id, mode) {
     if (this.followedUnitId === id && this.viewMode === mode) return;
+    this.releaseRotation();
     const usedTacticalControls = this.usesTacticalControls;
     if (this.isChaseView || mode === 'chase') this.resetOcclusion();
     this.followedUnitId = id;
@@ -352,15 +418,16 @@ export class BattleCamera {
     this.noteManualInput();
   }
 
-  rotateTactical(sim) {
-    if (!sim || this.isChaseView || !this.inputAvailable()) return;
+  rotateTactical(angle) {
+    if (!angle || !Number.isFinite(angle) || this.isChaseView || !this.inputAvailable()) return;
     this.cancelRespawnView();
     this.noteManualInput();
     this.fitOnResize = false;
-    this.setView(() => {
-      const { target } = this.controls;
-      this.camera.position.sub(target).applyAxisAngle(UP, Math.PI / 4).add(target);
-    });
+    const { target } = this.controls;
+    // Leave explicit view jumps to setView so the rendered orbit is swept for obstacles.
+    this.camera.position.sub(target).applyAxisAngle(UP, angle).add(target);
+    this.camera.lookAt(target);
+    this.rememberPose();
   }
 
   centerOn(sim, x, z, { elevation, startingView = false, startingYaw = Math.PI, startingPitch = 44 } = {}) {
@@ -749,7 +816,7 @@ export class BattleCamera {
     }
     if (this.keys.size && doc.activeElement?.closest?.(EDITABLE)) this.keys.clear();
     const inputAvailable = this.inputAvailable();
-    if (!inputAvailable && (this.keys.size || this.panPress || this.panSteps.lengthSq()
+    if (!inputAvailable && (this.keys.size || this.panPress || this.rotationPress || this.panSteps.lengthSq()
       || this.edgePointer || this.orbitGesture)) {
       this.clearInput();
     }
@@ -766,7 +833,7 @@ export class BattleCamera {
       position.add(this.delta);
     }
 
-    const usingCamera = minimapDragging || panning || this.keys.size || this.panPress || this.orbitGesture;
+    const usingCamera = minimapDragging || panning || this.keys.size || this.panPress || this.rotationPress || this.orbitGesture;
     this.updateIdleFollow(now, sim,
       allowIdleFollow && !this.touchPlay?.matches && inputAvailable && doc.hasFocus?.() !== false && !usingCamera, units, canSee);
 

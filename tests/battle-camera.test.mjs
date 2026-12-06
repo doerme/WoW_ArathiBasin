@@ -34,7 +34,8 @@ function makeButton(cameraPan) {
 function setup() {
   const win = new EventTarget();
   const touchPlay = Object.assign(new EventTarget(), { matches: false });
-  win.matchMedia = () => touchPlay;
+  const orientation = new EventTarget();
+  win.matchMedia = query => query.includes('orientation') ? orientation : touchPlay;
   let hitButton;
   let modal = false;
   const doc = Object.assign(new EventTarget(), {
@@ -90,8 +91,29 @@ function setup() {
     dispatch(canvas, type, { pointerType: 'mouse', buttons: 0, clientX: 598, clientY: 200, ...properties });
   }
 
-  return { win, buttons, canvas, container, camera, controls, doc, rig, sim, touchPlay, rotate, tick, press, release, point,
+  return { win, buttons, canvas, container, camera, controls, doc, rig, sim, touchPlay, orientation, rotate, tick, press, release, point,
     setModal(value) { modal = value; } };
+}
+
+function setupRotation(view) {
+  const { rig, doc } = view;
+  const left = makeButton();
+  const right = makeButton();
+  left.dataset.cameraRotate = '-1';
+  right.dataset.cameraRotate = '1';
+  let hit;
+  doc.elementFromPoint = () => hit;
+  const pad = Object.assign(new EventTarget(), { ownerDocument: doc, querySelectorAll: () => [left, right] });
+  rig.bindRotationPad(pad);
+  const pointer = (node, type, clientX = 100, clientY = 100, pointerId = 1) =>
+    dispatch(node, type, { button: 0, isPrimary: true, pointerId, clientX, clientY });
+  const tap = button => {
+    hit = button;
+    pointer(button, 'pointerdown');
+    pointer(button, 'pointerup');
+    dispatch(button, 'click', { detail: 1, pointerType: 'touch' });
+  };
+  return { left, right, pad, pointer, tap, setHit(node) { hit = node; } };
 }
 
 function setupIdleFollow() {
@@ -333,15 +355,77 @@ test('触屏用单指平移、双指缩放，停留时保留取景和主动跟�
   assert.equal(controls.touches.ONE, TOUCH.ROTATE);
 });
 
-test('旋转按钮以当前目标为轴转动 45 度，保持缩放', () => {
-  const { rig, sim, controls, camera } = setup();
+test('左右键轻点各转 15 度，键盘也可激活并保持地图焦点和缩放', () => {
+  const view = setup();
+  const { rig, controls, camera } = view;
+  const { left, right, tap } = setupRotation(view);
   const target = controls.target.clone();
-  const expected = camera.position.clone().sub(target);
-  expected.applyAxisAngle(new Vector3(0, 1, 0), Math.PI / 4).add(target);
-  rig.rotateTactical(sim);
+  const start = camera.position.clone();
+  const expected = start.clone().sub(target).applyAxisAngle(new Vector3(0, 1, 0), Math.PI / 12).add(target);
+  tap(right);
+  assert.ok(camera.position.distanceTo(expected) < 1e-9);
+  tap(left);
+  assert.ok(camera.position.distanceTo(start) < 1e-9);
+  dispatch(right, 'click', { detail: 0 });
   assert.ok(camera.position.distanceTo(expected) < 1e-9);
   assert.deepEqual(controls.target.toArray(), target.toArray());
+  assert.ok(Math.abs(camera.position.distanceTo(target) - start.distanceTo(target)) < 1e-9);
   assert.equal(rig.fitOnResize, false);
+});
+
+test('任一旋转键都能横拖转向，扣除起拖距离并捕获滑出按钮的手指', () => {
+  const view = setup();
+  const { rig, camera, controls } = view;
+  const { left, pad, pointer } = setupRotation(view);
+  const start = camera.position.clone();
+  const target = controls.target.clone();
+  pointer(left, 'pointerdown');
+  assert.equal(left.hasPointerCapture(1), true);
+  pointer(pad, 'pointermove', 108);
+  pointer(pad, 'pointermove', 200, 100, 2);
+  assert.deepEqual(camera.position.toArray(), start.toArray());
+  pointer(pad, 'pointermove', 228);
+  const expected = start.clone().sub(target).applyAxisAngle(new Vector3(0, 1, 0), Math.PI / 2).add(target);
+  assert.ok(camera.position.distanceTo(expected) < 1e-9);
+  pointer(left, 'pointerup', 228);
+  pointer(pad, 'pointermove', 258);
+  dispatch(left, 'click', { detail: 1, pointerType: 'touch' });
+  assert.ok(camera.position.distanceTo(expected) < 1e-9);
+  assert.equal(left.hasPointerCapture(1), false);
+  assert.equal(rig.rotationPress, null);
+});
+
+test('长按静止、仅垂直滑动、失焦和视角切换不会补转', t => {
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const view = setup();
+  const { rig, camera, win, orientation } = view;
+  const { left, pad, pointer, setHit } = setupRotation(view);
+  const start = camera.position.clone();
+  setHit(left);
+  pointer(left, 'pointerdown');
+  now = 451;
+  pointer(left, 'pointerup');
+  assert.deepEqual(camera.position.toArray(), start.toArray());
+  pointer(left, 'pointerdown');
+  pointer(pad, 'pointermove', 104, 115);
+  pointer(left, 'pointerup');
+  assert.deepEqual(camera.position.toArray(), start.toArray());
+
+  for (const [node, event] of [[pad, 'pointercancel'], [pad, 'lostpointercapture'], [win, 'blur'], [orientation, 'change']]) {
+    pointer(left, 'pointerdown');
+    dispatch(node, event, { pointerId: 1 });
+    pointer(pad, 'pointermove', 228);
+    pointer(left, 'pointerup');
+    assert.equal(left.hasPointerCapture(1), false);
+    assert.deepEqual(camera.position.toArray(), start.toArray());
+  }
+  pointer(left, 'pointerdown');
+  rig.selectUnit(1, 'chase');
+  pointer(left, 'pointerup');
+  dispatch(left, 'click', { detail: 0 });
+  assert.equal(left.hasPointerCapture(1), false);
+  assert.deepEqual(camera.position.toArray(), start.toArray());
 });
 
 test('没有可见目标时留在原位，目标复活或失去可见性后解除跟随', () => {
@@ -634,8 +718,10 @@ test('全图上一个镜位被关门埋住后也要复核，必要时回全图',
   assert.equal(restores, 1);
 });
 
-test('全图快速转动会检查两个可用镜位之间的路径', () => {
-  const { rig, camera, controls, tick } = setup();
+test('全图连续拖转会检查两个可用镜位之间的路径', () => {
+  const view = setup();
+  const { rig, camera, controls, tick } = view;
+  const { right, pad, pointer } = setupRotation(view);
   const map = new Group();
   addBox(map, [1000, 300, 1400], [30, 70, 70]);
   const occlusion = new CameraOcclusion(map);
@@ -643,7 +729,11 @@ test('全图快速转动会检查两个可用镜位之间的路径', () => {
   camera.position.set(800, 300, 1400);
   tick(options);
   const previous = rig.activeCamera.position.clone();
-  camera.position.set(1200, 300, 1400);
+  const turnPixels = 2 * Math.atan(0.5) * 180 / Math.PI / 0.75;
+  pointer(right, 'pointerdown');
+  pointer(pad, 'pointermove', 108 + turnPixels);
+  assert.ok(camera.position.distanceTo(new Vector3(1200, 300, 1400)) < 1e-8);
+  assert.equal(rig.tacticalJump, false);
   assert.equal(occlusion.segmentClear(controls.target, camera.position), true);
   assert.equal(occlusion.segmentClear(previous, camera.position), false);
   tick(options);

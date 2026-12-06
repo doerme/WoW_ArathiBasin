@@ -300,6 +300,8 @@ body:has(>.wrap[data-training]){overflow:hidden}
   #battle-info-open{display:block}
   .wrap[data-controlled] #battle-info-open{display:none}
   .camera-actions button{min-width:44px; min-height:44px; touch-action:manipulation}
+  #camera-rotate:not([hidden]){display:flex; gap:4px}
+  #camera-rotate button{touch-action:none}
   .camera-pan:not([hidden]){display:none}
 
   .wrap[data-chase] .top{top:var(--battle-top); max-width:calc(100% - var(--battle-left) - var(--battle-right))}
