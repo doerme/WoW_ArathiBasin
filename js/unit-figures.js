@@ -599,7 +599,7 @@ export class UnitFigures {
   }
 
   drawUnit(unit, state, time, floor, appearance, outfit, chase, detailed = this.forceEquipmentDetail,
-    waterDepth = 0, airborne = false) {
+    waterDepth = 0, airborne = false, showChaseModel) {
     this.equipmentDetail = detailed;
     if (unit.dead && unit.deadT >= 1.6) return;
     const team = TEAM[unit.side];
@@ -649,15 +649,26 @@ export class UnitFigures {
     const scale = modelScale(form, appearance);
     const runLift = scale * run * (quadruped ? 0.85 : 1.25) * step * step;
     this.root.position.y += runLift;
+    const riderHeight = mounted ? riderLift(form, appearance) : 0;
     if (mounted) {
       const bounce = Math.cos(state.stride * 2) * state.gait * 1.15;
-      this.root.position.y += bounce;
+      this.root.position.y += bounce + riderHeight;
+    }
+    const rise = 0.72 + 0.28 * revive;
+    let pose;
+    if (chase) {
+      const cameraBase = this.root.position.y - runLift;
+      const top = cameraBase + formHeight(form, appearance) * rise;
+      pose = { x: unit.x, y: cameraBase + EYE_HEIGHT[form] * scale * rise, z: unit.y, yaw, height: top - floor, top };
+      if (showChaseModel && !showChaseModel(pose)) return pose;
+    }
+    if (mounted) {
+      this.root.position.y -= riderHeight;
       this.root.scale.setScalar(1);
       this.root.updateMatrix();
       this.drawMount(batch, unit.side, team, state.stride, state.gait);
-      this.root.position.y += riderLift(form, appearance);
+      this.root.position.y += riderHeight;
     }
-    const rise = 0.72 + 0.28 * revive;
     this.root.scale.set(scale, scale * rise, scale);
     this.root.updateMatrix();
     switch (form) {
@@ -680,12 +691,7 @@ export class UnitFigures {
           color, form === 'demon' ? undefined : outfit, mounted, eating ? time : 0, mounting, handGlow, release,
           casting || release || motion.force > 0 ? 0 : swim, run, state.stride);
     }
-    if (chase) {
-      const cameraBase = this.root.position.y - runLift;
-      const top = cameraBase + formHeight(form, appearance) * rise;
-      return { x: unit.x, y: cameraBase + EYE_HEIGHT[form] * this.root.scale.y, z: unit.y,
-        yaw, height: top - floor, top };
-    }
+    return pose;
   }
 
   drawMount(batch, side, team, phase, gait) {
@@ -933,7 +939,8 @@ export class UnitFigures {
       const appearance = formAppearance(unit, view.state.form, base);
       const outfit = this.equipmentFor?.(unit);
       const pose = this.drawUnit(unit, view.state, time, floor + (chase ? chaseLift : 0),
-        appearance, outfit, chase, this.forceEquipmentDetail || detailUnits.has(unit), waterDepth, airborne);
+        appearance, outfit, chase, this.forceEquipmentDetail || detailUnits.has(unit), waterDepth, airborne,
+        detailView?.showChaseModel);
       if (!unit.dead && time < unit.cloneT) this.drawClones(unit, view.state, time, elevationAt, outfit);
       if (chase) chasePose = pose;
       if (!this.showIndicators) continue;

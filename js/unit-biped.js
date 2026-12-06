@@ -210,7 +210,7 @@ function drawStowedWeapon(rig, batch, pose, root, type, item, side, width, backD
   drawHeldWeapon(rig, batch, anchor, type, item, heavy, team);
 }
 
-function drawArm(rig, batch, pose, root, side, stride, run, loadout, motion, mounted, stowed,
+function drawArm(rig, batch, pose, root, side, stride, run, loadout, motion, mounted, stowed, staffOnBack,
   eatLift, eatingTime, shoulderSpan, shoulderY, color, team, skin, face, outfit, twoHanded, ranged, mainType, handGlow, release, swim, female) {
   const dragon = Boolean(skin);
   const upper = dragon ? 4.22 : 4.24;
@@ -270,6 +270,7 @@ function drawArm(rig, batch, pose, root, side, stride, run, loadout, motion, mou
     const anchor = pose.place('weapon', wrist, 0, -0.54, 0.81, Math.PI);
     drawHeldWeapon(rig, batch, anchor, 'focus', loadout.off);
   } else if (side === 1 || loadout.grip === 'dual') {
+    if (side === 1 && staffOnBack) return;
     const item = side === 1 ? loadout.main : loadout.off;
     const type = item?.model ?? mainType;
     if (type === 'bow' || type === 'staff') {
@@ -281,9 +282,11 @@ function drawArm(rig, batch, pose, root, side, stride, run, loadout, motion, mou
       let roll = type === 'sword' && item?.spec && loadout.grip === 'dual' ? -side * 0.14 : side * 0.2;
       let yaw = 0;
       if (shieldGrip) {
-        pitch = 0.68 + 1.92 * attack;
-        roll = -0.24;
+        pitch = MathUtils.lerp(0.53, 2.60, attack);
+        roll = MathUtils.lerp(-0.14, -0.24, attack);
         yaw = SIDE_GRIP_YAW * (1 - attack);
+      } else if (type !== 'fist') {
+        roll += side * 0.12 * (1 - attack);
       }
       const anchor = pose.place('weapon', wrist, side * 0.27, -0.22, 0.41, pitch, roll + side * 0.25 * arc, yaw);
       drawHeldWeapon(rig, batch, anchor, type, item);
@@ -324,16 +327,21 @@ export function drawBiped(rig, batch, unit, form, stride, casting, loadout, moti
   }
 
   const mainType = loadout.main?.model ?? loadout.weapon ?? loadout.grip;
+  const spec = typeof CLASSES === 'undefined' ? undefined : CLASSES[unit.cls];
+  const staffOnBack = mainType === 'staff'
+    && ((spec?.role ?? unit.role) === 'ranged' || Boolean(spec?.skills?.heal));
   const heavy = loadout.grip === 'twoHanded';
   const sitting = eatingTime > 0;
   const stowed = casting || release || mounting || mounted || swim > 0.45 || (sitting && loadout.grip === 'shield');
-  const twoHanded = !stowed && !eatingTime && (heavy || mainType === 'staff' && motion.reach > 0);
+  const twoHanded = !stowed && !staffOnBack && !eatingTime && (heavy || mainType === 'staff' && motion.reach > 0);
   const ranged = mainType === 'crossbow' || mainType === 'gun';
-  if (stowed) {
+  if (stowed || staffOnBack) {
     const backDepth = dragon ? -5.35 : outfit.back ? -5.0 : -3.75;
     drawStowedWeapon(rig, batch, pose, root, mainType, loadout.main, 1, width, backDepth, mounted, sitting, heavy, team);
-    const offType = loadout.off?.model ?? (loadout.grip === 'shield' ? 'shield' : loadout.grip === 'dual' ? mainType : undefined);
-    drawStowedWeapon(rig, batch, pose, root, offType, loadout.off, -1, width, backDepth, mounted, sitting, false, team);
+    if (stowed) {
+      const offType = loadout.off?.model ?? (loadout.grip === 'shield' ? 'shield' : loadout.grip === 'dual' ? mainType : undefined);
+      drawStowedWeapon(rig, batch, pose, root, offType, loadout.off, -1, width, backDepth, mounted, sitting, false, team);
+    }
   } else if (twoHanded) {
     if (ranged) pose.place('weapon', root, 0.42, 17.6, 4.8, 1.87, -0.12);
     else pose.place('weapon', root, 0.64 + motion.arc * 1.75, 16.8 + motion.reach * 2.15,
@@ -345,7 +353,7 @@ export function drawBiped(rig, batch, unit, form, stride, casting, loadout, moti
   const recovery = Math.cos(phase);
   for (const side of [-1, 1]) {
     drawLeg(rig, batch, pose, root, side, stride, run, recovery, mounted, eatingTime, width, clothing, skin, outfit, robe, female);
-    drawArm(rig, batch, pose, root, side, stride, armRun, loadout, motion, mounted, stowed,
+    drawArm(rig, batch, pose, root, side, stride, armRun, loadout, motion, mounted, stowed, staffOnBack,
       eatLift, eatingTime, shoulderSpan, shoulderY, undershirt, team, skin, face, outfit, twoHanded, ranged, mainType, handGlow, release, swim, female);
   }
 }

@@ -798,12 +798,10 @@
             <button type="button" data-camera-pan="backward" aria-label="向后平移">↓ 后</button>
             <button type="button" data-camera-pan="right" aria-label="向右平移">→ 右</button>
           </div>
-          <div id="camera-stick" role="img" aria-label="镜头平移摇杆" hidden>
-            <span class="stick-thumb"></span>
-          </div>
           <div class="camera-actions">
             <button type="button" id="camera-overview">全图</button>
             <button type="button" id="camera-home">己方出生点</button>
+            <button type="button" id="camera-rotate" hidden aria-label="旋转镜头 45 度">旋转</button>
             <button type="button" id="camera-perspective" aria-pressed="false" hidden>背后视角</button>
             <button type="button" id="camera-release" hidden>解除跟随</button>
             <button type="button" id="character-control" aria-pressed="false" hidden>控制角色</button>
@@ -814,12 +812,16 @@
           <span id="camera-auto-status" role="status" hidden>自动跟随 · </span>
           <span id="orbit-viewhint">
             <span class="mouse-viewhint">边缘／WASD／方向键／右键或中键拖动平移 · 左键拖动旋转 · 滚轮缩放 · <span id="order-line-hint">H 去向虚线</span></span>
-            <span class="touch-viewhint">单指拖动旋转 · 摇杆或双指拖动平移 · 双指捏合缩放 · 小地图定位</span>
+            <span class="touch-viewhint">单指拖动平移 · 双指捏合缩放 · 小地图定位</span>
           </span>
-          <span id="chase-viewhint" hidden>背后视角 · 点击选人 · Tab 切换附近敌人 · Esc 解除跟随</span>
+          <span id="chase-viewhint" hidden>
+            <span class="mouse-viewhint">背后视角 · 点击选人 · Tab 切换附近敌人 · Esc 解除跟随</span>
+            <span class="touch-viewhint">点画面中的角色选择目标</span>
+          </span>
         </div>
       </div>
       <div class="character-touch" id="character-touch" hidden>
+        <button type="button" id="character-recenter" aria-label="回正镜头俯仰">回正</button>
         <div id="character-stick" role="img" aria-label="移动摇杆">
           <span class="stick-thumb"></span>
         </div>
@@ -829,18 +831,23 @@
           <span id="character-status"></span>
           <span id="character-message" role="status"></span>
         </div>
-        <div class="touch-targets" role="group" aria-label="选目标">
-          <button type="button" data-target="enemy">敌方</button>
-          <button type="button" data-target="aim">选准星</button>
-          <button type="button" data-target="ally">友方</button>
-          <button type="button" data-target="self">自身</button>
-        </div>
         <div class="character-actions" role="group" aria-label="技能与动作">
+          <button type="button" id="character-quick-target" data-target="enemy">敌方</button>
+          <button type="button" id="character-more" aria-controls="character-more-panel" aria-expanded="false">更多</button>
           <div id="character-skills" role="group" aria-label="主动技能"></div>
           <button type="button" id="character-mount">
             <span id="character-mount-name">召唤坐骑</span>
           </button>
           <button type="button" id="character-jump">跳跃</button>
+          <div id="character-more-panel" role="group" aria-label="更多技能与动作" hidden>
+            <div class="touch-targets" role="group" aria-label="选目标">
+              <button type="button" data-target="enemy">敌方</button>
+              <button type="button" data-target="aim">选准星</button>
+              <button type="button" data-target="ally">友方</button>
+              <button type="button" data-target="self">自身</button>
+            </div>
+            <div id="character-extra-actions" role="group" aria-label="其他技能与动作"></div>
+          </div>
         </div>
         <div class="character-keys">WASD 移动 · 空格跳跃 · 右拖转向 · 左键选人 · 1–6 施放技能 · Tab 附近敌人 · Q 友方 · F 自身 · Esc 交还 AI</div>
       </div>
@@ -923,6 +930,7 @@
       <div id="training-progress" role="status"></div>
       <p id="training-copy"></p>
       <span id="training-timer" hidden></span>
+      <button type="button" id="training-hint-toggle" aria-expanded="false" aria-controls="training-copy">提示</button>
       <button type="button" id="training-retry">重试本项</button>
     </div>
     <section id="training-command-panels" aria-label="指挥面板与战报" hidden></section>

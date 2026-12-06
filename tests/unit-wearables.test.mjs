@@ -20,6 +20,18 @@ const draw = (figures, form, outfit, unit = {}, pose = {}) => figures.drawUnit(
   1, 0, {}, outfit, true,
 );
 
+test('眼位镜头只跳过当前角色的模型批次，仍计算角色和坐骑的镜头位置', () => {
+  const figures = new UnitFigures(new Scene(), 1, { showIndicators: false });
+  const unit = { id: 1, cls: 'pwar', role: 'melee', side: 'p', x: 8, y: 20, mounted: true };
+  const state = { form: 'humanoid', yaw: 0.5, stride: 1, gait: 1, revivedAt: -Infinity };
+  reset(figures);
+  const hidden = figures.drawUnit(unit, state, 1, 10, {}, undefined, true, false, 0, false, () => false);
+  assert.ok(figures.meshes.every(mesh => mesh.count === 0));
+  const normal = figures.drawUnit(unit, state, 1, 10, {}, undefined, true, false, 0, false, () => true);
+  assert.deepEqual(hidden, normal);
+  assert.ok(figures.meshes.some(mesh => mesh.count > 0));
+});
+
 test('手光分别跟随两只手，随施法派系换色，并在施法结束后消失', () => {
   const figures = new UnitFigures(new Scene(), 1, { showIndicators: false });
   const glows = figures.handGlows;
@@ -317,7 +329,67 @@ test('施法、召唤和骑乘把武器绘制一次并挂在对应的背部或�
   }
 });
 
-test('各持盾专精站立和行走时沿 Y 轴侧握，挥击和收起时切换到对应姿势', () => {
+test('法系法杖随角色背部移动，双手仍可摆动和施法', () => {
+  const figures = new UnitFigures(new Scene(), 1, { showIndicators: false });
+  const { biped: pose } = figures;
+  const place = pose.place.bind(pose);
+  const sockets = [];
+  const wrists = [];
+  pose.place = (name, parent, x, y, z, ...rotation) => {
+    const matrix = place(name, parent, x, y, z, ...rotation);
+    if (name === 'weapon') sockets.push({ parent, y, z, rotation });
+    if (name === 'wrist') wrists.push(new Vector3().setFromMatrixPosition(matrix));
+    return matrix;
+  };
+  const render = (cls, outfit, action, stance) => {
+    reset(figures);
+    sockets.length = 0;
+    wrists.length = 0;
+    const unit = { cls, role: CLASSES[cls].role, ...action };
+    draw(figures, unitForm(unit, 1, {}), outfit, unit, stance);
+    assert.equal(sockets.length, 1, cls);
+  };
+  const outfits = [
+    ['firemage', undefined],
+    ['firemage', { mainHand: 'wow-22631', back: 'wow-15138' }],
+    ...['firemage', 'mwmonk', 'devastation'].map(cls => [cls, equipment.specTemplateFor(cls).slots]),
+  ];
+  const strike = { weaponStrike: { time: 1, hand: 1, yaw: 0 } };
+  for (const [cls, slots] of outfits) {
+    const outfit = equipment.resolve(slots);
+    render(cls, outfit);
+    const rest = sockets[0];
+    const restHand = wrists[1];
+    assert.equal(rest.parent, figures.root.matrix, cls);
+    assert.ok(rest.y > 16 && rest.z < -3.5 && rest.rotation[1] < -0.5, cls);
+    assert.ok(restHand.z < 2, cls);
+    for (const run of [0, 1]) {
+      render(cls, outfit, {}, { stride: Math.PI / 2, gait: 1, run });
+      assert.deepEqual(sockets[0], rest, cls);
+      assert.ok(wrists[1].distanceTo(restHand) > 1, cls);
+    }
+    for (const [action, glowCount] of [
+      [{ castKind: 'attack' }, 2],
+      [{ spellPoseUntil: 1.1 }, 1],
+      [strike, 0],
+      [{ mounted: true }, 0],
+      [{ state: 'food' }, 0],
+    ]) {
+      render(cls, outfit, action);
+      assert.equal(sockets[0].parent, figures.root.matrix, cls);
+      assert.ok(sockets[0].z < -3.5, cls);
+      assert.equal(figures.handGlows.count, glowCount, cls);
+    }
+  }
+  const brewStaff = equipment.resolve(equipment.specTemplateFor('bmonk').slots);
+  render('bmonk', brewStaff);
+  assert.equal(sockets[0].parent, pose.bones.wrist.matrixWorld);
+  render('bmonk', brewStaff, strike);
+  assert.equal(sockets[0].parent, figures.root.matrix);
+  assert.ok(sockets[0].z > 0);
+});
+
+test('各持盾专精站立和行走时侧握并收近武器尖端，随挥击切换姿势', () => {
   const figures = new UnitFigures(new Scene(), 1, { showIndicators: false });
   const { biped: pose } = figures;
   const place = pose.place.bind(pose);
@@ -354,10 +426,10 @@ test('各持盾专精站立和行走时沿 Y 轴侧握，挥击和收起时切�
       return new Vector3(0, 1, 0).transformDirection(weapon.matrix);
     };
     const resting = heldWeaponAxis({});
-    assert.ok(resting.x > 0.45 && resting.y > 0.75, cls);
+    assert.ok(resting.x > 0.28 && resting.x < 0.45 && resting.y > 0.75, cls);
     for (const stride of [-Math.PI / 2, Math.PI / 2]) {
       const direction = heldWeaponAxis({}, { stride, gait: 1 });
-      assert.ok(direction.x > 0.45 && direction.y > 0.65, cls);
+      assert.ok(direction.x > 0.28 && direction.x < 0.45 && direction.y > 0.65, cls);
     }
     const strike = time => heldWeaponAxis({ weaponStrike: { time, hand: 1, yaw: 0 } });
     for (const time of [1, 0.86]) {
@@ -375,6 +447,40 @@ test('各持盾专精站立和行走时沿 Y 轴侧握，挥击和收起时切�
     assert.ok(new Vector3(0, 0, 1).transformDirection(shield.matrix).z < -0.9);
 
     assert.ok(heldWeaponAxis({}).distanceTo(resting) < 1e-6);
+  }
+});
+
+test('单持和双持武器在走跑时保持握点，尖端向身体收拢', () => {
+  const figures = new UnitFigures(new Scene(), 1, { showIndicators: false });
+  const { biped: pose } = figures;
+  const place = pose.place.bind(pose);
+  const sockets = [];
+  pose.place = (name, parent, x, y, z, ...rotation) => {
+    const matrix = place(name, parent, x, y, z, ...rotation);
+    if (name === 'weapon') {
+      assert.equal(parent, pose.bones.wrist.matrixWorld);
+      const side = Math.sign(x);
+      assert.deepEqual([x, y, z], [side * 0.27, -0.22, 0.41]);
+      const local = figures.root.matrix.clone().invert().multiply(matrix);
+      sockets.push({ side, axis: new Vector3(0, 1, 0).transformDirection(local) });
+    }
+    return matrix;
+  };
+  const stances = [{}, ...[-Math.PI / 2, Math.PI / 2].flatMap(stride =>
+    [0, 1].map(run => ({ stride, gait: 1, run })))];
+  for (const [cls, sides, outwardLimit] of [
+    ['outlaw', [1], -0.15],
+    ['fdk', [-1, 1], 0.18],
+    ['ensham', [-1, 1], -0.15],
+  ]) {
+    const outfit = equipment.resolve(equipment.specTemplateFor(cls).slots);
+    for (const stance of stances) {
+      reset(figures);
+      sockets.length = 0;
+      draw(figures, 'humanoid', outfit, { cls, role: CLASSES[cls].role }, stance);
+      assert.deepEqual(sockets.map(({ side }) => side), sides, cls);
+      for (const { side, axis } of sockets) assert.ok(side * axis.x < outwardLimit, cls);
+    }
   }
 });
 

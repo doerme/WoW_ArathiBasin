@@ -719,7 +719,7 @@ function refreshFollowState() {
   perspective.setAttribute('aria-pressed', String(isChaseView));
   const hideCameraPan = !window.V3 || Boolean(window.FXDEMO) || isChaseView;
   $('camera-pan').hidden = hideCameraPan;
-  $('camera-stick').hidden = hideCameraPan;
+  $('camera-rotate').hidden = hideCameraPan || !touchPlay?.matches;
   $('camera-auto-status').hidden = !window.V3?.battleCamera.isAutoFollowView;
   $('orbit-viewhint').hidden = isChaseView;
   $('chase-viewhint').hidden = !isChaseView;
@@ -965,7 +965,7 @@ function bindRaidCommands() {
     return true;
   };
   panel.addEventListener('contextmenu', e => {
-    openForTarget(e, e.pointerType === 'touch' || !e.pointerType && touchPlay.matches);
+    if (e.pointerType !== 'touch' && (e.pointerType || !touchPlay.matches)) openForTarget(e, false);
   });
   let pressedByTouch = false;
   panel.addEventListener('pointerdown', e => { pressedByTouch = e.pointerType === 'touch'; });
@@ -1437,6 +1437,14 @@ function closeBattleInfo() {
 }
 
 function bind() {
+  const suppressNativeGesture = event => {
+    if (!event.target.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) {
+      event.preventDefault();
+    }
+  };
+  for (const type of ['contextmenu', 'selectstart', 'dragstart']) {
+    document.addEventListener(type, suppressNativeGesture, { capture: true });
+  }
   bindBattleEntry();
   bindLineMode();
   bindPlayerCommand();
@@ -1462,6 +1470,7 @@ function bind() {
   });
   $('camera-overview').addEventListener('click', () => window.V3?.overview());
   $('camera-home').addEventListener('click', () => window.V3?.showStartingView());
+  $('camera-rotate').addEventListener('click', () => V3.battleCamera.rotateTactical(V3.sim));
   $('camera-perspective').addEventListener('click', () => window.V3?.toggleChaseView());
   $('camera-release').addEventListener('click', () => window.V3?.followUnit(null));
   $('stage3d').addEventListener('battle-camera-change', refreshFollowState);
@@ -1648,10 +1657,10 @@ window.addEventListener('DOMContentLoaded', async () => {
     arathiMode = module.arathiMode;
     const { V3 } = await import('./js/render3d.js');
     ({ assignBattleModelGenders } = await import('./js/unit-forms.js'));
-    const { CharacterControls, TOUCH_PLAY_MEDIA } = await import('./js/character-controls.js');
+    const { CharacterControls } = await import('./js/character-controls.js');
     const { Training } = await import('./js/training.js');
     const { bindBattleMusic } = await import('./js/battle-music.js');
-    V3.init($('stage3d'), $('camera-pan'), $('battle-minimap'), $('camera-stick'));
+    V3.init($('stage3d'), $('camera-pan'), $('battle-minimap'));
     window.V3 = V3;
     characterControls = new CharacterControls(V3, () => training?.active
       ? { sim: training.exercise?.sim, playing: Boolean(training.exercise), blocked: !training.canOperate }
@@ -1660,10 +1669,10 @@ window.addEventListener('DOMContentLoaded', async () => {
       show: showTrainingCommands,
       dismissMenu: () => closeRaidMenu(true),
     });
-    touchPlay = matchMedia(TOUCH_PLAY_MEDIA);
+    touchPlay = V3.battleCamera.touchPlay;
     touchPlay.addEventListener('change', event => {
-      V3.battleCamera.releaseStick();
       if (!event.matches) closeBattleInfo();
+      refreshFollowState();
     });
     bindBattleMusic($('btn-music'));
     bind();

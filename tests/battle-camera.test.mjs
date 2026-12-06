@@ -33,6 +33,8 @@ function makeButton(cameraPan) {
 
 function setup() {
   const win = new EventTarget();
+  const touchPlay = Object.assign(new EventTarget(), { matches: false });
+  win.matchMedia = () => touchPlay;
   let hitButton;
   let modal = false;
   const doc = Object.assign(new EventTarget(), {
@@ -49,13 +51,6 @@ function setup() {
     ownerDocument: doc,
     querySelectorAll: () => Object.values(buttons),
   });
-  const stick = Object.assign(makeButton(), {
-    ownerDocument: doc,
-    getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 100 }),
-    classList: new Set(),
-    style: { setProperty() {}, removeProperty() {} },
-  });
-  stick.classList.remove = name => stick.classList.delete(name);
   const container = Object.assign(new EventTarget(), { ownerDocument: doc });
   const controls = Object.assign(new EventTarget(), {
     domElement: canvas,
@@ -70,7 +65,7 @@ function setup() {
     camera.lookAt(controls.target);
   }
   rotate(0, 400);
-  const rig = new BattleCamera(camera, controls, container, pad, stick);
+  const rig = new BattleCamera(camera, controls, container, pad);
   const sim = { field: { w: 2000, h: 2000 }, groundAt: () => 0, elevationAt: () => 0, unitById: () => null };
 
   function tick(options) {
@@ -95,7 +90,7 @@ function setup() {
     dispatch(canvas, type, { pointerType: 'mouse', buttons: 0, clientX: 598, clientY: 200, ...properties });
   }
 
-  return { win, buttons, canvas, container, camera, controls, doc, rig, sim, stick, rotate, tick, press, release, point,
+  return { win, buttons, canvas, container, camera, controls, doc, rig, sim, touchPlay, rotate, tick, press, release, point,
     setModal(value) { modal = value; } };
 }
 
@@ -318,26 +313,35 @@ test('鼠标移到画布边缘解除自动跟随，并持续平移至鼠标离�
   assert.equal(frame(6048).lengthSq(), 0);
 });
 
-test('摇杆松手或取消后立即停住，位移按当前镜头方向和推杆幅度计算', () => {
-  const { rig, stick, rotate, frame } = setupIdleFollow();
-  const finger = (type, clientX, clientY) => dispatch(stick, type, { button: 0, pointerId: 1, clientX, clientY });
+test('触屏用单指平移、双指缩放，停留时保留取景和主动跟随', () => {
+  const { rig, touchPlay, controls, sim, ally, frame } = setupIdleFollow();
   frame(0);
   frame(6000);
   assert.equal(rig.viewMode, 'auto-follow');
-  finger('pointerdown', 51, 50);
+  touchPlay.matches = true;
+  dispatch(touchPlay, 'change');
+  assert.deepEqual(controls.touches, { ONE: TOUCH.PAN, TWO: TOUCH.DOLLY_PAN });
   assert.equal(rig.viewMode, 'free');
-  assertPan(frame(14000), [0, 0], 0, '死区内持续按下');
+  frame(14000);
+  frame(21000);
   assert.equal(rig.viewMode, 'free');
-  rotate(0, 400);
-  finger('pointermove', 67.5, 50);
-  assertPan(frame(14016), [1, 0], FRAME_DISTANCE * (0.5 - 0.15) / 0.85, '半幅向右');
-  rotate(-400, 0);
-  finger('pointermove', 19, 19);
-  assertPan(frame(14032), [Math.SQRT1_2, -Math.SQRT1_2], FRAME_DISTANCE, '旋转后满幅斜向');
-  finger('pointercancel', 19, 19);
-  assert.equal(stick.hasPointerCapture(1), false);
-  assert.equal(stick.classList.has('engaged'), false);
-  assertPan(frame(14048), [0, 0], 0, '取消后停住');
+  rig.follow(ally, sim);
+  frame(28000);
+  assert.equal(rig.followedUnitId, ally.id);
+  touchPlay.matches = false;
+  dispatch(touchPlay, 'change');
+  assert.equal(controls.touches.ONE, TOUCH.ROTATE);
+});
+
+test('旋转按钮以当前目标为轴转动 45 度，保持缩放', () => {
+  const { rig, sim, controls, camera } = setup();
+  const target = controls.target.clone();
+  const expected = camera.position.clone().sub(target);
+  expected.applyAxisAngle(new Vector3(0, 1, 0), Math.PI / 4).add(target);
+  rig.rotateTactical(sim);
+  assert.ok(camera.position.distanceTo(expected) < 1e-9);
+  assert.deepEqual(controls.target.toArray(), target.toArray());
+  assert.equal(rig.fitOnResize, false);
 });
 
 test('没有可见目标时留在原位，目标复活或失去可见性后解除跟随', () => {
@@ -484,7 +488,7 @@ test('背后视角按模型高度调整距离，角色在画面下方且朝向�
   assert.ok(camera.position.y > 45);
 });
 
-test('背后镜头遇到墙壁立即收近，遮挡移开后平滑回拉', () => {
+test('背后镜头遇墙立即收近，持续无阻挡后才平滑回拉', () => {
   const { rig } = setup();
   const pose = { x: 1000, y: 132, z: 1000, yaw: 0, height: 30, top: 135 };
   const map = new Group();
@@ -500,10 +504,169 @@ test('背后镜头遇到墙壁立即收近，遮挡移开后平滑回拉', () =>
   const blocked = rig.chaseDistance;
   assert.ok(blocked < open && rig.chaseCamera.position.z > 977);
   wall.visible = false;
-  rig.updateChasePose(pose, 0, 1 / 60, occlusion);
+  rig.updateChasePose(pose, 0, 0.1, occlusion);
+  assert.ok(Math.abs(rig.chaseDistance - blocked) < 1e-9);
+  wall.visible = true;
+  rig.updateChasePose(pose, 0, 0.1, occlusion);
+  wall.visible = false;
+  rig.updateChasePose(pose, 0, 0.12, occlusion);
+  assert.ok(Math.abs(rig.chaseDistance - blocked) < 1e-9);
+  rig.updateChasePose(pose, 0, 0.04, occlusion);
   assert.ok(rig.chaseDistance > blocked && rig.chaseDistance < open);
   rig.updateChasePose(pose, 0, 2, occlusion);
   assert.ok(Math.abs(rig.chaseDistance - open) < 1e-4);
+});
+
+function addBox(root, position, size, material = new MeshBasicMaterial()) {
+  const box = new Mesh(new BoxGeometry(...size), material);
+  box.position.set(...position);
+  root.add(box);
+  return box;
+}
+
+test('窄墙后的背后镜头换肩，同一朝向下绕不过宽墙时退到眼位', () => {
+  const { rig } = setup();
+  const map = new Group();
+  addBox(map, [1000, 132, 997], [7, 60, 2]);
+  const gate = addBox(map, [1000, 132, 997], [50, 60, 2]);
+  gate.visible = false;
+  const occlusion = new CameraOcclusion(map);
+  const pose = { x: 1000, y: 132, z: 1000, yaw: 0, height: 30, top: 135, floor: 100 };
+  rig.updateChasePose(pose, 0.1, 0.016, occlusion);
+  const direction = rig.chaseCamera.getWorldDirection(new Vector3());
+  assert.ok(rig.chaseCamera.position.x > 1005);
+  assert.equal(rig.chaseAtEye, false);
+  gate.visible = true;
+  rig.updateChasePose(pose, 0.1, 0.016, occlusion);
+  assert.equal(rig.chaseAtEye, true);
+  assert.ok(rig.chaseCamera.getWorldDirection(new Vector3()).distanceTo(direction) < 1e-9);
+  assert.equal(rig.chaseCamera.position.z, 1000);
+  assert.equal(occlusion.containsSolid(rig.chaseCamera.position), false);
+});
+
+test('地下楼层和低屋顶限制眼位高度，保持单位的逻辑眼位', () => {
+  const { rig } = setup();
+  const map = new Group();
+  addBox(map, [1000, 101, 1000], [200, 8, 200]);
+  addBox(map, [1000, 128, 1000], [200, 4, 200]);
+  addBox(map, [1000, 113, 997], [50, 30, 2]);
+  const occlusion = new CameraOcclusion(map);
+  rig.updateChasePose({ x: 1000, y: 132, z: 1000, yaw: 0, height: 30, top: 135, floor: 100 }, 0, 0.016, occlusion);
+  assert.equal(rig.chaseAtEye, true);
+  assert.ok(rig.chaseCamera.position.y > 100 && rig.chaseCamera.position.y < 126);
+  assert.ok(rig.chaseCamera.position.y > 105);
+  assert.equal(rig.chaseEye.y, 132);
+  assert.equal(occlusion.containsSolid(rig.chaseCamera.position), false);
+});
+
+test('矿口的开放地表高出逻辑地面时，眼位越过地表再检查顶棚', () => {
+  const { rig } = setup();
+  const map = new Group();
+  const ground = new Mesh(new PlaneGeometry(100, 100).rotateX(-Math.PI / 2), new MeshBasicMaterial());
+  ground.position.set(1000, 102.6, 1000);
+  map.add(ground);
+  addBox(map, [1000, 128, 1000], [200, 4, 200]);
+  addBox(map, [1000, 113, 997], [50, 30, 2]);
+  const occlusion = new CameraOcclusion(map);
+  rig.updateChasePose({ x: 1000, y: 132, z: 1000, yaw: 0, height: 30, top: 135, floor: 100 }, 0, 0.016, occlusion);
+  const camera = rig.chaseCamera;
+  assert.ok(camera.position.y > 103 && camera.position.y < 126);
+  assert.equal(occlusion.poseClear(camera.position, camera.getWorldDirection(new Vector3()), camera), true);
+});
+
+test('近裁剪面擦墙、镜头路径穿墙和镜头已在实体内都能检测', () => {
+  const map = new Group();
+  const wall = addBox(map, [2.15, 10, 2], [0.5, 6, 1]);
+  const occlusion = new CameraOcclusion(map);
+  const camera = new PerspectiveCamera(60, 2, 2);
+  const position = new Vector3(0, 10, 0);
+  const forward = new Vector3(0, 0, 1);
+  assert.equal(occlusion.distance(position, forward, 5), 5);
+  assert.equal(occlusion.poseClear(position, forward, camera), false);
+  assert.equal(occlusion.segmentClear(new Vector3(0, 10, 2), new Vector3(5, 10, 2)), false);
+  assert.equal(occlusion.containsSolid(wall.position), true);
+  wall.material.visible = false;
+  assert.equal(occlusion.poseClear(position, forward, camera), true);
+  assert.equal(occlusion.containsSolid(wall.position), false);
+});
+
+test('全图遮挡时抬高镜位，开门后恢复玩家请求的缩放与地图焦点', () => {
+  const { rig, camera, controls, tick } = setup();
+  const map = new Group();
+  const gate = addBox(map, [1000, 170, 1280], [120, 340, 50]);
+  const occlusion = new CameraOcclusion(map);
+  const requested = camera.position.clone();
+  const options = { getOcclusion: () => occlusion };
+  tick(options);
+  assert.ok(rig.activeCamera.position.y > requested.y);
+  assert.deepEqual(rig.activeTarget.toArray(), controls.target.toArray());
+  assert.deepEqual(camera.position.toArray(), requested.toArray());
+  gate.visible = false;
+  tick(options);
+  assert.ok(rig.activeCamera.position.y > requested.y);
+  for (let i = 0; i < 75; i++) tick(options);
+  assert.deepEqual(rig.activeCamera.position.toArray(), requested.toArray());
+});
+
+test('全图上一个镜位被关门埋住后也要复核，必要时回全图', () => {
+  const { rig, camera, controls, tick } = setup();
+  const map = new Group();
+  const gate = addBox(map, [1000, 280, 1220], [500, 560, 650]);
+  gate.visible = false;
+  const occlusion = new CameraOcclusion(map);
+  let restores = 0;
+  const options = {
+    getOcclusion: () => occlusion,
+    restoreOverview: () => {
+      restores++;
+      rig.setView(() => {
+        controls.target.set(1000, 0, 1800);
+        camera.position.set(1000, 900, 2000);
+      });
+    },
+  };
+  tick(options);
+  gate.visible = true;
+  tick(options);
+  assert.equal(restores, 1);
+  assert.equal(occlusion.containsSolid(rig.activeCamera.position), false);
+  tick(options);
+  assert.equal(restores, 1);
+});
+
+test('全图快速转动会检查两个可用镜位之间的路径', () => {
+  const { rig, camera, controls, tick } = setup();
+  const map = new Group();
+  addBox(map, [1000, 300, 1400], [30, 70, 70]);
+  const occlusion = new CameraOcclusion(map);
+  const options = { getOcclusion: () => occlusion };
+  camera.position.set(800, 300, 1400);
+  tick(options);
+  const previous = rig.activeCamera.position.clone();
+  camera.position.set(1200, 300, 1400);
+  assert.equal(occlusion.segmentClear(controls.target, camera.position), true);
+  assert.equal(occlusion.segmentClear(previous, camera.position), false);
+  tick(options);
+  assert.equal(occlusion.segmentClear(previous, rig.activeCamera.position), true);
+  assert.deepEqual(rig.activeTarget.toArray(), controls.target.toArray());
+});
+
+test('建筑预设取景保留合法的外观构图，关掉剖开的遮挡面后可看入内', () => {
+  const { rig, camera, controls, tick } = setup();
+  const map = new Group();
+  const cutaway = new Group();
+  map.add(cutaway);
+  addBox(cutaway, [1000, 120, 1100], [400, 240, 50]);
+  const occlusion = new CameraOcclusion(map);
+  const options = { getOcclusion: () => occlusion, framedFocus: true };
+  const requested = camera.position.clone();
+  tick(options);
+  assert.deepEqual(rig.activeCamera.position.toArray(), requested.toArray());
+  assert.equal(occlusion.segmentClear(controls.target, requested), false);
+  cutaway.visible = false;
+  tick(options);
+  assert.equal(occlusion.segmentClear(controls.target, requested), true);
+  assert.deepEqual(rig.activeCamera.position.toArray(), requested.toArray());
 });
 
 test('地图遮挡索引识别实际地面、实例化建筑和剖面可见状态', () => {

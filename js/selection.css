@@ -4,6 +4,10 @@
   -webkit-touch-callout: none;
 }
 
+img {
+  -webkit-user-drag: none;
+}
+
 input, textarea, [contenteditable]:not([contenteditable="false"]) {
   -webkit-user-select: text;
   user-select: text;

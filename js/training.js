@@ -1,5 +1,4 @@
 import { Mesh, MeshBasicMaterial, RingGeometry, Vector3 } from '../lib/three/three.module.min.js';
-import { TOUCH_PLAY_MEDIA } from './character-controls.js';
 import { setupCommanderTraining } from './commander-training.js';
 
 const STORAGE_KEY = 'battlefield_training_v1';
@@ -113,17 +112,17 @@ function basics(sim) {
   const showDummy = () => marker(dummy, '训练假人');
   let startYaw, startJump, startDamage;
   return { actor, yaw: yawToward(spawn, dummy), steps: [
-    { title: '移动', keyboard: '用 WASD 在空地上走几步。', touch: '推动左下角的摇杆，在空地上走几步。',
+    { title: '移动', keyboard: '用 WASD 在空地上走几步。', touch: '推动左下摇杆移动。',
       passed: () => gap(actor, spawn) >= 20 },
-    { title: '转向', keyboard: '按住鼠标右键拖动，转动角色的朝向。', touch: '在画面空白处拖动，转动角色的朝向。',
+    { title: '转向', keyboard: '按住鼠标右键拖动，转动角色的朝向。', touch: '拖动右侧空白处转向。',
       enter: () => { startYaw = sim.control.yaw; },
       passed: () => Math.cos(sim.control.yaw - startYaw) <= Math.cos(Math.PI / 6) },
     { title: '跳跃', keyboard: '按空格完成一次跳跃。', touch: '点右下角的「跳跃」。',
       enter: () => { startJump = sim.control.jumpStartedAt; },
       passed: () => sim.control.jumpStartedAt != null && sim.control.jumpStartedAt !== startJump },
-    { title: '选中假人', keyboard: '转向场内标出的假人，点击它或按 Tab 选中。', touch: '转向场内标出的假人，点它或点「敌方」选中。',
+    { title: '选中假人', keyboard: '转向场内标出的假人，点击它或按 Tab 选中。', touch: '点假人或点「敌方」选中。',
       marker: showDummy, passed: target => target === dummy && !dummy.dead },
-    { title: '施法命中', keyboard: '停步后按 1 对假人施放火球术。', touch: '松开摇杆，点「火球术」攻击假人。',
+    { title: '施法命中', keyboard: '停步后按 1 对假人施放火球术。', touch: '停步后点「火球术」。',
       marker: showDummy, enter: () => { startDamage = actor.dmgDone; }, passed: () => actor.dmgDone > startDamage },
   ] };
 }
@@ -217,10 +216,11 @@ export class Training {
     this.progress = root.querySelector('#training-progress');
     this.hint = root.querySelector('#training-copy');
     this.timer = root.querySelector('#training-timer');
+    this.hintToggle = root.querySelector('#training-hint-toggle');
     this.retry = root.querySelector('#training-retry');
     this.commandPanels = root.querySelector('#training-command-panels');
     this.pin = doc.getElementById('training-waypoint');
-    this.touch = win.matchMedia(TOUCH_PLAY_MEDIA);
+    this.touch = view.battleCamera.touchPlay;
     this.request = 0;
 
     this.completed = new Set(readCompletedLessons(win));
@@ -245,6 +245,11 @@ export class Training {
     }
     this.lessonsButton.addEventListener('click', () => this.showMenu());
     this.retry.addEventListener('click', () => this.start(this.exercise.lesson));
+    this.hintToggle.addEventListener('click', () => {
+      const expanded = this.goal.toggleAttribute('data-hint-expanded');
+      this.hintToggle.setAttribute('aria-expanded', String(expanded));
+      this.hintToggle.textContent = expanded ? '收起' : '提示';
+    });
     this.exitButton.addEventListener('click', () => {
       if (this.active && this.canExit) this.exit();
     });
@@ -420,6 +425,9 @@ export class Training {
 
   updateGoal() {
     if (!this.exercise) return;
+    this.goal.removeAttribute('data-hint-expanded');
+    this.hintToggle.setAttribute('aria-expanded', 'false');
+    this.hintToggle.textContent = '提示';
     const { step, stepIndex, steps } = this.exercise;
     this.progress.textContent = this.failed ? '角色已倒下' : step ? `${stepIndex + 1} / ${steps.length} · ${step.title}` : '本项训练完成';
     if (this.failed) this.hint.textContent = '选择「重试本项」回到练习起点。';

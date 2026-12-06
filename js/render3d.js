@@ -76,7 +76,7 @@ var V3 = {
 
   /* ================= 生命周期 ================= */
 
-  init(container, directionPad, minimapCanvas, stick) {
+  init(container, directionPad, minimapCanvas) {
     this.container = container;
     this.battleWrap = container.closest('.wrap');
 
@@ -111,7 +111,7 @@ var V3 = {
     this.controls.maxPolarAngle = Math.PI * 0.49;   // 别钻到地下
     this.controls.minDistance = 300;
     this.controls.screenSpacePanning = false;
-    this.battleCamera = new BattleCamera(this.camera, this.controls, container, directionPad, stick);
+    this.battleCamera = new BattleCamera(this.camera, this.controls, container, directionPad);
     if (minimapCanvas) {
       this.minimap = new BattleMinimap(minimapCanvas,
         () => !this.isChaseView && this.battleCamera.inputAvailable(),
@@ -189,6 +189,7 @@ var V3 = {
     this.minimap?.cancelDrag();
     this.battleCamera.clearInput();
     this.battleCamera.stopFollowing();
+    this.battleCamera.resetOcclusion();
     this.sim = sim;
     this.outfits = assignEquipment(sim.units);
     this.resetDynamic();
@@ -639,12 +640,23 @@ var V3 = {
       canSee,
       waterDepthAt: sim.waterDepthAt,
       jumpingUnit: sim.controlJumpActive(sim.control) ? sim.control.unit : null,
+      showChaseModel: chaseUnit ? pose => {
+        this.cameraOcclusion ??= new CameraOcclusion(this.mapRoot);
+        pose.floor = sim.elevationAt(chaseUnit.x, chaseUnit.y, chaseUnit);
+        this.battleCamera.updateChasePose(pose, control?.pitch, dt, this.cameraOcclusion);
+        return !this.battleCamera.chaseAtEye;
+      } : undefined,
     };
     const chasePose = this.figures.sync(units, sim.t, sim.elevationAt, sim.totems, chaseUnit, chaseLift, detailView);
-    if (chasePose) {
-      this.cameraOcclusion ??= new CameraOcclusion(this.mapRoot);
-      this.battleCamera.updateChasePose(chasePose, control?.pitch, dt, this.cameraOcclusion);
-    }
+    const overviewScale = this.map.overviewScale ?? 1;
+    const followed = this.battleCamera.update(dt, sim, this.W, this.H, overviewScale, {
+      now, allowIdleFollow: allowIdleFollow && !sim.control?.unit,
+      minimapDragging: this.minimap?.pointer != null, units, canSee,
+      unitYaw: unit => this.figures.views.get(unit)?.state.renderedYaw,
+      getOcclusion: () => this.cameraOcclusion ??= new CameraOcclusion(this.mapRoot),
+      framedFocus: Boolean(this.cameraBounds && this.battleCamera.fitOnResize),
+      restoreOverview: () => this.overview(),
+    });
     this.updateServices?.(sim, this.battleCamera.activeCamera, canSee, now);
     const visibleLeg = chaseUnit ? leg => skillLegVisible(leg, chaseUnit, sim, canSee) : null;
     if (chaseUnit) {
@@ -681,13 +693,6 @@ var V3 = {
     this.updatePixelFx(dt);
     this.updateSpellLinks(dt, visibleLeg);
 
-    const overviewScale = this.map.overviewScale ?? 1;
-    const followed = this.battleCamera.update(dt, sim, this.W, this.H, overviewScale, {
-      now, allowIdleFollow: allowIdleFollow && !sim.control?.unit,
-      minimapDragging: this.minimap?.pointer != null, units, canSee,
-      unitYaw: unit => this.figures.views.get(unit)?.state.renderedYaw,
-      getOcclusion: () => this.cameraOcclusion ??= new CameraOcclusion(this.mapRoot),
-    });
     const ringUnit = chaseUnit ? this.controlTarget : followed;
     this.followRing.visible = Boolean(ringUnit && !ringUnit.dead && this.canSee(ringUnit)
       && (!chaseUnit || sim.targetableForControl(chaseUnit, ringUnit) && sim.canAffect(chaseUnit, ringUnit)));
@@ -700,15 +705,16 @@ var V3 = {
       const slopeZ = chaseUnit ? (sim.elevationAt(x, y + 4, ringUnit) - sim.elevationAt(x, y - 4, ringUnit)) / 8 : 0;
       this.followRing.rotation.set(Math.atan(-slopeZ), 0, Math.atan(slopeX));
     }
-    const distance = chaseUnit ? 0 : this.camera.position.distanceTo(this.controls.target);
+    const camera = this.battleCamera.activeCamera;
+    const target = this.battleCamera.activeTarget;
+    const distance = chaseUnit ? 0 : camera.position.distanceTo(target);
     this.scene.fog.near = Math.max(1600, distance - 250 * overviewScale);
     this.scene.fog.far = Math.max(2600, distance + 1500 * overviewScale);
     this.sky.material.uniforms.time.value = now / 1000;
-    const camera = this.battleCamera.activeCamera;
     this.renderer.render(this.scene, camera);
     this.minimap?.render(now, {
       visible: !this.isChaseView && !window.FXDEMO && !this.battleWrap?.hasAttribute('data-training'),
-      sim, mode, camera, target: this.controls.target, units, canSee,
+      sim, mode, camera, target, units, canSee,
     });
     this.updateEntryMarker(camera);
     this.updateCharacterFeedback(control, chasePose, camera);

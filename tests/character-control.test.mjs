@@ -611,6 +611,7 @@ test('入局角色跟随改派的墓地，连续阵亡和同帧复活均可恢�
   const { sim, actor, ally } = setup();
   sim.releaseControl();
   const element = Object.assign(new EventTarget(), {
+    hidden: true,
     classList: { toggle() {} },
     querySelectorAll: () => [],
     setAttribute() {},
@@ -618,7 +619,8 @@ test('入局角色跟随改派的墓地，连续阵亡和同帧复活均可恢�
     focus() {},
   });
   element.parentElement = element;
-  const doc = Object.assign(new EventTarget(), { defaultView: new EventTarget(), querySelector: () => element });
+  const win = Object.assign(new EventTarget(), { matchMedia: () => new EventTarget() });
+  const doc = Object.assign(new EventTarget(), { defaultView: win, querySelector: () => element });
   const container = Object.assign(new EventTarget(), { ownerDocument: doc, classList: element.classList });
   const camera = new PerspectiveCamera();
   camera.position.set(0, 300, 400);
@@ -671,6 +673,41 @@ test('入局角色跟随改派的墓地，连续阵亡和同帧复活均可恢�
     assert.equal(actor.mountCastUntil, 0);
     assert.equal(battleCamera.chaseUnit(sim, () => assert.fail('复活后应跟随入局角色')), actor);
   }
+});
+
+test('触屏转向只应用超过起拖阈值的位移，拖拽结束不选中目标', () => {
+  const canvas = Object.assign(new EventTarget(), { setPointerCapture() {} });
+  const control = { yaw: 0, pitch: 0 };
+  const taps = [];
+  const controls = Object.assign(Object.create(CharacterControls.prototype), {
+    canvas, actor: {}, sim: { control, aimControl: (yaw, pitch) => Object.assign(control, { yaw, pitch }) },
+    canSelect: () => true, selectFromInput: (kind, event) => taps.push([kind, event.clientX, event.clientY]),
+  });
+  controls.bindAim();
+  const touch = (type, clientX, clientY, timeStamp = 0) => {
+    const event = Object.assign(new Event(type), { pointerType: 'touch', pointerId: 1, clientX, clientY, button: 0 });
+    Object.defineProperty(event, 'timeStamp', { value: timeStamp });
+    canvas.dispatchEvent(event);
+  };
+
+  touch('pointerdown', 100, 100);
+  touch('pointermove', 106, 100);
+  assert.equal(control.yaw, 0);
+  touch('pointermove', 109, 100);
+  assert.ok(Math.abs(control.yaw + 0.0075) < 1e-12);
+  touch('pointermove', 119, 110);
+  assert.ok(Math.abs(control.yaw + 0.0825) < 1e-12);
+  assert.ok(Math.abs(control.pitch + 0.036) < 1e-12);
+  touch('pointerup', 119, 110);
+  assert.deepEqual(taps, []);
+
+  touch('pointerdown', 120, 120);
+  touch('pointerup', 124, 120);
+  assert.deepEqual(taps, [['aim', 124, 120]]);
+
+  touch('pointerdown', 120, 120);
+  touch('pointerup', 120, 120, 700);
+  assert.equal(taps.length, 1);
 });
 
 test('接管单位可在阿拉希站定开旗，移动后取消', () => {
