@@ -50,7 +50,7 @@ test('场地几何：盘内可走、盘外不可走，地面平坦、视野全�
   assert.equal(elevationAt(10, 10, null), elevationAt(400, 400, null));
   assert.equal(sight(0, 0, 0, 500, 500, 0), true);
   assert.ok(duelRing < arenaRadius, '判负圈必须在场地盘内');
-  assert.equal(duelRing, 150);
+  assert.equal(duelRing, 240);   // v2 大场：80 码判负圈（给风筝/追击留拉扯空间）
   assert.equal(ringCountdown, 5);
 });
 

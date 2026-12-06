@@ -1,19 +1,19 @@
 /* 插旗决斗 · 独立小竞技场地形。
    WoW 决斗规则：圆形场地，中央插旗；出「决斗大圈」读秒判负（5s）。
-   三层几何：
-     场地盘 arenaRadius 250px（≈83 码）—— 可行走的世界边界，
-     决斗大圈 duelRing 150px（50 码）—— 出圈即读秒的判负线，
-     出生点 spawnOffset 95px（≈32 码）—— 双方初始对峙距离。
+   三层几何（v2 大场：给冰法风筝/武器战追击留足拉扯空间，约放大 1.6 倍）：
+     场地盘 arenaRadius 400px（≈133 码）—— 可行走的世界边界，
+     决斗大圈 duelRing 240px（80 码）—— 出圈即读秒的判负线，
+     出生点 spawnOffset 120px（40 码）—— 双方初始对峙距离（冲锋一段可贴）。
    地形全平：groundAt/elevationAt/sight 恒定，没有楼层与遮挡，
    引擎默认的 layerAt/inWater 都成立，规则层只需给视野与地面。 */
 
 export const duelYard = 3;              // px / 码，与 data.js YARD 一致
-export const duelField = { w: 560, h: 560 };
-export const arenaCenter = { x: 280, y: 280 };
-export const arenaRadius = 250;         // 场地盘边界（视觉碗沿 + 行走硬边界）
-export const duelRing = 150;            // 决斗判负圈：50 码
+export const duelField = { w: 900, h: 900 };
+export const arenaCenter = { x: 450, y: 450 };
+export const arenaRadius = 400;         // 场地盘边界（视觉碗沿 + 行走硬边界）
+export const duelRing = 240;            // 决斗判负圈：80 码
 export const ringCountdown = 5;         // 出圈读秒（秒）
-export const spawnOffset = 95;          // 出生点距中心（≈32 码，近战 1 次冲锋能贴到）
+export const spawnOffset = 120;         // 出生点距中心（40 码，近战接敌前先走一小段）
 export const groundHeight = 6;          // 盘面抬升，纯视觉
 
 export const spawns = {

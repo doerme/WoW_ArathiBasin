@@ -1,7 +1,7 @@
 /* 插旗决斗 · 规则层。
    WoW 决斗语义：
      - 1v1，中央插旗，无旗无矿车无比分——胜负只有三种：击杀 / 出圈判负 / 超时按血量裁决。
-     - 决斗大圈（duel-map 的 duelRing，50 码）内决斗；任一方出圈立即开始 5 秒读秒，
+     - 决斗大圈（duel-map 的 duelRing，80 码）内决斗；任一方出圈立即开始 5 秒读秒，
        回圈清零，读秒归零判负（reason 'ring'）。
      - AI 决斗者圈感：追击目标夹在圈内（不主动出圈送死）；
        风筝后撤沿圈沿切线滑动（不出圈拉扯，也不出盘）。
@@ -149,23 +149,41 @@ export function createDuelRules(CLASSES) {
       this.goTo(unit, goal, dt, 1);
     },
 
-    /* 后撤：沿径向退；退向圈外时改切线滑（贴圈沿周旋，不出圈不出盘） */
+    /* 后撤：全向逃逸扫描（对齐 canyon.moveAway 思路，按决斗圈几何评分）。
+       直退 → 斜后 → 横移 → 大角度内切，挑「移动后离追兵最远且不出圈」
+       的方向。旧版撞到 0.90×圈就切线绕圈——圆弧跑不过直线弦（追兵切
+       内圈走捷径），距离永远锁死，风筝结构性失效；新版出圈方向直接
+       淘汰、转向内旋拉开，追兵被迫掉头，1.25 倍速优势才兑现。 */
     moveAway(unit, dx, dy, dt, kite) {
       const length = Math.hypot(dx, dy) || 1;
-      const nx = -dx / length, ny = -dy / length;
-      const ahead = this.movementSpeed(unit) * dt * (0.80 + 0.18 * kite);
-      let gx = unit.x + nx * ahead * 6, gy = unit.y + ny * ahead * 6;
-      if (distFromCenter(gx, gy) > duelRing * 0.90) {
-        /* 切向：径向分量去掉，保留绕圈分量（顺时针，单位 id 定向防抖） */
-        const sign = unit.id % 2 ? 1 : -1;
-        gx = unit.x + -ny * sign * ahead * 6;
-        gy = unit.y + nx * sign * ahead * 6;
-        if (distFromCenter(gx, gy) > arenaRadius * 0.9) {
-          gx = unit.x - nx * ahead * 6;
-          gy = unit.y - ny * ahead * 6;
-        }
+      const ux = -dx / length, uy = -dy / length;   // 「远离追兵」单位向量
+      const mul = unit.controlKiter ? 1.25 : 0.80 + 0.18 * kite;
+      const step = this.movementSpeed(unit) * dt * 6;
+      const LIMIT = duelRing * 0.94;
+      const foeX = unit.x + dx, foeY = unit.y + dy;
+      const ANG = [0, 0.5, -0.5, 1.0, -1.0, 1.5, -1.5, 2.2, -2.2];
+      let best = null, bs = -1e9, bestA = 0;
+      for (const a of ANG) {
+        const ca = Math.cos(a), sa = Math.sin(a);
+        const gx = unit.x + (ux * ca - uy * sa) * step;
+        const gy = unit.y + (ux * sa + uy * ca) * step;
+        if (distFromCenter(gx, gy) > LIMIT) continue;   // 判负圈方向不要
+        /* 同分偏置：延续上一帧选中的角度——±对称角度评分近似打平时
+           会每帧翻转方向，净位移归零（南北锯齿抖动）。 */
+        const score = Math.hypot(gx - foeX, gy - foeY) + (a === unit._kiteAng ? 1.5 : 0);
+        if (score > bs) { bs = score; best = { x: gx, y: gy, floor: unit.floor }; bestA = a; }
       }
-      this.goTo(unit, clampToArena({ x: gx, y: gy, floor: unit.floor }), dt, 1);
+      if (!best) {
+        /* 全部出界（贴圈背对圈心）：切向滑贴 0.94 圈沿 */
+        const sign = unit.id % 2 ? 1 : -1;
+        best = { x: unit.x + -uy * sign * step, y: unit.y + ux * sign * step, floor: unit.floor };
+        bestA = null;
+      }
+      unit._kiteAng = bestA;
+      /* 倍率必须传给 advance 的 multiplier——目标点距离不产生速度，
+         advance 的 fraction 封顶 speed*dt，传 1 就是 1.0 倍速白算 */
+      this.goTo(unit, clampToArena(best), dt, mul);
+      unit.face = dx >= 0 ? 1 : -1;
     },
 
     movePet(pet) {
@@ -181,6 +199,23 @@ export function createDuelRules(CLASSES) {
       if (!foe) { unit.state = 'idle'; unit.tgt = null; return; }
       unit.tgt = foe;
       const d = this.distanceBetween(unit, foe);
+      /* 防风筝误判：对手冲锋/闪现把距离瞬间拉近（>20px/帧）时，
+         重置 sim 侧贴脸恐慌的帧计数——不然 panicD0 锚点把「被冲脸」
+         记成「跑不动」，control 专精（冰法）会被误判进 counter 站桩，
+         1v1 没治疗稀释，站桩=死。峡谷有治疗/多目标稀释这个效应。 */
+      if (unit._duelPrevD != null && unit._duelPrevD - d > 20) unit.panicFrames = 0;
+      unit._duelPrevD = d;
+      /* control 专精（冰法）根窗预置：对手被新星钉住时立刻拉开边跑边甩
+         冰枪。canyon 的根窗调法是站住漂移输出到最后 1.1s 才撤——15v15
+         有治疗稀释不吃亏；1v1 决斗站桩吃 rooted 近战挥剑是纯亏，贯彻
+         「先拉开到挥剑圈外」的本意。 */
+      if (unit.controlKiter && foe.rootT > this.t && d < unit.range
+          && this.t >= unit.riseUntil) {
+        this.moveAway(unit, foe.x - unit.x, foe.y - unit.y, dt,
+          Math.max(unit.kite == null ? 0.5 : unit.kite, 1.1));
+        this.driftBlast(unit, foe);
+        return;
+      }
       if (unit.cd <= 0) {
         if (this.trySurvival(unit, foe, d)) return;
         if (!this.healerKiteOrHeal(unit, dt) && this.castHeal(unit)) return;

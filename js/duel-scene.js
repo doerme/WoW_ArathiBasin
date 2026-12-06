@@ -4,7 +4,7 @@
 
 import * as THREE from '../lib/three/three.module.min.js';
 import {
-  arenaCenter, arenaRadius, duelRing, groundHeight,
+  arenaCenter, arenaRadius, duelRing, groundHeight, duelField,
 } from './duel-map.js';
 
 const material = color => new THREE.MeshLambertMaterial({ color });
@@ -68,8 +68,8 @@ export function mountDuelScene(view, root) {
   root.add(g);
 
   /* 地面：场外深色基座方板 + 场内圆形石盘 */
-  const apron = mesh(g, new THREE.BoxGeometry(560, 4, 560),
-    material(0x1c231b), 280, groundHeight - 4, 280);
+  const apron = mesh(g, new THREE.BoxGeometry(duelField.w, 4, duelField.h),
+    material(0x1c231b), arenaCenter.x, groundHeight - 4, arenaCenter.y);
   apron.position.y = groundHeight - 4;
   const disc = mesh(g, new THREE.CircleGeometry(arenaRadius + 14, 48),
     material(0x6f6353), arenaCenter.x, groundHeight, arenaCenter.y);

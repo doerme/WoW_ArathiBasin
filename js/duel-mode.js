@@ -6,7 +6,7 @@
 
 import { createDuelRules } from './duel.js';
 import { mountDuelScene } from './duel-scene.js';
-import { arenaCenter, duelRing, ringCountdown } from './duel-map.js';
+import { arenaCenter, duelRing, duelYard, ringCountdown } from './duel-map.js';
 import { BATTLEFIELD_SAVE_KEYS } from './battlefield-saves.js';
 
 /* CLASSES 是打包脚本（data.js）的 var：浏览器全局；Node 测试里由调用方传 */
@@ -25,10 +25,10 @@ export const duelMode = {
   ratedCounts: [1],          // 单席位：抽 1 人，且吃热度权重
   fixedRulesProfile: 'wotlk',
   objectiveLabel: '决斗圈',
-  objectiveHint: '出圈读秒 ' + ringCountdown + ' 秒判负 · 圈内 50 码',
+  objectiveHint: '出圈读秒 ' + ringCountdown + ' 秒判负 · 圈内 ' + Math.round(duelRing / duelYard) + ' 码',
   compactFeed: true,
   commanderMode: 0,          // 1v1 无指挥总线：默认 commanderThink 依赖 nodes，决斗不开
-  overviewOffset: [0, 560, 520],
+  overviewOffset: [0, 900, 840],
   createSimulation: () => createSimulation(createDuelRules(CLASSES)),
   mountScene: mountDuelScene,
   services: [],
