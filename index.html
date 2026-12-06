@@ -694,7 +694,10 @@
 <link rel="stylesheet" href="js/battle-interface.css">
 </head>
 <body>
-<div id="game-loading" role="status">正在加载游戏…</div>
+<div id="game-loading" role="status">
+  <span class="game-loading-mark" aria-hidden="true"></span>
+  <span id="game-loading-status">正在加载游戏…</span>
+</div>
 <div class="wrap" inert>
 
   <div class="top">
@@ -801,7 +804,6 @@
           <div class="camera-actions">
             <button type="button" id="camera-overview">全图</button>
             <button type="button" id="camera-home">己方出生点</button>
-            <button type="button" id="camera-rotate" aria-pressed="false" hidden>旋转视角</button>
             <button type="button" id="camera-perspective" aria-pressed="false" hidden>背后视角</button>
             <button type="button" id="camera-release" hidden>解除跟随</button>
             <button type="button" id="character-control" aria-pressed="false" hidden>控制角色</button>
@@ -811,8 +813,8 @@
         <div id="viewhint">
           <span id="camera-auto-status" role="status" hidden>自动跟随 · </span>
           <span id="orbit-viewhint">
-            <span class="mouse-viewhint">边缘／WASD／方向键／右键或中键拖动平移 · <span id="mouse-rotate-hint">Shift＋右键拖动旋转</span> · 滚轮缩放 · <span id="order-line-hint">H 去向虚线</span></span>
-            <span class="touch-viewhint"><span id="touch-drag-hint">摇杆或单指拖动平移</span> · 双指捏合缩放 · 小地图定位</span>
+            <span class="mouse-viewhint">边缘／WASD／方向键／右键或中键拖动平移 · 左键拖动旋转 · 滚轮缩放 · <span id="order-line-hint">H 去向虚线</span></span>
+            <span class="touch-viewhint">单指拖动旋转 · 摇杆或双指拖动平移 · 双指捏合缩放 · 小地图定位</span>
           </span>
           <span id="chase-viewhint" hidden>背后视角 · 点击选人 · Tab 切换附近敌人 · Esc 解除跟随</span>
         </div>

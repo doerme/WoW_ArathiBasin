@@ -27,10 +27,49 @@
   z-index:30;
   inset:0;
   display:grid;
-  place-items:center;
-  background:var(--bg);
+  place-content:center;
+  justify-items:center;
+  gap:20px;
+  padding:16px;
+  background:radial-gradient(ellipse at center, #22291a 0%, var(--bg) 68%);
   color:var(--gold);
-  font-size:16px;
+  font-size:15px;
+  letter-spacing:.08em;
+  text-align:center;
+}
+.game-loading-mark{
+  position:relative;
+  display:grid;
+  place-items:center;
+  width:72px;
+  height:72px;
+  border:1px solid #5f5232;
+  border-radius:50%;
+  box-shadow:0 0 28px #dcbe6a1c, inset 0 0 22px #dcbe6a12;
+}
+.game-loading-mark::before{
+  content:"";
+  position:absolute;
+  inset:-1px;
+  border-radius:50%;
+  background:conic-gradient(transparent 55%, #82683a 76%, #fae6a7 98%, transparent);
+  mask:radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 2px));
+  animation:game-loading-spin 1.3s linear infinite;
+}
+.game-loading-mark::after{
+  content:"";
+  width:14px;
+  height:14px;
+  border:1px solid #fae6a7;
+  background:#8c733a;
+  box-shadow:0 0 14px #dcbe6a77;
+  transform:rotate(45deg);
+}
+@keyframes game-loading-spin{
+  to{transform:rotate(1turn)}
+}
+@media (prefers-reduced-motion:reduce){
+  .game-loading-mark::before{animation:none}
 }
 
 #character-touch, #camera-stick, .touch-targets, #character-jump, #battle-info-open{display:none}

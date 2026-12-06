@@ -720,7 +720,6 @@ function refreshFollowState() {
   const hideCameraPan = !window.V3 || Boolean(window.FXDEMO) || isChaseView;
   $('camera-pan').hidden = hideCameraPan;
   $('camera-stick').hidden = hideCameraPan;
-  $('camera-rotate').hidden = hideCameraPan || !window.V3.battleCamera.usesTacticalControls;
   $('camera-auto-status').hidden = !window.V3?.battleCamera.isAutoFollowView;
   $('orbit-viewhint').hidden = isChaseView;
   $('chase-viewhint').hidden = !isChaseView;
@@ -1463,14 +1462,6 @@ function bind() {
   });
   $('camera-overview').addEventListener('click', () => window.V3?.overview());
   $('camera-home').addEventListener('click', () => window.V3?.showStartingView());
-  $('camera-rotate').addEventListener('click', event => {
-    const rig = window.V3?.battleCamera;
-    if (!rig) return;
-    const rotating = rig.toggleRotationDrag();
-    event.currentTarget.setAttribute('aria-pressed', String(rotating));
-    $('mouse-rotate-hint').textContent = rotating ? '左键拖动旋转' : 'Shift＋右键拖动旋转';
-    $('touch-drag-hint').textContent = rotating ? '单指拖动旋转 · 摇杆平移' : '摇杆或单指拖动平移';
-  });
   $('camera-perspective').addEventListener('click', () => window.V3?.toggleChaseView());
   $('camera-release').addEventListener('click', () => window.V3?.followUnit(null));
   $('stage3d').addEventListener('battle-camera-change', refreshFollowState);
@@ -1582,10 +1573,9 @@ Engine.setSpeed = function (s) {
 
 /* ---------------- 启动 ---------------- */
 function setGameLoading(message) {
-  const loading = $('game-loading');
-  loading.hidden = !message;
+  if (message) $('game-loading-status').textContent = message;
+  $('game-loading').hidden = !message;
   battleWrap.inert = Boolean(message);
-  if (message) loading.textContent = message;
 }
 
 function showGameLoadError(error) {
@@ -1604,6 +1594,10 @@ async function startInitialGame() {
     if (training.active) {
       training.close();
       battleWrap.removeAttribute('data-training');
+      // 训练结束进入战场时，给加载层一次绘制机会，再同步构建场景。
+      if (document.visibilityState === 'visible') {
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      }
     }
     if (/[?&]fxdemo/.test(location.search)) {
       mode = arathiMode;

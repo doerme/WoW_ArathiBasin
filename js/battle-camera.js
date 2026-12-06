@@ -60,7 +60,6 @@ export class BattleCamera {
     this.stick = stick;
     this.stickDrag = null;
     this.orbitGesture = false;
-    this.rotationDrag = false;
     this.tacticalView = true;
     this.idleSince = null;
     this.nextFollowSearch = 0;
@@ -129,22 +128,13 @@ export class BattleCamera {
 
   setControlBindings() {
     const free = this.usesTacticalControls;
-    const rotate = !free || this.rotationDrag;
     this.controls.enableDamping = !free;
     this.controls.mouseButtons = {
-      LEFT: rotate ? MOUSE.ROTATE : -1,
+      LEFT: MOUSE.ROTATE,
       MIDDLE: free ? MOUSE.PAN : MOUSE.DOLLY,
       RIGHT: MOUSE.PAN,
     };
-    this.controls.touches = { ONE: rotate ? TOUCH.ROTATE : TOUCH.PAN, TWO: TOUCH.DOLLY_PAN };
-  }
-
-  toggleRotationDrag() {
-    if (!this.usesTacticalControls || !this.inputAvailable()) return this.rotationDrag;
-    this.noteManualInput();
-    this.rotationDrag = !this.rotationDrag;
-    this.setControlBindings();
-    return this.rotationDrag;
+    this.controls.touches = { ONE: TOUCH.ROTATE, TWO: TOUCH.DOLLY_PAN };
   }
 
   bindEdgePan(canvas) {

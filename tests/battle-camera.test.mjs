@@ -389,20 +389,23 @@ test('己方出生点从我方后方看向出发路线，小地图定位沿用�
   assert.ok(camera.position.clone().sub(controls.target).distanceTo(offset) < 1e-9);
 });
 
-test('旋转视角切换鼠标左拖和单指拖动，保留右拖与双指操作', () => {
+test('自由镜头和自动跟随默认支持左键与单指旋转，并保留平移和缩放', () => {
   const { frame, rig, controls } = setupIdleFollow();
+  const mouseButtons = { LEFT: MOUSE.ROTATE, MIDDLE: MOUSE.PAN, RIGHT: MOUSE.PAN };
+  const touches = { ONE: TOUCH.ROTATE, TWO: TOUCH.DOLLY_PAN };
+  assert.deepEqual(controls.mouseButtons, mouseButtons);
+  assert.deepEqual(controls.touches, touches);
+
   frame(0);
   frame(6000);
   assert.equal(rig.viewMode, 'auto-follow');
-  assert.equal(controls.touches.ONE, TOUCH.PAN);
-  assert.equal(rig.toggleRotationDrag(), true);
+  assert.deepEqual(controls.mouseButtons, mouseButtons);
+  assert.deepEqual(controls.touches, touches);
+
+  dispatch(controls, 'start');
   assert.equal(rig.viewMode, 'free');
-  assert.equal(controls.mouseButtons.LEFT, MOUSE.ROTATE);
-  assert.equal(controls.mouseButtons.RIGHT, MOUSE.PAN);
-  assert.deepEqual(controls.touches, { ONE: TOUCH.ROTATE, TWO: TOUCH.DOLLY_PAN });
-  assert.equal(rig.toggleRotationDrag(), false);
-  assert.equal(controls.mouseButtons.LEFT, -1);
-  assert.deepEqual(controls.touches, { ONE: TOUCH.PAN, TWO: TOUCH.DOLLY_PAN });
+  assert.deepEqual(controls.mouseButtons, mouseButtons);
+  assert.deepEqual(controls.touches, touches);
 });
 
 test('小地图以真实比例映射宽高并截取镜头视锥的地面轮廓', () => {

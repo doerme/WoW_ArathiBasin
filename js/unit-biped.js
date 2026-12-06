@@ -187,7 +187,7 @@ function drawLeg(rig, batch, pose, root, side, stride, mounted, eatingTime, widt
   if (robe) drawRobe(rig, batch, root, side, width, outfit.chest, clothing, stride, mounted, sitting);
 }
 
-function drawStowedWeapon(rig, batch, pose, root, type, item, side, width, backDepth, mounted, heavy, team) {
+function drawStowedWeapon(rig, batch, pose, root, type, item, side, width, backDepth, mounted, sitting, heavy, team) {
   if (!type || type === 'fists') return;
   let anchor;
   if (type === 'shield') {
@@ -198,7 +198,7 @@ function drawStowedWeapon(rig, batch, pose, root, type, item, side, width, backD
     anchor = pose.place('weapon', root, -4.25, 24.1, backDepth, 0, mounted ? -2.27 : -2.46);
   } else {
     const long = type === 'sword' || type === 'axe' || type === 'mace' || type === 'glaive';
-    const tilt = long ? (mounted ? 1.13 : 0.94) : 0.58;
+    const tilt = sitting ? 1.66 : long ? (mounted ? 1.13 : 0.94) : 0.58;
     const hipX = mounted ? Math.max(width * 0.5 + 1.0, 6.1) : width * 0.5 + 0.9;
     anchor = pose.place('weapon', root, side * hipX, 12.2, -1.12, Math.PI + tilt, side * 0.13, -side * 0.32);
   }
@@ -221,7 +221,7 @@ function drawArm(rig, batch, pose, root, side, stride, loadout, motion, mounted,
       : -side * stride * 0.36 * (1 - attack) - attack * 1.10;
   const bend = mounted ? -0.60 : eatingTime ? -0.65 - eatLift * 0.42
     : -0.12 - attack * 0.36 - Math.max(0, side * stride) * 0.16 * (1 - attack);
-  const charge = release?.charge ?? (stowed && !mounted && !swim ? 1 : 0);
+  const charge = release?.charge ?? (stowed && !mounted && !eatingTime && !swim ? 1 : 0);
   const lift = side === 1 ? release?.lift ?? 0 : 0;
   if (twoHanded) {
     pose.gripArm(root, side, shoulderX, shoulderY, 0.04, upper, lower, ranged);
@@ -271,9 +271,14 @@ function drawArm(rig, batch, pose, root, side, stride, loadout, motion, mounted,
       const anchor = pose.place('weapon', wrist, 0.64, -0.24, 0.67, pitch);
       drawHeldWeapon(rig, batch, anchor, type, item);
     } else if (type && type !== 'fists') {
-      const roll = type === 'sword' && item?.spec && loadout.grip === 'dual' ? -side * 0.14 : side * 0.2;
-      const anchor = pose.place('weapon', wrist, side * 0.27, -0.22, 0.41,
-        type === 'fist' ? Math.PI : -2.55 - 0.43 * attack, roll + side * 0.25 * arc);
+      let pitch = type === 'fist' ? Math.PI : -2.55 - 0.43 * attack;
+      let roll = type === 'sword' && item?.spec && loadout.grip === 'dual' ? -side * 0.14 : side * 0.2;
+      if (type === 'sword' && loadout.grip === 'shield') {
+        // The blade follows local +Y. Raise its pitch as the forearm swings forward.
+        pitch = 0.68 + 1.92 * attack;
+        roll = -0.24;
+      }
+      const anchor = pose.place('weapon', wrist, side * 0.27, -0.22, 0.41, pitch, roll + side * 0.25 * arc);
       drawHeldWeapon(rig, batch, anchor, type, item);
     }
   }
@@ -312,14 +317,16 @@ export function drawBiped(rig, batch, unit, form, stride, casting, loadout, moti
 
   const mainType = loadout.main?.model ?? loadout.weapon ?? loadout.grip;
   const heavy = loadout.grip === 'twoHanded';
-  const stowed = casting || release || mounting || mounted || swim > 0.45;
+  const sitting = eatingTime > 0;
+  const stowed = casting || release || mounting || mounted || swim > 0.45
+    || (sitting && mainType === 'sword' && loadout.grip === 'shield');
   const twoHanded = !stowed && !eatingTime && (heavy || mainType === 'staff' && motion.reach > 0);
   const ranged = mainType === 'crossbow' || mainType === 'gun';
   if (stowed) {
     const backDepth = dragon ? -5.35 : outfit.back ? -5.0 : -3.75;
-    drawStowedWeapon(rig, batch, pose, root, mainType, loadout.main, 1, width, backDepth, mounted, heavy, team);
+    drawStowedWeapon(rig, batch, pose, root, mainType, loadout.main, 1, width, backDepth, mounted, sitting, heavy, team);
     const offType = loadout.off?.model ?? (loadout.grip === 'shield' ? 'shield' : loadout.grip === 'dual' ? mainType : undefined);
-    drawStowedWeapon(rig, batch, pose, root, offType, loadout.off, -1, width, backDepth, mounted, false, team);
+    drawStowedWeapon(rig, batch, pose, root, offType, loadout.off, -1, width, backDepth, mounted, sitting, false, team);
   } else if (twoHanded) {
     if (ranged) pose.place('weapon', root, 0.42, 17.6, 4.8, 1.87, -0.12);
     else pose.place('weapon', root, 0.64 + motion.arc * 1.75, 16.8 + motion.reach * 2.15,

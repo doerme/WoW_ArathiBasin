@@ -317,6 +317,48 @@ test('施法、召唤和骑乘把武器绘制一次并挂在对应的背部或�
   }
 });
 
+test('剑盾持握时剑刃朝前，坐下收剑时盾牌与剑同步换挂点', () => {
+  const figures = new UnitFigures(new Scene(), 1, { showIndicators: false });
+  const { biped: pose } = figures;
+  const place = pose.place.bind(pose);
+  const sockets = [];
+  pose.place = (name, parent, ...args) => {
+    const matrix = place(name, parent, ...args);
+    if (name === 'weapon') sockets.push({ parent, matrix: matrix.clone() });
+    return matrix;
+  };
+  const swordAxis = matrix => new Vector3(0, 1, 0).transformDirection(matrix);
+  const outfits = [undefined, equipment.resolve(equipment.specTemplateFor('pwar').slots)];
+  for (const outfit of outfits) {
+    const drawPose = unit => {
+      reset(figures);
+      sockets.length = 0;
+      draw(figures, 'humanoid', outfit, unit);
+      assert.equal(sockets.length, 2);
+      return sockets;
+    };
+    for (const weaponStrike of [null, { time: 1, hand: 1, yaw: 0 }, { time: 0.86, hand: 1, yaw: 0 }]) {
+      const [shield, sword] = drawPose({ weaponStrike });
+      assert.equal(shield.parent, pose.bones.elbow.matrixWorld);
+      assert.equal(sword.parent, pose.bones.wrist.matrixWorld);
+      const blade = swordAxis(sword.matrix);
+      assert.ok(blade.y > 0 && blade.z > 0);
+    }
+
+    const [sword, shield] = drawPose({ state: 'food' });
+    assert.equal(sword.parent, figures.root.matrix);
+    assert.equal(shield.parent, figures.root.matrix);
+    assert.ok(new Vector3().setFromMatrixPosition(sword.matrix).x > 5);
+    assert.ok(new Vector3(0, 15, 0).applyMatrix4(sword.matrix).y > 0);
+    assert.ok(new Vector3().setFromMatrixPosition(shield.matrix).z < -3.5);
+    assert.ok(new Vector3(0, 0, 1).transformDirection(shield.matrix).z < -0.9);
+
+    const [heldShield, heldSword] = drawPose({});
+    assert.equal(heldShield.parent, pose.bones.elbow.matrixWorld);
+    assert.equal(heldSword.parent, pose.bones.wrist.matrixWorld);
+  }
+});
+
 test('双手随握柄挥过身前，单手与双持每击只挥动一侧手臂', () => {
   const figures = new UnitFigures(new Scene(), 1, { showIndicators: false });
   const pose = figures.biped;
