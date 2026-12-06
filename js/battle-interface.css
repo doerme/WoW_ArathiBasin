@@ -252,6 +252,13 @@ body:has(>.wrap[data-training]){overflow:hidden}
   scrollbar-width:thin;
 }
 #training-command-panels > .panel{flex:none}
+#training-command-panels[data-text-command]:has(#pc-delegate[aria-pressed="true"]) #pc-send,
+#training-command-panels[data-text-command] #pc-delegate[aria-pressed="false"]{
+  outline:2px solid #f1ca73;
+  outline-offset:2px;
+  background:#3c3018;
+  color:#ffe2a2;
+}
 #training-command-panels .raid-grid{grid-template-columns:minmax(0,1fr)}
 #training-command-panels .raid-grp:not(:has(.raid-slot[data-id])){display:none}
 #training-command-panels :is(.raid-gh .ord,.pc-feed div,.cmd-feed div){max-width:none; white-space:normal}

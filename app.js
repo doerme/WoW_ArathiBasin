@@ -780,7 +780,7 @@ function showTrainingCommands(visible) {
   const input = $('pc-input'), raidBody = $('raid-body'), toggle = $('raid-toggle');
   if (visible) {
     trainingCommandState = { draft: input.value, collapsed: raidBody.hidden, selected: raidSelected };
-    input.value = '';
+    input.value = training.commanderExercise.step?.prompt ?? '';
     raidBody.hidden = false;
     raidSelected = new Set();
     const host = $('training-command-panels');

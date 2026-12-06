@@ -292,6 +292,7 @@ export class Training {
       this.sizeCommandScreen();
       this.timer.setAttribute('role', 'status');
     } else {
+      this.commandPanels.removeAttribute('data-text-command');
       this.root.parentElement.style.removeProperty('--command-visible-height');
       this.timer.removeAttribute('role');
     }
@@ -438,6 +439,7 @@ export class Training {
       ? '五项训练均已完成。选择「进入战场」继续。' : '返回练习列表，继续完成其余训练。';
     else this.hint.textContent = `可在练习列表选择下一项，也可${this.exitButton.textContent}。`;
     this.retry.textContent = step ? '重试本项' : '重练本项';
+    this.commandPanels.toggleAttribute('data-text-command', Boolean(step?.prompt));
     if (step?.focus && step.focus !== this.commandFocus) {
       this.commandFocus = step.focus;
       this.commandPanels.querySelector(step.focus)?.scrollIntoView({ block: 'nearest' });

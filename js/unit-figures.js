@@ -926,6 +926,7 @@ export class UnitFigures {
     const fire = new THREE.Color(color ?? '#75d4b0').lerp(new THREE.Color('#ff9b66'), 0.68);
     const idleYaw = unit.manualYaw ?? state.yaw;
     const clone = { ...unit, mounted: false, illusion: true, castKind: '', spellPoseUntil: 0 };
+    const cloneState = { ...state };
     for (const [index, side] of [-1, 1].entries()) {
       const echo = unit.cloneStrikes?.[index];
       const strike = echo?.strike ?? (unit.cloneT === Infinity ? unit.weaponStrike : null);
@@ -938,7 +939,7 @@ export class UnitFigures {
       clone.y = y;
       clone.manualYaw = yaw;
       clone.weaponStrike = lunge ? { ...strike, hand: side } : null;
-      this.drawUnit(clone, state, time, elevationAt(x, y, origin) + lunge * 2,
+      this.drawUnit(clone, cloneState, time, elevationAt(x, y, origin) + lunge * 2,
         { color: index ? fire : color, scale }, outfit, false, false);
     }
   }

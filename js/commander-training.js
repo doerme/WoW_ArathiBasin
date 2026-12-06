@@ -3,6 +3,7 @@ const TRAINING_SQUADS = [
   ['warrior', 'bdruid', 'discpriest', 'frostmage', 'retpal'],
 ];
 const RECEIVE_SECONDS = 6;
+const FIRST_ORDER = '2队 防守 马厩';
 
 export function setupCommanderTraining(sim) {
   for (const cls of TRAINING_SQUADS.flat()) sim.add('p', CLASSES[cls].role, 'steady', null, cls);
@@ -16,8 +17,8 @@ export function setupCommanderTraining(sim) {
   let squadOrder, personalOrder, memberId, pending;
   let running = false;
   const steps = [
-    { title: '托管开启时下令', focus: '#commander-panel', channel: 'text',
-      hint: '查看指挥官战报。保持托管开启，输入「2队 防守 马厩」并下达。玩家命令优先，AI 继续调度其余部队。',
+    { title: '托管开启时下令', focus: '#pc-send', channel: 'text', prompt: FIRST_ORDER,
+      hint: `保持托管开启，点「下达」发送「${FIRST_ORDER}」。AI 继续调度其余部队。`,
       accepts: (_action, order) => {
         if (!sim.delegate || !isOrder(order, 'defend', stable)) return false;
         const members = sim.raidFor('p').squads[1];

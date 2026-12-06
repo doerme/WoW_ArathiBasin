@@ -3,8 +3,8 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { createCanyonRules } from '../canyon.js';
 import { createFrostpassRules } from '../frostpass.js';
-import { Matrix4, Scene, Vector3 } from '../lib/three/three.module.min.js';
-import { midfield } from '../js/canyon-map.js';
+import { Color, Matrix4, PerspectiveCamera, Scene, Vector3 } from '../lib/three/three.module.min.js';
+import { headquarters, midfield } from '../js/canyon-map.js';
 import { forts } from '../js/frostpass-map.js';
 import { UnitFigures } from '../js/unit-figures.js';
 
@@ -17,6 +17,7 @@ globalThis.CLASSES = CLASSES;
 globalThis.document = { createElement: () => ({ getContext: () => null }) };
 
 const dt = 1 / 60;
+const jumpView = { camera: new PerspectiveCamera(), viewportHeight: 700 };
 
 test('三张战场的手动与 AI 移动按减速效果连续切换步态', () => {
   for (const [rules, point] of [
@@ -158,4 +159,121 @@ test('法袍静止时垂至靴口，走跑时下摆展开，坐姿和骑乘收�
   const riding = sample({}, { mounted: true });
   assert.ok(low(riding.hem) > riding.boot.y + 4);
   assert.ok(span(riding.hem, 'x') > span(idle.hem, 'x'));
+});
+
+test('各角色形态有独立的蹬地、收腿、伸腿与落地姿态，第三人称使用同一离地高度', () => {
+  let form;
+  const figures = new UnitFigures(new Scene(), 1, { showIndicators: false, modelFor: () => ({ form }) });
+  const matrix = new Matrix4();
+  const floor = () => 15;
+  for (const name of ['humanoid', 'robe', 'dracthyr', 'demon', 'bear', 'cat', 'wolf', 'moonkin', 'tree']) {
+    form = name;
+    const unit = { id: 1, cls: 'warrior', role: 'melee', side: 'p', x: 0, y: 0, manualYaw: 0 };
+    const frame = (progress, chase = false) => {
+      const lift = progress >= 0 && progress < 1 ? 40 * progress * (1 - progress) : 0;
+      const controlJump = progress < 0 ? null : { unit, progress, lift };
+      const pose = figures.sync([unit], 30 + progress / 2, floor, [], chase ? unit : null, { ...jumpView, controlJump });
+      const batch = name === 'wolf' ? figures.spirit : figures.solid;
+      const mesh = name === 'moonkin' ? batch.block : name === 'tree' ? batch.head : batch.foot;
+      const footIndex = name === 'moonkin' ? 1 : name === 'tree' ? 3 : 0;
+      mesh.getMatrixAt(footIndex, matrix);
+      return { pose, position: matrix.toArray(), local: matrix.premultiply(figures.root.matrix.clone().invert()).toArray() };
+    };
+    const idle = frame(-0.1, true);
+    const launch = frame(0.12);
+    const tuck = frame(0.46);
+    const chaseTuck = frame(0.46, true);
+    const reach = frame(0.82);
+    const land = frame(1.072);
+    const recovered = frame(1.25);
+
+    for (const phase of [launch, tuck, reach, land]) {
+      assert.ok(phase.local.some((value, index) => Math.abs(value - idle.local[index]) > 0.1), name);
+    }
+    assert.ok(tuck.local[13] > reach.local[13] + 0.3, name);
+    assert.deepEqual(chaseTuck.position, tuck.position, name);
+    assert.ok(chaseTuck.pose.y > idle.pose.y + 9, name);
+    assert.equal(chaseTuck.pose.floor, floor(), name);
+    assert.deepEqual(recovered.position, idle.position, name);
+  }
+});
+
+test('坐骑保持骑手贴合鞍点，收蹄和前后落地使用不同姿态', () => {
+  const figures = new UnitFigures(new Scene(), 1, { showIndicators: false });
+  const unit = { id: 1, cls: 'warrior', role: 'melee', side: 'p', x: 0, y: 0, manualYaw: 0.8, mounted: true };
+  const mount = new Matrix4(), part = new Matrix4();
+  const hoofColor = new Color(0x28232a), color = new Color();
+  const drawMount = figures.drawMount;
+  figures.drawMount = function (...args) {
+    mount.copy(this.root.matrix);
+    return drawMount.apply(this, args);
+  };
+  const frame = (progress, lift) => {
+    const controlJump = progress < 0 ? null : { unit, progress, lift };
+    figures.sync([unit], 30 + progress / 2, () => 0, [], null, { ...jumpView, controlJump });
+    const saddle = new Vector3(0, 22, 0).applyMatrix4(mount);
+    const hips = new Vector3(0, 11.8, 0).applyMatrix4(figures.root.matrix);
+    assert.ok(saddle.distanceTo(hips) < 1e-8, `鞍点 ${progress}`);
+    const hooves = [];
+    const blocks = figures.solid.block;
+    for (let index = 0; index < blocks.count; index++) {
+      blocks.getColorAt(index, color);
+      if (Math.abs(color.r - hoofColor.r) > 1e-6 || Math.abs(color.g - hoofColor.g) > 1e-6 || Math.abs(color.b - hoofColor.b) > 1e-6) continue;
+      blocks.getMatrixAt(index, part);
+      const point = new Vector3().setFromMatrixPosition(part).applyMatrix4(mount.clone().invert());
+      hooves.push(point.y);
+    }
+    assert.equal(hooves.length, 4);
+    return hooves;
+  };
+
+  const idle = frame(-0.1, 0);
+  const tucked = frame(0.46, 9.94);
+  const frontLanding = frame(1.072, 0);
+  const rearLanding = frame(1.132, 0);
+  assert.ok(tucked.every((height, i) => height > idle[i] + 1));
+  assert.ok(frontLanding[1] > rearLanding[1] && frontLanding[0] < rearLanding[0]);
+  assert.deepEqual(frame(1.25, 0), idle);
+});
+
+test('战歌跳点在普通跳跃计时结束后保持空中姿态，触地后恢复', () => {
+  const sim = createSimulation(createCanyonRules());
+  sim.reset();
+  sim.t = 30;
+  const { a, b } = headquarters.p.jumps[0];
+  const unit = Object.assign(sim.add('p', 'melee', 'steady', null, 'warrior'), a, { riseUntil: 0 });
+  const figures = new UnitFigures(new Scene(), 1, { showIndicators: false });
+  assert.ok(sim.takeControl(unit.id, Math.atan2(b.x - a.x, b.y - a.y)));
+  const sync = () => {
+    const progress = sim.controlJumpProgress(unit);
+    figures.sync([unit], sim.t, sim.elevationAt, [], null, {
+      ...jumpView,
+      controlJump: progress == null ? null : { unit, progress, lift: sim.controlJumpHeight(unit) },
+    });
+    return figures.views.get(unit).state.jumpTop;
+  };
+  const step = () => {
+    sim.t += dt;
+    sim.updateUnit(unit, dt);
+    return sync();
+  };
+  sync();
+  sim.setControlInput(1, 0);
+  sim.queueControlJump();
+  assert.ok(Number.isFinite(step()));
+  assert.ok(unit.transit?.committed);
+  sim.setControlInput(0, 0);
+  let keptPosePastArc = false;
+  for (let frame = 0; frame < 120 && unit.transit; frame++) {
+    const top = step();
+    if (unit.transit && sim.controlJumpProgress(unit) >= 1) {
+      assert.ok(Number.isFinite(top));
+      keptPosePastArc = true;
+    }
+  }
+  assert.ok(keptPosePastArc);
+  assert.equal(unit.floor, b.floor);
+  assert.ok(Number.isFinite(step()));
+  for (let frame = 0; frame < 8; frame++) step();
+  assert.equal(sync(), undefined);
 });

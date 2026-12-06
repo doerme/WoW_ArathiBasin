@@ -222,7 +222,7 @@ test('战场指挥接令后继续行军，阅读提示期间可保留待撤销�
   assert.equal(exercise.step.title, '托管开启时下令');
   assert.equal(commander.cameraUnitIds, null);
 
-  const text = sim.playerCommand('2队 防守 马厩');
+  const text = sim.playerCommand(exercise.step.prompt);
   assert.equal(text.ok, true);
   assert.equal(sim.reports.at(-1).input, '2队 防守 马厩');
   assert.match(sim.reports.at(-1).text, /回执/);
