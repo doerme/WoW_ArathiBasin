@@ -16,7 +16,7 @@ import { CameraOcclusion } from './camera-occlusion.js';
 import { UnitFigures } from './unit-figures.js';
 import { unitModelHeight } from './unit-forms.js';
 import { assignEquipment, skillModelAppearance } from './visual-config.js';
-import { animateGatePortal, animatePetModel, companionLunge, createGatePortal, createPetModel, createTotemModel, disposeSummonModel } from './summon-models.js';
+import { animateGatePortal, animatePetModel, companionLunge, createGatePortal, createGhoulModel, createPetModel, createTotemModel, disposeSummonModel } from './summon-models.js';
 import { CastHud } from './cast-hud.js';
 import { createPixelSprite } from './pixel-animation.js';
 import { pixelEffectFor, projectileColors, sceneEffectFor, spellSchool } from './combat-fx.js';
@@ -1046,9 +1046,11 @@ var V3 = {
     ring.position.set(x, 0, z);
   },
 
-  /* --- 猎人战斗宠物 --- */
+  /* --- 战斗宠物（猎人宠物 / 邪DK食尸鬼，按 summonModel 分型） --- */
   makePet(p) {
-    const { grp, legs, jaw, mats } = createPetModel(skillModelAppearance('summon-models', p.ownerCls, 'pet'));
+    const id = p.summonModel || 'pet';
+    const factory = id === 'ghoul' ? createGhoulModel : createPetModel;
+    const { grp, legs, jaw, mats } = factory(skillModelAppearance('summon-models', p.ownerCls, id));
     const ring = new THREE.Mesh(
       new THREE.RingGeometry(10.6, 12.8, 24),
       new THREE.MeshBasicMaterial({ color: 0x5b9bd8, transparent: true, opacity: 0.5, side: THREE.DoubleSide, depthWrite: false })

@@ -37,7 +37,7 @@ export const wotlkSpells = {
   },
   "盗贼": {
     "毁伤": { spellId: 48666, castMs: 0, rangeYards: [0, 5], triggerSpellIds: [48665, 48664] },
-    "毒伤": { spellId: 57993, castMs: 0, rangeYards: [0, 5] },
+    "毒伤引爆": { spellId: 57993, castMs: 0, rangeYards: [0, 5] },
     "刀扇": { spellId: 51723, castMs: 0, rangeYards: [0, 0] },
     "冷血": { spellId: 14177, castMs: 0, rangeYards: [0, 0], procFlags: 87376 },
     "暗影斗篷": { spellId: 31224, castMs: 0, rangeYards: [0, 0], triggerSpellIds: [35729] },

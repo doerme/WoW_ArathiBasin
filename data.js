@@ -221,7 +221,6 @@ var CLASSES = {
     passive: [
       { key: 'pdr', name: '盾牌精通', val: 0.12, desc: '受伤 -12%' },
       { key: 'ccres', name: '钢铁意志', val: 0.30, desc: '被控制时间 -30%' },
-      { key: 'capboost', name: '坚守', val: 0.20, desc: '开旗速度 +20%' },
     ],
     skills: {
       // 被打回怒是坦克的命根子：不挨打就攒不出盾，挨打才硬
@@ -359,7 +358,6 @@ var CLASSES = {
     stat: { hp: 1.15, atk: 0.68, spd: 1.00 },
     passive: [
       { key: 'pdr', name: '坚韧', val: 0.10, desc: '受伤 -10%' },
-      { key: 'capboost', name: '坚守', val: 0.20, desc: '开旗速度 +20%' },
       { name: '正义之盾', desc: '圣能护盾（已计入圣佑术数值）' },
     ],
     skills: {
@@ -545,7 +543,8 @@ var CLASSES = {
       resource: { name: '连击点', max: 5, start: 0, color: '#FFF468' },
       attacks: [
         { name: '毁伤', dmg: 1.15, gain: 1 },
-        { name: '毒伤', dmg: 0.85, cost: 2, dot: 6, dotMul: 0.085 },
+        { name: '毒伤引爆', dmg: 0.85, cost: 2, dot: 6, dotMul: 0.085, dotBurst: 0.5,
+          desc: '消耗 2 个连击点，结清目标身上自己毒伤剩余量的一半引爆，再铺上新毒' },
         { name: '刀扇', dmg: 0.80, gain: 1, aoe: 60, dot: 4, dotMul: 0.055 },
       ],
       burst: { name: '冷血', cd: 20, dmg: 1.60 },
@@ -661,7 +660,8 @@ var CLASSES = {
     skills: {
       resource: { name: '狂乱', max: 5, start: 0, color: '#bb80ef' },
       attacks: [
-        { name: '精神鞭笞', dmg: 0.92, gain: 1, dot: 2, dotMul: 0.07, style: 'shadow', cast: 2 },
+        { name: '精神鞭笞', dmg: 0.92, gain: 1, dot: 2, dotMul: 0.07, style: 'shadow', cast: 2,
+          slow: { mul: 0.50, dur: 2 }, desc: '读条鞭笞，命中减速 50% 持续 2 秒' },
         { name: '暗言术：痛', dmg: 0.85, dot: 6, dotMul: 0.085, dotPriority: true, style: 'shadow', cast: 1.5 },
         { name: '噬灵疫病', dmg: 0.78, cost: 4, dot: 6, dotMul: 0.13, style: 'shadow',
           desc: '消耗 4 点狂乱，释放一轮暗影持续伤害' },
@@ -881,7 +881,6 @@ var CLASSES = {
     stat: { hp: 1.16, atk: 0.68, spd: 1.00 },
     passive: [
       { key: 'pdr', name: '醉拳', val: 0.10, desc: '受伤 -10%' },
-      { key: 'capboost', name: '坚守', val: 0.20, desc: '开旗速度 +20%' },
       { name: '飘渺步', desc: '攻击有几率被闪避' },
     ],
     skills: {
@@ -922,11 +921,22 @@ var CLASSES = {
   gdruid: {
     name: '守护德', color: '#FF7C0A', role: 'melee',
     stat: { hp: 1.18, atk: 0.67, spd: 1.00 },
+    /* 形态流转（战歌扛旗之王的原版流程，全部自动切换不加技能槽）：
+       ① 豹形态潜行摸旗（峡谷限定潜行，弱于野德）；
+       ② 拾旗瞬间豹疾奔 +50% 移速 4 秒，把旗运出敌营；
+       ③ 甩开追兵（敌人不在警戒圈）自动切旅行形态 +40% 长途巡航；
+       ④ 被围殴（贴脸/接战）退回熊形态硬抗 + 狂暴回复回血。 */
+    stealth: {
+      speed: 0.92, detect: 4 * YARD, seeChance: 0.5,
+      seeMem: 2, seeTick: 0.6, wait: 2.0,
+      maps: ['canyon'],   // 峡谷限定：占点图不改变已调平的分工
+    },
     active: { name: '狂暴回复', cd: 22, selfHeal: 0.20, dr: 0.20, drT: 5, desc: '回 20% 生命并减伤 20% 持续 5 秒' },
     passive: [
       { key: 'pdr', name: '厚皮', val: 0.10, desc: '受伤 -10%' },
-      { key: 'capboost', name: '坚守', val: 0.20, desc: '开旗速度 +20%' },
-      { key: 'travel', name: '旅行形态', val: 0.40, desc: '脱战移动速度 +40%，交战立刻退回熊形态' },
+      { key: 'formFlow', name: '形态流转', dashMul: 0.5, dashDur: 4,
+        desc: '峡谷中豹形态潜行摸旗；拾旗后豹疾奔 +50% 移速 4 秒脱困；甩开追兵切旅行形态运旗；被围殴退回熊形态' },
+      { key: 'travel', name: '旅行形态', val: 0.40, desc: '脱战移速 +40%，扛旗可用（敌人贴脸自动退回熊形态）' },
       { name: '熊皮', desc: '最大生命 +18%（已计入基础值）' },
     ],
     skills: {
@@ -1141,7 +1151,7 @@ var CLASSES = {
   udk: {
     name: '邪DK', color: '#A3E0DE', role: 'melee',
     stat: { hp: 1.10, atk: 1.00, spd: 1.00 },
-    pet: { name: '食尸鬼', hp: 40, dmg: 0.14, atkSpd: 1.6, keep: 20, respawn: 20, woundChance: 0.5, color: '#A3E0DE' },
+    pet: { name: '食尸鬼', hp: 40, dmg: 0.14, atkSpd: 1.6, keep: 20, respawn: 20, woundChance: 0.5, color: '#A3E0DE', summonModel: 'ghoul' },
     passive: [
       { key: 'deadwrath', name: '亡语', val: 0.60, r: 15 * YARD, infect: true, snow: 0.02, snowDR: 0.01, stacks: 10, snowT: 20,
         desc: '①尸爆：带坏死疫病/腐坏疮口标记的敌人死亡 → 尸体 15 码爆炸 0.60 全额（不连锁），**炸到的活人挂坏死疫病**（同汁液口径：0.05/s × 10s，刷新不叠层）——尸爆=伤害+二次传染事件；②滚雪球：任一单位死亡 → 伤害 +2%/受伤 -1%，上限 10 层，20s 无新死亡清零' },
@@ -1159,6 +1169,7 @@ var CLASSES = {
           desc: '耗 50 符文能量（唯一耗能口，无 CD）：当场引爆全部腐坏疮口，每层 +0.20；汁液飞溅给 15 码内其他敌人挂坏死疫病（0.05/s × 10s，刷新不叠层）' },
       ],
       burst: { name: '亡骸军团', handGlowSchool: 'shadow', actionPose: 'spell', cd: 75, scourge: true, radius: 120,
+        summonModels: ['skelWarrior', 'skelMage'],
         totem: { kind: 'scourge', name: '亡骸军团', hp: 60, r: 90, dur: 15, tick: 1.6, val: 0.60,
           attack: { name: '骷髅撕咬', count: 4, warriors: 2, mages: 2, speed: 120, school: 'shadow', scav: true,
             explode: 0.30, explodeR: 8 * YARD, range: 40, mageRange: 90, projSpeed: 260,
@@ -1226,22 +1237,22 @@ var CLASSES = {
   /* 冰法：寒冰箭挂减速，冰枪打减速/定身目标加成；寒冰指确定性触发。 */
   frostmage: {
     name: '冰法', color: '#66C2FF', role: 'ranged',
-    stat: { hp: 0.90, atk: 1.08, spd: 1.00 },
+    stat: { hp: 0.95, atk: 1.08, spd: 1.00 },
     passive: [
       { key: 'shatter', name: '碎裂', val: 0.30, desc: '对定身目标伤害 +30%' },
       { key: 'frostfinger', name: '寒冰指', every: 3, mul: 1.60, desc: '每 3 次寒冰箭后冰枪瞬发强化' },
       { key: 'castBonus', name: '奥术智慧', val: 0.10, desc: '读条伤害 +10%' },
     ],
     skills: {
-      resource: { name: '冰刺', max: 5, start: 0, color: '#8fe8ff' },
+      resource: { name: '冰刺', max: 5, start: 3, color: '#8fe8ff' },
       attacks: [
         { name: '寒冰箭', dmg: 1.05, style: 'frost', cast: 2, slow: 2, slowMul: 0.78, frostFinger: true, hitGain: 1 },
-        { name: '冰枪术', dmg: 0.80, style: 'frost', iceLance: true },
+        { name: '冰枪术', dmg: 0.90, style: 'frost', iceLance: true, hitGain: 1, slow: 1.5, slowMul: 0.75 },
       ],
-      burst: { name: '冰川尖刺', cd: 18, dmg: 2.00, cost: 5, style: 'frost', cast: 2, shatter: true,
-        desc: '消耗 5 枚寒冰箭命中积攒的冰刺，对被定身的目标伤害更高' },
-      survival: { kind: 'dr', name: '寒冰屏障', handGlowSchool: 'frost', actionPose: 'spell', cd: 45, immune: true, dissolve: true, drT: 3, at: 0.30 },
-      tactical: { kind: 'root', name: '冰霜新星', cd: 22, dmg: 0.20, aoe: 70, root: 1.5, range: 20 * YARD, style: 'frost' },
+      burst: { name: '冰川尖刺', cd: 18, dmg: 2.00, cost: 3, style: 'frost', cast: 2, shatter: true,
+        desc: '消耗 3 枚寒冰箭/冰枪命中积攒的冰刺，对被定身的目标伤害更高' },
+      survival: { kind: 'dr', name: '寒冰屏障', handGlowSchool: 'frost', actionPose: 'spell', cd: 45, immune: true, dissolve: true, drT: 3, at: 0.45 },
+      tactical: { kind: 'root', name: '冰霜新星', cd: 14, dmg: 0.20, aoe: 70, root: 3.0, range: 20 * YARD, style: 'frost' },
       interrupt: { kind: 'kick', name: '法术反制', cd: 22, dmg: 0.20, range: 20 * YARD, silence: 2.5, style: 'arcane' },
     },
   },
@@ -1295,7 +1306,12 @@ var CLASSES = {
       survival: { kind: 'dr', name: '黑暗契约', handGlowSchool: 'shadow', actionPose: 'spell', cd: 40, selfCost: 0.15, shield: 0.30, shieldT: 6, at: 0.45 },
       tactical: { kind: 'fear', name: '死亡缠绕', cd: 22, dmg: 0.45, fear: 2.0, range: 40 * YARD, looseFear: true, selfHealPct: 0.15, style: 'shadow',
         desc: '恐惧 2 秒（40 码射程，守点驱离），吸 15% 生命——CD 好了就丢，软控不心疼' },
-      support: { kind: 'portal', name: '恶魔之门', summonModel: 'portal', cd: 20, dur: 20, maxDist: 100, allyCd: 60 },
+      /* 鬼影缠身（WLK 痛苦术 51 点天赋位）：给目标挂 8 秒鬼影，
+         身上的持续伤害加深 30%；鬼影结束或目标死亡时灵魂飞回治疗术士。
+         2026-12-06 替换恶魔之门（30 局对照无收益，见样板间文档）。 */
+      support: { kind: 'haunt', name: '鬼影缠身', handGlowSchool: 'shadow', actionPose: 'spell', cd: 20, range: 40 * YARD,
+        dmg: 0.45, amp: 0.30, ampT: 8, healPct: 0.15, style: 'shadow',
+        desc: '瞬发；目标身上的持续伤害加深 30% 持续 8 秒，鬼影结束或目标死亡时灵魂飞回治疗术士 15% 最大生命' },
     },
   },
   /* 毁灭术：献祭作为增伤灯，混乱之箭吃掉献祭并穿透减伤，爆燃让烧尽瞬发。 */
@@ -1499,10 +1515,10 @@ var SPEC_COMBOS = {
   markhunter: '猎人印记提高集火伤害，瞄准射击强化对同一目标的奥术射击。',
   survhunter: '杀戮命令命中后回集中值，接猫鼬撕咬。连续撕咬可以叠伤。',
   bmhunter: '倒刺射击加快宠物撕咬，狂野怒火窗口内免费下达杀戮命令。',
-  assassin: '毁伤攒连击点，敌人扎堆时用刀扇，攒够后用毒伤施毒。',
+  assassin: '毁伤攒连击点，敌人扎堆时用刀扇施毒，攒够后毒伤引爆结清毒伤。',
   subtlety: '背刺和出血攒连击点，暗影之舞期间接偷袭和刺骨。',
   discpriest: '先用真言术：盾标记救赎，再以惩击或苦修转化伤害为治疗。',
-  shadowpriest: '暗言术：痛维持续伤，用心灵震爆和精神鞭笞攒狂乱，再放噬灵疫病。',
+  shadowpriest: '暗言术：痛维持续伤，精神鞭笞减速 50% 拖住近战，用心灵震爆攒狂乱再放噬灵疫病。',
   rstsham: '先给队友挂激流，从该队友起跳的治疗链会增强。',
   elsham: '烈焰震击强化熔岩爆裂，积攒漩涡后用闪电链打多个目标。',
   ensham: '风暴打击给目标挂易伤，接熔岩猛击攒漩涡，再放瞬发闪电箭。',
@@ -1623,11 +1639,6 @@ var SQUAD_SIZE = 15;
    random —— 完全随机。15 个位置各自从 20 个专精里抽，允许重复。
              可能一局 7 个治疗打 0 个治疗，也可能两队都没远程。
              这个模式不为平衡负责，是用来测「不讲理阵容」下限的。 */
-var COMP_MODES = [
-  { key: 'rated',  name: '评级阵容', hint: '4 治疗 · 3 前排 · 2 潜行 · 4 远程 · 2 机动' },
-  { key: 'random', name: '完全随机', hint: '15 个位置各抽各的，极端阵容也会出现' },
-];
-
 var RATED_SLOTS = [
   { n: 4, pool: ['discpriest', 'hpal', 'rstsham', 'rdruid', 'mwmonk', 'preservation'] },  // 治疗：恩护
   { n: 3, pool: ['warrior', 'pwar', 'retpal', 'gdruid', 'fdk', 'bdk', 'udk', 'vengeance', 'ensham'] },  // 前排：复仇
@@ -1645,28 +1656,130 @@ function shuffleArr(a, rnd) {
   return a;
 }
 
-function randomLineup(rnd, size = SQUAD_SIZE) {
+var COMP_MODES = [
+  { key: 'rated',  name: '评级阵容', hint: '4 治疗 · 3 前排 · 2 潜行 · 4 远程 · 2 机动' },
+  { key: 'random', name: '完全随机', hint: '15 个位置各抽各的，极端阵容也会出现' },
+];
+
+/* ---------- 专精热度：三档加权抽取 ----------
+   按 PVP 热门度分三档（用户 2026-12-06 拍板：5/2/1；分档表 2026-12-06 按真实
+   评级战场数据重调——9.0 暗影国度 RBG 标配攻略 + 11.x/12.0 前夕当前赛季
+   全服 6086 名评级天梯专精占比（thewowdb Season 42）交叉定档）：
+   hot  —— 版本常青：9.0→12.0 每个版本评级都有席位（天梯占比 ≥3.5%，
+           或 9.0/10.x 攻略共识主力）。惩戒骑 5.4%/鸟德 5.6%/神牧 5.4%/
+           织雾 4.3%/邪DK 3.3%/痛苦 3.3% 升入；武器战 4.9%/戒律 6.8%/
+           射击猎 4.4%/刺杀 3.9%/敏锐 4.0%/浩劫/恢复德 保持。
+   mid  —— 中坚配置位：奶骑 1.3%（9.0 必带但 11.x 掉档，跨版本中档）、
+           冰DK 1.5%（9.0 前排主力后掉档）、火法 1.7%/冰法 2.1%/恢复萨 2.0%
+           （9.0 主力后回落）、狂暴战 2.0%/奥法 1.9%（11.x 回升）、
+           复仇DH（天梯 0.1% 但扛旗位刚需，与熊德并列保底对）等。
+   cold —— 天梯长期垫底 ≤1.6%：生存猎 0.8%/恶魔术 0.7%/血DK 0.5%/
+           防骑 0.5%/狂徒 0.5%/增强萨 1.6%/增辉 0.4%/防护战 0.3%/酒仙 0.3%。
+   抽取入口：ratedLineup / randomLineup；玩家手动配置的阵容不吃权重。 */
+var SPEC_POPULARITY = {
+  hot: ['warrior', 'discpriest', 'retpal', 'markhunter', 'assassin', 'subtlety', 'bdruid', 'hpriest', 'mwmonk', 'udk', 'affwarlock', 'rdruid', 'havoc'],
+  mid: ['hpal', 'firemage', 'frostmage', 'rstsham', 'shadowpriest', 'deswarlock', 'elsham', 'bmhunter', 'fdruid', 'gdruid', 'fdk', 'fwar', 'amage', 'wwmonk', 'devastation', 'preservation', 'vengeance'],
+  cold: ['ppal', 'outlaw', 'ensham', 'demwarlock', 'bmonk', 'bdk', 'augvoker', 'pwar', 'survhunter'],
+};
+var POP_WEIGHT = { hot: 5, mid: 2, cold: 1 };
+var SPEC_POP_TIER = {};
+for (var popTier of Object.keys(SPEC_POPULARITY)) {
+  for (var popCls of SPEC_POPULARITY[popTier]) SPEC_POP_TIER[popCls] = popTier;
+}
+function specWeightOf(cls) { return POP_WEIGHT[SPEC_POP_TIER[cls] || 'mid'] || 1; }
+
+/* 地图特殊规则。
+   flagCarrier：夺旗图每队自动生成的阵容必须带一个扛旗坦
+   （复仇DH/熊德二选一），从前排槽位里强制保留 1 个名额。
+   flagPriority：峡谷攻击组编成的软梯队——熊/复仇主力扛旗，
+   贼/浩劫DH 次之，法师再次，其余职业最次（法师仍有保命技能
+   可临时持旗）。 */
+var MAP_SPEC_RULES = {
+  canyon: {
+    flagCarrier: ['vengeance', 'gdruid'],
+    flagPriority: {
+      main: ['vengeance', 'gdruid'],
+      second: ['havoc'],
+      third: ['firemage', 'frostmage', 'amage'],
+    },
+  },
+};
+function mapSpecRules(mapId) { return (mapId && MAP_SPEC_RULES[mapId]) || null; }
+
+/* ---------- 击杀顺序表：治疗 > 远程 > 近战 > 坦克 ----------
+   全 DPS 共用的集火优先级。坦克/治疗用显式表点名（不用 stat 推断——
+   旧的 hp>=1.15 关键词过滤漏掉复仇DH），其余按 role 归档：role ranged
+   且不在治疗表里 = 远程档，近战/潜行（scout）= 近战档。
+   pickEnemy 按档位打分（KILL_TIER_BONUS），指挥官集火从接战标记里
+   按同一顺序选目标，单位消费集火加成（FOCUS_BONUS）——加成设计保证
+   档位顺序永远不会被集火压过（见表尾数值推演）。 */
+var KILL_ORDER = ['healer', 'ranged', 'melee', 'tank'];
+var KILL_TIERS = {
+  tank: ['pwar', 'ppal', 'bmonk', 'gdruid', 'bdk', 'vengeance'],
+  healer: ['hpal', 'discpriest', 'rdruid', 'rstsham', 'mwmonk', 'preservation', 'hpriest'],
+};
+/* 两级语义（都是加到 distance 上的惩罚）：
+   档位惩罚 KILL_TIER_PENALTY —— 档位差 180 压过一切集火/距离项：
+   够得着的敌人里严格按 治疗>远程>近战>坦克 选，距离只在同档内比；
+   集火惩罚 FOCUS_BONUS 140 —— 同档内压过距离差，但 140 < 180 永远
+   不跨档（集火坦克也抢不过够得着的治疗，这就是「也要遵循顺序」）；
+   补刀线 FINISH_BONUS 700 —— 20% 血以下压过档位（收人头优先），
+   与阿拉希既有的「补刀优先」哲学一致。 */
+var KILL_TIER_PENALTY = { healer: 0, ranged: 180, melee: 360, tank: 540 };
+var FOCUS_BONUS = 140;
+var FINISH_BONUS = 700;
+function killTierOf(clsKey, role) {
+  if (KILL_TIERS.healer.indexOf(clsKey) >= 0) return 'healer';
+  if (KILL_TIERS.tank.indexOf(clsKey) >= 0) return 'tank';
+  if (role === 'ranged') return 'ranged';
+  return 'melee';   // 近战/潜行同档
+}
+
+function pickWeighted(pool, rnd) {
+  let total = 0;
+  for (let i = 0; i < pool.length; i++) total += specWeightOf(pool[i]);
+  let r = rnd() * total;
+  for (let i = 0; i < pool.length; i++) {
+    r -= specWeightOf(pool[i]);
+    if (r <= 0) return pool[i];
+  }
+  return pool[pool.length - 1];
+}
+
+function randomLineup(rnd, size = SQUAD_SIZE, mapId) {
   rnd = rnd || Math.random;
+  const rules = mapSpecRules(mapId);
   const out = [];
   for (let i = 0; i < size; i++) {
-    out.push(CLASS_ORDER[Math.floor(rnd() * CLASS_ORDER.length)]);
+    // 夺旗图：完全随机也保底一个扛旗坦，防止抽出一队没坦守不住旗
+    if (rules && rules.flagCarrier && i === 0) {
+      out.push(rules.flagCarrier[Math.floor(rnd() * rules.flagCarrier.length)]);
+    } else {
+      out.push(pickWeighted(CLASS_ORDER, rnd));
+    }
   }
   return out;
 }
 
-function ratedLineup(rnd, counts = RATED_SLOTS.map(slot => slot.n)) {
+function ratedLineup(rnd, counts, mapId) {
+  if (counts == null) counts = RATED_SLOTS.map(slot => slot.n);
   rnd = rnd || Math.random;
+  const rules = mapSpecRules(mapId);
   const out = [];
   for (const [i, g] of RATED_SLOTS.entries()) {
     const count = counts[i];
-    const pool = shuffleArr(g.pool.slice(), rnd);
-    for (let i = 0; i < count; i++) out.push(pool[i % pool.length]);
+    // 扛旗坦保底：该槽组池子里含复仇/熊德时，留 1 个名额只抽保底对
+    let reserved = 0;
+    if (rules && rules.flagCarrier && count > 0
+        && g.pool.some(k => rules.flagCarrier.indexOf(k) >= 0)) reserved = 1;
+    if (reserved) out.push(rules.flagCarrier[Math.floor(rnd() * rules.flagCarrier.length)]);
+    for (let j = reserved; j < count; j++) out.push(pickWeighted(g.pool, rnd));
   }
   return shuffleArr(out, rnd);
 }
 
-function lineupForMode(mode, rnd, size = SQUAD_SIZE, counts) {
-  return mode === 'random' ? randomLineup(rnd, size) : ratedLineup(rnd, counts);
+function lineupForMode(mode, rnd, size = SQUAD_SIZE, counts, mapId) {
+  return mode === 'random' ? randomLineup(rnd, size, mapId) : ratedLineup(rnd, counts, mapId);
 }
 
 function compModeOf(key) {

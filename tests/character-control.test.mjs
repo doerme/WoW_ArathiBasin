@@ -218,7 +218,7 @@ test('火球术接火焰冲击后瞬发炎爆，目标复活后原有炽热连�
   assert.ok(sim.fx.some(fx => fx.kind === 'aoe' && fx.fxSkill === 'burst'));
 });
 
-test('寒冰箭命中获得冰刺，五枚冰刺才能施放冰川尖刺', () => {
+test('寒冰箭命中获得冰刺，三枚冰刺就能施放冰川尖刺', () => {
   const { sim, actor, enemy } = setup('frostmage');
   actor.rage = 0;
   actor.rageMax = CLASSES.frostmage.skills.resource.max;
@@ -229,7 +229,7 @@ test('寒冰箭命中获得冰刺，五枚冰刺才能施放冰川尖刺', () =>
   castAndResolve(sim, actor, 'attacks:寒冰箭', enemy);
   assert.equal(actor.rage, 0);
   enemy.immuneT = 0;
-  for (let i = 1; i <= 5; i++) {
+  for (let i = 1; i <= 3; i++) {
     castAndResolve(sim, actor, 'attacks:寒冰箭', enemy);
     assert.equal(actor.rage, i);
   }

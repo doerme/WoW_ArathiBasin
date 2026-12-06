@@ -16,6 +16,7 @@ var loadBattlefields = {
   arathi: () => Promise.resolve(arathiMode),
   canyon: () => import('./js/canyon-mode.js').then(module => module.canyonMode),
   frostpass: () => import('./js/frostpass-mode.js').then(module => module.frostpassMode),
+  duel: () => import('./js/duel-mode.js').then(module => module.duelMode),
 };
 var DEFAULT_TEAM_NAMES = { p: '联盟', e: '部落' };
 var restartTimer = 0;
@@ -152,7 +153,7 @@ async function selectBattlefield(key) {
 }
 
 function generateLineup(kind) {
-  return lineupForMode(kind, null, mode.size, mode.ratedCounts);
+  return lineupForMode(kind, null, mode.size, mode.ratedCounts, mode.id);
 }
 
 /* ---------------- 开局 ---------------- */
@@ -194,7 +195,7 @@ function startBattle() {
     wave: run.wave,
     headP: 0,
     respawnEvery: mode.fixedRulesProfile ? Sim.defaultRespawn : 10,
-    commanderMode: 2,          // AI 指挥官（老兵）：双边开战 —— 我方与敌方各一名
+    commanderMode: mode.commanderMode ?? 2,   // AI 指挥官（老兵）：双边开战；决斗 1v1 自关
   });
   Sim.capMul = { p: 1, e: 1 };
 

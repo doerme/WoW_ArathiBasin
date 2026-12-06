@@ -3,7 +3,7 @@ import { OrbitControls } from '../lib/three/addons/controls/OrbitControls.js';
 import { defaultEquipment, UnitFigures } from './unit-figures.js';
 import { modelScale, unitForm, unitModelHeight } from './unit-forms.js';
 import { isWearableForm } from './unit-biped.js';
-import { animateGatePortal, animatePetModel, companionLunge, createGatePortal, createPetModel, createTotemModel, disposeSummonModel } from './summon-models.js';
+import { animateGatePortal, animatePetModel, companionLunge, createGatePortal, createGhoulModel, createPetModel, createTotemModel, disposeSummonModel } from './summon-models.js';
 
 const PREVIEW_CAST_TIME = 1.5;
 const PREVIEW_RELEASE_TIME = 0.30;
@@ -104,7 +104,7 @@ export function createModelPreview(panel) {
     if ((!unit && !summon) || panel.hidden) return;
     const now = timestamp / 1000;
     if (unit) animateUnit(now);
-    else if (summon.id === 'wolves') {
+    else if (['wolves', 'skelWarrior', 'skelMage'].includes(summon.id)) {
       for (const wolf of summon.pack.members) wolf.strike = { time: now - ((now + wolf.id * 0.22) % 1.8), yaw: wolf.yaw };
       figures.sync([], now, floor, [summon.pack]);
     } else for (const model of summon.models) model.animate(timestamp);
@@ -163,6 +163,12 @@ export function createModelPreview(panel) {
         frameCamera(19 * scale, Math.max(72, 60 + scale * 38));
         return;
       }
+      if (id === 'skelWarrior' || id === 'skelMage') {
+        summon.pack = { kind: 'scourge', ownerCls: cls, side: 'p', hp: 1, until: Infinity,
+          members: [{ id: 1, x: 0, y: 0, yaw: 0.4, skelKind: id === 'skelMage' ? 'mage' : 'warrior' }] };
+        frameCamera(16 * scale, Math.max(60, 70 * scale));
+        return;
+      }
       if (id === 'portal') {
         for (const side of [-1, 1]) {
           const model = createGatePortal(color, scale);
@@ -172,6 +178,15 @@ export function createModelPreview(panel) {
         frameCamera(31 * scale, Math.max(80, 105 * scale));
       } else if (id === 'pet') {
         const model = createPetModel(settings);
+        summon.models.push({ ...model, animate: now => {
+          const lunge = companionLunge(now / 1000 % 1.8);
+          model.grp.position.set(0, lunge * 2, lunge * 6);
+          model.grp.rotation.x = -lunge * 0.18;
+          animatePetModel(model, now, 0.12, lunge);
+        } });
+        frameCamera(20 * scale, Math.max(70, 86 * scale));
+      } else if (id === 'ghoul') {
+        const model = createGhoulModel(settings);
         summon.models.push({ ...model, animate: now => {
           const lunge = companionLunge(now / 1000 % 1.8);
           model.grp.position.set(0, lunge * 2, lunge * 6);

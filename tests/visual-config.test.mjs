@@ -11,7 +11,7 @@ import { Group } from '../lib/three/three.module.min.js';
 import { SceneSpellEffects, TYPHOON_DURATION } from '../js/scene-spell-fx.js';
 import { formAppearance, formHeight, unitForm } from '../js/unit-forms.js';
 import { assignEquipment, skillModelAppearance } from '../js/visual-config.js';
-import { createGatePortal, createPetModel, createTotemModel, disposeSummonModel } from '../js/summon-models.js';
+import { animatePetModel, createGatePortal, createGhoulModel, createPetModel, createTotemModel, disposeSummonModel } from '../js/summon-models.js';
 
 const scripts = ['data.js', 'arathi-terrain.js', 'sim.js', 'arathi.js']
   .map(file => readFileSync(new URL('../' + file, import.meta.url), 'utf8'));
@@ -141,8 +141,9 @@ test('各专精主动技的默认特效均通过配置校验并可绘制（数�
   const DECIDED_SKILL_COUNTS = { udk: 5 };
   assert.equal(rules.validate('skill-effects', skillEffectDefaults, catalog), skillEffectDefaults);
   for (const [cls, entries] of catalog) {
-    assert.equal(entries.size, DECIDED_SKILL_COUNTS[cls] ?? 6, cls);
-    for (const [id, { skill }] of entries) {
+    const skills = [...entries].filter(([, data]) => !data.petModel);   // 常驻宠物伪条目不算主动技
+    assert.equal(skills.length, DECIDED_SKILL_COUNTS[cls] ?? 6, cls);
+    for (const [id, { skill }] of skills) {
       const stages = skillEffectDefaults[cls]?.[id];
       assert.ok(stages || skill.visualScene, cls + '/' + id);
       for (const [kind, preset] of Object.entries(stages || {})) {
@@ -185,6 +186,24 @@ test('召唤和变身配置按专精和模型校验，预览与战场模型使�
   assert.throws(() => rules.validate('transformation-models', { havoc: { demon: { scale: 2 } } }, catalog), /demon\.scale/);
   assert.throws(() => rules.validate('transformation-models', { havoc: { demon: { color: 'blue' } } }, catalog), /demon\.color/);
   assert.deepEqual(rules.modelsFor('summon-models', catalog.get('bmhunter')).get('pet'), ['杀戮命令', '治疗宠物', '胁迫']);
+
+  /* 邪DK召唤物分型注册：常驻食尸鬼（pet.summonModel）+ 军团两型（summonModels 数组）。
+     骸骨箭是法术弹（与寒冰箭同款法术弹道渲染），不注册实体模型。 */
+  const udkModels = rules.modelsFor('summon-models', catalog.get('udk'));
+  assert.deepEqual(udkModels.get('ghoul'), ['食尸鬼']);
+  assert.deepEqual(udkModels.get('skelWarrior'), ['亡骸军团']);
+  assert.deepEqual(udkModels.get('skelMage'), ['亡骸军团']);
+  assert.equal(udkModels.get('boneArrow'), undefined);
+  const udkLooks = { udk: { ghoul: { color: '#7adfcb', scale: 1.1 }, skelMage: { color: '#6a4ea8' } } };
+  assert.equal(rules.validate('summon-models', udkLooks, catalog), udkLooks);
+  assert.throws(() => rules.validate('summon-models', { warrior: { ghoul: { scale: 1.1 } } }, catalog), /warrior\.ghoul/);
+
+  const ghoul = createGhoulModel(skillModelAppearance('summon-models', 'udk', 'ghoul', udkLooks));
+  assert.equal(ghoul.grp.scale.x, 1.1);
+  assert.equal(ghoul.mats[0].color.getHexString(), '7adfcb');
+  assert.equal(ghoul.legs.length, 2);
+  animatePetModel(ghoul, 250, 0.4, 0.6);
+  disposeSummonModel(ghoul);
 
   const pet = createPetModel(skillModelAppearance('summon-models', 'bmhunter', 'pet', summons));
   assert.equal(pet.grp.scale.x, 1.3);

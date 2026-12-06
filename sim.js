@@ -184,6 +184,8 @@ var Simulation = {
   orders: [], reports: [], cmdSeq: 1,
   cmdThinkT: { p: 9, e: 9 },
   cmdIntent: { p: null, e: null },
+  cmdFocus: { p: null, e: null },   // 指挥官集火指令：side → { id, at }
+  focusMarks: [],                   // 接战标记：冲锋/拉拽成功时记录，集火候选池
   cmdStat: null,
   /* 团队框架：8 小队 × 5 人（15 人全编入，无预备队）；每队可挂一条持续命令，
      新拖进队的人自动继承（编队 = 指挥单位，不编队 = AI 自由发挥）。 */
@@ -229,6 +231,8 @@ var Simulation = {
     this.raidUnitOrders = { p: {}, e: {} };
     this.cmdThinkT = { p: 9, e: 9 };
     this.cmdIntent = { p: null, e: null };
+    this.cmdFocus = { p: null, e: null };
+    this.focusMarks = [];
     this.lineMode = opts.lineMode != null ? opts.lineMode : 1;
     this.cmdStat = { issued: 0, activated: 0, refused: 0, achieved: 0,
       arrived: 0, fastArrive: 0, obeySamples: 0, obeyHits: 0, expired: 0,
@@ -443,8 +447,14 @@ var Simulation = {
       else if (p.key === 'execmom') { u.momGain = p.val || 20; u.momAt = p.at || 0.35; u.momKillPct = p.killPct || 0; }
       else if (p.key === 'rampage') { u.rampVal = p.val || 0.10; u.rampMax = p.max || 3; u.rampTgt = 0; u.rampStack = 0; }
       else if (p.key === 'ccres') u.ccRes = Math.min(0.8, p.val || 0.3);
-      else if (p.key === 'capboost') u.capBoost = 1 + (p.val || 0);
       else if (p.key === 'travel') u.travelMul = p.val || 0;
+      /* 形态流转（守护德）：拾旗豹疾奔参数。疾奔与旅行形态都走
+         movementSpeed 的 travel 乘区，取 max 不叠乘。 */
+      else if (p.key === 'formFlow') {
+        u.formFlow = true;
+        u.flagDashMul = p.dashMul || 0.5;
+        u.flagDashDur = p.dashDur || 4;
+      }
       /* 奶骑 v5 三被动：道标镜像（beacon 目标动态挂）、狂热圣光（险境增益）、
          牺牲光环（替队友挡刀）。神圣壁垒的受击回能走 resource.onHurt。 */
       else if (p.key === 'beacon') u.beaconMul = p.val || 0;
@@ -657,6 +667,22 @@ var Simulation = {
           text: '骸骨壁垒', color: (CLASSES[u.cls] || {}).color });
       }
       if (u.snowStacks && this.t >= (u.snowT || 0)) u.snowStacks = 0;
+      /* 鬼影缠身回魂：鬼影结束或目标死亡时，灵魂飞回治疗术士。
+         每帧在这里兜一遍，不用给目标挂任何额外状态。 */
+      if (u._hauntTgt) {
+        const h = u._hauntTgt;
+        if (u.dead || !h || h.dead || h.side === u.side || this.t >= (h.hauntUntil || 0)) {
+          u._hauntTgt = null;
+          if (!u.dead && h && (h.dead || this.t >= (h.hauntUntil || 0))) {
+            const got = this.heal(u, u.maxHp * (u._hauntSkill?.healPct || 0.15), u);
+            u._hauntHeals = (u._hauntHeals || 0) + (got > 0 ? 1 : 0);
+            u._hauntHealAmt = (u._hauntHealAmt || 0) + got;
+            if (got > 0) this.fx.push({ kind: 'heal', ...skillVisualEvent(u, u._hauntSkill), school: 'shadow',
+              x: u.x, y: u.y - 14, ...this.mapPosition(u), t: 0, side: u.side, pct: u._hauntSkill?.healPct || 0.15 });
+          }
+          u._hauntSkill = null;
+        }
+      }
     }
     for (const u of this.units) {
       if (u.dead || !u.fwSelf) continue;
@@ -880,6 +906,7 @@ var Simulation = {
       ...this.petSpawnPoint(u),
       hp: pc.hp, maxHp: pc.hp, state: 'follow', tgt: null,
       nextAtk: 0, respawnAt: 0, speed: 260, commands: [], color: pc.color || '#D2A679',
+      summonModel: pc.summonModel,
     };
     this.pets.push(p);
     u.pet = p;
@@ -1320,7 +1347,9 @@ var Simulation = {
     for (let i = t.dots.length - 1; i >= 0; i--) {
       const d = t.dots[i];
       if (d.from !== from || d.until <= this.t) continue;
-      pay += d.dps * (d.until - this.t);
+      /* 鬼影缠身：收割结清也按加深后的数字算——先缠后割才吃得满。 */
+      const hauntMul = (this.t < (t.hauntUntil || 0) && from === t.hauntBy) ? 1 + (t.hauntMul || 0) : 1;
+      pay += d.dps * (d.until - this.t) * hauntMul;
       t.dots.splice(i, 1);
     }
     if (t.seedBy === from) {
@@ -1572,7 +1601,7 @@ var Simulation = {
       [].concat(skills[slot] || []).map(skill => {
         let target = 'self';
         if (slot === 'heal' || (slot === 'survival' && skill.kind === 'guard')) target = 'ally';
-        if (slot === 'support' && ['mark', 'freezetrap'].includes(skill.kind)) target = 'enemy';
+        if (slot === 'support' && ['mark', 'freezetrap', 'haunt'].includes(skill.kind)) target = 'enemy';
         if (slot === 'support' && (['riptide', 'shield', 'activate'].includes(skill.kind) || !skill.kind && !skill.totem)) target = 'ally';
         if (slot === 'interrupt' || slot === 'taunt' || (slot === 'tactical' && skill.kind !== 'typhoon')) target = 'enemy';
         if (slot === 'mobility' && ['charge', 'pull', 'leapstrike'].includes(skill.kind)) target = 'enemy';
@@ -2830,10 +2859,26 @@ var Simulation = {
 
   /* 老兵 AI 指挥官：慢思考（5.5~8 秒），产出「谁 × 干什么 × 去哪」。
      抢分 / 回防 / 偷点 / 末盘止损五类意图；最短存活 8 秒 + 15% 变更代价。 */
+  /* 集火指令（AI 指挥官通用）：从 8 秒内的冲锋/拉拽接战标记里，
+     按击杀顺序表（治疗>远程>近战>坦克）选集火目标。目标变化才发令，
+     不与抢分/回防意图抢方向盘——集火只改「打谁」，不改「去哪」。
+     峡谷与阿拉希的 commanderThink 都覆盖了本方法所在基类，两头都要调。 */
+  commanderFocus(side) {
+    const focus = this.focusTargetOf(side);
+    if (focus && (!this.cmdFocus[side] || this.cmdFocus[side].id !== focus.id)) {
+      this.cmdFocus[side] = { id: focus.id, at: this.t };
+      const mark = this.focusMarks.find(m => m.id === focus.id) || {};
+      this.pushReport('intent',
+        '集火：' + (CLASSES[focus.cls] || {}).name + '（' + (mark.kind || '接战') + '目标，按击杀顺序表）',
+        { source: 'ai_commander', side, verb: 'focus', phase: 'focus' });
+    }
+  },
+
   commanderThink(side) {
     const foe = side === 'p' ? 'e' : 'p';
     const mine = this.units.filter(u => !u.dead && u.side === side);
     if (!mine.length) return;
+    this.commanderFocus(side);
     /* 开局 9 秒沿用既有阵型（主力直插湖心），指挥官不抢方向盘 */
     if (this.t < 9) {
       this.finishThink(side, '主力直插铁匠铺，两翼抢近点', NODE_BS, 'assault',
@@ -3689,22 +3734,25 @@ var Simulation = {
     }
     /* 持续伤害 / 持续治疗：DoT 也算战斗，会阻止坐下吃喝 */
     if (this.t < u.dotT && u.dotDps > 0) this.hurt(u, u.dotDps * dt, u.dotFrom, 'spell');
-    /* 多 DoT 各自按帧跳伤，不同技能并存、同技能续时。 */
+    /* 多 DoT 各自按帧跳伤，不同技能并存、同技能续时。
+       鬼影缠身：目标身上的 dot 只有「缠它的人」挂的才加深（按帧实时乘，
+       不改 dps 快照——窗口结束自动失效，已挂的 dot 也吃满剩余时长）。 */
     if (u.dots.length) {
       for (let i = u.dots.length - 1; i >= 0; i--) {
         const d = u.dots[i];
         if (d.until <= this.t || !d.from || d.from.dead) { u.dots.splice(i, 1); continue; }
+        const hauntMul = (this.t < (u.hauntUntil || 0) && d.from === u.hauntBy) ? 1 + (u.hauntMul || 0) : 1;
         if (d.tick) {
           /* 月火术：2 秒一跳，每跳按几率给施法者回星界能量；
              不用连续 dps，跳与跳之间不结算，数字才对得上技能描述。 */
           while (this.t >= d.nextTick && d.nextTick <= d.until) {
-            this.hurt(u, d.perTick, d.from, d.school);
+            this.hurt(u, d.perTick * hauntMul, d.from, d.school);
             if (d.energyGain && d.from && !d.from.dead && Math.random() < (d.energyChance || 0)) {
               d.from.rage = Math.min(d.from.rageMax || 100, (d.from.rage || 0) + d.energyGain);
             }
             d.nextTick += d.tick;
           }
-        } else this.hurt(u, d.dps * dt, d.from, d.school);
+        } else this.hurt(u, d.dps * dt * hauntMul, d.from, d.school);
       }
     }
     /* 多个 HoT 各自跳：不同 key 并存、同 key 续时。每 tick 秒才跳一大口，
@@ -3917,8 +3965,15 @@ var Simulation = {
                  ② 只有 CD 空窗/够不着才处理 panic，且校验后撤是否真能拉开；
                  ③ 跑不动就别傻跑，站住用瞬发/控制反制。 */
       const kite = u.kite == null ? KITE_DEFAULT : u.kite;
-      const backAt = Math.max(44, u.keep * (0.32 + 0.38 * kite));
-      const runAt = u.range * (0.55 + 0.30 * kite);
+      /* 冰法『control』：风筝带拉到整个射程（敌人没被控住就边跑边打），
+         撤退速度拉满——不然近战必追上，风筝循环根本转不起来。 */
+      const controlKite = (SPEC_AI[u.cls] || {}).combat === 'control';
+      /* 标记给 canyon.moveAway 用：control 风格后撤提速（1.15 倍），
+         否则 0.80+0.18×kite 公式把 1.1 的倍率吃成 ≈1.0 常速，
+         近战同速追击永远贴脸，风筝循环从速度层面转不起来。 */
+      if (controlKite) u.controlKiter = true;
+      const backAt = controlKite ? u.range : Math.max(44, u.keep * (0.32 + 0.38 * kite));
+      const runAt = controlKite ? u.range : u.range * (0.55 + 0.30 * kite);
       let meleeNear = false;
       for (const o of this.units) {
         if (o.dead || o.side === u.side || o.role !== 'melee') continue;
@@ -3932,24 +3987,50 @@ var Simulation = {
       /* 护栏：正在开旗读条的人不进入 panic 后撤（和读条中 return 同一条规则），
          否则被贴脸时 panic 会抢走 state，自己的开旗条直接被清掉。 */
       const panic = d < backAt && !u.capNode && !((capTgt || castTgt) && d > 34);
+      /* 冰法『control』站桩条件：目标被控（新星定身/寒冰箭减速）或已拉开
+         距离才允许读条。rootT 只锁走位不锁出手 —— 被钉住的近战照样挥剑，
+         所以被控目标也必须在挥剑圈外（>44px）才许站桩：新星钉住 → 先拉开
+         → 再读尖刺，被钉的战士追不上，碎裂窗口才是真白嫖。贴脸站桩 =
+         白挨整套近战（实测近身占有率 63~90% 的元凶）。 */
+      const rootedFoe = tgt.rootT > this.t;
+      const burstCost = (((CLASSES[u.cls] || {}).skills || {}).burst || {}).cost || 99;
+      const safeStand = !controlKite || (rootedFoe && d > 44) || (tgt.slowT > this.t && d > 60)
+        || d > 75 || (u.rage >= burstCost && d > 55);
 
       /* 第一优先：射程内 + CD 好 + 打得到 → 先出手。
          正在开旗/读条的敌人即使贴脸也打（下面 panic 判定已排除这种情况）。
          shoot() 内部若选到读条技能会 beginCast，下一帧在 1360 段直接
          return，整段读条不触发 panic —— 这就是护栏A，读条一旦启动就读完。 */
-      if (d <= u.range && u.cd <= 0 && this.canHit(u, tgt)) {
+      if (d <= u.range && u.cd <= 0 && this.canHit(u, tgt) && safeStand) {
         u.panicFrames = 0;   // 能出手就不算 panic 死循环
         this.shoot(u, tgt);
       } else if (panic && !rooted) {
+        /* 冰法『control』：目标被新星钉住时站住是刻意的（rootT 只锁走位
+           不锁出手，被钉的战士照样挥剑——所以先拉开到挥剑圈外再读条）。
+           定身窗口内的「站」不算「跑不动」：不累计 panicFrames，否则
+           stall 误判把人永久钉进 counter 站桩挨打。窗口尾段（<1.1s）
+           抓紧拉开，抢在被追上之前抢出读条距离。 */
+        if (controlKite && tgt.rootT > this.t) {
+          u.panicFrames = 0;
+          if (tgt.rootT - this.t < 1.1) this.moveAway(u, dx, dy, dt, Math.max(kite, 1.1));
+          else this.driftBlast(u, tgt);
+          return;
+        }
         /* 第二优先：当前没法出手才处理贴脸恐慌。
            有效性校验：连着 panic 却没拉开距离 = 追兵比我快，硬跑只会继续
            饿死出手。累计到阈值就放弃后撤，站住让瞬发/控制技能接管。 */
         if (u.panicFrames === 0) u.panicD0 = d;
         u.panicFrames++;
-        const stalled = u.panicFrames > 22 && d - u.panicD0 < 8;
+        /* control 风格后撤是恒速优势（1.2 倍 + 地形惩罚），stall 判定
+           放宽到 4px/1.1s（≈3.6px/s）：只有撞墙/真跑不动才算，
+           上坡 Retreat 骑在旧阈值（8px）线上会被误判成跑不动。 */
+        const stalled = u.panicFrames > 22 && d - u.panicD0 < (controlKite ? 4 : 8);
         if (!stalled) {
           u.kiting = true; u.kiteMode = 'panic';
-          this.moveAway(u, dx, dy, dt, kite);
+          /* 贴脸先钉（新星在 CD 就先跑），再拉开距离 */
+          if (controlKite && this.tryTactical(u, tgt, d)) return;
+          this.moveAway(u, dx, dy, dt, controlKite ? Math.max(kite, 1.1) : kite);
+          this.driftBlast(u, tgt);
         } else {
           /* 跑不动：不再原地傻跑，站住用瞬发/控制反制。
              1587 的战术通道有 u.cd<=0 门槛，CD 空窗时放不出控制；
@@ -3959,6 +4040,7 @@ var Simulation = {
              勇猛/死守贴脸本就不怕（backAt 小），快进反制=站桩对轰。 */
           u.kiteMode = 'counter';
           if (this.tryTactical(u, tgt, d)) return;
+          this.driftBlast(u, tgt);
         }
       } else if (d > u.range && !rooted) {
         u.panicFrames = 0;
@@ -3967,9 +4049,11 @@ var Simulation = {
         // 打带跑：趁下一发冷却，退回射程边缘等机会
         u.panicFrames = 0;
         u.kiting = true; u.kiteMode = 'run';
-        this.moveAway(u, dx, dy, dt, kite);
+        this.moveAway(u, dx, dy, dt, controlKite ? Math.max(kite, 1.1) : kite);
+        this.driftBlast(u, tgt);
       } else {
         u.panicFrames = 0;
+        this.driftBlast(u, tgt);   // control 签名兜底：跑不掉站不住也甩瞬发（其他远程自门控）
       }
     } else {
       if (d > role.range * 0.9 && !rooted && !(d <= 20 * YARD && this.rangedAttackReady(u, d))) {
@@ -4096,7 +4180,15 @@ var Simulation = {
     const wet = this.inWater(u.x, u.y);
     const riding = !wet && u.mounted && u.mountTravel && this.canMountAt(u);
     const ground = u.role && !u.npc && !wet ? FOOT_SPEED : 1;
-    const travel = !riding && u.role && this.isTraveling(u) ? 1 + u.travelMul : 1;
+    /* 旅行形态 / 扛旗豹疾奔共用一个乘区，取 max 不叠乘：
+       疾奔（拾旗后 4s，+50%）期间不进入旅行形态判定，两者互不叠加。
+       接战/刚挨打（2s 内，与旅行形态同口径）都会打断形态流转 ——
+       被围殴就退回熊形态硬抗，不许边挨打边 1.5 倍速扛旗跑。 */
+    const fighting = u.engaged > 0 || this.t - u.lastFightT < 2.0;
+    const dash = !riding && u.formFlow && this.carriesObjective(u)
+      && !fighting && this.t < (u.flagDashT || 0) ? 1 + (u.flagDashMul || 0.5) : 1;
+    const travel = !riding && u.role
+      ? Math.max(this.isTraveling(u) ? 1 + u.travelMul : 1, dash) : 1;
     /* 坐骑速度恒定：①全职业统一 MOUNT_SPEED（盗贼/DH 不再快过别人）；
        ②任何加速效果（技能急速/物资箱疾行/旅行形态）都不叠加到骑乘上。
        减速照常生效。 */
@@ -4119,9 +4211,11 @@ var Simulation = {
 
   isTraveling(u) {
     if (!(u.travelMul > 0)) return false;                       // 只有守护德有
-    /* 携带战场目标（扛旗/运货）时禁用旅行形态：旗手全程脱战，
-       不禁用就是「拿到旗凭空加速 40%」，坐骑和潜行都排除了，这里是漏网之鱼 */
-    if (this.carriesObjective(u)) return false;
+    /* 扛旗不禁用旅行形态（形态流转 2026-12-06）：熊T扛旗甩开追兵就切
+       旅行形态长途巡航，是战歌扛旗之王的原版行为。被贴脸由下面的
+       foeNearby(TRAVEL_SAFE_R) 和接战检查兜住 —— 敌人一近身自动退回
+       熊形态。旗手限速（baseEff 封顶近战速）仍在，坐骑照旧禁扛旗，
+       +40% 是熊德独占的乘区特权（85→118，远低于坐骑/机动裸奔）。 */
     if (u.engaged > 0 || this.t - u.lastFightT < TRAVEL_DELAY) return false;
     if (u.castKind || u.state === 'capture' || this.t < u.foodT) return false;
     if (this.foeNearby(u, TRAVEL_SAFE_R)) return false;
@@ -4486,6 +4580,17 @@ var Simulation = {
     return { ...skill, cast: 0 };
   },
 
+  /* 冰法漂移风筝（combat='control' 签名）：撤退中不停车甩瞬发攻击
+     （冰枪术）。读条技能仍要站桩——拉开距离就是为了下一发寒冰箭。
+     其他远程（无 control 标）行为完全不变。 */
+  driftBlast(u, tgt) {
+    if ((SPEC_AI[u.cls] || {}).combat !== 'control' || !tgt || tgt.dead) return;
+    if (u.cd > 0 || this.distanceBetween(u, tgt) > u.range || !this.canHit(u, tgt)) return;
+    const lance = ((CLASSES[u.cls].skills || {}).attacks || []).find(a => !a.cast);
+    if (!lance) return;
+    this.shoot(u, tgt, { s: lance });
+  },
+
   specRoleFit(unit, job) {
     const roles = SPEC_AI[unit.cls]?.[this.battlefield];
     if (!roles || unit.npc) return 0;
@@ -4497,6 +4602,43 @@ var Simulation = {
       : job === 'flank' || job === 'logistics' ? trait.sneak + 0.5 * trait.kite
       : trait.push;
     return fit + (tendency - 1) * 0.3;
+  },
+
+  /* ---- 击杀顺序表 / 集火系统 ----
+     killTier：治疗 > 远程 > 近战 > 坦克（data.js 显式表，坦克不靠 stat 推断）。
+     markEngagement：冲锋/拉拽成功时记录接战标记（8 秒窗口，集火候选池）。
+     focusTargetOf：按顺序表从候选池里选集火目标——同档取最新；
+     这就是指挥官集火指令的目标选择逻辑，单位消费时也读同一个结果。 */
+  killTier(u) { return killTierOf(u.cls, u.role); },
+
+  markEngagement(u, tgt, kind) {
+    if (!tgt || tgt.dead || tgt.side === u.side) return;
+    this.focusMarks.push({ side: u.side, id: tgt.id, t: this.t, kind,
+      tier: KILL_ORDER.indexOf(killTierOf(tgt.cls, tgt.role)) });
+    if (this.focusMarks.length > 40) this.focusMarks.shift();
+  },
+
+  focusTargetOf(side) {
+    let best = null, bestTier = 99, bestT = -1;
+    for (const m of this.focusMarks) {
+      if (m.side !== side || this.t - m.t > 8) continue;
+      const u = this.unitById(m.id);
+      if (!u || u.dead) continue;
+      if (m.tier < bestTier || (m.tier === bestTier && m.t > bestT)) {
+        best = u; bestTier = m.tier; bestT = m.t;
+      }
+    }
+    return best;
+  },
+
+  /* 击杀顺序表统一打分（canyon/arathi 两张图共用）：
+     distance + 档位惩罚 − 补刀 − 集火 − 专精口味。 */
+  targetScore(u, target, distance, focus) {
+    const hpR = target.hp / target.maxHp;
+    return distance + KILL_TIER_PENALTY[this.killTier(target)]
+      - (hpR < 0.2 ? FINISH_BONUS : 0)
+      - (target === focus ? FOCUS_BONUS : 0)
+      - this.specTargetBonus(u, target);
   },
 
   specTargetBonus(unit, target) {
@@ -4598,6 +4740,11 @@ var Simulation = {
         && (!b.selfHeal || u.hp < u.maxHp * 0.80);
       if (ok && b.hotStreak && !this.quickAttack(u, t, b)) ok = false;
       if (ok && b.kind === 'penance') ok = !!t && !t.dead && this.distanceBetween(u, t) <= 20 * YARD;
+      /* 冰川尖刺（碎裂爆发）：2 秒读条要落在定身窗口里才吃碎裂加成，
+         没控住就等窗口；残血斩杀线以上不硬读。 */
+      if (ok && b.shatter && t && !t.dead) {
+        if (!(t.rootT > this.t + (b.cast || 2)) && t.hp / t.maxHp > 0.35) ok = false;
+      }
       /* 亡骸军团（邪DK）：开在人堆中央、开在病圈里——带病 ≥2 或圈里 ≥4 敌才开；
          病圈没铺出来就先引爆一发传病再开（Playbook 第一纪律的 AI 落点）。 */
       if (ok && b.scourge) {
@@ -4983,6 +5130,25 @@ var Simulation = {
       }
     }
     if (u.frostbite && !t.dead && !immune) t.slowT = Math.max(t.slowT || 0, this.t + u.frostbite);
+    /* 毒伤引爆（dotBurst 通用通道）：命中瞬间结清自己挂在目标身上的全部
+       DoT 剩余量 ×dotBurst，旧 DoT 移除——叠毒（刀扇/毒伤）→引爆→
+       下方 s.dot 重新铺新毒。引爆量并入 dmg，走正常结算链（烙印/减伤/暴击）。 */
+    if (s.dotBurst && !immune && t.dots?.length) {
+      let burst = 0;
+      for (let i = t.dots.length - 1; i >= 0; i--) {
+        const d = t.dots[i];
+        if (d.from !== u || d.until <= this.t) continue;
+        burst += d.dps * (d.until - this.t);
+        t.dots.splice(i, 1);
+      }
+      if (burst > 0) {
+        dmg += burst * s.dotBurst;
+        this.fx.push({ kind: 'skill', soft: false, x: t.x, y: t.y - 30, ...this.mapPosition(t), t: 0,
+          text: '引爆', color: cls.color });
+        u._dotBurstN = (u._dotBurstN || 0) + 1;          // 审计口径：引爆次数 / 引爆伤害
+        u._dotBurstSum = (u._dotBurstSum || 0) + burst * s.dotBurst;
+      }
+    }
     if (s.dot && !immune) this.addDot(t, s, u);
     /* 火法点燃：火系命中把这一发的伤害存进目标身上的池子，到期再爆。
        累计不清零，所以连续火球会滚成一个大数字。 */
@@ -5029,7 +5195,10 @@ var Simulation = {
         }
       }
     }
-    if (s.slow && !immune && !this.ccBlocked(t)) t.slowT = this.t + this.ccDur(t, s.slow);
+    if (typeof s.slow === 'number' && !immune && !this.ccBlocked(t)) t.slowT = this.t + this.ccDur(t, s.slow);
+    /* 对象形式 slow:{mul,dur}（软减速，不吃硬控递减）在下方专门分支结算——
+       以前没这个守卫，对象会先把 slowT 污染成字符串，Math.max 变 NaN，
+       软减速整条链静默失效（公正审判中招）。 */
     /* 风暴打击易伤：目标在 markT 内受到的伤害 +mark（增强萨招牌，复用猎人印记字段） */
     if (s.mark && !immune) { t.markT = this.t + (s.markT || 8); t.markDmg = s.mark; }
     if (s.silence && !immune && !this.ccBlocked(t)) {
@@ -6212,8 +6381,46 @@ var Simulation = {
       this.stat.skills = (this.stat.skills || 0) + 1;
       return true;
     }
-    /* 恶魔之门：A 门在脚下、B 门朝己方基地，周围队友各自被分派一个门意图，
-       走到 A 门主动交互才传送。每个队友还有 60 秒内置 CD。 */
+    /* 鬼影缠身（痛苦术）：给目标挂 8 秒鬼影——身上的持续伤害加深 30%，
+       鬼影结束或目标死亡时灵魂飞回治疗术士。窗口制不刷 CD：
+       AI 只对「身上有自己的 dot、还没进斩杀线（≥35%）」的目标交，
+       铺 dot 越多越值得缠；放完接灵魂燃烧收割，收割的是加深过的 dot。 */
+    if (sp.kind === 'haunt') {
+      let pick = manual ? tgt : null;
+      if (!pick) {
+        let bd = 0, pd = 1e9;
+        for (const o of this.units) {
+          if (o.dead || o.side === u.side || this.isHidden(o, u)) continue;
+          if (this.t < (o.immuneT || 0)) continue;
+          if (o.hp / o.maxHp < 0.35) continue;                            // 斩杀线以内留给灵魂燃烧
+          if (o.hauntBy === u && this.t < (o.hauntUntil || 0)) continue;  // 自己的鬼影窗口还开着
+          const od = this.distanceBetween(u, o);
+          if (od > (sp.range || u.range)) continue;
+          let myDots = 0;
+          for (const d of o.dots) if (d.from === u && d.until > this.t) myDots++;
+          if (!myDots) continue;                                          // 没铺 dot 不空放
+          if (myDots > bd || (myDots === bd && od < pd)) { bd = myDots; pd = od; pick = o; }
+        }
+      }
+      if (pick) {
+        this.playSpellPose(u, sp, 'shadow');
+        this.mountCombat(u);
+        this.recordSkillTravel(u, pick, sp, 'shadow', { to: this.skillTravelPoint(pick, 2) });
+        if (sp?.name) u['_sk_' + sp.name] = (u['_sk_' + sp.name] || 0) + 1;   // 样板间审计：施放次数
+        if (sp.dmg) this.hurt(pick, u.atk * sp.dmg * INSTANT_BALANCE * (0.9 + Math.random() * 0.2), u, 'shadow');
+        pick.hauntBy = u; pick.hauntUntil = this.t + (sp.ampT || 8); pick.hauntMul = sp.amp || 0.30;
+        u._hauntTgt = pick; u._hauntSkill = sp;
+        u.suppCd = this.t + sp.cd;
+        this.fx.push({ kind: 'activate', ...skillVisualEvent(u, sp), school: 'shadow', x: pick.x, y: pick.y - 14, ...this.mapPosition(pick), t: 0 });
+        this.fx.push({ kind: 'aura', ...skillVisualEvent(u, sp), school: 'shadow', x: pick.x, y: pick.y, ...this.mapPosition(pick), t: 0.4, r: 26, color: '#B04AE0' });
+        this.fx.push({ kind: 'skill', x: u.x, y: u.y - 18, ...this.mapPosition(u), t: 0, text: sp.name, color: (CLASSES[u.cls] || {}).color });
+        if (u.side === 'p') this.pushEvent((CLASSES[u.cls] || {}).name + '·鬼影缠身');
+        this.stat.skills = (this.stat.skills || 0) + 1;
+        return true;
+      }
+    }
+    /* 恶魔之门（留档）：2026-12-06 从痛苦术替换为鬼影缠身——
+       30 局对照无收益（穿门 81% 是正在交战的健康人，被往基地方向拽）。 */
     if (sp.kind === 'portal') {
       this.playSpellPose(u, sp, 'shadow');
       const pair = this.placeGate(u, sp);
@@ -6802,20 +7009,26 @@ var Simulation = {
       }
       /* 定身（割碎 / 纠缠根须）：把正在开旗或正在读条的人钉在原地。
          定身走 rootT，不占 stun 递减、也不打断读条 —— 那是「打断」的价值。
-         找不到值得钉的人就别浪费 CD。 */
+         冰法『control』签名扩展：新星不只是钉读条/开旗——被近战贴脸追打
+         时把人钉住再拉开，是法师风筝循环的起手式；新星带 aoe，人堆里
+         一起钉住（强力群控）。找不到值得钉的人就别浪费 CD。 */
       if (tc.kind === 'root') {
         const R = tc.range || u.range;
+        const controlKite = (SPEC_AI[u.cls] || {}).combat === 'control';
         let pick = null, pd = 1e9;
         for (const o of this.units) {
           if (o.dead || o.side === u.side || this.isHidden(o, u)) continue;
-          if (!o.castKind && !this.capNodeOf(o)) continue;
+          if (!o.castKind && !this.capNodeOf(o)
+              && (!controlKite || o.role !== 'melee' || o.tgt !== u || this.distanceBetween(u, o) > 26 * YARD)) continue;
           const od = Math.hypot(o.x - u.x, o.y - u.y);
           if (od > R || od >= pd) continue;
           pick = o; pd = od;
         }
         if (pick) tct = pick;
       }
-      if (tct) {
+      /* 引导免控目标（剑刃风暴引导中）不交控制：控不进去还烧 CD，
+         伤害组件也多半不值一个战术 CD —— 落回普攻/风筝，等免控结束。 */
+      if (tct && !this.ccBlocked(tct)) {
         this.castTactical(u, tct, tc);
         u.tacCd = this.t + tc.cd;
         return true;
@@ -6855,6 +7068,7 @@ var Simulation = {
       if (moved > 16 || manual && moved > 0) {
         u._pulls = (u._pulls || 0) + 1;   // 审计口径：拽人次数
         if (tgt && (CLASSES[tgt.cls] || {}).skills?.heal) u._pullHealer = (u._pullHealer || 0) + 1;   // 拽的是治疗
+        this.markEngagement(u, tgt, 'pull');   // 接战标记：拽进人堆 = 集火发令枪
         this.playSkillPose(u, mb, tgt);
         this.recordSkillTravel(u, tgt, mb, mb.fxSchool || mb.style || (u.cls === 'survhunter' ? 'physical' : 'shadow'), { to });
         if (mb.dmg && !tgt.dead) {
@@ -6979,6 +7193,7 @@ var Simulation = {
       const from = this.skillTravelPoint(u);
       const moved = this.chargeTo(u, tgt, mb.dash || 100);
       if (moved > 16 || manual && moved > 0) {
+        this.markEngagement(u, tgt, 'charge');   // 接战标记：冲锋接战 = 集火候选
         this.recordSkillTravel(u, tgt, mb, mb.fxSchool || mb.style || 'physical', { from, style: 'slash' });
         this.emitSkillEffect(u, mb, 'activate');
         if (mb.slow) tgt.slowT = this.t + this.ccDur(tgt, mb.slow);
@@ -7203,8 +7418,10 @@ var Simulation = {
       this.stat.skills = (this.stat.skills || 0) + 1;
       return;
     }
-    /* 风剪：打断目标读条并锁系 2 秒。读条当场清空、进度作废；锁系期间起不了新条。 */
-    if (s.kind === 'kick' && tgt && !tgt.dead && this.t >= (tgt.immuneT || 0) && this.t >= (tgt.scaleT || 0)) {
+    /* 风剪：打断目标读条并锁系 2 秒。读条当场清空、进度作废；锁系期间起不了新条。
+       引导免控（剑刃风暴这类 ccImmune 引导）在此拦截：免控 = 沉默/打断都进不来。 */
+    if (s.kind === 'kick' && tgt && !tgt.dead && this.t >= (tgt.immuneT || 0) && this.t >= (tgt.scaleT || 0)
+        && !this.ccBlocked(tgt)) {
       if (!s.dmg) {
         this.recordSkillTravel(u, tgt, s, s.fxSchool || s.style || 'physical');
         this.emitSkillEffect(u, s, 'hit', tgt);
@@ -7227,7 +7444,7 @@ var Simulation = {
        · 不可被锁定：isHidden 对所有人返回 true，索敌/选人全部跳过
        · 正在读条的当场清空（打断的等价物）；开旗进度按「被控停住」处理。
        官方同一时间只能吹一个 + 递减，AI 一场放不了几次（30 秒 CD），不模拟。 */
-    if (s.kind === 'cyclone' && tgt && !tgt.dead && this.canControl(tgt) && this.t >= (tgt.immuneT || 0) && this.t >= (tgt.scaleT || 0)) {
+    if (s.kind === 'cyclone' && tgt && !tgt.dead && this.canControl(tgt) && this.t >= (tgt.immuneT || 0) && this.t >= (tgt.scaleT || 0) && !this.ccBlocked(tgt)) {
       this.recordSkillTravel(u, tgt, s, s.fxSchool || s.style || 'nature');
       const had = !!tgt.castKind;
       tgt.castKind = ''; tgt.castSkill = null; tgt.castTgt = null; tgt.castFriends = null;
@@ -7252,7 +7469,7 @@ var Simulation = {
       const dmg = u.atk * s.dmg * INSTANT_BALANCE * (1 + wrath) * dance * (0.9 + Math.random() * 0.2);
       this.recordSkillTravel(u, tgt, s, s.fxSchool || s.style || 'physical');
       this.applySkillHit(u, tgt, s, dmg);
-    } else if (s.kind === 'silence' && tgt && this.t >= (tgt.immuneT || 0) && this.t >= (tgt.scaleT || 0)) {
+    } else if (s.kind === 'silence' && tgt && this.t >= (tgt.immuneT || 0) && this.t >= (tgt.scaleT || 0) && !this.ccBlocked(tgt)) {
       this.recordSkillTravel(u, tgt, s, s.fxSchool || s.style || 'shadow');
       tgt.silenceT = Math.max(tgt.silenceT || 0, this.t + s.silence);
       this.breakCast(u, tgt, 'silence');
@@ -8027,7 +8244,12 @@ var Simulation = {
 
   stealthOf(u) {
     const cls = CLASSES[u.cls];
-    return (cls && cls.stealth) || null;
+    const sd = cls && cls.stealth;
+    if (!sd) return null;
+    /* 地图限定潜行（形态流转：熊德只在峡谷切豹潜行摸旗，
+       占点/围攻图不改变已调平的分工与平衡）。 */
+    if (sd.maps && sd.maps.indexOf(this.battlefield) < 0) return null;
+    return sd;
   },
 
   /* 带真治疗技能的职业：本职是跟团奶人，不该抢着当旗手站桩。 */

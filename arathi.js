@@ -1468,6 +1468,8 @@ var ArathiRules = {
     const role = ROLES[u.role];
     const n = this.nodes[u.task] || this.nodes[NODE_BS];
     const tr = TRAITS[u.trait];
+    /* 集火目标：8 秒内冲锋/拉拽接战标记按击杀顺序表选出的那个 */
+    const focus = this.focusTargetOf(u.side);
 
     /* 被嘲讽：这几秒强制打嘲讽自己的人，后面所有判断都让路。
        只写一句 o.tgt = u 是不够的 —— 下一帧就会被「保持旧目标」
@@ -1573,7 +1575,7 @@ var ArathiRules = {
           for (const o of vis) {
             const d = dist(o.x, o.y, u.x, u.y);
             if (d > engageR || this.t < u.dropT && u.dropId === o.id) continue;
-            const score = d - this.specTargetBonus(u, o);
+            const score = this.targetScore(u, o, d, focus);
             if (score < bestScore) { bestScore = score; near = o; }
           }
           if (near) {
@@ -1646,12 +1648,12 @@ var ArathiRules = {
       if (this.isHidden(o, u) || !this.canHit(u, o)) continue;
 
       const hpR = o.hp / o.maxHp;
-      let score = d - (hpR < 0.4 ? 30 : 0) - this.specTargetBonus(u, o);
+      let score = this.targetScore(u, o, d, focus) - (hpR < 0.4 ? 30 : 0);
       /* 目标粘性：正咬着的人 -45 —— 新目标必须「明显更值钱」才值得换。
          两个敌人距离接近时逐帧重选，就会 A 打两步换 B、再换回 A，
          每次换向都是一次大调头（徘徊检测实测：战斗中 30~50 次/局）。 */
       if (o === u.tgt) score -= 45;
-      if (capN) score -= 150;   // 开旗手压过治疗和残血
+      if (capN) score -= 620;   // 开旗手压过治疗和全部档位（档位差 180/档）
       /* 盗贼的活儿是切后排：治疗最优先，其次远程，正面肉盾往后放。
          只按「谁近打谁」的话，贼一出门就跟战士对砍，完全不像刺客。
          另外他的残血偏好是连续的——35% 和 5% 不该是一个价，

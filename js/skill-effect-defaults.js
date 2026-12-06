@@ -86,7 +86,7 @@ export const skillEffectDefaults = {
   },
   assassin: {
     'attacks:毁伤': { hit: pixel('melee/dagger-flurry', 0.42, 2.3) },
-    'attacks:毒伤': { hit: pixel('nature/acid-splash', 0.38, 2.8, poison) },
+    'attacks:毒伤引爆': { hit: pixel('nature/acid-splash', 0.38, 2.8, poison) },
     'attacks:刀扇': { aoe: pixel('melee/spin-slash', 0.48, 2, poison) },
     burst: { hit: pixel('impacts/crit-hit', 0.44, 1.9, blood) },
     survival: { activate: pixel('shadow/hex-sigil', 0.47, 2.5, shadow) },
@@ -162,7 +162,7 @@ export const skillEffectDefaults = {
     burst: { aoe: pixel('shadow/shadow-flames', 0.58, 3.2, shadow) },
     survival: { activate: pixel('holy/divine-shield', 0.49, 2.5, shadow) },
     tactical: { hit: pixel('shadow/life-steal', 0.41, 2.7, shadow) },
-    support: { activate: pixel('arcane/portal', 0.50, 4.3, fel) },
+    support: { activate: pixel('shadow/curse', 0.50, 3.2, shadow) },
   },
   deswarlock: {
     'attacks:献祭': { hit: pixel('fire/spirit-flame', 0.38, 4.1, flame) },
