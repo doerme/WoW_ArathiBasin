@@ -36,8 +36,8 @@ test('3.3.5a 技能和物品参考对应现有目录，按职业区分同名技�
   assert.equal(wotlkSpells['战士']['嘲讽'].spellId, 355);
   assert.equal(wotlkSpells['德鲁伊']['嘲讽'].spellId, 6795);
   assert.deepEqual(wotlkSpells['法师']['火球术'], { spellId: 42833, castMs: 3500, rangeYards: [0, 35] });
-  assert.equal(wotlkSpells['猎人']['奥术射击'].castMs, 0);
   assert.equal(wotlkSpells['猎人']['稳固射击'].castMs, 2000);
+  assert.equal(wotlkSpells['猎人']['猎人印记'].castMs, 0);
   const references = [...classic.armorSets.flatMap(set => Object.values(set.pieces)), classic.cloak.source,
     ...classic.weapons.map(weapon => weapon.source)];
   const comparable = new Set(references.filter(source => !source.ensemble).map(source => source.itemId));
@@ -122,7 +122,7 @@ test('直接治疗和图腾延迟治疗使用各自的技能标识', () => {
 });
 
 test('特效覆盖按专精、技能和阶段匹配，且保留素材默认配置', () => {
-  assert.equal(catalog.size, 30);
+  assert.equal(catalog.size, 39);
   assert.deepEqual(Object.keys(pixelEffects).sort(), [...rules.effects].sort());
   const [skill] = CLASSES.warrior.skills.attacks;
   const event = { kind: 'hit', school: 'slash', fxClass: 'warrior', fxSkill: skill.visualId };
@@ -136,10 +136,12 @@ test('特效覆盖按专精、技能和阶段匹配，且保留素材默认配�
   assert.throws(() => rules.validate('spec-models', { warrior: { equipment: { grip: 'bow', weapon: 'axe' } } }, catalog));
 });
 
-test('六技能的默认特效均通过配置校验并可绘制，旧覆盖读取时只清除退役技能', () => {
+test('各专精主动技的默认特效均通过配置校验并可绘制（数量=设计拍板值），旧覆盖读取时只清除退役技能', () => {
+  /* 主动技数量由设计拍板决定：默认 6 键，邪DK（udk）拍板 5 键。 */
+  const DECIDED_SKILL_COUNTS = { udk: 5 };
   assert.equal(rules.validate('skill-effects', skillEffectDefaults, catalog), skillEffectDefaults);
   for (const [cls, entries] of catalog) {
-    assert.equal(entries.size, cls === 'retpal' ? 7 : 6, cls);
+    assert.equal(entries.size, DECIDED_SKILL_COUNTS[cls] ?? 6, cls);
     for (const [id, { skill }] of entries) {
       const stages = skillEffectDefaults[cls]?.[id];
       assert.ok(stages || skill.visualScene, cls + '/' + id);

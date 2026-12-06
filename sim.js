@@ -198,6 +198,7 @@ var Simulation = {
     this.crates = [];
     this.revivalPulses = new Map();
     this.totems = [];   // 萨满图腾：独立实体，有位置/血量/范围效果，只吃单体与平砍
+    this._pendingRez = [];   // 复生（平衡德）战复队列：kill 挂单，step 结算
     this.pets = [];     // 兽王猎宠物：猎人的附属战斗单元，不进 units、不跑完整 AI
     this.gates = [];    // 恶魔之门：成对实体，A 进 B 出，友方有独立内置 CD
     this.t = 0; this.over = false; this.winner = null; this.reason = '';
@@ -477,6 +478,17 @@ var Simulation = {
       else if (p.key === 'frostfinger') { u.frostEvery = p.every || 3; u.fingerMul = p.mul || 1.60; }
       else if (p.key === 'darkpact') u.darkPactVal = p.val || 0.20;
       else if (p.key === 'seed') { u.seedVal = p.val || 0.50; u.seedR = p.r || 50; }
+      /* 邪DK三被动：亡语（尸爆+滚雪球）/ 腐风灵气（移速光环）/ 骸骨壁垒（被击消耗层） */
+      else if (p.key === 'deadwrath') {
+        u.dwVal = p.val || 0.60; u.dwR = p.r || 10 * YARD; u.dwInfect = !!p.infect;
+        u.snowVal = p.snow || 0.02; u.snowDR = p.snowDR || 0.01;
+        u.snowMax = p.stacks || 10; u.snowWindow = p.snowT || 20;
+      }
+      else if (p.key === 'foulwind') { u.fwSelf = p.self || 0.15; u.fwAlly = p.ally || 0.10; u.fwR = p.r || 30 * YARD; }
+      else if (p.key === 'bonewall') {
+        u.boneMax = p.stacks || 4; u.boneVal = p.val || 0.03; u.boneRefill = p.refill || 10;
+        u.boneStacks = u.boneMax; u.boneRefillAt = u.boneRefill;
+      }
       else if (p.key === 'backdraft') u.backdraftDur = p.dur || 4;
       else if (p.key === 'voidwalker') u.aoeDr = p.val || 0.15;
       else if (p.key === 'painshift') u.painShift = p.val || 0.30;
@@ -514,6 +526,8 @@ var Simulation = {
       u.rageOnHurt = rs.onHurt || 0;
       u.rageHurtGap = rs.onHurtGap || 0.6;
     }
+    /* 邪DK食尸鬼：命中几率挂腐坏疮口（几率写在 pet 配置 woundChance）。 */
+    if (cls.pet && cls.pet.woundChance) u.petWound = cls.pet.woundChance;
     /* 织雾：从治疗技能里读出雾的参数，供 heal()/finishCast() 统一使用 */
     const hm = cls.skills && cls.skills.heal && cls.skills.heal.mist;
     if (hm) {
@@ -543,12 +557,17 @@ var Simulation = {
       color: (CLASSES[u.cls] || {}).color || '#0070DE',
     };
     if (cfg.attack?.count) {
-      totem.members = Array.from({ length: cfg.attack.count }, (_, index) => ({
+      const atk = cfg.attack;
+      const nWar = atk.mages ? Math.max(0, atk.count - atk.mages) : atk.count;
+      totem.members = Array.from({ length: atk.count }, (_, index) => ({
         ...this.petSpawnPoint({ ...u, side: index % 2 ? 'e' : 'p' }),
-        id: this.uid++, side: u.side, speed: cfg.attack.speed, yaw: u.manualYaw ?? (u.side === 'p' ? 0.96 : 0.96 - Math.PI),
+        id: this.uid++, side: u.side, speed: atk.speed, yaw: u.manualYaw ?? (u.side === 'p' ? 0.96 : 0.96 - Math.PI),
+        skelKind: index < nWar ? 'warrior' : 'mage',
+        range: index < nWar ? (atk.range || 40) : 0,   // 战士冲锋停点用（chargeTo 读 u.range）
       }));
     }
     this.totems.push(totem);
+    if (cfg.kind === 'scourge') u._scourgeWaves = (u._scourgeWaves || 0) + 1;   // 样板间审计：军团波数
     this.emitSkillEffect(u, skill, 'activate', totem);
     this.fx.push({ kind: 'totem', x: totem.x, y: totem.y, ...this.mapPosition(totem), t: 0, side: u.side, color: totem.color });
     if (cfg.link) this.pulseSpiritLink(totem, u, this.totemAllies(totem));
@@ -625,9 +644,38 @@ var Simulation = {
     }
   },
 
+  /* 腐风灵气（邪DK）：全沙盘唯一移速光环。每帧扫一次——
+     自身 +15%，30 码内队友 +10%（写进同一个 _fw 字段取大者，movementSpeed 乘区读取）。
+     顺手处理邪DK两条帧级计时：骸骨壁垒每 10s 回充 1 层、亡语滚雪球 20s 无新死亡清零。 */
+  updateAuras() {
+    for (const u of this.units) {
+      if (u._fw) u._fw = 0;
+      if (u.boneMax && !u.dead && u.boneStacks < u.boneMax && this.t >= (u.boneRefillAt || 0)) {
+        u.boneStacks++;
+        u.boneRefillAt = this.t + (u.boneRefill || 10);
+        this.fx.push({ kind: 'skill', soft: true, x: u.x, y: u.y - 26, ...this.mapPosition(u), t: 0,
+          text: '骸骨壁垒', color: (CLASSES[u.cls] || {}).color });
+      }
+      if (u.snowStacks && this.t >= (u.snowT || 0)) u.snowStacks = 0;
+    }
+    for (const u of this.units) {
+      if (u.dead || !u.fwSelf) continue;
+      u._fw = Math.max(u._fw || 0, u.fwSelf);
+      for (const o of this.units) {
+        if (o.dead || o.side !== u.side) continue;
+        if (this.distanceBetween(u, o) <= (u.fwR || 90)) o._fw = Math.max(o._fw || 0, u.fwAlly);
+      }
+    }
+  },
+
   /* 图腾在场期间持续支援或驱动召唤物攻击。 */
   updateTotems(dt) {
     if (!this.totems.length) return;
+    /* 消散自爆（邪DK亡骸军团）：到期消散或被打掉（图腾血量归零）的骷髅波，
+       在清理前先炸——每只骷髅在各自位置 8 码自爆 0.30 全额，不连锁。 */
+    for (const o of this.totems) {
+      if (o.attack && o.attack.explode && (o.hp <= 0 || this.t >= o.until)) this.scourgeExplode(o);
+    }
     this.totems = this.totems.filter(o => o.hp > 0 && this.t < o.until);
     // 狼魂受反伤时可能导致施法者阵亡，清除其图腾。
     for (const o of this.totems.slice().reverse()) {
@@ -681,16 +729,71 @@ var Simulation = {
     const inRange = enemy => !enemy.dead && enemy.side !== owner.side && this.t >= (enemy.feignT || 0) && !this.isHidden(enemy, owner)
       && Math.hypot(enemy.x - anchor.x, enemy.y - anchor.y) <= summon.r;
     if (members) {
-      const target = owner.tgt && inRange(owner.tgt) ? owner.tgt : this.summonTarget(owner, inRange, false);
+      /* 食腐（邪DK亡骸军团）：骷髅优先咬带坏死疫病的目标——疫病铺得越广，
+         军团波次整体伤害越高（咬中带病目标伤害 +50%）。 */
+      let target = null;
+      if (attack.scav) {
+        let best = null, bd = 1e9;
+        for (const o of this.units) {
+          if (!inRange(o) || !this.hasDisease(o)) continue;
+          const od = Math.hypot(o.x - anchor.x, o.y - anchor.y);
+          if (od < bd) { bd = od; best = o; }
+        }
+        target = best || (owner.tgt && inRange(owner.tgt) ? owner.tgt : this.summonTarget(owner, inRange, false));
+      } else {
+        target = owner.tgt && inRange(owner.tgt) ? owner.tgt : this.summonTarget(owner, inRange, false);
+      }
+      const hasTgt = target && !target.dead;
       for (const wolf of members) {
-        const anchor = target && !target.dead ? target : owner;
+        const anchor = hasTgt ? target : owner;
+        /* 骷髅法师：只会一招——无读条骸骨箭（30 码吊射），吊在 20 码外放箭，
+           伤害口径与战士一致（总伤/成员数），命中后走 updateShots 的随从审计。 */
+        if (wolf.skelKind === 'mage') {
+          this.moveCompanion(wolf, anchor, dt, 60);
+          if (anchor !== owner && this.t >= (wolf.nextAtk ?? summon.nextTick)
+              && Math.hypot(anchor.x - wolf.x, anchor.y - wolf.y) <= (attack.mageRange || 90)
+              && this.controlSight(wolf, anchor)) {
+            const shot = {
+              x: wolf.x, y: wolf.y - 6, tgt: anchor, targetDeaths: anchor.deaths,
+              dmg: damage / members.length, originX: wolf.x, originY: wolf.y,
+              origin: this.mapPosition(wolf), originHeight: wolf.height,
+              side: owner.side, sp: attack.projSpeed || 260, kind: 'arrow', from: owner, source: summon,
+              style: attack.school, school: attack.school, minionAudit: true, scavAudit: !!attack.scav,
+              ...skillVisualEvent(owner, skill),
+            };
+            wolf.strike = { time: this.t, yaw: Math.atan2(anchor.x - wolf.x, anchor.y - wolf.y) };
+            if (this.projectileSight(shot, anchor)) {
+              wolf.nextAtk = this.t + summon.tick;
+              this.shots.push(shot);
+            } else {
+              wolf.nextAtk = this.t + 0.3;   // 弹道被地形挡住：稍后重试，别吞节拍
+            }
+          }
+          if (owner.dead) break;
+          continue;
+        }
+        /* 骷髅战士：近战撕咬 + 冲锋——目标在撕咬范围外、冲锋可达（55 码）内
+           且自身冲锋 CD 好了，直接 chargeTo 冲过去接脸（带拖尾特效）。 */
+        if (hasTgt && attack.charge && this.t >= (wolf.nextCharge || 0)) {
+          const gap = Math.hypot(anchor.x - wolf.x, anchor.y - wolf.y);
+          if (gap > (attack.range || 40) && gap <= attack.charge.dist) {
+            wolf.nextCharge = this.t + (attack.charge.cd || 8);
+            this.chargeTo(wolf, anchor, attack.charge.dist);
+          }
+        }
         const gap = wolf === members[0] ? 17 : 26;
         this.moveCompanion(wolf, anchor, dt, gap);
         if (anchor !== owner && this.t >= (wolf.nextAtk ?? summon.nextTick)
             && this.companionInReach(wolf, anchor, attack.range)) {
           wolf.nextAtk = this.t + summon.tick;
           this.companionStrike(owner, wolf, anchor, skill, attack.school);
-          this.hurt(anchor, damage / members.length, owner, attack.school);
+          const scavMul = attack.scav && this.hasDisease(anchor) ? 1.5 : 1;
+          this.hurt(anchor, damage / members.length * scavMul, owner, attack.school);
+          owner._minionDmg = (owner._minionDmg || 0) + damage / members.length * scavMul;   // 审计口径
+          if (attack.scav) {
+            owner._scavHits = (owner._scavHits || 0) + 1;
+            if (scavMul > 1) owner._scavDiseasedHits = (owner._scavDiseasedHits || 0) + 1;
+          }
           this.emitSkillEffect(owner, skill, 'hit', anchor);
         }
         if (owner.dead) break;
@@ -806,6 +909,13 @@ var Simulation = {
       * (frenzy ? 1.25 : 1) * (0.9 + Math.random() * 0.2);
     this.companionStrike(u, p, tgt);
     this.hurt(tgt, dmg, u, 'physical');
+    u._petDmg = (u._petDmg || 0) + dmg;   // 审计口径：宠物名义伤害（随从占比用）
+    /* 食尸鬼（邪DK）：命中 50% 几率挂 1 层腐坏疮口——第三叠层来源，喂尸爆火种；
+       疮口与主循环共享 cap 5 / 12s。 */
+    if (u.petWound && !tgt.dead && Math.random() < u.petWound) {
+      this.applyWound(u, tgt, 1);
+      u._ghoulWounds = (u._ghoulWounds || 0) + 1;
+    }
     if (Math.random() < (u.petRetChance || 0)) u.rage = Math.min(u.rageMax, u.rage + (u.petRetGain || 0));
     this.fx.push({ kind: 'petBite', x: tgt.x, y: tgt.y, ...this.mapPosition(tgt), t: 0, flip: p.x > tgt.x });
     this.stat.skills = (this.stat.skills || 0) + 1;
@@ -1056,6 +1166,118 @@ var Simulation = {
     if (hits.length) this.fx.push({ kind: 'slash', x: (u.x + t.x) / 2, y: (u.y + t.y) / 2 - 8, ...this.mapPosition(u), t: 0, ang: Math.atan2(t.y - u.y, t.x - u.x) });
   },
 
+  /* ---------------- 邪DK：疮口 / 引爆 / 汁液 / 消散自爆 ---------------- */
+
+  /* 腐坏疮口：弹药叠层。cap 5 / 12s，挂在敌人身上（换目标不清、目标死亡随死亡清）。
+     同一施法者刷新时长；多来源（腐噬+2 / 食尸鬼+1）共享同一套 cap。 */
+  applyWound(u, t, n) {
+    if (!t || t.dead) return;
+    if (t.woundBy !== u.id || this.t >= (t.woundT || 0)) t.woundN = 0;
+    t.woundN = Math.min(5, (t.woundN || 0) + n);
+    t.woundBy = u.id;
+    t.woundT = this.t + 12;
+    this.fx.push({ kind: 'skill', soft: true, x: t.x, y: t.y - 24, ...this.mapPosition(t), t: 0,
+      text: '腐坏疮口×' + t.woundN, color: (CLASSES[u.cls] || {}).color });
+  },
+
+  /* 目标身上「我的」有效疮口层数（过期/换主归零）。 */
+  woundStacksOf(u, t) {
+    return t && !t.dead && t.woundBy === u.id && this.t < (t.woundT || 0) ? (t.woundN || 0) : 0;
+  },
+
+  /* 贴堆引爆选点（邪DK）：近战够得着的带疮目标里，挑「汁液圈内邻居最多」
+     的那个引爆——引爆不只是结清伤害，还是唯一传染事件，落点=人堆中央。
+     评分 = 邻居数×10 + 疮口层数（人堆优先，层数做平票判据）。 */
+  woundBurstTarget(u, s) {
+    const reach = ROLES[u.role].range;   // 只在当前挥击范围内换目标——保证这一发一定打得到
+    const gate = t => t.hp / t.maxHp < 0.35 ? 2 : 4;
+    let best = null, bestScore = -1;
+    for (const o of this.units) {
+      if (o.dead || o.side === u.side) continue;
+      if (this.distanceBetween(u, o) > reach) continue;
+      const stacks = this.woundStacksOf(u, o);
+      if (stacks < gate(o)) continue;
+      let near = 0;
+      for (const e of this.units) {
+        if (e.dead || e.side === u.side || e === o) continue;
+        if (this.distanceBetween(e, o) <= (s.juice || 30)) near++;
+      }
+      const score = near * 10 + stacks;
+      if (score > bestScore) { bestScore = score; best = o; }
+    }
+    return best;
+  },
+
+  /* 坏死疫病标记检测（军团食腐 / 尸爆火种共用）：带病=身上有未过期的坏死疫病 dot。 */
+  hasDisease(o) {
+    return !!(o && !o.dead && o.dots && o.dots.some(dot => dot.key === '坏死疫病' && dot.until > this.t));
+  },
+
+  /* 湮疮一击：当场引爆全部疮口（每层 +0.20，无台账无均摊——与神罚的延迟引爆分家），
+     引爆后清空重计；汁液飞溅：给引爆目标 15 码内的其他敌人挂坏死疫病
+     （0.05/s × 10s，刷新不叠层——主动铺病口（尸爆为亡语二次口），疫病=尸爆火种+军团食腐增伤源）。
+     主目标本身不吃疫病（汁液只溅别人），引爆就是结清伤害+一次传染事件。 */
+  castWoundBurst(u, t, s) {
+    const cls = CLASSES[u.cls] || CLASSES.warrior;
+    const stacks = this.woundStacksOf(u, t);
+    this.mountCombat(u);
+    this.playSkillPose(u, s, t, 'weapon');
+    this.recordSkillTravel(u, t, s, 'shadow', { to: this.skillTravelPoint(t, 2) });
+    const tax = (cls.hybrid || cls.skills.heal) ? HYBRID_DMG_TAX : 1;
+    const base = u.atk * (s.dmg || 0.95) * INSTANT_BALANCE * tax
+      * this.passiveMul(u, t) * this.rollProc(u) * (0.9 + Math.random() * 0.2);
+    const burstDmg = u.atk * (s.woundBurst || 0.20) * stacks * INSTANT_BALANCE * tax;
+    let juiced = 0;
+    if (stacks > 0) {
+      for (const o of this.units) {
+        if (o.dead || o.side === u.side || o === t || !this.canAffect(u, o)) continue;
+        if (this.distanceBetween(o, t) > (s.juice || 30)) continue;
+        if (this.t < (o.immuneT || 0)) continue;
+        this.addDot(o, { name: '坏死疫病', dot: 10, dotMul: 0.05, style: 'shadow', fxSchool: 'shadow' }, u);
+        juiced++;
+      }
+      this.fx.push({ kind: 'aoe', ...skillVisualEvent(u, s), school: 'shadow', x: t.x, y: t.y, ...this.mapPosition(t), t: 0, r: s.juice || 30, color: cls.color });
+    }
+    t.woundN = 0; t.woundT = 0; t.woundBy = 0;
+    this.fx.push({ kind: 'hit', ...skillVisualEvent(u, s), school: 'shadow', x: t.x, y: t.y, ...this.mapPosition(t), t: 0, flip: u.x > t.x });
+    this.hurt(t, base + burstDmg, u, 'shadow');
+    u.rage = Math.max(0, u.rage - (s.cost || 50));
+    u.cd = Math.max(ROLES[u.role].cd * (0.9 + Math.random() * 0.2), 0.55);
+    u.swing = 1;
+    u.lastFightT = this.t;
+    this.stat.skills = (this.stat.skills || 0) + 1;
+    /* 样板间审计口径：引爆次数 / 引爆伤害占比 / 单次传病数（50 层实测回填用）。 */
+    u._detN = (u._detN || 0) + 1;
+    u._detBurstSum = (u._detBurstSum || 0) + burstDmg;
+    u._detTotalSum = (u._detTotalSum || 0) + base + burstDmg;
+    u._juiceN = (u._juiceN || 0) + juiced;
+    if (stacks > 0) this.fx.push({ kind: 'skill', soft: false, x: t.x, y: t.y - 30, ...this.mapPosition(t), t: 0,
+      text: '引爆×' + stacks, color: cls.color });
+  },
+
+  /* 消散自爆（亡骸军团）：骷髅到期消散或被击杀（图腾血量归零=整波被打掉）时，
+     每只在各自位置 8 码自爆 0.30 全额——不连锁、与尸爆分开计数；
+     主人已死时军团随主人消散（kill() 直接删图腾），不炸。 */
+  scourgeExplode(totem) {
+    if (totem.exploded) return;
+    totem.exploded = true;
+    const owner = this.unitById(totem.owner);
+    if (!owner || owner.dead) return;
+    const dmg = owner.atk * (totem.attack.explode || 0.30) * INSTANT_BALANCE;
+    const r = totem.attack.explodeR || 8 * YARD;
+    for (const m of (totem.members || [])) {
+      this.fx.push({ kind: 'aoe', school: 'shadow', x: m.x, y: m.y, ...this.mapPosition(m), t: 0, r, color: (CLASSES[owner.cls] || {}).color });
+      for (const o of this.units) {
+        if (o.dead || o.side === owner.side) continue;
+        if (this.distanceBetween(o, m) > r) continue;
+        this.hurt(o, dmg, owner, 'shadow');
+        owner._minionDmg = (owner._minionDmg || 0) + dmg;   // 审计口径
+      }
+      owner._skelBlasts = (owner._skelBlasts || 0) + 1;
+    }
+    this.pushEvent((CLASSES[owner.cls] || {}).name + '·亡骸骷髅消散自爆');
+  },
+
   /* 神圣庇佑反炸（惩戒骑）：盾破/到期结算，伤害 = 已吸收量 + 剩余盾额，
      由惩戒骑 10 码内所有敌人均摊 —— 打得越狠炸得越狠。 */
   explodeBlessing(u) {
@@ -1109,6 +1331,9 @@ var Simulation = {
       t.seedVisual = seedSkill ? skillVisualEvent(seed.from, seedSkill) : null;
     }
     if (pay > 0) {
+      /* 灵魂收割（痛苦术评级斩杀位）：目标 <35% 血时结清伤害 ×1.5——
+         评级战场死亡频次高，低血目标收割频率远高于竞技场，斩杀位是身份技。 */
+      if (t.hp / t.maxHp < 0.35) { pay *= 1.5; from._soulHarvest = (from._soulHarvest || 0) + 1; }
       this.hurt(t, pay, from, 'shadow');
       this.fx.push({ kind: 'aoe', ...skillVisualEvent(from, skill), school: 'shadow', x: t.x, y: t.y, ...this.mapPosition(t), t: 0, r: 60, color: '#8B4AE0' });
     }
@@ -1167,6 +1392,10 @@ var Simulation = {
     u.vengT = 0; u.reflectT = 0; u.reflectMul = 0;
     u.sdCount = 0; u.sdArmed = false;   // 突然死亡：复活清零
     u.rampTgt = 0; u.rampStack = 0;     // 摧枯拉朽：复活清零
+    /* 邪DK：重生满层骸骨壁垒重新开窗；滚雪球死亡即清（死亡清零在 kill() 已处理，
+       这里兜底）；疮口/疫病挂在敌人身上，随目标死亡在 applyWound/kill() 里自然清理。 */
+    if (u.boneMax) { u.boneStacks = u.boneMax; u.boneRefillAt = this.t + (u.boneRefill || 10); }
+    u.snowStacks = 0; u.snowT = 0;
     u.wrathT = 0; u.wrathCd = 0;   // wrathMul 是被动值，复活不清
     u.procT = 0; u.procMul = 1; u.silenceT = 0; u.fleeZone = null; u.fleeZoneUntil = 0;
     u.atoneT = 0; u.atoneBy = 0; u.dissolveT = 0;   // 牧师：救赎标记 / 消散自锁
@@ -1345,7 +1574,7 @@ var Simulation = {
         if (slot === 'mobility' && ['charge', 'pull', 'leapstrike'].includes(skill.kind)) target = 'enemy';
         if (slot === 'attacks' || slot === 'burst') {
           target = skill.allyHeal ? 'either' : 'enemy';
-          if (skill.aura || skill.totem || skill.cloneT || skill.groupHot || skill.burstT && !skill.channel || skill.selfHeal || skill.radius) target = 'self';
+          if (skill.aura || skill.totem || skill.cloneT || skill.groupHot || skill.burstT && !skill.channel || skill.selfHeal || skill.radius || skill.scourge) target = 'self';
         }
         if (skill.kind === 'typhoon' || skill.kind === 'leap' || skill.cone || skill.coneHeal) target = 'direction';
         return { id: skill.visualId || (slot === 'attacks' ? slot + ':' + skill.name : slot), slot, skill, target };
@@ -1586,6 +1815,27 @@ var Simulation = {
     if (this.over) return;
     this.t += dt;
 
+    /* 复生（平衡德）：战复结算——2s 施法完成后在德鲁伊身边复活。
+       德鲁伊中途阵亡/目标已被墓地复活则跳过（充能不消耗）。 */
+    if (this._pendingRez && this._pendingRez.length) {
+      for (let i = this._pendingRez.length - 1; i >= 0; i--) {
+        const rz = this._pendingRez[i];
+        if (this.t < rz.at) continue;
+        this._pendingRez.splice(i, 1);
+        const d = rz.by, u = rz.unit;
+        d.rezUntil = 0; d.rezTarget = 0;
+        if (!u.dead || d.dead || d.rezUsed) continue;
+        d.rezUsed = true;
+        const site = this.spawn(u);
+        Object.assign(u, { x: clamp(d.x + 14, 26, this.field.w - 26), y: clamp(d.y + 10, 26, this.field.h - 26) });
+        this.onRespawn(u, site);
+        this.fx.push({ kind: 'rise', x: u.x, y: u.y, ...this.mapPosition(u), t: 0, side: u.side });
+        this.fx.push({ kind: 'heal', x: u.x, y: u.y - 14, ...this.mapPosition(u), t: 0, side: u.side, pct: 1.0, ...skillVisualEvent(d, { name: '复生' }) });
+        this.pushEvent((CLASSES[d.cls] || {}).name + '·复生 · ' + (CLASSES[u.cls] || {}).name + ' 战场复活');
+        d._rezN = (d._rezN || 0) + 1;
+      }
+    }
+
     // 复活波：阿拉希那种「整批一起活」
     if (this.t >= this.nextRespawn) {
       for (const u of this.units) {
@@ -1602,9 +1852,11 @@ var Simulation = {
       this.pushEvent('复活波');
     }
 
+
     // 守点视野 + 物资箱：放在重排之前，指挥官才能按最新警报调人
     // 先算潜行/现形，再让视野、分岗、索敌读到最新的可见性
     this.updateStealth();
+    this.updateAuras();     // 腐风灵气：移速光环 + 邪DK帧级计时（壁垒回充/雪球清零）
     this.updateBattlefieldAlerts();
     this.updateZones(dt);   // 日光术：区域内敌人持续沉默（在 AI 决策前结算）
     this.updateBattlefieldSupplies(dt);
@@ -3857,6 +4109,7 @@ var Simulation = {
     return baseEff * ground * (riding ? EPIC_MOUNT_SPEED : travel) * boosted
       * (u.stealth ? this.stealthOf(u)?.speed ?? 1 : 1)
       * (u.zealSpd && u.hp / u.maxHp < u.zealAt ? 1 + u.zealSpd : 1)   // 狂热圣光：险境移速 +15%
+      * (u._fw ? 1 + u._fw : 1)   // 腐风灵气（邪DK）：自身 +15% / 30 码内队友 +10%，updateAuras 每帧刷新
       * (this.t < u.slowT ? u.slowMul || 0.78 : 1);
   },
 
@@ -4334,11 +4587,34 @@ var Simulation = {
       const b = sk.burst;
       let ok = u.rage >= (b.cost || b.aiResource || 0)
         && (!b.needsPet || this.canCommandPet(u))
-        && (!b.soulburn || sk.attacks.every(a => this.hasOwnDot(t, u, a.name)))
+        && (!b.soulburn || sk.attacks.every(a => this.hasOwnDot(t, u, a.name))
+          || (b.soulHarvest && t && !t.dead && t.hp / t.maxHp < 0.35
+            && sk.attacks.some(a => this.hasOwnDot(t, u, a.name))))
         && (!b.consumeImmolate || this.hasOwnDot(t, u, '献祭'))
         && (!b.selfHeal || u.hp < u.maxHp * 0.80);
       if (ok && b.hotStreak && !this.quickAttack(u, t, b)) ok = false;
       if (ok && b.kind === 'penance') ok = !!t && !t.dead && this.distanceBetween(u, t) <= 20 * YARD;
+      /* 亡骸军团（邪DK）：开在人堆中央、开在病圈里——带病 ≥2 或圈里 ≥4 敌才开；
+         病圈没铺出来就先引爆一发传病再开（Playbook 第一纪律的 AI 落点）。 */
+      if (ok && b.scourge) {
+        let near = 0, diseased = 0;
+        for (const o of this.units) {
+          if (o.dead || o.side === u.side) continue;
+          if (this.distanceBetween(o, t || u) <= (b.radius || 120)) near++;
+          if (this.hasDisease(o)) diseased++;
+        }
+        ok = !!t && !t.dead && (diseased >= 2 || near >= 4);
+      }
+      /* 百发百中（射击猎）：评级集火窗口——目标带猎人印记（信号灯亮了）
+         或正面团战（≥3 敌接战）才开；单挑放空窗浪费 30s CD。 */
+      if (ok && b.trueshot) {
+        let near = 0;
+        for (const o of this.units) {
+          if (o.dead || o.side === u.side) continue;
+          if (this.distanceBetween(o, t || u) <= 16 * YARD) near++;
+        }
+        ok = !!t && !t.dead && (this.t < (t.markT || 0) || near >= 3);
+      }
       if (ok && b.aoe >= 80) {
         let near = 0;
         for (const o of this.units) {
@@ -4429,8 +4705,12 @@ var Simulation = {
     }
     const fury = this.t < (u.frenzyT || 0);
     const costOf = skill => fury && skill.petBite ? 0 : skill.cost || 0;
+    /* 凋零缠绕（邪DK）rangeOnly：目标在近战圈内时不进候选——贴脸让位普攻
+       （移动纪律：空窗贴脸平砍，不站桩丢暗影弹）。 */
+    const d0m = t && !t.dead ? Math.hypot(t.x - u.x, t.y - u.y) : 1e9;
     const ready = list.filter(a => u.rage >= costOf(a) && this.t >= (u.atkCd[a.name] || 0)
-      && (!a.needsPet || this.canCommandPet(u)));
+      && (!a.needsPet || this.canCommandPet(u))
+      && (!a.rangeOnly || d0m > ROLES[u.role].range * 0.9));
     if (!ready.length) return { s: null, burst: false };
     const combo = u.attackCombo;
     const followUp = ready.find(a => this.quickAttack(u, t, a) ||
@@ -4453,10 +4733,10 @@ var Simulation = {
       (a.heatFinisher && u.hotStreakHits > 0 && u.hotStreakTgt === t?.id && u.hotStreakDeaths === t.deaths) ||
       (a.petHaste && u.pet && u.pet.state !== 'dead' && this.t >= (u.pet.hasteUntil || 0)) ||
       (a.dotBonusName && !a.cost && this.hasOwnDot(t, u, a.dotBonusName)) ||
-      /* 神圣风暴：喂神罚标记目标或锥内 ≥2 敌才优先；单目标无标记让位给裁决，
-         否则风暴每轮吃光圣能，裁决一次都打不出来（实测 50 局 0 次）。 */
-      (a.coneLen && this.distanceBetween(u, t) <= a.coneLen
-        && ((t && t.penT > this.t && t.penBy === u) || this.foesNear(u, a.coneLen) >= 2)) ||
+      /* 多重射击（射击猎）：守点弹幕——目标 12 码圈里挤了 ≥2 敌才优先
+         cleave；重炮（瞄准）够得着时让位单发高伤，弹幕是重炮间歇的填充。 */
+      (a.multiCleave && this.foesNear(t, a.aoe) >= 2
+        && (u.rage < 35 || (u.atkCd['瞄准射击'] || 0) > this.t || (CLASSES[u.cls].skills.attacks || []).every(x => x.name !== '瞄准射击'))) ||
       (a.charge && this.t < u.burstT));
     if (specialty) return { s: specialty, burst: false };
 
@@ -4471,10 +4751,24 @@ var Simulation = {
          ②狂野怒火窗口内杀戮命令免消耗 —— 消耗视为 0，和攒资源招并列。 */
       let spend = null;
       for (const a of ready) {
-        if (!a.cost || a.dotPriority || u.rage - costOf(a) < reserve) continue;
+        /* aiReserve：次要耗资源技的保留线（射击猎多重让位瞄准重炮）——
+           资源不够越过保留线就先攒，别被便宜的 spend 吸干。 */
+        if (!a.cost || a.dotPriority || u.rage - costOf(a) < Math.max(reserve, a.aiReserve || 0)) continue;
+        /* 湮疮一击（邪DK）woundGate：疮口 ≥4 层才爆（铺→铺→爆节奏）；
+           目标将死（<35%）时 ≥2 层就爆——残层不浪费，也不为凑层憋能。 */
+        if (a.woundGate && this.woundStacksOf(u, t) < (t && t.hp / t.maxHp < 0.35 ? 2 : 4)) continue;
         if (!spend || a.cost > spend.cost) spend = a;
       }
-      if (spend) return { s: spend, burst: false };
+      if (spend) {
+        /* 贴堆引爆（邪DK第一纪律的 AI 落点）：够得着的带疮目标里，
+           挑汁液圈内邻居最多的那个引爆——伤害+传染双收；
+           就地换目标起手（pick.target），疮口留在旧目标身上 12s 不清。 */
+        if (spend.woundGate) {
+          const bt = this.woundBurstTarget(u, spend);
+          if (bt && bt !== t) return { s: spend, burst: false, target: bt };
+        }
+        return { s: spend, burst: false };
+      }
       /* 填充技的选择：带 aoe 的那条在圈里挤了两个人以上时优先，
          否则挑攒得最多的。坦克靠这一条才会在混战里改成雷霆一击 ——
          只按 gain 排序的话，雷霆一击永远排在盾牌猛击后面，一次都不会用。 */
@@ -4511,6 +4805,7 @@ var Simulation = {
   },
 
   castSelfAttack(u, skill) {
+    if (skill?.name) u['_sk_' + skill.name] = (u['_sk_' + skill.name] || 0) + 1;   // 样板间审计：施放次数
     this.mountCombat(u);
     this.playSkillPose(u, skill);
     this.applyCasterSkill(u, skill);
@@ -4603,6 +4898,15 @@ var Simulation = {
       u.frenzyT = this.t + s.burstT;
       this.fx.push({ kind: 'aura', x: u.x, y: u.y, ...this.mapPosition(u), t: 0.6, r: 40, color: '#D2A679' });
       this.pushEvent((CLASSES[u.cls] || {}).name + '·狂野怒火 · 宠物狂暴');
+    }
+    /* 百发百中（射击猎）：trueshot 窗口内读条全瞬发（instantT 通用通道），
+       伤害 +30% 由通用 burstT/burstMul 窗口结算；_tsDmg 审计窗口内打出的伤害。 */
+    if (s.trueshot) {
+      u.trueshotT = this.t + s.burstT;
+      u.instantT = Math.max(u.instantT || 0, this.t + s.burstT);
+      u._tsUses = (u._tsUses || 0) + 1;
+      this.fx.push({ kind: 'aura', x: u.x, y: u.y, ...this.mapPosition(u), t: 0.8, r: 44, color: '#B9D779' });
+      this.pushEvent((CLASSES[u.cls] || {}).name + '·百发百中 · 爆发窗口 10 秒');
     }
     /* 恶魔变形：临时 +25% 最大生命，窗口结束由 updateUnit 收回 */
     if (s.maxHp && !u.burstMaxHp) {
@@ -4737,6 +5041,9 @@ var Simulation = {
     }
     /* 惩戒骑定罪：命中叠罪印（目标输出 -3%/层），叠满=宣判（行刑清层重计）。 */
     if (!t.dead && !immune && u.sinVal) this.applySinHit(u, t);
+    /* 腐坏疮口（邪DK）：腐噬命中挂 2 层（食尸鬼命中 50% 几率 +1 层走 petBite）。
+       疮口是弹药库：cap 5 / 12s，由湮疮一击当场引爆。 */
+    if (s.wound && !t.dead && !immune) this.applyWound(u, t, s.wound);
     /* 公正审判（审判命中）：软减速 -20% × 4s，不吃硬控递减。 */
     if (s.slow && !immune) {
       t.slowT = Math.max(t.slowT || 0, this.t + this.ccDur(t, s.slow.dur || 4));
@@ -4838,6 +5145,7 @@ var Simulation = {
           /* 刀扇：DoT 也跟着溅射，刺杀的多线流血才成立。
              主目标由上面的 applySkillHit 开头挂，这里补的是周围那些。 */
           if (s.dot && this.t >= (o.immuneT || 0)) this.addDot(o, s, u);
+          if (s.multiCleave) u._multiHits = (u._multiHits || 0) + 1;   // 弹幕审计
           this.hurt(o, dmg * 0.6, u, school);
       }
       if (!chainPts) this.fx.push({ kind: 'aoe', ...skillVisualEvent(u, s), school, x: t.x, y: t.y, ...this.mapPosition(t), t: 0, r: s.aoe, color: cls.color });
@@ -5587,6 +5895,10 @@ var Simulation = {
     if (this.t < (u.sinT || 0) && u.sinStacksN) m *= 1 - (u.sinPct || 0.03) * u.sinStacksN;
     if (u.martyrVal && this.foesNear(u, u.martyrR) >= u.martyrMin) m *= 1 + u.martyrVal;
     if (t && t.sinJudge && this.t < (t.sinT || 0) && u.sinJudgeVal) m *= 1 + u.sinJudgeVal;
+    /* 亡语·滚雪球（邪DK）：每层伤害 +2%（上限 10 层），20s 无新死亡清零。 */
+    if (u.snowVal && u.snowStacks) m *= 1 + u.snowVal * u.snowStacks;
+    /* 骸骨壁垒（邪DK）：每层伤害 +3%（受伤端与消耗在 hurt()）。 */
+    if (u.boneMax && u.boneStacks) m *= 1 + (u.boneVal || 0.03) * u.boneStacks;
     return m;
   },
 
@@ -5786,13 +6098,17 @@ var Simulation = {
     /* 神圣庇佑（惩戒骑）：-30% 受伤 6s + 50% HP 护盾；盾破/到期反炸
        （破盾即时引爆在 hurt 的护盾分支，到期引爆在 updateUnit）。 */
     if (sv.kind === 'blessing') {
-      if (!manual && u.hp / u.maxHp > (sv.at || 0.45)) return false;
+      /* 辟法护罩（邪DK）：霜狼长局阈值放宽（frostpassAt）；noBlast=盾不反炸
+         （与惩戒骑盾破反炸分家）；ccImmune=期间全类型免控。 */
+      const blessAt = this.battlefield === 'frostpass' && sv.frostpassAt ? sv.frostpassAt : (sv.at || 0.45);
+      if (!manual && u.hp / u.maxHp > blessAt) return false;
       this.playSpellPose(u, sv, 'holy');
       u.blessT = this.t + (sv.drT || 6);
       u.blessDRMul = 1 - (sv.dr || 0.30);
       u.shieldHp = Math.max(u.shieldHp, u.maxHp * (sv.shield || 0.50));
       u.shieldT = this.t + (sv.drT || 6);
-      u.blessShield = true;
+      u.blessShield = !sv.noBlast;
+      if (sv.ccImmune) u.ccImmuneT = this.t + sv.ccImmune;
       u.blessAbsorb = 0;
       this.emitSkillEffect(u, sv, 'activate');
       u.survCd = this.t + sv.cd;
@@ -6075,17 +6391,24 @@ var Simulation = {
       let pick = manual ? tgt : null;
       if (tgt && !tgt.dead && this.distanceBetween(u, tgt) <= (sp.range || 140)) pick = tgt;
       else {
-        let bd = Infinity;
+        /* 集火导向（评级战场特色）：优先标「队友正在集火」的目标——
+           印记的价值=全队增伤，标给挨打最多的敌人兑现率最高。 */
+        let bs = -Infinity;
         for (const o of this.units) {
           if (o.dead || o.side === u.side) continue;
           const dd = this.distanceBetween(u, o);
-          if (dd <= (sp.range || 140) && dd < bd) { bd = dd; pick = o; }
+          if (dd > (sp.range || 140)) continue;
+          let allies = 0;
+          for (const f of this.units) if (!f.dead && f.side === u.side && f.tgt === o) allies++;
+          const sc = allies * 300 - dd;
+          if (sc > bs) { bs = sc; pick = o; }
         }
       }
       if (pick) {
         this.recordSkillTravel(u, pick, sp, sp.fxSchool || 'physical');
         pick.markT = this.t + (sp.dur || 6);
         pick.markDmg = sp.dmgTaken || 0.08;
+        u._markN = (u._markN || 0) + 1;
         this.emitSkillEffect(u, sp, 'activate', pick);
         u.suppCd = this.t + sp.cd;
         u.cd = Math.max(u.cd, 0.55);
@@ -6359,7 +6682,7 @@ var Simulation = {
           castT = o; castD = effD;
         }
         if (castT) tct = castT;
-        else if (d <= R && (this.capNodeOf(tgt) || tgt.hp / tgt.maxHp < 0.35)) tct = tgt;
+        else if (d <= R && (this.capNodeOf(tgt) || tgt.hp / tgt.maxHp < 0.35 || tc.looseFear)) tct = tgt;
         /* 范围控制：圈里挤了两个人以上才值得放；或者自己正在开旗、
            哪怕只有一个敌人贴着 —— 那 1.4 秒空窗就是进度。 */
         if (!tct && tc.aoe) {
@@ -6526,6 +6849,8 @@ var Simulation = {
       const to = this.skillTravelPoint(tgt);
       const moved = this.pullTo(u, tgt, mb.pull || 120);
       if (moved > 16 || manual && moved > 0) {
+        u._pulls = (u._pulls || 0) + 1;   // 审计口径：拽人次数
+        if (tgt && (CLASSES[tgt.cls] || {}).skills?.heal) u._pullHealer = (u._pullHealer || 0) + 1;   // 拽的是治疗
         this.playSkillPose(u, mb, tgt);
         this.recordSkillTravel(u, tgt, mb, mb.fxSchool || mb.style || (u.cls === 'survhunter' ? 'physical' : 'shadow'), { to });
         if (mb.dmg && !tgt.dead) {
@@ -6666,6 +6991,7 @@ var Simulation = {
   },
 
   castTactical(u, tgt, s, yaw) {
+    if (s?.name) u['_sk_' + s.name] = (u['_sk_' + s.name] || 0) + 1;   // 样板间审计：施放次数
     if (tgt && !this.canAffect(u, tgt)) return;
     this.mountCombat(u);
     this.playSkillPose(u, s, tgt);
@@ -7022,11 +7348,14 @@ var Simulation = {
     const stealthed = !!u.stealth;                       // 出手前是否在潜行（野性德撕碎：潜行中释放 ×1.5）
     if (u.stealth) this.breakStealth(u, 'attack');   // 出手即现形
     const pick = { ...(requested || this.chooseSkill(u, t)) };
+    if (pick.target && !pick.target.dead) { t = pick.target; u.tgt = t; }
     pick.s = this.prepareAttack(u, t, pick.s);
     if (pick.s?.totem || pick.s?.cloneT) { this.castSelfAttack(u, pick.s); return; }
     /* 惩戒骑专用通道：神罚标记 / 直线风暴不走常规近战命中。 */
     if (pick.s && pick.s.kind === 'penance' && t && !t.dead) { this.castPenance(u, t, pick.s); return; }
     if (pick.s && pick.s.coneLen && t && !t.dead) { this.castConeStorm(u, t, pick.s); return; }
+    /* 邪DK专用通道：湮疮一击当场引爆疮口+汁液传病（亡骸军团走 totem/castSelfAttack 通道）。 */
+    if (pick.s && pick.s.woundBurst && t && !t.dead) { this.castWoundBurst(u, t, pick.s); return; }
     this.playSkillPose(u, pick.s, t, 'weapon');
     /* 灵魂燃烧提前结清施法者自己的持续伤害。 */
     if (pick.s && pick.s.soulburn && t && !t.dead) {
@@ -7173,6 +7502,7 @@ var Simulation = {
       t = best;
     }
     const pick = { ...(requested || this.chooseSkill(u, t)) };
+    if (pick.s?.name) u['_sk_' + pick.s.name] = (u['_sk_' + pick.s.name] || 0) + 1;   // 样板间审计：施放次数
     if (pick.target) t = pick.target;
     pick.s = this.prepareAttack(u, t, pick.s);
     if (pick.s?.totem || pick.s?.cloneT) { this.castSelfAttack(u, pick.s); return; }
@@ -7364,6 +7694,8 @@ var Simulation = {
      没传的按物理处理 —— 平砍、宠物咬、图腾拍击都是物理。 */
   hurt(t, dmg, from, school) {
     if (t.dead) return;
+    /* 百发百中（射击猎）窗口审计：来源处于爆发窗口时累计其窗口伤害。 */
+    if (from && !from.dead && from.trueshotT && this.t < from.trueshotT) from._tsDmg = (from._tsDmg || 0) + dmg;
     if (this.t < (t.immuneT || 0)) return;   // 圣盾术：刀箭直接穿过
     if (this.t < (t.cycloneT || 0)) return;  // 旋风：吹上天免疫一切伤害（DoT tick 也走这里被拦）
     // 武僧/恶魔猎手的闪避：留个飘字，没打中就不算进战
@@ -7402,6 +7734,17 @@ var Simulation = {
     /* 常驻减伤（坚韧一家）：只有数据里填了 key:'pdr' 的被动才有值，
        没填的职业 pDr = 0，行为与改动前完全一致。 */
     if (t.pDr) dmg *= 1 - t.pDr;
+    /* 亡语·滚雪球（邪DK）：每层受伤 -1%（上限 10 层）。 */
+    if (t.snowVal && t.snowStacks) dmg *= 1 - (t.snowDR || 0.01) * t.snowStacks;
+    /* 骸骨壁垒（邪DK）：每层受伤 -3%，按消耗前层数结算；被击消耗 1 层
+       （0.5s 节流——DoT 连跳不剥层，按「每次被攻击命中」的体感走）。 */
+    if (t.boneMax && t.boneStacks > 0 && from && from !== t) {
+      dmg *= 1 - (t.boneVal || 0.03) * t.boneStacks;
+      if (this.t >= (t.boneHurtT || 0)) {
+        t.boneHurtT = this.t + 0.5;
+        t.boneStacks--;
+      }
+    }
     /* 神圣庇佑（惩戒骑）：6 秒窗口 -30% 受伤（护盾另算）。 */
     if (this.t < (t.blessT || 0)) dmg *= (t.blessDRMul || 1);
     /* 殉道之焰（惩戒骑）：被围时受伤 -10%。 */
@@ -7592,6 +7935,7 @@ var Simulation = {
     /* 腐蚀之种：带腐蚀的目标死亡时爆开，给周围敌人挂上剩余腐蚀伤害。 */
     if (u.seedBy && this.t < (u.seedT || 0) && !u.seedBy.dead) {
       const src = u.seedBy;
+      src._seedBursts = (src._seedBursts || 0) + 1;   // 样板间审计：种子死亡爆开
       const pay = src.seedVal || 0.5;
       this.fx.push({ kind: 'aoe', school: 'shadow', x: u.x, y: u.y, ...this.mapPosition(u), t: 0, ...u.seedVisual, r: src.seedR || 50, color: '#8B4AE0' });
       for (const o of this.units) {
@@ -7599,6 +7943,43 @@ var Simulation = {
         if (this.distanceBetween(o, u) > (src.seedR || 50)) continue;
         this.hurt(o, src.atk * 0.45 * pay, src);
         o.dotT = this.t + 8; o.dotDps = src.atk * 0.05 * pay; o.dotFrom = src;
+      }
+    }
+    /* 亡语（邪DK）：①滚雪球——任一单位死亡（双方），全场邪DK 伤害 +2%/受伤 -1%，
+       上限 10 层，20s 无新死亡清零（清零计时在 updateAuras）；
+       ②尸爆——带坏死疫病/腐坏疮口标记的敌人死亡，尸体 15 码爆炸 0.60 全额，炸到的活人挂坏死疫病（二次传染）。
+       不连锁：尸爆炸死的标记尸体不再引爆（_dwBlasting 拦递归链），实测若场面太冷再开。 */
+    for (const o of this.units) {
+      if (o.dead || o.cls !== 'udk' || o.snowVal == null) continue;
+      o.snowStacks = Math.min(o.snowMax || 10, (o.snowStacks || 0) + 1);
+      o.snowT = this.t + (o.snowWindow || 20);
+    }
+    if (!this._dwBlasting) {
+      let bomber = null;
+      if (u.woundBy && this.t < (u.woundT || 0)) bomber = this.unitById(u.woundBy);
+      if (!bomber) {
+        const dot = (u.dots || []).find(d => d.key === '坏死疫病' && d.until > this.t
+          && d.from && !d.from.dead && d.from.cls === 'udk');
+        bomber = dot ? dot.from : null;
+      }
+      if (bomber && !bomber.dead && bomber.cls === 'udk') {
+        this._dwBlasting = true;
+        try {
+          this.fx.push({ kind: 'aoe', school: 'shadow', x: u.x, y: u.y, ...this.mapPosition(u), t: 0, r: bomber.dwR || 30, color: (CLASSES[bomber.cls] || {}).color });
+          for (const o of this.units) {
+            if (o.dead || o.side === bomber.side) continue;
+            if (this.distanceBetween(o, u) > (bomber.dwR || 30)) continue;
+            this.hurt(o, bomber.atk * (bomber.dwVal || 0.60) * INSTANT_BALANCE, bomber, 'shadow');
+            /* 尸爆传染（邪DK v1.9 试验）：炸到的活人挂坏死疫病——尸爆=伤害+二次传染事件，
+               与汁液同口径（0.05/s × 10s，刷新不叠层）。 */
+            if (bomber.dwInfect && !o.dead && this.t >= (o.immuneT || 0)) {
+              this.addDot(o, { name: '坏死疫病', dot: 10, dotMul: 0.05, style: 'shadow', fxSchool: 'shadow' }, bomber);
+              bomber._corpseInfectN = (bomber._corpseInfectN || 0) + 1;
+            }
+          }
+          bomber._corpseBlasts = (bomber._corpseBlasts || 0) + 1;
+          this.pushEvent((CLASSES[bomber.cls] || {}).name + '·亡语尸爆');
+        } finally { this._dwBlasting = false; }
       }
     }
     /* 复仇之怒：附近队友倒下给惩戒骑一层短时增伤。
@@ -7610,6 +7991,23 @@ var Simulation = {
       o.wrathT = this.t + (o.wrathDur || 3);
       o.wrathCd = this.t + (o.wrathCdVal || 6);
       this.fx.push({ kind: 'skill', x: o.x, y: o.y - 18, ...this.mapPosition(o), t: 0, text: '复仇之怒', color: (CLASSES[o.cls] || {}).color });
+    }
+    /* 复生（平衡德）：评级战场唯一的战复。同侧 20 码内存活且有充能的鸟德
+       自动响应——2 秒施法后在德鲁伊身边复活（spawn 同款流程，省去墓地等待）。
+       每局每德 1 充能；德鲁伊在 2s 内阵亡则充能不消耗、目标走正常重生。 */
+    const rezCfg = (CLASSES.bdruid || {}).rez;
+    if (rezCfg) {
+      for (const d of this.units) {
+        if (d.dead || d.cls !== 'bdruid' || d.side !== u.side || d.id === u.id) continue;
+        if (d.rezUsed || d.rezUntil > this.t) continue;
+        if (this.distanceBetween(d, u) > rezCfg.range) continue;
+        d.rezUntil = this.t + rezCfg.delay;          // 施法中标记：期间不再响应第二具尸体
+        d.rezTarget = u.id;
+        (this._pendingRez ||= []).push({ unit: u, by: d, at: this.t + rezCfg.delay });
+        this.fx.push({ kind: 'castStart', school: 'nature', x: d.x, y: d.y, ...this.mapPosition(d), t: 0 });
+        this.pushEvent((CLASSES[d.cls] || {}).name + '·复生 · 施法中（' + (CLASSES[u.cls] || {}).name + '）');
+        break;
+      }
     }
   },
 
@@ -7778,6 +8176,15 @@ var Simulation = {
             from: this.shotTravelOrigin(s), shot: s, style: 'missile', summon: true,
           });
           this.hurt(t, s.dmg, s.from || null, s.school);
+          /* 随从箭矢审计（邪DK骷髅法师）：伤害计入 _minionDmg，
+             食腐口径与战士撕咬同表——命中数/带病命中数。 */
+          if (s.minionAudit && s.from && !s.from.dead) {
+            s.from._minionDmg = (s.from._minionDmg || 0) + s.dmg;
+            if (s.scavAudit) {
+              s.from._scavHits = (s.from._scavHits || 0) + 1;
+              if (this.hasDisease(t)) s.from._scavDiseasedHits = (s.from._scavDiseasedHits || 0) + 1;
+            }
+          }
           this.fx.push({ kind: 'hit', fxClass: s.fxClass, fxSkill: s.fxSkill, school: s.school || s.style,
             x: t.x, y: t.y, ...this.mapPosition(t), t: 0 });
         }

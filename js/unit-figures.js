@@ -21,7 +21,7 @@ const MAX_PARTS = {
   face: 1, maleFace: 1, femaleFace: 1, maleHair: 1, femaleHair: 1, torso: 1, femaleTorso: 1, limb: 10, foot: 4,
   ...WING_PARTS,
   ...MOUTH_PARTS,
-  gearPlate: 28, gearArc: 26, gearRing: 24, gearEdge: 30, gearHook: 12, gearHookLeft: 8, gearKite: 20, gearPennon: 12, ring: 1,
+  gearPlate: 28, gearArc: 26, gearRing: 24, gearEdge: 34, gearHook: 12, gearHookLeft: 8, gearKite: 20, gearPennon: 12, ring: 1,
 };
 const BODY_SHAPES = Object.keys(MAX_PARTS).filter(shape => shape !== 'ring');
 const SPIRIT_SHAPES = new Set(['block', 'head', 'taper', 'limb', 'foot', 'muzzleUpper', 'muzzleLower']);
@@ -761,6 +761,63 @@ export class UnitFigures {
     }
   }
 
+  /* 骷髅军团（邪DK亡骸军团）：战士（骨身+锈剑+阵营破布）与法师（紫袍+法杖+暗影珠）分型。
+     同狼魂一样走 spirit 半透明材质——随从是「亡者」，不是实体单位。 */
+  drawSkeletonPack(totem, time, elevationAt, canSee) {
+    const bone = 0xE8E4D8;
+    const metal = 0x6E6E78;
+    const team = TEAM[totem.side];
+    this.hitFlash = 0;
+    this.shade = 1;
+    for (const wolf of totem.members) {
+      if (canSee && !canSee(wolf)) continue;
+      const mage = wolf.skelKind === 'mage';
+      const phase = time * 15 + wolf.id;
+      const lunge = companionLunge(time - wolf.strike?.time);
+      const yaw = lunge ? wolf.strike.yaw : wolf.yaw;
+      const x = wolf.x + Math.sin(yaw) * lunge * 5;
+      const z = wolf.y + Math.cos(yaw) * lunge * 5;
+      const swing = wolf.moving ? Math.sin(phase) * 0.5 : 0;
+      this.root.position.set(x, elevationAt(wolf.x, wolf.y, wolf) + lunge * 3 + Math.sin(phase * 0.22) * 0.7, z);
+      this.root.rotation.set(-lunge * 0.16, yaw, 0, 'YXZ');
+      this.root.scale.setScalar(mage ? 0.62 : 0.7);
+      this.root.updateMatrix();
+      const body = this.root.matrix;
+      const batch = this.spirit;
+      const robe = mage ? 0x8E6CC8 : bone;
+      /* 双腿：走路交叉摆动 */
+      this.drawPart(batch, body, 'taper', bone, -2.2, 6, 0, 1.7, 9.5, 1.7, swing);
+      this.drawPart(batch, body, 'taper', bone, 2.2, 6, 0, 1.7, 9.5, 1.7, -swing);
+      /* 骨盆 + 脊柱 */
+      this.drawPart(batch, body, 'block', bone, 0, 11.5, 0, 5.4, 2.4, 3.2);
+      this.drawPart(batch, body, 'taper', bone, 0, 16, -0.4, 1.7, 7.5, 1.7);
+      /* 胸腔：法师罩紫袍，战士露肋骨（两节窄块留缝隙） */
+      if (mage) {
+        this.drawPart(batch, body, 'block', robe, 0, 18.5, 0.4, 8.4, 8.5, 5.2);
+      } else {
+        this.drawPart(batch, body, 'block', bone, 0, 20.2, 0, 7.4, 2.1, 4.4);
+        this.drawPart(batch, body, 'block', bone, 0, 17.2, 0, 6.4, 1.7, 3.9);
+      }
+      /* 双臂：与腿反相摆动 */
+      this.drawPart(batch, body, 'taper', bone, -4.6, 17.5, 0.5, 1.5, 8, 1.5, -swing, -0.12);
+      this.drawPart(batch, body, 'taper', bone, 4.6, 17.5, 0.5, 1.5, 8, 1.5, swing, 0.12);
+      /* 头骨 + 下颌 */
+      this.drawPart(batch, body, 'head', bone, 0, 25.5, 0.6, 4.6, 4.6, 4.6);
+      this.drawPart(batch, body, 'block', bone, 0, 22.6, 2.2, 2.8, 1.2, 1.4);
+      /* 阵营标识：肩上破布 */
+      this.drawPart(batch, body, 'block', team, 0, 23.3, -1.6, 5.6, 1.4, 3.4);
+      if (mage) {
+        /* 法师：右手拄法杖，杖头暗影珠 */
+        this.drawPart(batch, body, 'taper', 0x54406E, 5.6, 16, 1.2, 1.1, 18, 1.1, 0, 0.06);
+        this.drawPart(batch, body, 'head', 0xB08CD8, 6.8, 25.5, 1.2, 2.2, 2.2, 2.2);
+      } else {
+        /* 战士：右手锈剑（挥砍时随 lunge 前倾） */
+        this.drawPart(batch, body, 'block', metal, 5.4, 16.5, 6.2, 1.0, 1.6, 11, -0.18 - lunge * 0.5);
+        this.drawPart(batch, body, 'block', metal, 5.4, 15.6, 1.6, 2.6, 0.9, 1.2);
+      }
+    }
+  }
+
   drawClones(unit, state, time, elevationAt, outfit) {
     const { color, scale } = this.summonFor(unit.cls, 'clones');
     const fire = new THREE.Color(color ?? '#75d4b0').lerp(new THREE.Color('#ff9b66'), 0.68);
@@ -785,8 +842,10 @@ export class UnitFigures {
 
   sync(units, time, elevationAt, totems = [], chaseUnit = null, chaseLift = 0, detailView) {
     const wolfPacks = totems.filter(totem => totem.kind === 'wolves' && totem.hp > 0 && time < totem.until);
+    const scourgePacks = totems.filter(totem => totem.kind === 'scourge' && totem.hp > 0 && time < totem.until);
     const cloneCount = units.filter(unit => !unit.dead && time < unit.cloneT).length;
-    const capacity = units.length + (wolfPacks.length + cloneCount) * 2;
+    const capacity = units.length + (wolfPacks.length + cloneCount) * 2
+      + scourgePacks.reduce((total, pack) => total + pack.members.length, 0);
     if (capacity > this.capacity) this.configureBatches(Math.max(capacity, this.capacity * 2));
     for (const mesh of this.meshes) mesh.count = 0;
     const active = new Set(units);
@@ -874,6 +933,7 @@ export class UnitFigures {
       this.updateRangeRings(view, unit, floor, time);
     }
     for (const pack of wolfPacks) this.drawWolfPack(pack, time, elevationAt, detailView?.canSee);
+    for (const pack of scourgePacks) this.drawSkeletonPack(pack, time, elevationAt, detailView?.canSee);
     for (const mesh of this.meshes) {
       mesh.visible = mesh.count > 0;
       if (!mesh.visible) continue;
