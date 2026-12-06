@@ -64,11 +64,12 @@ export function createModelPreview(panel) {
     controls.update();
   }
 
-  function showUnit(cls, settings, action, equipment, fitting) {
+  function showUnit(cls, settings, action, equipment, fitting, modelGender) {
     if (unit?.cls !== cls) {
       unit = { id: 1, cls, role: CLASSES[cls].role, side: 'p', x: 0, y: 0, castStyle: previewHandGlowSchool(cls) };
     }
     unit.cloneT = 0;
+    unit.modelGender = modelGender;
     appearance = settings;
     outfit = equipment;
     unit.mounted = action === 'ride';
@@ -126,10 +127,10 @@ export function createModelPreview(panel) {
   }
   requestAnimationFrame(frame);
   return {
-    update(cls, settings, action, { equipment, fitting = false } = {}) {
+    update(cls, settings, action, { equipment, fitting = false, modelGender } = {}) {
       clearSummon();
       renderer.domElement.setAttribute('aria-label', '角色模型预览');
-      showUnit(cls, settings, action, equipment, fitting);
+      showUnit(cls, settings, action, equipment, fitting, modelGender);
     },
     updateSummon(cls, id, settings) {
       const { scale, color } = settings;

@@ -33,7 +33,7 @@
   font-size:16px;
 }
 
-#character-touch, .touch-targets, #character-jump, #battle-info-open{display:none}
+#character-touch, #camera-stick, .touch-targets, #character-jump, #battle-info-open{display:none}
 #battle-info{
   position:fixed;
   inset:auto var(--battle-right) var(--battle-bottom) var(--battle-left);
@@ -261,6 +261,7 @@ body:has(>.wrap[data-training]){overflow:hidden}
   #battle-info-open{display:block}
   .wrap[data-controlled] #battle-info-open{display:none}
   .camera-actions button{min-width:44px; min-height:44px; touch-action:manipulation}
+  .camera-pan:not([hidden]){display:none}
 
   .wrap[data-chase] .top{top:var(--battle-top); max-width:calc(100% - var(--battle-left) - var(--battle-right))}
   .wrap[data-chase] #chase-hud{top:calc(var(--battle-top) + 37px); left:var(--battle-left); right:var(--battle-right)}
@@ -275,7 +276,7 @@ body:has(>.wrap[data-training]){overflow:hidden}
     bottom:var(--battle-bottom);
     pointer-events:auto;
   }
-  #character-stick{
+  #character-stick, #camera-stick:not([hidden]){
     display:grid;
     place-items:center;
     width:clamp(92px, min(28vw, 28dvh), 122px);
@@ -286,6 +287,7 @@ body:has(>.wrap[data-training]){overflow:hidden}
     box-shadow:0 3px 12px #0009, inset 0 0 0 4px #1220188c;
     touch-action:none;
   }
+  #camera-stick:not([hidden]){width:clamp(82px, min(25vw, 25dvh), 110px)}
   .stick-thumb{
     width:38%;
     aspect-ratio:1;
@@ -295,7 +297,7 @@ body:has(>.wrap[data-training]){overflow:hidden}
     transform:translate(var(--stick-x, 0px), var(--stick-y, 0px));
     pointer-events:none;
   }
-  #character-stick.engaged .stick-thumb{background:#b99955; box-shadow:0 0 12px #e6bf6b55}
+  :is(#character-stick,#camera-stick).engaged .stick-thumb{background:#b99955; box-shadow:0 0 12px #e6bf6b55}
 
   .wrap[data-chase] #character-panel:not([hidden]){
     position:absolute;

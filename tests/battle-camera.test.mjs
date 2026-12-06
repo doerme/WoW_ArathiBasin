@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { BoxGeometry, Group, InstancedMesh, Matrix4, Mesh, MeshBasicMaterial, PerspectiveCamera, PlaneGeometry, Vector3 } from '../lib/three/three.module.min.js';
 import { BattleCamera } from '../js/battle-camera.js';
+import { cameraFootprint, minimapPoint } from '../js/battle-minimap.js';
 import { CameraOcclusion } from '../js/camera-occlusion.js';
 
 const DIRECTIONS = [
@@ -33,18 +34,31 @@ function makeButton(cameraPan) {
 function setup() {
   const win = new EventTarget();
   let hitButton;
+  let modal = false;
   const doc = Object.assign(new EventTarget(), {
     defaultView: win,
-    querySelector: () => null,
+    querySelector: () => modal ? {} : null,
     elementFromPoint: () => hitButton,
+  });
+  const canvas = Object.assign(new EventTarget(), {
+    ownerDocument: doc,
+    getBoundingClientRect: () => ({ left: 0, right: 600, top: 0, bottom: 400 }),
   });
   const buttons = Object.fromEntries(DIRECTIONS.map(([direction]) => [direction, makeButton(direction)]));
   const pad = Object.assign(new EventTarget(), {
     ownerDocument: doc,
     querySelectorAll: () => Object.values(buttons),
   });
+  const stick = Object.assign(makeButton(), {
+    ownerDocument: doc,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 100 }),
+    classList: new Set(),
+    style: { setProperty() {}, removeProperty() {} },
+  });
+  stick.classList.remove = name => stick.classList.delete(name);
   const container = Object.assign(new EventTarget(), { ownerDocument: doc });
   const controls = Object.assign(new EventTarget(), {
+    domElement: canvas,
     target: new Vector3(1000, 0, 1000),
     minDistance: 300,
     enabled: true,
@@ -56,12 +70,12 @@ function setup() {
     camera.lookAt(controls.target);
   }
   rotate(0, 400);
-  const rig = new BattleCamera(camera, controls, container, pad);
-  const sim = { groundAt: () => 0, elevationAt: () => 0, unitById: () => null };
+  const rig = new BattleCamera(camera, controls, container, pad, stick);
+  const sim = { field: { w: 2000, h: 2000 }, groundAt: () => 0, elevationAt: () => 0, unitById: () => null };
 
-  function tick() {
+  function tick(options) {
     const previousTarget = controls.target.clone();
-    rig.update(FRAME_SECONDS, sim, 2000, 2000);
+    rig.update(FRAME_SECONDS, sim, 2000, 2000, 1, options);
     return controls.target.clone().sub(previousTarget);
   }
 
@@ -76,7 +90,22 @@ function setup() {
     dispatch(button, 'click', { detail: 1 });
   }
 
-  return { win, buttons, container, camera, controls, rig, sim, rotate, tick, press, release };
+  function point(properties, type = 'pointermove') {
+    hitButton = canvas;
+    dispatch(canvas, type, { pointerType: 'mouse', buttons: 0, clientX: 598, clientY: 200, ...properties });
+  }
+
+  return { win, buttons, canvas, container, camera, controls, doc, rig, sim, stick, rotate, tick, press, release, point,
+    setModal(value) { modal = value; } };
+}
+
+function setupIdleFollow() {
+  const view = setup();
+  const ally = { id: 1, x: 1005, y: 1018, side: 'p', deaths: 0 };
+  view.sim.units = [ally];
+  view.sim.unitById = id => view.sim.units.find(unit => unit.id === id);
+  const frame = (now, options) => view.tick({ now, allowIdleFollow: true, ...options });
+  return { ...view, ally, frame };
 }
 
 function assertPan(delta, [x, z], distance, action) {
@@ -138,6 +167,194 @@ test('键盘或辅助技术激活按钮时也按视角移动一步', () => {
   dispatch(buttons.right, 'click', { detail: 0 });
   assertPan(tick(), [0, 1], TAP_DISTANCE, '激活向右按钮');
   assertPan(tick(), [0, 0], 0, '一次激活后的下一帧');
+});
+
+test('自由镜头靠边时按当前朝向平移，拖拽、覆盖、离焦和模态框停止边缘移动', () => {
+  const { win, doc, point, rotate, setModal, tick } = setup();
+  point({ clientY: 1 });
+  assertPan(tick(), [Math.SQRT1_2, -Math.SQRT1_2], FRAME_DISTANCE, '角落沿对角线平移');
+  rotate(-400, 0);
+  point();
+  assertPan(tick(), [0, 1], FRAME_DISTANCE, '旋转后仍按屏幕右侧移动');
+
+  point({ buttons: 2 }, 'pointerdown');
+  point({ buttons: 2 });
+  assertPan(tick(), [0, 0], 0, '拖拽中');
+  point({ pointerType: 'touch' });
+  assertPan(tick(), [0, 0], 0, '触屏扫到画布边缘');
+  point();
+  const hitTest = doc.elementFromPoint;
+  doc.elementFromPoint = () => ({ id: 'battle-minimap' });
+  assertPan(tick(), [0, 0], 0, '鼠标上方出现覆盖控件');
+  doc.elementFromPoint = hitTest;
+  point();
+  setModal(true);
+  assertPan(tick(), [0, 0], 0, '打开模态框');
+  setModal(false);
+  assertPan(tick(), [0, 0], 0, '关闭模态框后不会恢复旧的边缘移动');
+  point();
+  dispatch(win, 'blur');
+  assertPan(tick(), [0, 0], 0, '窗口失焦');
+});
+
+test('六秒后锁定离画布中心最近的可见友军，保持镜头距离和方向', () => {
+  const { rig, sim, ally, controls, camera, frame } = setupIdleFollow();
+  const farther = { ...ally, id: 2, x: 1090 };
+  sim.units.unshift(farther, { ...ally, id: 3, x: 1000, side: 'e' }, { ...ally, id: 4, x: 1000, dead: true },
+    { ...ally, id: 5, x: 1000, npc: true }, { ...ally, id: 6, x: 1000, pendingEntry: true }, { ...ally, id: 7, x: 1860 },
+    { ...ally, id: 8, x: 1000 });
+  const options = { canSee: unit => unit.id !== 8 };
+  const offset = camera.position.clone().sub(controls.target);
+  frame(100, options);
+  frame(6099, options);
+  assert.equal(rig.followedUnitId, null);
+  frame(6100, options);
+  assert.equal(rig.viewMode, 'auto-follow');
+  assert.equal(rig.followedUnitId, ally.id);
+  const before = controls.target.x;
+  ally.x += 130;
+  farther.x = before;
+  frame(6116, options);
+  assert.equal(rig.followedUnitId, ally.id);
+  assert.ok(controls.target.x > before);
+  assert.ok(camera.position.clone().sub(controls.target).distanceTo(offset) < 1e-9);
+});
+
+test('持续操作和主动取景阻止跟随，手动拖动后重新计满六秒', () => {
+  const { rig, frame, controls, win, sim, ally, setModal } = setupIdleFollow();
+  frame(0);
+  dispatch(controls, 'start');
+  frame(7000);
+  assert.equal(rig.viewMode, 'free');
+  dispatch(controls, 'end');
+  frame(7016);
+  frame(13016);
+  assert.equal(rig.followedUnitId, ally.id);
+  dispatch(controls, 'start');
+  assert.equal(rig.followedUnitId, null);
+  dispatch(controls, 'end');
+  frame(14000, { minimapDragging: true });
+  frame(21000, { minimapDragging: true });
+  assert.equal(rig.viewMode, 'free');
+  frame(21100);
+  setModal(true);
+  frame(29000);
+  setModal(false);
+  frame(29016);
+  frame(35015);
+  assert.equal(rig.viewMode, 'free');
+  frame(35016);
+  assert.equal(rig.viewMode, 'auto-follow');
+  dispatch(win, 'blur');
+  assert.equal(rig.viewMode, 'free');
+  rig.setTacticalView(false);
+  frame(36000);
+  dispatch(win, 'keydown', { code: 'KeyW' });
+  frame(36016);
+  dispatch(win, 'keyup', { code: 'KeyW' });
+  frame(43000);
+  frame(50000);
+  assert.equal(rig.viewMode, 'free');
+  rig.centerOn(sim, ally.x, ally.y);
+  frame(50100);
+  frame(56100);
+  assert.equal(rig.followedUnitId, ally.id);
+  frame(56116, { allowIdleFollow: false });
+  assert.equal(rig.followedUnitId, null);
+});
+
+test('鼠标移到画布边缘解除自动跟随，并持续平移至鼠标离开', () => {
+  const { rig, frame, point } = setupIdleFollow();
+  frame(0);
+  frame(6000);
+  assert.equal(rig.viewMode, 'auto-follow');
+  point();
+  assert.ok(frame(6016).x > 0);
+  assert.equal(rig.viewMode, 'free');
+  assert.ok(frame(6032).x > 0);
+  point({}, 'pointerleave');
+  assert.equal(frame(6048).lengthSq(), 0);
+});
+
+test('摇杆松手或取消后立即停住，位移按当前镜头方向和推杆幅度计算', () => {
+  const { rig, stick, rotate, frame } = setupIdleFollow();
+  const finger = (type, clientX, clientY) => dispatch(stick, type, { button: 0, pointerId: 1, clientX, clientY });
+  frame(0);
+  frame(6000);
+  assert.equal(rig.viewMode, 'auto-follow');
+  finger('pointerdown', 51, 50);
+  assert.equal(rig.viewMode, 'free');
+  assertPan(frame(14000), [0, 0], 0, '死区内持续按下');
+  assert.equal(rig.viewMode, 'free');
+  rotate(0, 400);
+  finger('pointermove', 67.5, 50);
+  assertPan(frame(14016), [1, 0], FRAME_DISTANCE * (0.5 - 0.15) / 0.85, '半幅向右');
+  rotate(-400, 0);
+  finger('pointermove', 19, 19);
+  assertPan(frame(14032), [Math.SQRT1_2, -Math.SQRT1_2], FRAME_DISTANCE, '旋转后满幅斜向');
+  finger('pointercancel', 19, 19);
+  assert.equal(stick.hasPointerCapture(1), false);
+  assert.equal(stick.classList.has('engaged'), false);
+  assertPan(frame(14048), [0, 0], 0, '取消后停住');
+});
+
+test('没有可见目标时留在原位，目标复活或失去可见性后解除跟随', () => {
+  const { rig, ally, frame } = setupIdleFollow();
+  const initialX = ally.x;
+  ally.x = 1900;
+  frame(0);
+  frame(6000);
+  assert.equal(rig.viewMode, 'free');
+  ally.x = initialX;
+  frame(6250);
+  assert.equal(rig.followedUnitId, ally.id);
+  ally.deaths++;
+  frame(6266);
+  assert.equal(rig.followedUnitId, null);
+  frame(6282);
+  frame(12282);
+  assert.equal(rig.followedUnitId, ally.id);
+  frame(12298, { canSee: () => false });
+  assert.equal(rig.followedUnitId, null);
+});
+
+test('定位从全图恢复战术镜头，自由镜头定位保留方向和距离并限制在场地内', () => {
+  const { camera, controls, rig, sim, rotate } = setup();
+  sim.groundAt = (x, z) => x / 100 + z / 50;
+  rig.centerOn(sim, 340, 680, { elevation: 55 });
+  assert.deepEqual(controls.target.toArray(), [340, 55, 680]);
+  assert.ok(Math.abs(camera.position.distanceTo(controls.target) - 780) < 1e-9);
+  assert.equal(camera.position.x, controls.target.x);
+  assert.ok(camera.position.z > controls.target.z);
+  assert.equal(rig.fitOnResize, false);
+
+  rotate(-400, 0);
+  const offset = camera.position.clone().sub(controls.target);
+  rig.centerOn(sim, -20, 2240);
+  assert.deepEqual(controls.target.toArray(), [0, 40, 2000]);
+  assert.deepEqual(camera.position.clone().sub(controls.target).toArray(), offset.toArray());
+});
+
+test('小地图以真实比例映射宽高并截取镜头视锥的地面轮廓', () => {
+  const rect = { left: 10, top: 20, width: 80, height: 160 };
+  const field = { w: 1500, h: 3000 };
+  assert.deepEqual(minimapPoint(rect, field, 50, 60), { x: 750, z: 750 });
+  assert.deepEqual(minimapPoint(rect, field, 2, 220), { x: 0, z: 3000 });
+
+  const camera = new PerspectiveCamera(46, 1.4, 10, 2500);
+  camera.position.set(660, 640, 1250);
+  camera.lookAt(1000, 0, 1000);
+  let points = cameraFootprint(camera, 0);
+  assert.equal(points.length, 4);
+  for (const point of points) {
+    assert.ok(Math.abs(point.y) < 1e-8);
+    const screen = point.clone().project(camera);
+    assert.ok(Math.abs(Math.abs(screen.x) - 1) < 1e-8);
+    assert.ok(Math.abs(Math.abs(screen.y) - 1) < 1e-8);
+  }
+  camera.lookAt(0, 625, 0);
+  points = cameraFootprint(camera, 0);
+  assert.ok(points.length >= 3 && points.every(point => Number.isFinite(point.x) && Number.isFinite(point.z)));
 });
 
 test('背后视角使用独立镜头，切换后仍跟随同一单位并恢复平移', () => {

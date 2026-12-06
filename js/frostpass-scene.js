@@ -2472,6 +2472,7 @@ function observeBuildings(view, buildings) {
     },
     clearCutaway,
     track(sim) {
+      if (view.battleCamera.isAutoFollowView) return;
       const unit = view.followedUnitId === null ? null : sim.unitById(view.followedUnitId);
       if (!unit) {
         if (automatic) clearCutaway();

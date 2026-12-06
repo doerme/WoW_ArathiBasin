@@ -1,19 +1,22 @@
 
 import { Color, MathUtils, Object3D, Vector3 } from '../lib/three/three.module.min.js';
 import { gearPalette } from './gear-parts.js';
-import { drawDracthyr, dracthyrSkin } from './unit-forms.js';
+import { drawDracthyr, dracthyrSkin, isHumanForm } from './unit-forms.js';
 import {
   drawChestArmor, drawCloak, drawGlove, drawHeldWeapon, drawHelmet, drawLegArmor, drawPauldron,
 } from './unit-wearables.js';
 
-const FACE = 0xdab389;
+const FACE = 0xc69777;
+const DEMON_FACE = 0x675a70;
+const HAIR = 0x3e3028;
+const CHESTNUT = 0x513629;
 const LEATHER = 0x514131;
 const BELT = 0x76604a;
 const DOWN = new Vector3(0, -1, 0);
 const EMPTY_OUTFIT = {};
 
 export function isWearableForm(form) {
-  return form === 'humanoid' || form === 'robe' || form === 'dracthyr';
+  return isHumanForm(form) || form === 'dracthyr';
 }
 
 export class BipedPose {
@@ -82,20 +85,40 @@ export class BipedPose {
   }
 }
 
-function drawHumanCore(rig, batch, body, head, width, color, wearingHelmet, team, face = FACE) {
-  rig.drawPart(batch, body, 'panel', color, 0, 19.4, 0, width, 7.7, 5.85, 0.06);
-  rig.drawPart(batch, body, 'panel', color, 0, 21.65, 0.04, width * 1.04, 2.2, 4.94, 0.03);
-  rig.drawPart(batch, body, 'panel', color, 0, 14.15, 0, width * 0.78, 4.0, 4.7, -0.06);
-  rig.drawPart(batch, body, 'panel', LEATHER, 0, 11.9, 0, width * 0.81, 1.48, 5.25);
-  rig.drawPart(batch, body, 'panel', team, 0, 12.04, 2.71, 1.62, 0.95, 0.36);
-  rig.drawPart(batch, body, 'taper', face, 0, 23.58, 0.17, 1.34, 2.3, 1.36);
-  rig.drawPart(batch, head, 'head', face, 0, 0, 0.10, 2.33, 2.67, 2.0);
-  rig.drawPart(batch, head, 'panel', face, 0, -0.84, 0.45, 3.25, 1.67, 3.0);
-  rig.drawPart(batch, head, 'head', face, 0, -0.06, 1.91, 0.54, 0.65, 0.58);
+function drawHumanCore(rig, batch, body, head, width, color, coveredHead, team, face, female) {
+  const hair = female ? CHESTNUT : HAIR;
+  rig.drawPart(batch, body, female ? 'femaleTorso' : 'torso', color, 0, 17.53, 0, width, 13.7, female ? 6.10 : 6.4);
+  rig.drawPart(batch, body, 'head', LEATHER, 0, 12.88, 0.12, width * 0.52, 0.72, female ? 3.16 : 3.28);
+  rig.drawPart(batch, body, 'panel', team, 0, 12.9, female ? 2.87 : 2.99, 1.42, 0.78, 0.31);
+  rig.drawPart(batch, body, 'head', face, 0, 24.03, 0.13, female ? 1.22 : 1.39, 2.04, 1.43, 0.10);
+  rig.drawPart(batch, head, female ? 'femaleFace' : 'face', face, 0, 0, 0.02,
+    female ? 3.92 : 4.15, 4.94, female ? 3.85 : 3.95);
+  rig.drawPart(batch, head, 'head', 0x89574d, 0, -1.25, female ? 1.92 : 1.98, female ? 0.46 : 0.49, 0.074, 0.13);
   for (const side of [-1, 1]) {
-    rig.drawPart(batch, head, 'block', 0x3c332b, side * 0.83, 0.44, 1.58, 0.49, 0.2, 0.29);
+    const x = side * (female ? 0.74 : 0.78);
+    const eyeZ = female ? 1.75 : 1.80;
+    rig.drawPart(batch, head, 'head', hair, x, 0.32, eyeZ, 0.49, 0.15, 0.17, 0, side * 0.08);
+    if (rig.equipmentDetail) {
+      rig.drawPart(batch, head, 'head', 0xd6c6b5, x, 0.30, eyeZ + 0.10, 0.33, 0.091, 0.084);
+      rig.drawPart(batch, head, 'head', 0x57564c, x, 0.30, eyeZ + 0.17, 0.115, 0.091, 0.047);
+    }
+    rig.drawPart(batch, head, 'head', hair, x, 0.63, eyeZ + 0.04,
+      female ? 0.49 : 0.53, female ? 0.072 : 0.10, 0.13, 0, side * 0.11);
+    if (!coveredHead) rig.drawPart(batch, head, 'head', face, side * (female ? 1.76 : 1.85), -0.10, -0.12, 0.40, 0.73, 0.44);
   }
-  if (!wearingHelmet) rig.drawPart(batch, head, 'head', LEATHER, 0, 0.77, -0.3, 2.37, 2.53, 2.06);
+  if (!coveredHead) {
+    if (female) {
+      rig.drawPart(batch, head, 'femaleHair', hair, 0, 0, 0, 1, 1, 1);
+    } else {
+      rig.drawPart(batch, head, 'head', hair, 0.02, 1.22, -0.45, 2.37, 1.77, 2.40, -0.30, 0.10);
+      rig.drawPart(batch, head, 'head', hair, 0, 0.48, -0.88, 2.32, 1.59, 1.77);
+    }
+  }
+  if (female) {
+    rig.drawPart(batch, head, 'head', hair, 1.17, -0.46, -1.61, 0.95, 1.05, 0.75, 0, 0.30);
+    rig.drawPart(batch, head, 'head', hair, 1.61, -2.12, -1.80, 0.78, 1.77, 0.74, 0.22, 0.27);
+    rig.drawPart(batch, head, 'head', hair, 1.99, -3.52, -2.24, 0.58, 1.31, 0.68, 0.27, 0.19);
+  }
 }
 
 function drawDemonFeatures(rig, batch, head, stride, casting, color) {
@@ -104,7 +127,7 @@ function drawDemonFeatures(rig, batch, head, stride, casting, color) {
   for (const side of [-1, 1]) {
     rig.drawPart(batch, head, 'taper', horn, side * 1.81, 3.22, -0.37, 1.48, 4.45, 1.4, -0.41, -side * 0.44);
     rig.drawPart(batch, head, 'blade', color, side * 3.17, 5.75, -1.55, 1.05, 3.82, 0.74, -0.52, -side * 0.63);
-    rig.drawPart(batch, head, 'block', color, side * 0.83, 0.46, 1.73, 0.57, 0.26, 0.22);
+    rig.drawPart(batch, head, 'head', color, side * 0.78, 0.31, 1.94, 0.48, 0.17, 0.14);
     const wing = rig.setPivot(side * 2.6, 20.5, -3.1, -0.34 - Number(casting) * 0.29, -side * (0.36 + stride * 0.07));
     rig.drawPart(batch, wing, 'blade', membrane, side * 7.2, 2.7, -0.6, 8.3, 17.4, 1.2, 0.42, side * 0.75);
     rig.drawPart(batch, wing, 'blade', membrane, side * 5.5, -3.1, -1.6, 6.5, 12.6, 1.1, 0.25, -side * 0.38);
@@ -132,13 +155,14 @@ function drawRobe(rig, batch, root, side, width, item, clothing, stride, mounted
   }
 }
 
-function drawLeg(rig, batch, pose, root, side, stride, mounted, eatingTime, width, clothing, skin, outfit, robe) {
+function drawLeg(rig, batch, pose, root, side, stride, mounted, eatingTime, width, clothing, skin, outfit, robe, female) {
   const dragon = Boolean(skin);
   const sitting = eatingTime > 0;
   const swing = mounted ? -0.62 : sitting ? (dragon ? -0.8 : -1.45) : side * stride * 0.43;
   const kneePitch = mounted ? 0.83 : sitting ? (dragon ? 0.6 : 0.83) : Math.max(0, side * -stride) * 0.53;
   const hipHeight = dragon ? 11.5 : 11.8;
-  const hipX = dragon ? 2.2 : mounted ? 5.05 : width * 0.23;
+  const hipX = dragon ? 2.2 : mounted ? 5.05 : width * (female ? 0.26 : 0.23);
+  const legBuild = female ? 0.93 : 1;
   const thigh = dragon ? 4.1 : 5.08;
   const shin = dragon ? 4.3 : 4.63;
   const hip = pose.place('hip', root, side * hipX, hipHeight, 0, swing, mounted ? side * 0.22 : 0);
@@ -147,12 +171,15 @@ function drawLeg(rig, batch, pose, root, side, stride, mounted, eatingTime, widt
   const legColor = dragon ? skin.scale : trousers;
   const shinColor = dragon ? skin.scaleDark : trousers;
   if (!robe || sitting || mounted) {
-    rig.drawPart(batch, hip, 'panel', legColor, 0, -thigh * 0.43, 0, dragon ? 2.65 : 3.4, thigh + 0.38, dragon ? 2.43 : 3.55);
+    rig.drawPart(batch, hip, 'limb', legColor, 0, -thigh * 0.42, 0,
+      dragon ? 2.65 : 3.62 * legBuild, thigh + 1.45, dragon ? 2.65 : 3.85 * legBuild);
+    rig.drawPart(batch, knee, 'head', shinColor, 0, -0.03, 0.04,
+      dragon ? 0.96 : 1.22 * legBuild, 0.94, dragon ? 1.11 : 1.29 * legBuild);
   }
-  rig.drawPart(batch, knee, 'panel', shinColor, 0, -shin * 0.42, 0.23,
-    dragon ? 1.97 : 2.72, shin + 0.1, dragon ? 2.16 : 2.94, dragon ? 0.24 : 0);
-  rig.drawPart(batch, knee, 'panel', dragon ? skin.scaleDark : LEATHER, 0, -shin - 0.65, 0.86,
-    dragon ? 1.85 : 2.92, dragon ? 1.46 : 2.4, dragon ? 3.1 : 3.8, mounted ? -0.16 : 0);
+  rig.drawPart(batch, knee, 'limb', shinColor, 0, -shin * 0.44, 0.12,
+    dragon ? 2.34 : 2.91 * legBuild, shin + 0.92, dragon ? 2.51 : 3.02 * legBuild, dragon ? 0.19 : 0);
+  rig.drawPart(batch, knee, 'foot', dragon ? skin.scaleDark : LEATHER, 0, -shin - (dragon ? 0.58 : 0.82), 0.91,
+    dragon ? 2.18 : 2.72 * legBuild, dragon ? 1.83 : 2.53, dragon ? 3.62 : 4.50 * legBuild, mounted ? -0.16 : 0);
   if (dragon) {
     for (const toe of [-1, 0, 1]) {
       rig.drawPart(batch, knee, 'blade', skin.claw, toe * 0.56, -shin - 0.72, 2.38, 0.42, 0.9, 0.39, Math.PI / 2);
@@ -181,12 +208,12 @@ function drawStowedWeapon(rig, batch, pose, root, type, item, side, width, backD
 }
 
 function drawArm(rig, batch, pose, root, side, stride, loadout, motion, mounted, stowed,
-  eatLift, eatingTime, width, color, team, skin, outfit, twoHanded, ranged, mainType, handGlow, release, swim) {
+  eatLift, eatingTime, shoulderSpan, shoulderY, color, team, skin, face, outfit, twoHanded, ranged, mainType, handGlow, release, swim, female) {
   const dragon = Boolean(skin);
   const upper = dragon ? 4.22 : 4.24;
   const lower = dragon ? 4.28 : 4.0;
-  const shoulderX = side * (dragon ? 4.05 : width * 0.55 + 0.45);
-  const shoulderY = dragon ? 20.65 : 22.0;
+  const armBuild = female ? 0.88 : 1;
+  const shoulderX = side * shoulderSpan;
   const lead = loadout.grip === 'dual' ? motion.hand : 1;
   const striking = side === lead && mainType !== 'bow';
   const attack = striking ? motion.reach : 0;
@@ -211,20 +238,24 @@ function drawArm(rig, batch, pose, root, side, stride, loadout, motion, mounted,
   const arm = pose.bones.shoulder.matrixWorld;
   const forearm = pose.bones.elbow.matrixWorld;
   const wrist = pose.place('wrist', forearm, 0, -lower, 0);
-  rig.drawPart(batch, arm, 'panel', dragon ? skin.scale : color,
-    0, -1.95, 0, dragon ? 2.19 : 2.79, 4.32, dragon ? 2.1 : 2.86);
-  rig.drawPart(batch, forearm, 'panel', dragon ? skin.scaleDark : LEATHER, 0, -1.82, 0,
-    dragon ? 1.72 : 2.09, 4.04, dragon ? 1.78 : 2.23);
-  rig.drawPart(batch, wrist, 'panel', dragon ? skin.scale : FACE, 0, twoHanded ? 0 : -0.32, 0,
-    dragon ? 1.57 : 1.93, 1.61, dragon ? 1.4 : 1.82);
+  rig.drawPart(batch, arm, 'limb', dragon ? skin.scale : color,
+    0, -upper * 0.43, 0, dragon ? 2.35 : 2.86 * armBuild, upper + 1.35, dragon ? 2.38 : 2.95 * armBuild);
+  rig.drawPart(batch, forearm, 'limb', dragon ? skin.scaleDark : LEATHER,
+    0, -lower * 0.45, 0, dragon ? 1.97 : 2.20 * armBuild, lower + 1.10, dragon ? 2.07 : 2.25 * armBuild);
+  const palmY = twoHanded ? 0 : -0.32;
+  rig.drawPart(batch, wrist, 'head', dragon ? skin.scale : outfit.hands?.color ?? face,
+    0, palmY, 0, dragon ? 0.95 : 0.90 * armBuild, 1.01, dragon ? 0.81 : 0.72 * armBuild);
+  if (!dragon && !outfit.hands) {
+    rig.drawPart(batch, wrist, 'head', face, -side * 0.50, palmY + 0.10, 0.36, 0.40, 0.58, 0.39, 0.15, -side * 0.26);
+  }
   if (dragon) {
     for (const claw of [-1, 0, 1]) {
       rig.drawPart(batch, wrist, 'blade', skin.claw, claw * 0.48, -1.28, 0.18, 0.29, 0.8, 0.34, 0.26);
     }
   }
   if (outfit.shoulder) drawPauldron(rig, batch, arm, outfit.shoulder, side, dragon);
-  else rig.drawPart(batch, arm, 'panel', dragon ? skin.gold : team, side * 0.19, 0.03, 0.12,
-    dragon ? 2.37 : 2.82, 1.64, dragon ? 2.67 : 3.25, 0, side * 0.18);
+  else rig.drawPart(batch, arm, 'head', dragon ? skin.gold : team, side * 0.19, 0.03, 0.12,
+    dragon ? 1.49 : 1.61, 1.01, dragon ? 1.57 : 1.85, 0, side * 0.18);
   if (outfit.hands) drawGlove(rig, batch, wrist, outfit.hands, dragon);
   if (handGlow && (!release || side === 1)) rig.drawHandGlow(wrist, handGlow, 0, dragon ? -1.25 : -0.87, 0.65);
   if (stowed || twoHanded || eatingTime) return;
@@ -257,17 +288,22 @@ export function drawBiped(rig, batch, unit, form, stride, casting, loadout, moti
   const dragon = form === 'dracthyr';
   const demon = form === 'demon';
   const robe = form === 'robe';
+  const female = unit.modelGender === 'female' && isHumanForm(form);
   const variant = unit.cls === 'devastation' ? 'red' : 'teal';
   const skin = dragon ? dracthyrSkin(variant, color) : null;
-  const width = dragon ? 6.55 : demon ? 10.8 : robe ? 8.25 : unit.role === 'melee' ? 9.55 : unit.role === 'scout' ? 7.9 : 8.65;
+  const face = demon ? DEMON_FACE : FACE;
+  const baseWidth = dragon ? 6.55 : demon ? 10.8 : robe ? 8.25 : unit.role === 'melee' ? 9.55 : unit.role === 'scout' ? 7.9 : 8.65;
+  const width = baseWidth * (female ? 0.90 : 1);
+  const shoulderSpan = dragon ? 4.05 : width * 0.44 + 0.36;
+  const shoulderY = dragon ? 20.65 : 21.85;
   const clothing = color ?? globalThis.CLASSES?.[unit.cls]?.color ?? 0x687582;
   const undershirt = outfit.chest ? pose.underlayer.set(outfit.chest.color).multiplyScalar(0.72) : clothing;
   const eatLift = eatingTime ? Math.max(0, Math.sin(eatingTime * 2.4 + unit.id * 0.9)) : 0;
   const head = pose.place('head', root, 0, (dragon ? 26.0 : 26.8) - eatLift * 0.55,
     dragon ? 1.5 : 0.15, eatLift * 0.17);
 
-  if (dragon) drawDracthyr(rig, batch, head, stride, casting, team, skin, outfit.chest);
-  else drawHumanCore(rig, batch, root, head, width, undershirt, outfit.head || demon, team, demon ? 0x675a70 : FACE);
+  if (dragon) drawDracthyr(rig, batch, head, stride, casting, team, skin, outfit.chest, release);
+  else drawHumanCore(rig, batch, root, head, width, undershirt, outfit.head || demon, team, face, female);
   if (demon) drawDemonFeatures(rig, batch, head, stride, casting, clothing);
   if (outfit.head) drawHelmet(rig, batch, head, outfit.head, dragon);
   if (outfit.chest) drawChestArmor(rig, batch, root, outfit.chest, width, dragon);
@@ -290,13 +326,12 @@ export function drawBiped(rig, batch, unit, form, stride, casting, loadout, moti
     if (ranged) pose.place('weapon', root, 0.42, 17.6, 4.8, 1.87, -0.12);
     else pose.place('weapon', root, 0.64 + motion.arc * 1.75, 16.8 + motion.reach * 2.15,
       3.62 + motion.reach * 1.45, 0.28 + motion.reach * 0.94, -0.34 - motion.arc * 0.73, motion.arc * 0.83);
-    const held = pose.fitWeapon(root, dragon ? 4.05 : width * 0.55 + 0.45, dragon ? 20.65 : 22,
-      dragon ? 8.5 : 8.24, ranged);
+    const held = pose.fitWeapon(root, shoulderSpan, shoulderY, dragon ? 8.5 : 8.24, ranged);
     drawHeldWeapon(rig, batch, held, mainType, loadout.main, heavy);
   }
   for (const side of [-1, 1]) {
-    drawLeg(rig, batch, pose, root, side, stride, mounted, eatingTime, width, clothing, skin, outfit, robe);
+    drawLeg(rig, batch, pose, root, side, stride, mounted, eatingTime, width, clothing, skin, outfit, robe, female);
     drawArm(rig, batch, pose, root, side, stride, loadout, motion, mounted, stowed,
-      eatLift, eatingTime, width, undershirt, team, skin, outfit, twoHanded, ranged, mainType, handGlow, release, swim);
+      eatLift, eatingTime, shoulderSpan, shoulderY, undershirt, team, skin, face, outfit, twoHanded, ranged, mainType, handGlow, release, swim, female);
   }
 }

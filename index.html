@@ -65,6 +65,7 @@
   }
   #btn-restart:hover, #btn-fair:hover, #btn-lineup:hover, #btn-mode:hover, #btn-music:hover:not(:disabled){border-color:#6d7a5c; color:var(--gold)}
   #battlefield, #rules-profile{color:var(--gold); background:var(--panel); font-family:inherit; max-width:100%}
+  #arathi-rules-label{color:var(--gold); font-size:12px}
   #battlefield:focus-visible, #rules-profile:focus-visible, #btn-music:focus-visible{outline:1px solid var(--gold); outline-offset:2px}
   #btn-fair.on{color:#9fd4a8; border-color:#4d6a4a; background:rgba(110,170,120,.10)}
   #btn-fair i, #btn-mode i, #btn-music i{font-style:normal; opacity:.6; font-size:9.5px; letter-spacing:0; margin-left:4px}
@@ -249,9 +250,15 @@
   #viewhint{
     position:absolute; right:8px; bottom:8px; font-size:9px; letter-spacing:.08em;
     color:#efe9d7; pointer-events:none; text-shadow:0 1px 2px #000;
-    max-width:55%; text-align:right; padding:3px 5px; background:#101711cc;
+    max-width:38%; text-align:right; padding:3px 5px; background:#101711cc;
   }
   .camera-controls{position:absolute; z-index:3; left:9px; bottom:8px; display:flex; align-items:end; gap:6px}
+  #battle-minimap{
+    max-width:148px; max-height:140px; border-radius:3px;
+    background:#1b2419; box-shadow:0 0 0 1px #8b7b54, 0 2px 9px #000a; cursor:crosshair; touch-action:none;
+  }
+  #battle-minimap:focus-visible{outline:2px solid var(--gold); outline-offset:2px}
+  .wrap[data-chase] #battle-minimap{display:none}
   .camera-pan:not([hidden]){
     display:grid; grid-template-columns:repeat(3,44px); grid-template-areas:". forward ." "left backward right";
     gap:3px; touch-action:none;
@@ -437,6 +444,7 @@
   }
   #entry-spec{min-width:0}
   .entry-actions{display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px}
+  #entry-training{grid-column:1/-1}
   #entry-join:not(:disabled){background:#3b3924; color:#f3e4ac; border-color:#807042; font-weight:700}
   #entry-join:disabled{color:#8e957f; cursor:default}
   #prep :is(button,select):hover:not(:disabled){border-color:var(--gold)}
@@ -567,6 +575,8 @@
   @media (max-width:540px){
     .rd-cols{grid-template-columns:minmax(0,1fr)}
     .rd-scroll{max-height:144px}
+    #battle-minimap{position:absolute; bottom:calc(100% + 5px); left:0; max-width:92px; max-height:84px}
+    .wrap:not([data-chase]) .camera-actions{grid-template-columns:repeat(2,max-content)}
   }
   .visual-editor-link { white-space: nowrap; color: #efe2a4; font-size: 13px; text-decoration: none; padding: 6px 8px; border: 1px solid #766b43; border-radius: 4px; }
   .visual-editor-link:hover { background: #28251a; }
@@ -689,6 +699,7 @@
     <div class="entry-actions">
       <button type="button" id="entry-watch">开始观战</button>
       <button type="submit" id="entry-join" disabled>确认入局</button>
+      <button type="button" id="entry-training" hidden>新手训练</button>
     </div>
   </form>
 </section>
@@ -703,7 +714,8 @@
       <option value="canyon">战歌峡谷</option>
       <option value="frostpass">霜狼山谷</option>
     </select>
-    <select id="rules-profile" aria-label="战场规则" title="切换规则会重开一局" disabled>
+    <span id="arathi-rules-label">3.3.5a 参考规则</span>
+    <select id="rules-profile" aria-label="战场规则" title="切换规则会重开一局" disabled hidden>
       <option value="standard">模拟器规则</option>
       <option value="wotlk">3.3.5a 参考规则</option>
     </select>
@@ -711,11 +723,11 @@
     <div class="scorebox">
       <b class="sp" id="sc-p">0</b>
       <span class="obar"><i id="bar-p"></i></span>
-      <span class="tgt" id="score-target">2000</span>
+      <span class="tgt" id="score-target">1600</span>
       <span class="obar"><i id="bar-e"></i></span>
       <b class="se" id="sc-e">0</b>
     </div>
-    <div class="stat battle-clock"><i id="clock-label">剩余</i><b id="clock">150</b></div>
+    <div class="stat battle-clock"><i id="clock-label">用时</i><b id="clock">0</b></div>
     <a class="visual-editor-link" id="visual-editor-link" href="visual-editor.html">外观配置</a>
     <button id="btn-lineup">配置职业</button>
     <button id="btn-mode">阵容模式<i>评级</i></button>
@@ -768,14 +780,19 @@
           </div>
         </div>
         <div class="camera-controls" role="group" aria-label="镜头">
+          <canvas id="battle-minimap" tabindex="0" title="点按或拖动小地图定位" aria-label="战场小地图，点按或拖动定位，也可用方向键移动镜头" hidden></canvas>
           <div class="camera-pan" id="camera-pan" role="group" aria-label="按当前视角平移" hidden>
             <button type="button" data-camera-pan="forward" aria-label="向前平移">↑ 前</button>
             <button type="button" data-camera-pan="left" aria-label="向左平移">← 左</button>
             <button type="button" data-camera-pan="backward" aria-label="向后平移">↓ 后</button>
             <button type="button" data-camera-pan="right" aria-label="向右平移">→ 右</button>
           </div>
+          <div id="camera-stick" role="img" aria-label="镜头平移摇杆" hidden>
+            <span class="stick-thumb"></span>
+          </div>
           <div class="camera-actions">
             <button type="button" id="camera-overview">全图</button>
+            <button type="button" id="camera-home">己方出生点</button>
             <button type="button" id="camera-perspective" aria-pressed="false" hidden>背后视角</button>
             <button type="button" id="camera-release" hidden>解除跟随</button>
             <button type="button" id="character-control" aria-pressed="false" hidden>控制角色</button>
@@ -783,9 +800,10 @@
           </div>
         </div>
         <div id="viewhint">
+          <span id="camera-auto-status" role="status" hidden>自动跟随 · </span>
           <span id="orbit-viewhint">
-            <span class="mouse-viewhint">左拖旋转 · 右拖或 WASD／方向键平移 · 滚轮缩放 · H 去向虚线</span>
-            <span class="touch-viewhint">单指旋转 · 双指缩放和平移</span>
+            <span class="mouse-viewhint">边缘／WASD／方向键／右键或中键拖动平移 · Shift＋右键拖动旋转 · 滚轮缩放 · <span id="order-line-hint">H 去向虚线</span></span>
+            <span class="touch-viewhint">摇杆或单指拖动平移 · 双指捏合缩放 · 小地图定位</span>
           </span>
           <span id="chase-viewhint" hidden>背后视角 · 点击选人 · Tab 切换附近敌人 · Esc 解除跟随</span>
         </div>

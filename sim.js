@@ -2449,7 +2449,7 @@ var Simulation = {
       const settled = o.units.every(id => o.arrived[id]
         || !this.unitById(id) || this.unitById(id).dead);
       if (this.t >= o.until
-          || (o.achieved && (o.verb === 'assault' || o.verb === 'steal')
+          || (o.achieved && o.releaseOnAchievement !== false && (o.verb === 'assault' || o.verb === 'steal')
               && (o.source !== 'player' || settled))) {
         o.status = 'done';
         if (!o.achieved) this.cmdStat.expired++;
@@ -7827,7 +7827,7 @@ var Simulation = {
       const o = u.order;
       return '令·' + this.verbText(o.verb) + ((this.commandTargetOf(o.node) || {}).name || '')
         + (o.source === 'player' ? '(你)' : '')
-        + ' ' + Math.max(0, Math.ceil(o.until - this.t)) + 's';
+        + (Number.isFinite(o.until) ? ' ' + Math.max(0, Math.ceil(o.until - this.t)) + 's' : '');
     }
     if (this.t < (u.immuneT || 0)) return '圣盾 ' + Math.ceil(u.immuneT - this.t) + 's';
     if (this.t < (u.silenceT || 0)) return '沉默 ' + Math.ceil(u.silenceT - this.t) + 's';

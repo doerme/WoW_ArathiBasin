@@ -1,6 +1,7 @@
 import { Box3, Ray, Vector3 } from '../lib/three/three.module.min.js';
 import { unitModelHeight } from './unit-forms.js';
 import { CHASE_PITCH_LIMIT } from './battle-camera.js';
+import { touchStickOffset } from './touch-stick.js';
 
 const DIRECTIONS = {
   KeyW: 'forward', KeyS: 'backward', KeyA: 'left', KeyD: 'right',
@@ -10,7 +11,6 @@ const TARGET_LABELS = { ally: '友方', enemy: '敌方', either: '友方或敌�
 const EDITABLE = 'input, select, textarea, [contenteditable]:not([contenteditable="false"])';
 const NATIVE_KEYS = `${EDITABLE}, #training`;
 const BLOCKING_PANEL = '#lineup-modal:not(.hidden), #result:not(.hidden), #battle-info[open]';
-const TOUCH_DEAD_ZONE = 0.15;
 const TOUCH_DRAG_THRESHOLD = 8;
 
 export const TOUCH_PLAY_MEDIA = '(pointer: coarse), (any-pointer: coarse) and (max-width: 860px)';
@@ -131,16 +131,11 @@ export class CharacterControls {
 
   updateStick(event) {
     const steer = this.steer;
-    const x = event.clientX - steer.x, y = event.clientY - steer.y;
-    const distance = Math.hypot(x, y);
-    const tilt = Math.min(distance / steer.radius, 1);
-    const strength = Math.max(0, (tilt - TOUCH_DEAD_ZONE) / (1 - TOUCH_DEAD_ZONE));
-    const scale = strength / (distance || 1);
-    steer.forward = -y * scale;
-    steer.right = x * scale;
-    const travel = Math.max(1, distance / steer.radius);
-    this.stick.style.setProperty('--stick-x', `${x / travel}px`);
-    this.stick.style.setProperty('--stick-y', `${y / travel}px`);
+    const offset = touchStickOffset(event.clientX - steer.x, event.clientY - steer.y, steer.radius);
+    steer.forward = -offset.y;
+    steer.right = offset.x;
+    this.stick.style.setProperty('--stick-x', `${offset.thumbX}px`);
+    this.stick.style.setProperty('--stick-y', `${offset.thumbY}px`);
     this.updateMovement();
   }
 

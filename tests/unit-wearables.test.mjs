@@ -218,7 +218,8 @@ test('满套混搭、挥击、展翼和骑乘可在实例批次内绘制', () =>
       const actualForm = unitForm({ ...unit, ...action }, 1, { form });
       reset(figures);
       for (let i = 0; i < capacity; i++) {
-        const pose = draw(figures, actualForm, outfit, { ...unit, ...action, id: i + 1 }, { stride: 1.3, gait: 1 });
+        const modelGender = i % 2 ? 'female' : 'male';
+        const pose = draw(figures, actualForm, outfit, { ...unit, ...action, id: i + 1, modelGender }, { stride: 1.3, gait: 1 });
         assert.ok(Number.isFinite(pose.y) && pose.top > pose.y);
         if (action.mounted) assert.ok(pose.top >= 30 + riderLift(actualForm, {}) - 1.15);
       }

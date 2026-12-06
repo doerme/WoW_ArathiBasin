@@ -32,11 +32,12 @@ export const arathiMode = {
   size: SQUAD_SIZE,
   saveKey: BATTLEFIELD_SAVE_KEYS.arathi,
   defaultLineup: DEFAULT_CLASS_LINEUP,
+  fixedRulesProfile: 'wotlk',
   objectiveLabel: '据 点',
   objectiveHint: '小圈开旗 · 大圈看战况',
   compactFeed: false,
   overviewOffset: [0, 1340 * ARATHI_SCALE, 820 * ARATHI_SCALE],
-  createSimulation: profile => createSimulation(createArathiRules(profile)),
+  createSimulation: () => createSimulation(ArathiRules),
   mountScene: mountArathiScene,
   services,
   clock: remaining => remaining,
@@ -65,7 +66,7 @@ export const arathiMode = {
       const z = Math.round((sim.groundAt(n.x, n.y) - datum) / ARATHI_HEIGHT_UNIT);
       const mark = z >= 8 ? ' ▲' : z <= -4 ? ' ▼' : '';
       const height = z > 0 ? '+' + z : z;
-      const graveyard = sim.usesWotlkRules ? ' · 墓地 ID ' + ArathiMap.graveyards[n.id].sourceId : '';
+      const graveyard = ' · 墓地 ID ' + ArathiMap.graveyards[n.id].sourceId;
       return '<button type="button" class="nrow" data-camera-x="' + n.flag.x +
         '" data-camera-y="' + n.flag.y + '" data-camera-building="' + n.id + '" title="定位' + n.name + ' · 相对铁匠铺 Z ' + height +
         graveyard + ' · 旗杆 ' + n.flag.r / YARD + ' 码内站定开旗">' +

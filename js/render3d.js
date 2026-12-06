@@ -10,6 +10,7 @@
 import * as THREE from '../lib/three/three.module.min.js';
 import { OrbitControls } from '../lib/three/addons/controls/OrbitControls.js';
 import { BattleCamera } from './battle-camera.js';
+import { BattleMinimap } from './battle-minimap.js';
 import { createBattleSky } from './battle-sky.js';
 import { CameraOcclusion } from './camera-occlusion.js';
 import { UnitFigures } from './unit-figures.js';
@@ -75,8 +76,9 @@ var V3 = {
 
   /* ================= 生命周期 ================= */
 
-  init(container, directionPad) {
+  init(container, directionPad, minimapCanvas, stick) {
     this.container = container;
+    this.battleWrap = container.closest('.wrap');
 
     /* 渲染器：抗锯齿开，像素比封顶 2（4K 屏不爆帧） */
     this.renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -98,24 +100,23 @@ var V3 = {
     this.scene.fog = new THREE.Fog(this.scene.background, 1600, 2600);
     this.scene.add(this.sky);
 
-    /* 相机：斜俯视战场，OrbitControls 让玩家可以转着看 */
+    /* 自由镜头与角色跟随共用轨道控制，背后视角使用独立镜头。 */
     this.camera = new THREE.PerspectiveCamera(46, 4 / 3, 10);
     this.camera.position.set(760, 900, 1520);
     this.camera.lookAt(760, 0, 570);
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.target.set(760, 0, 570);
-    this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.08;
     this.controls.maxPolarAngle = Math.PI * 0.49;   // 别钻到地下
     this.controls.minDistance = 300;
     this.controls.screenSpacePanning = false;
-    this.controls.mouseButtons = {
-      LEFT: THREE.MOUSE.ROTATE,
-      MIDDLE: THREE.MOUSE.DOLLY,
-      RIGHT: THREE.MOUSE.PAN,
-    };
-    this.battleCamera = new BattleCamera(this.camera, this.controls, container, directionPad);
+    this.battleCamera = new BattleCamera(this.camera, this.controls, container, directionPad, stick);
+    if (minimapCanvas) {
+      this.minimap = new BattleMinimap(minimapCanvas,
+        () => !this.isChaseView && this.battleCamera.inputAvailable(),
+        (x, z) => this.centerTacticalView(x, z));
+    }
     this.followRing = new THREE.Mesh(
       new THREE.RingGeometry(12, 14.4, 32).rotateX(-Math.PI / 2),
       new THREE.MeshBasicMaterial({ color: 0xffe09a, depthWrite: false }),
@@ -185,7 +186,7 @@ var V3 = {
   showBattle(mode, sim) {
     if (this.sim === sim) return;
     const changed = this.mode !== mode;
-    const resetView = changed || this.isChaseView || this.battleCamera.isRespawnView;
+    this.minimap?.cancelDrag();
     this.battleCamera.clearInput();
     this.battleCamera.stopFollowing();
     this.sim = sim;
@@ -208,7 +209,7 @@ var V3 = {
       this.updateOverviewZoomLimit();
     }
     this.map.reset?.(sim);
-    if (resetView) this.resetCamera();
+    this.showStartingView();
   },
 
   assignUnitEquipment(unit) {
@@ -323,6 +324,8 @@ var V3 = {
   resetCamera() {
     this.battleCamera.clearInput();
     this.battleCamera.stopFollowing();
+    this.battleCamera.setTacticalView(false);
+    this.updateOverviewZoomLimit();
     this.battleCamera.fitOnResize = true;
     this.battleCamera.setView(() => {
       this.cameraBounds = null;
@@ -333,9 +336,25 @@ var V3 = {
     });
   },
 
+  showStartingView() {
+    if (!this.sim) return;
+    const point = this.sim.spawnPoint({ side: 'p', dead: false });
+    this.centerTacticalView(point.x, point.y, {
+      elevation: this.sim.elevationAt(point.x, point.y, point) + 12,
+      reset: true,
+    });
+  },
+
+  centerTacticalView(x, z, options) {
+    this.map?.clearCutaway?.();
+    this.cameraBounds = null;
+    this.battleCamera.centerOn(this.sim, x, z, options);
+  },
+
   focusBounds(bounds, offset = this.mode?.focusOffset || [0, 360, 350], viewMode = 'free') {
     this.battleCamera.clearInput();
     this.battleCamera.stopFollowing(viewMode);
+    if (viewMode === 'free') this.battleCamera.setTacticalView(false);
     this.battleCamera.fitOnResize = true;
     this.battleCamera.setView(() => {
       this.cameraBounds = bounds;
@@ -592,7 +611,7 @@ var V3 = {
 
   /* ================= 每帧渲染 ================= */
 
-  render(now, dt, sim, mode) {
+  render(now, dt, sim, mode, allowIdleFollow = false) {
     if (!this.renderer || !this.figures) return;
     this.showBattle(mode, sim);
     const chaseUnit = this.battleCamera.chaseUnit(sim, () => this.overview());
@@ -657,7 +676,10 @@ var V3 = {
     this.updateSpellLinks(dt, visibleLeg);
 
     const overviewScale = this.map.overviewScale ?? 1;
-    const followed = this.battleCamera.update(dt, sim, this.W, this.H, overviewScale);
+    const followed = this.battleCamera.update(dt, sim, this.W, this.H, overviewScale, {
+      now, allowIdleFollow: allowIdleFollow && !sim.control?.unit,
+      minimapDragging: this.minimap?.pointer != null, units, canSee,
+    });
     const ringUnit = chaseUnit ? this.controlTarget : followed;
     this.followRing.visible = Boolean(ringUnit && !ringUnit.dead && this.canSee(ringUnit)
       && (!chaseUnit || sim.targetableForControl(chaseUnit, ringUnit) && sim.canAffect(chaseUnit, ringUnit)));
@@ -676,6 +698,10 @@ var V3 = {
     this.sky.material.uniforms.time.value = now / 1000;
     const camera = this.battleCamera.activeCamera;
     this.renderer.render(this.scene, camera);
+    this.minimap?.render(now, {
+      visible: !this.isChaseView && !window.FXDEMO && !this.battleWrap?.hasAttribute('data-training'),
+      sim, mode, camera, target: this.controls.target, units, canSee,
+    });
     this.updateEntryMarker(camera);
     this.updateCharacterFeedback(control, chasePose, camera);
     const showCastLabels = !chaseUnit && distance <= (mode.castLabelDistance ?? Infinity);

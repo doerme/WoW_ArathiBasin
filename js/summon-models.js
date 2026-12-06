@@ -1,4 +1,5 @@
 import * as THREE from '../lib/three/three.module.min.js';
+import { makeMouthGeometry } from './animal-mouths.js';
 
 export function companionLunge(age) {
   return age >= 0 && age < 0.32 ? Math.sin(age * Math.PI / 0.32) : 0;
@@ -11,7 +12,12 @@ export function createPetModel({ color, scale = 1 } = {}) {
   const matCoat = new THREE.MeshLambertMaterial({ color: coat });
   const matDark = new THREE.MeshLambertMaterial({ color: dark });
   const matEye = new THREE.MeshBasicMaterial({ color: '#ffc575' });
-  const mats = [matCoat, matDark, matEye];
+  const matMuzzle = new THREE.MeshLambertMaterial({ color: dark, vertexColors: true });
+  const matChin = new THREE.MeshLambertMaterial({ color: coat, vertexColors: true });
+  const matMouth = new THREE.MeshLambertMaterial({ color: 0x3a2529, vertexColors: true });
+  const matNose = new THREE.MeshLambertMaterial({ color: 0x352729 });
+  const matFang = new THREE.MeshLambertMaterial({ color: 0xddd0b6 });
+  const mats = [matCoat, matDark, matEye, matMuzzle, matChin, matMouth, matNose, matFang];
 
   const body = new THREE.Mesh(new THREE.BoxGeometry(8.5, 7.6, 15), matCoat);
   body.position.set(0, 9.6, -1);
@@ -23,28 +29,36 @@ export function createPetModel({ color, scale = 1 } = {}) {
   chest.castShadow = true;
   grp.add(chest);
 
-  const head = new THREE.Mesh(new THREE.IcosahedronGeometry(5, 0), matCoat);
+  const head = new THREE.Mesh(new THREE.IcosahedronGeometry(4.36, 1), matCoat);
   head.position.set(0, 14.8, 10);
   head.castShadow = true;
   grp.add(head);
 
-  const muzzle = new THREE.Mesh(new THREE.BoxGeometry(4.2, 3.3, 5.6), matDark);
-  muzzle.position.set(0, 13.2, 14.2);
+  const muzzle = new THREE.Mesh(makeMouthGeometry('muzzleUpper'), matMuzzle);
+  muzzle.position.set(0, 12.28, 11.3);
+  muzzle.scale.set(4.85, 4.1, 6.65);
   grp.add(muzzle);
 
-  const nose = new THREE.Mesh(new THREE.BoxGeometry(1.6, 1.3, 1.2), matDark);
-  nose.position.set(0, 13.2, 17.2);
+  const nose = new THREE.Mesh(new THREE.IcosahedronGeometry(1, 1), matNose);
+  nose.position.set(0, 13.0, 17.58);
+  nose.scale.set(1.21, 0.54, 0.59);
   grp.add(nose);
 
   const jaw = new THREE.Group();
-  jaw.position.set(0, 12, 11.8);
-  const mandible = new THREE.Mesh(new THREE.BoxGeometry(3.4, 1.15, 4.8), matCoat);
-  mandible.position.z = 2.4;
-  jaw.add(mandible);
+  jaw.position.copy(muzzle.position);
+  const mandible = new THREE.Mesh(makeMouthGeometry('muzzleLower'), matChin);
+  mandible.scale.copy(muzzle.scale);
+  const palate = new THREE.Mesh(mandible.geometry, matMouth);
+  palate.position.y = 0.39;
+  palate.scale.set(4.03, 2, 6.07);
+  jaw.add(mandible, palate);
   grp.add(jaw);
 
-  // 耳朵：两只小锥体，狼/猫的辨识度主要靠这个
   for (const side of [-1, 1]) {
+    const fang = new THREE.Mesh(new THREE.ConeGeometry(0.19, 0.91, 8), matFang);
+    fang.position.set(side * 1.23, 11.94, 16.05);
+    fang.rotation.x = Math.PI - 0.22;
+    grp.add(fang);
     const ear = new THREE.Mesh(new THREE.ConeGeometry(1.7, 4.2, 5), matDark);
     ear.position.set(side * 2.9, 18.2, 9.2);
     ear.rotation.z = -side * 0.22;

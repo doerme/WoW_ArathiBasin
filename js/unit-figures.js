@@ -7,17 +7,23 @@ import { hasDetailedEquipment } from './unit-wearables.js';
 import { hasSpecFormGear } from './spec-form-armor.js';
 import { EquipmentDetail } from './equipment-detail.js';
 import { companionLunge } from './summon-models.js';
+import { createWingGeometries, WING_MEMBRANES, WING_PARTS } from './dracthyr-wings.js';
+import { drawMouth, makeMouthGeometry, MOUTH_PARTS } from './animal-mouths.js';
 
 import { modelOverride, skillModelAppearance } from './visual-config.js';
 
 const HUNTERS = new Set(['hunter', 'markhunter', 'survhunter', 'bmhunter']);
 const TEAM = { p: 0x73c3f5, e: 0xf08361 };
-// Per-unit capacity includes detailed armor, a mount, and dragon claws.
+// Per-unit capacity includes detailed armor, facial features, a mount, and dragon claws.
 const MAX_PARTS = {
-  block: 56, head: 56, shield: 2, taper: 24, panel: 60, blade: 32,
+  block: 56, head: 76, shield: 2, taper: 24, panel: 60, blade: 32,
+  face: 1, femaleFace: 1, femaleHair: 1, torso: 1, femaleTorso: 1, limb: 10, foot: 4,
+  ...WING_PARTS,
+  ...MOUTH_PARTS,
   gearPlate: 28, gearArc: 26, gearRing: 24, gearEdge: 30, gearHook: 12, gearHookLeft: 8, gearKite: 20, gearPennon: 12, ring: 1,
 };
 const BODY_SHAPES = Object.keys(MAX_PARTS).filter(shape => shape !== 'ring');
+const SPIRIT_SHAPES = new Set(['block', 'head', 'taper', 'limb', 'foot', 'muzzleUpper', 'muzzleLower']);
 const EYE_HEIGHT = {
   humanoid: 27.1, robe: 27.1, dracthyr: 28.2, bear: 15.8,
   cat: 13, wolf: 14.4, moonkin: 28.4, tree: 27.9, demon: 27.1,
@@ -91,6 +97,71 @@ function extrudedPart(points, bevel = 0) {
     depth: 1, bevelEnabled: bevel > 0, bevelThickness: bevel, bevelSize: bevel, bevelSegments: 1,
   });
   return geometry.translate(0, 0, -0.5).scale(1, 1, 1 / (1 + bevel * 2));
+}
+
+// Sections run from bottom to top as [height, half width, half depth, depth offset, nose projection].
+function bodyGeometry(sections, sides) {
+  const [bottom, ...rings] = sections;
+  const top = rings.pop();
+  const positions = [0, bottom[0], bottom[3]];
+  const indices = [];
+  for (const [y, width, depth, z, nose = 0] of rings) {
+    for (let side = 0; side < sides; side++) {
+      const angle = 2 * Math.PI * side / sides;
+      const front = Math.cos(angle);
+      positions.push(width * Math.sin(angle), y, z + depth * front + nose * Math.max(0, front) ** 48);
+    }
+  }
+  const tip = positions.length / 3;
+  positions.push(0, top[0], top[3]);
+  for (let side = 0; side < sides; side++) {
+    const next = (side + 1) % sides;
+    indices.push(0, 1 + next, 1 + side);
+    for (let ring = 0; ring < rings.length - 1; ring++) {
+      const start = 1 + ring * sides;
+      const a = start + side, b = start + next;
+      indices.push(a, b, a + sides, b, b + sides, a + sides);
+    }
+    indices.push(tip - sides + side, tip - sides + next, tip);
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
+function sweptHairGeometry() {
+  const rings = 8, sides = 28;
+  const positions = [0, 2.76, -0.18], indices = [];
+  for (let ring = 1; ring <= rings; ring++) {
+    const progress = ring / rings;
+    const edge = THREE.MathUtils.smoothstep(progress, 0.76, 1);
+    for (let side = 0; side < sides; side++) {
+      const angle = 2 * Math.PI * side / sides;
+      const forward = Math.cos(angle), lateral = Math.sin(angle);
+      const forehead = THREE.MathUtils.smoothstep(forward, -0.28, 0.94);
+      const hairline = THREE.MathUtils.lerp(2.14, 1.13, forehead) + lateral * forehead * 0.24;
+      const polar = progress * hairline;
+      const radius = Math.sin(polar);
+      positions.push((2.13 - 0.15 * edge) * radius * lateral,
+        0.18 + 2.58 * Math.cos(polar), -0.18 + (2.29 - 0.27 * edge) * radius * forward);
+    }
+  }
+  for (let side = 0; side < sides; side++) {
+    const next = (side + 1) % sides;
+    indices.push(0, side + 1, next + 1);
+    for (let ring = 0; ring < rings - 1; ring++) {
+      const start = 1 + ring * sides;
+      const a = start + side, b = start + next;
+      indices.push(a, a + sides, b, b, a + sides, b + sides);
+    }
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+  return geometry;
 }
 
 function makeHealthBar() {
@@ -315,7 +386,39 @@ export class UnitFigures {
     this.views = new Map();
     this.geometries = {
       block: new THREE.BoxGeometry(1, 1, 1),
-      head: new THREE.IcosahedronGeometry(1, 0),
+      head: new THREE.IcosahedronGeometry(0.86, 1),
+      face: bodyGeometry([
+        [-0.5, 0, 0, 0.17], [-0.45, 0.28, 0.23, 0.15], [-0.28, 0.40, 0.39, 0.12],
+        [-0.18, 0.44, 0.43, 0.07, 0.02], [-0.11, 0.455, 0.45, 0.045, 0.155],
+        [-0.05, 0.46, 0.46, 0.04, 0.10], [0.07, 0.46, 0.45, 0.04, 0.035], [0.22, 0.485, 0.50, -0.025],
+        [0.38, 0.40, 0.43, -0.045], [0.46, 0.27, 0.24, -0.06], [0.5, 0, 0, -0.075],
+      ], 24),
+      femaleFace: bodyGeometry([
+        [-0.5, 0, 0, 0.18], [-0.45, 0.265, 0.23, 0.16], [-0.28, 0.365, 0.39, 0.12],
+        [-0.18, 0.41, 0.43, 0.07, 0.015], [-0.11, 0.455, 0.455, 0.04, 0.123],
+        [-0.05, 0.477, 0.46, 0.04, 0.083], [0.07, 0.46, 0.45, 0.04, 0.03], [0.22, 0.484, 0.50, -0.026],
+        [0.38, 0.397, 0.43, -0.043], [0.46, 0.26, 0.24, -0.06], [0.5, 0, 0, -0.07],
+      ], 24),
+      femaleHair: sweptHairGeometry(),
+      torso: bodyGeometry([
+        [-0.5, 0, 0, -0.03], [-0.45, 0.34, 0.34, -0.03], [-0.34, 0.40, 0.43, -0.02],
+        [-0.17, 0.38, 0.40, 0], [0.04, 0.43, 0.44, 0], [0.22, 0.49, 0.50, 0.01],
+        [0.36, 0.50, 0.44, 0.01], [0.44, 0.41, 0.32, 0], [0.5, 0, 0, 0],
+      ], 14),
+      femaleTorso: bodyGeometry([
+        [-0.5, 0, 0, -0.03], [-0.45, 0.36, 0.35, -0.04], [-0.34, 0.46, 0.44, -0.025],
+        [-0.15, 0.365, 0.375, 0], [0.05, 0.425, 0.46, 0.025], [0.22, 0.49, 0.51, 0.035],
+        [0.36, 0.495, 0.44, 0.015], [0.44, 0.39, 0.325, 0], [0.5, 0, 0, 0],
+      ], 14),
+      limb: bodyGeometry([
+        [-0.5, 0, 0, 0], [-0.42, 0.30, 0.33, 0.02], [-0.22, 0.35, 0.36, 0.02],
+        [0.12, 0.47, 0.48, 0], [0.30, 0.50, 0.48, -0.02], [0.43, 0.39, 0.39, -0.02], [0.5, 0, 0, 0],
+      ], 8),
+      foot: bodyGeometry([
+        [-0.5, 0, 0, 0], [-0.48, 0.41, 0.44, 0], [-0.36, 0.50, 0.50, 0],
+        [-0.08, 0.47, 0.48, -0.02], [0.17, 0.39, 0.34, -0.12],
+        [0.38, 0.34, 0.22, -0.17], [0.5, 0, 0, -0.17],
+      ], 10),
       shield: new THREE.CylinderGeometry(1, 1, 1, 6),
       taper: new THREE.CylinderGeometry(0.51, 1, 1, 6),
       panel: extrudedPart([[-0.30, 0.5], [0.30, 0.5], [0.46, 0.28], [0.50, -0.32],
@@ -337,12 +440,24 @@ export class UnitFigures {
         [0, -0.5], [-0.24, -0.48], [-0.46, -0.33], [-0.5, 0.14]]),
       ring: new THREE.RingGeometry(8.8, 10.1, 24).rotateX(-Math.PI / 2),
       handGlow: new THREE.PlaneGeometry(1, 1),
+      ...createWingGeometries(),
+      ...Object.fromEntries(Object.keys(MOUTH_PARTS).map(shape => [shape, makeMouthGeometry(shape)])),
     };
     this.opaqueMaterial = new THREE.MeshLambertMaterial();
+    this.faceMaterial = new THREE.MeshPhongMaterial({ specular: 0x1b1512, shininess: 16 });
     this.stealthMaterial = new THREE.MeshLambertMaterial({ transparent: true, opacity: 0.42, depthWrite: false });
+    this.wingMaterial = new THREE.MeshLambertMaterial({ side: THREE.DoubleSide, vertexColors: true });
+    this.stealthWingMaterial = this.stealthMaterial.clone();
+    this.stealthWingMaterial.setValues({ side: THREE.DoubleSide, vertexColors: true, forceSinglePass: true });
     this.spiritMaterial = new THREE.MeshLambertMaterial({
       transparent: true, opacity: 0.64, depthWrite: false, emissive: 0x1f7899, emissiveIntensity: 0.45,
     });
+    this.mouthMaterial = this.opaqueMaterial.clone();
+    this.mouthMaterial.vertexColors = true;
+    this.stealthMouthMaterial = this.stealthMaterial.clone();
+    this.stealthMouthMaterial.vertexColors = true;
+    this.spiritMouthMaterial = this.spiritMaterial.clone();
+    this.spiritMouthMaterial.vertexColors = true;
     this.ringMaterial = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.88, depthWrite: false });
     this.handGlowMaterial = handGlowMaterial();
     this.root = new THREE.Object3D();
@@ -369,7 +484,7 @@ export class UnitFigures {
       mesh.count = 0;
       mesh.visible = false;
       mesh.frustumCulled = false;
-      mesh.castShadow = material === this.opaqueMaterial;
+      mesh.castShadow = label === 'solid';
       mesh.receiveShadow = shape !== 'ring';
       this.meshes.push(mesh);
       this.scene.add(mesh);
@@ -377,9 +492,20 @@ export class UnitFigures {
     };
     const solid = {}, stealth = {}, spirit = {};
     for (const shape of BODY_SHAPES) {
-      solid[shape] = add(shape, this.opaqueMaterial, 'solid');
-      stealth[shape] = add(shape, this.stealthMaterial, 'stealth');
-      if (shape === 'block' || shape === 'head' || shape === 'taper') spirit[shape] = add(shape, this.spiritMaterial, 'spirit');
+      const mouth = Object.hasOwn(MOUTH_PARTS, shape);
+      const membrane = WING_MEMBRANES.has(shape);
+      let material = shape === 'face' || shape === 'femaleFace' ? this.faceMaterial : this.opaqueMaterial;
+      let stealthMaterial = this.stealthMaterial;
+      if (mouth) {
+        material = this.mouthMaterial;
+        stealthMaterial = this.stealthMouthMaterial;
+      } else if (membrane) {
+        material = this.wingMaterial;
+        stealthMaterial = this.stealthWingMaterial;
+      }
+      solid[shape] = add(shape, material, 'solid');
+      stealth[shape] = add(shape, stealthMaterial, 'stealth');
+      if (SPIRIT_SHAPES.has(shape)) spirit[shape] = add(shape, mouth ? this.spiritMouthMaterial : this.spiritMaterial, 'spirit');
     }
     this.solid = solid;
     this.stealth = stealth;
@@ -544,14 +670,15 @@ export class UnitFigures {
     this.drawPart(batch, body, 'head', coat, 0, 22.0, 11.4, 3.65, 7.25, 4.45, 0.43);
     this.drawPart(batch, body, 'head', mane, 0, 23, 8.9, 2.65, 7.1, 3.25, 0.54);
     this.drawPart(batch, body, 'head', coat, 0, 27, 15.2, 3.65, 4.1, 5.4, -0.55);
-    this.drawPart(batch, body, 'head', muzzle, 0, 24.5, 19.1, 3.0, 2.45, 3.4);
+    drawMouth(this, batch, body, 'mammal', muzzle, coat, 25.08, 15.15, 5.52, 4.8, 7.55, 0.28);
     this.drawPart(batch, body, 'block', team, 0, 20.1, -3, 11.1, 1.5, 11);
     this.drawPart(batch, body, 'block', mane, 0, 21.8, -3, 7.8, 2, 8.2);
     this.drawPart(batch, body, 'head', mane, 0, 13.3, -15.4, 1.9, 6.0, 2.35, 0.66, Math.sin(phase) * gait * 0.32);
     for (const flank of [-1, 1]) {
+      this.drawPart(batch, body, 'head', mane, flank * 1.32, 24.04, 21.58, 0.50, 0.25, 0.64, 0.40, -flank * 0.38);
       this.drawPart(batch, body, 'taper', mane, flank * 1.95, 31, 13.2, 1.12, 4.1, 1.45, -0.18, -flank * 0.24);
       this.drawPart(batch, body, 'block', 0x241a18, flank * 3.3, 27.9, 17.2, 0.58, 0.95, 1.25);
-      this.drawPart(batch, body, 'block', mane, flank * 3.1, 25.7, 17.1, 0.55, 0.85, 7.2, -0.54);
+      this.drawPart(batch, body, 'block', mane, flank * 2.83, 25.62, 16.78, 0.50, 0.78, 4.55, 0.37);
       this.drawPart(batch, body, 'block', team, flank * 5.6, 16.7, -3.7, 0.8, 5.8, 10.3, 0, flank * 0.18);
       this.drawPart(batch, body, 'head', metal, flank * 5.95, 17.2, -3.65, 0.6, 1.3, 1.3);
       for (const end of [-1, 1]) {

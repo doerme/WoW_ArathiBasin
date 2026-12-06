@@ -758,7 +758,6 @@ export function mountCanyonScene(view, root) {
     reset() {
       selected = 'p';
       clearCutaway();
-      view.resetCamera();
     },
     update(sim, now) {
       const followed = view.isChaseView ? sim.unitById(view.followedUnitId) : null;

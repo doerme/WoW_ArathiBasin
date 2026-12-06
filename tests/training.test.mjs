@@ -7,10 +7,10 @@ import { createTrainingExercise, TRAINING_LESSONS } from '../js/training.js';
 
 const scripts = ['data.js', 'arathi-terrain.js', 'sim.js', 'arathi.js']
   .map(file => readFileSync(new URL('../' + file, import.meta.url), 'utf8'));
-const { CLASSES, createSimulation, createArathiRules } = new Function(
-  scripts.join('\n') + '\nreturn { CLASSES, createSimulation, createArathiRules };'
+const { CLASSES, createSimulation, ArathiRules } = new Function(
+  scripts.join('\n') + '\nreturn { CLASSES, createSimulation, ArathiRules };'
 )();
-const rules = { arathi: createArathiRules, canyon: createCanyonRules, frostpass: createFrostpassRules };
+const rules = { arathi: () => ArathiRules, canyon: createCanyonRules, frostpass: createFrostpassRules };
 const dt = 1 / 60;
 
 async function start(id) {
@@ -87,6 +87,8 @@ test('阿拉希训练等待马厩确认归属', async () => {
   assert.equal(exercise.step.title, '确认占领');
   assert.equal(node.owner, null);
   tick(exercise, 12);
+  assert.equal(exercise.step.title, '确认占领');
+  tick(exercise, 48);
   assert.equal(exercise.step, undefined);
   assert.equal(node.owner, 'p');
 });
@@ -121,7 +123,7 @@ test('霜狼训练能从塔外走上楼，焚塔倒计时仅应用于练习实�
   assert.equal(sim.fortGates.e, true);
 });
 
-test('战场指挥按实际接令和撤令推进，读提示时暂停', async t => {
+test('战场指挥接令后继续行军，阅读提示期间可保留待撤销指令', async t => {
   globalThis.CLASSES = CLASSES;
   t.after(() => { delete globalThis.CLASSES; });
   const exercise = await start('commander');
@@ -130,7 +132,15 @@ test('战场指挥按实际接令和撤令推进，读提示时暂停', async t 
   const memberId = squad[0];
   const stable = sim.nodes.find(node => node.id === 'st').i;
   const smithy = sim.nodes.find(node => node.id === 'bs').i;
+  const distanceTo = (id, node) => {
+    const unit = sim.unitById(id);
+    const { x, y } = sim.nodes[node];
+    return Math.hypot(unit.x - x, unit.y - y);
+  };
   const update = () => commander.update(exercise, dt, (current, seconds) => current.step(seconds));
+  const observe = seconds => {
+    for (let i = 0; i < seconds * 60; i++) assert.equal(update(), false);
+  };
   const record = (channel, result, extra) => commander.record(exercise, { channel, result, ...extra });
   const settle = () => {
     for (let i = 0; i < 300; i++) if (update()) return;
@@ -143,9 +153,13 @@ test('战场指挥按实际接令和撤令推进，读提示时暂停', async t 
   assert.ok(sim.reports.some(report => report.source === 'ai_commander'));
   record('text', sim.playerCommand('help'));
   assert.equal(update(), false);
-  record('text', sim.playerCommand('2队 防守 矿洞'));
-  assert.equal(update(), false);
   assert.equal(sim.t, initialTime);
+
+  const alternate = sim.playerCommand('2队 防守 矿洞');
+  record('text', alternate);
+  observe(2);
+  assert.ok(alternate.order.units.some(id => sim.unitById(id).order === alternate.order));
+  assert.equal(exercise.step.title, '托管开启时下令');
 
   const text = sim.playerCommand('2队 防守 马厩');
   assert.equal(text.ok, true);
@@ -156,9 +170,10 @@ test('战场指挥按实际接令和撤令推进，读提示时暂停', async t 
   assert.equal(text.order.status, 'pending');
   settle();
   assert.ok(text.order.units.some(id => sim.unitById(id).order === text.order));
-  const readTime = sim.t;
-  assert.equal(update(), false);
-  assert.equal(sim.t, readTime);
+  const distanceAtReceipt = text.order.units.map(id => distanceTo(id, stable));
+  observe(4);
+  assert.ok(text.order.units.some((id, i) => distanceAtReceipt[i] - distanceTo(id, stable) > 10),
+    '接令后，2 队应继续向马厩移动');
 
   sim.setDelegate(false);
   record('delegate');
@@ -182,6 +197,14 @@ test('战场指挥按实际接令和撤令推进，读提示时暂停', async t 
   settle();
   assert.equal(sim.unitById(memberId).order, personal.order);
   assert.ok(!groupOrder.units.includes(memberId));
+  const framesToOccupy = Math.ceil((45 + sim.assaultWindow) / dt);
+  for (let frame = 0; frame < framesToOccupy && !groupOrder.achieved; frame++) {
+    assert.equal(update(), false);
+  }
+  assert.equal(groupOrder.achieved, true);
+  observe(2);
+  assert.equal(groupOrder.status, 'active');
+  assert.equal(sim.unitById(memberId).order, personal.order);
 
   record('cancel-unit', sim.raidCancelUnitOrder('p', memberId), { unitId: memberId });
   settle();
@@ -190,4 +213,7 @@ test('战场指挥按实际接令和撤令推进，读提示时暂停', async t 
   settle();
   assert.equal(sim.raidOrderOf('p', 0), null);
   assert.equal(exercise.step, undefined);
+  const completedAt = sim.t;
+  observe(1);
+  assert.ok(sim.t > completedAt);
 });

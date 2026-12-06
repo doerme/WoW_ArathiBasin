@@ -1,4 +1,5 @@
-import { MathUtils, PerspectiveCamera, Vector3 } from '../lib/three/three.module.min.js';
+import { MathUtils, MOUSE, PerspectiveCamera, TOUCH, Vector3 } from '../lib/three/three.module.min.js';
+import { touchStickOffset } from './touch-stick.js';
 
 const MOVEMENT_KEYS = new Set([
   'KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowLeft', 'ArrowDown', 'ArrowRight',
@@ -11,6 +12,11 @@ const VIEW_DIRECTIONS = {
 };
 const PAN_STEP_SECONDS = 0.15;
 const PAN_HOLD_DELAY = 180;
+const EDGE_PAN_WIDTH = 16;
+const IDLE_FOLLOW_DELAY = 6000;
+const FOLLOW_SEARCH_INTERVAL = 250;
+const TACTICAL_DISTANCE = 780;
+const TACTICAL_PITCH = MathUtils.degToRad(55);
 const CHASE_PITCH = -0.22;
 export const CHASE_PITCH_LIMIT = 0.58;
 const CHASE_CLEARANCE = 2;
@@ -19,7 +25,7 @@ const EDITABLE = 'input, select, textarea, [contenteditable]:not([contenteditabl
 const DIALOG = '#lineup-modal:not(.hidden), #result:not(.hidden), #battle-info[open], #training[data-screen="menu"]:not([hidden])';
 
 export class BattleCamera {
-  constructor(camera, controls, container, directionPad) {
+  constructor(camera, controls, container, directionPad, stick) {
     this.camera = camera;
     this.chaseCamera = new PerspectiveCamera(65, camera.aspect, 1, camera.far);
     this.chaseEye = new Vector3();
@@ -41,6 +47,14 @@ export class BattleCamera {
     this.viewMode = 'free';
     this.observedDeaths = null;
     this.settingView = false;
+    this.edgePointer = null;
+    this.stick = stick;
+    this.stickDrag = null;
+    this.orbitGesture = false;
+    this.tacticalView = true;
+    this.idleSince = null;
+    this.nextFollowSearch = 0;
+    this.setControlBindings();
 
     controls.addEventListener('change', () => {
       if (this.settingView) return;
@@ -48,6 +62,16 @@ export class BattleCamera {
       const panned = controls.target.distanceToSquared(this.lastTarget) > 0.0001;
       if (moved || panned) this.fitOnResize = false;
       if (panned) this.stopFollowing();
+      else if (moved) this.noteManualInput();
+    });
+    controls.addEventListener('start', () => {
+      if (!this.inputAvailable()) return;
+      this.orbitGesture = true;
+      this.noteManualInput();
+    });
+    controls.addEventListener('end', () => {
+      if (this.orbitGesture) this.idleSince = null;
+      this.orbitGesture = false;
     });
 
     const doc = container.ownerDocument;
@@ -67,13 +91,18 @@ export class BattleCamera {
       event.preventDefault();
       if (event.repeat) return;
       this.cancelRespawnView();
+      this.noteManualInput();
       this.keys.add(event.code);
     });
-    win.addEventListener('keyup', event => this.keys.delete(event.code));
+    win.addEventListener('keyup', event => {
+      if (this.keys.delete(event.code)) this.idleSince = null;
+    });
     win.addEventListener('blur', () => this.clearInput());
     doc.addEventListener('visibilitychange', () => this.clearInput());
 
     if (directionPad) this.bindDirectionPad(directionPad);
+    if (stick) this.bindStick(stick);
+    if (controls.domElement) this.bindEdgePan(controls.domElement);
   }
 
   inputAvailable() {
@@ -83,6 +112,42 @@ export class BattleCamera {
 
   keyboardAvailable(node) {
     return !node?.closest?.(EDITABLE) && this.inputAvailable();
+  }
+
+  setControlBindings() {
+    const free = this.usesTacticalControls;
+    this.controls.enableDamping = !free;
+    this.controls.mouseButtons = {
+      LEFT: free ? -1 : MOUSE.ROTATE,
+      MIDDLE: free ? MOUSE.PAN : MOUSE.DOLLY,
+      RIGHT: MOUSE.PAN,
+    };
+    this.controls.touches = { ONE: free ? TOUCH.PAN : TOUCH.ROTATE, TWO: TOUCH.DOLLY_PAN };
+  }
+
+  bindEdgePan(canvas) {
+    const track = event => {
+      this.edgePointer = event.pointerType === 'mouse' && event.buttons === 0 && this.inputAvailable()
+        ? { x: event.clientX, y: event.clientY } : null;
+    };
+    const clear = () => { this.edgePointer = null; };
+    for (const type of ['pointerenter', 'pointermove']) canvas.addEventListener(type, track);
+    for (const type of ['pointerdown', 'pointerleave', 'pointercancel']) canvas.addEventListener(type, clear);
+  }
+
+  readEdgePan(dt) {
+    const pointer = this.edgePointer;
+    if (!pointer || !this.usesTacticalControls) return;
+    const canvas = this.controls.domElement;
+    const { x, y } = pointer;
+    if (canvas.ownerDocument.elementFromPoint(x, y) !== canvas) {
+      this.edgePointer = null;
+      return;
+    }
+    const { left, right, top, bottom } = canvas.getBoundingClientRect();
+    const horizontal = Number(x >= right - EDGE_PAN_WIDTH) - Number(x <= left + EDGE_PAN_WIDTH);
+    const vertical = Number(y >= bottom - EDGE_PAN_WIDTH) - Number(y <= top + EDGE_PAN_WIDTH);
+    this.delta.set(horizontal, 0, vertical).setLength(dt);
   }
 
   bindDirectionPad(pad) {
@@ -99,6 +164,7 @@ export class BattleCamera {
       button.addEventListener('pointerdown', event => {
         if (event.button !== 0 || !event.isPrimary || this.panPress || this.isChaseView || !this.inputAvailable()) return;
         this.cancelRespawnView();
+        this.noteManualInput();
         button.setPointerCapture(event.pointerId);
         this.panPress = { button, direction, id: event.pointerId, startedAt: performance.now(), holding: false };
       });
@@ -115,6 +181,7 @@ export class BattleCamera {
         // Pointer activation is handled above. Keep native keyboard and assistive clicks.
         if (event.detail !== 0 || this.isChaseView || !this.inputAvailable()) return;
         this.cancelRespawnView();
+        this.noteManualInput();
         this.panSteps.add(direction);
       });
     }
@@ -123,20 +190,69 @@ export class BattleCamera {
   releasePan() {
     const press = this.panPress;
     this.panPress = null;
+    if (press) this.idleSince = null;
     if (press?.button.hasPointerCapture(press.id)) press.button.releasePointerCapture(press.id);
+  }
+
+  bindStick(stick) {
+    const move = event => {
+      const drag = this.stickDrag;
+      if (drag?.id !== event.pointerId) return;
+      const { x, y, thumbX, thumbY } = touchStickOffset(event.clientX - drag.x, event.clientY - drag.y, drag.radius);
+      drag.right = x;
+      drag.depth = y;
+      stick.style.setProperty('--stick-x', `${thumbX}px`);
+      stick.style.setProperty('--stick-y', `${thumbY}px`);
+    };
+    stick.addEventListener('pointerdown', event => {
+      if (event.button !== 0 || this.stickDrag || this.isChaseView || !this.inputAvailable()) return;
+      const { left, top, width, height } = stick.getBoundingClientRect();
+      if (!width || !height) return;
+      event.preventDefault();
+      this.cancelRespawnView();
+      this.noteManualInput();
+      stick.setPointerCapture(event.pointerId);
+      this.stickDrag = { id: event.pointerId, x: left + width / 2, y: top + height / 2, radius: width * 0.35 };
+      stick.classList.add('engaged');
+      move(event);
+    });
+    stick.addEventListener('pointermove', move);
+    for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+      stick.addEventListener(type, event => {
+        if (this.stickDrag?.id === event.pointerId) this.releaseStick();
+      });
+    }
+    stick.ownerDocument.defaultView.matchMedia?.('(orientation: portrait)').addEventListener('change', () => this.releaseStick());
+  }
+
+  releaseStick() {
+    if (!this.stickDrag) return;
+    const { id } = this.stickDrag;
+    this.stickDrag = null;
+    this.idleSince = null;
+    this.stick.classList.remove('engaged');
+    this.stick.style.removeProperty('--stick-x');
+    this.stick.style.removeProperty('--stick-y');
+    if (this.stick.hasPointerCapture(id)) this.stick.releasePointerCapture(id);
   }
 
   clearInput() {
     this.keys.clear();
     this.panSteps.set(0, 0, 0);
+    this.edgePointer = null;
+    this.orbitGesture = false;
+    this.noteManualInput();
     this.releasePan();
+    this.releaseStick();
   }
 
   readPanInput(dt) {
     this.delta.copy(this.panSteps).multiplyScalar(PAN_STEP_SECONDS);
     this.panSteps.set(0, 0, 0);
     const press = this.panPress;
-    if (press) {
+    if (this.stickDrag) {
+      this.delta.addScaledVector(this.desired.set(this.stickDrag.right, 0, this.stickDrag.depth), dt);
+    } else if (press) {
       const elapsed = (performance.now() - press.startedAt - PAN_HOLD_DELAY) / 1000;
       if (elapsed > 0) {
         press.holding = true;
@@ -148,6 +264,8 @@ export class BattleCamera {
       const right = Number(this.keys.has('KeyD') || this.keys.has('ArrowRight'))
         - Number(this.keys.has('KeyA') || this.keys.has('ArrowLeft'));
       this.delta.set(right, 0, -forward).setLength(dt);
+    } else if (!this.delta.lengthSq()) {
+      this.readEdgePan(dt);
     }
     if (!this.delta.lengthSq()) return;
 
@@ -186,26 +304,67 @@ export class BattleCamera {
 
   get isRespawnView() { return this.viewMode === 'respawn'; }
 
+  get isAutoFollowView() { return this.viewMode === 'auto-follow'; }
+
+  get usesTacticalControls() { return this.viewMode === 'free' || this.isAutoFollowView; }
+
   get activeCamera() { return this.isChaseView ? this.chaseCamera : this.camera; }
 
   selectUnit(id, mode) {
     this.chaseDistance = null;
     if (this.followedUnitId === id && this.viewMode === mode) return;
+    const usedTacticalControls = this.usesTacticalControls;
     this.followedUnitId = id;
     this.viewMode = mode;
+    if (!usedTacticalControls || !this.usesTacticalControls) this.edgePointer = null;
     this.controls.enabled = !this.isChaseView;
+    this.setControlBindings();
     this.container.dispatchEvent(new CustomEvent('battle-camera-change', {
       detail: { followedUnitId: id, viewMode: mode },
     }));
   }
 
   stopFollowing(viewMode = 'free') {
+    this.idleSince = null;
     this.observedDeaths = null;
     this.selectUnit(null, viewMode);
   }
 
   cancelRespawnView() {
     if (this.isRespawnView) this.stopFollowing();
+  }
+
+  noteManualInput() {
+    this.idleSince = null;
+    if (this.isAutoFollowView) this.stopFollowing();
+  }
+
+  setTacticalView(enabled) {
+    this.tacticalView = enabled;
+    this.noteManualInput();
+  }
+
+  centerOn(sim, x, z, { elevation, reset = false } = {}) {
+    if (!Number.isFinite(x) || !Number.isFinite(z)) return;
+    const useDefaultPose = reset || this.fitOnResize || !this.tacticalView || !this.usesTacticalControls;
+    x = MathUtils.clamp(x, 0, sim.field.w);
+    z = MathUtils.clamp(z, 0, sim.field.h);
+    this.clearInput();
+    this.stopFollowing();
+    this.setTacticalView(true);
+    this.fitOnResize = false;
+    this.setView(() => {
+      const { target } = this.controls;
+      const { position } = this.camera;
+      if (useDefaultPose) {
+        position.set(0, Math.sin(TACTICAL_PITCH) * TACTICAL_DISTANCE, Math.cos(TACTICAL_PITCH) * TACTICAL_DISTANCE);
+      } else {
+        position.sub(target);
+      }
+      target.set(x, Number.isFinite(elevation) ? elevation : sim.groundAt(x, z), z);
+      position.add(target);
+      this.keepAboveGround(sim, sim.field.w, sim.field.h);
+    });
   }
 
   follow(unit, sim, mode = 'third-person') {
@@ -264,21 +423,73 @@ export class BattleCamera {
     this.chaseCamera.lookAt(pivot);
   }
 
-  update(dt, sim, width, depth, overviewScale = 1) {
+  keepAboveGround(sim, width, depth) {
+    const { position } = this.camera;
+    if (position.x < 0 || position.x > width || position.z < 0 || position.z > depth) return;
+    const minHeight = sim.groundAt(position.x, position.z) + 30;
+    if (position.y < minHeight) {
+      position.y = minHeight;
+      this.camera.lookAt(this.controls.target);
+    }
+  }
+
+  updateIdleFollow(now, sim, eligible, units, canSee) {
+    if (!eligible || !this.tacticalView || !this.usesTacticalControls) {
+      this.noteManualInput();
+      return;
+    }
+    if (this.isAutoFollowView) {
+      const unit = sim.unitById(this.followedUnitId);
+      if (!unit || unit.dead || unit.deaths !== this.observedDeaths || !canSee(unit)) this.stopFollowing();
+      return;
+    }
+
+    this.idleSince ??= now;
+    if (now - this.idleSince < IDLE_FOLLOW_DELAY || now < this.nextFollowSearch) return;
+    this.nextFollowSearch = now + FOLLOW_SEARCH_INTERVAL;
+    this.camera.updateMatrixWorld();
+    let closest = null;
+    let nearest = Infinity;
+    for (const unit of units) {
+      if (unit.side !== 'p' || unit.dead || unit.npc || unit.pendingEntry || !canSee(unit)) continue;
+      const elevation = sim.elevationAt(unit.x, unit.y, unit) + 14;
+      const { x, y, z } = this.desired.set(unit.x, elevation, unit.y).project(this.camera);
+      if (Math.abs(x) > 1 || Math.abs(y) > 1 || Math.abs(z) > 1 || !Number.isFinite(z)) continue;
+      const distance = (x * this.camera.aspect) ** 2 + y ** 2;
+      if (distance < nearest || (distance === nearest && unit.id < closest.id)) {
+        closest = unit;
+        nearest = distance;
+      }
+    }
+    if (!closest) return;
+    this.fitOnResize = false;
+    this.wasDead = false;
+    this.observedDeaths = closest.deaths;
+    this.selectUnit(closest.id, 'auto-follow');
+  }
+
+  update(dt, sim, width, depth, overviewScale = 1, {
+    now = performance.now(), allowIdleFollow = false, minimapDragging = false,
+    units = sim.units ?? [], canSee = () => true,
+  } = {}) {
     this.controls.update(dt);
     const doc = this.container.ownerDocument;
     if (doc.defaultView.FXDEMO) {
+      this.noteManualInput();
       this.rememberPose();
       return;
     }
     if (this.keys.size && doc.activeElement?.closest?.(EDITABLE)) this.keys.clear();
-    if ((this.keys.size || this.panPress || this.panSteps.lengthSq()) && !this.inputAvailable()) {
+    const inputAvailable = this.inputAvailable();
+    if (!inputAvailable && (this.keys.size || this.panPress || this.panSteps.lengthSq()
+      || this.edgePointer || this.stickDrag || this.orbitGesture)) {
       this.clearInput();
     }
     const target = this.controls.target;
     const position = this.camera.position;
     this.readPanInput(dt);
-    if (this.delta.lengthSq()) {
+    const panning = this.delta.lengthSq() > 0;
+    if (panning) {
       this.stopFollowing();
       this.fitOnResize = false;
       const speed = MathUtils.clamp(position.distanceTo(target) * 0.65, 210, 950 * overviewScale);
@@ -286,6 +497,10 @@ export class BattleCamera {
       target.add(this.delta);
       position.add(this.delta);
     }
+
+    const usingCamera = minimapDragging || panning || this.keys.size || this.panPress || this.stickDrag || this.orbitGesture;
+    this.updateIdleFollow(now, sim,
+      allowIdleFollow && inputAvailable && doc.hasFocus?.() !== false && !usingCamera, units, canSee);
 
     const unit = this.followedUnitId === null ? null : sim.unitById(this.followedUnitId);
     if (unit) {
@@ -305,13 +520,7 @@ export class BattleCamera {
     position.add(this.delta);
     target.copy(this.desired);
 
-    if (!this.fitOnResize && position.x >= 0 && position.x <= width && position.z >= 0 && position.z <= depth) {
-      const minHeight = sim.groundAt(position.x, position.z) + 30;
-      if (position.y < minHeight) {
-        position.y = minHeight;
-        this.camera.lookAt(target);
-      }
-    }
+    if (!this.fitOnResize) this.keepAboveGround(sim, width, depth);
     this.rememberPose();
     return unit;
   }

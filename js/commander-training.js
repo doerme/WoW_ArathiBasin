@@ -2,7 +2,7 @@ const TRAINING_SQUADS = [
   ['pwar', 'assassin', 'firemage', 'hpal', 'markhunter'],
   ['warrior', 'bdruid', 'discpriest', 'frostmage', 'retpal'],
 ];
-const RECEIVE_SECONDS = 4;
+const RECEIVE_SECONDS = 6;
 
 export function setupCommanderTraining(sim) {
   for (const cls of TRAINING_SQUADS.flat()) sim.add('p', CLASSES[cls].role, 'steady', null, cls);
@@ -14,6 +14,7 @@ export function setupCommanderTraining(sim) {
   const farm = sim.nodes.find(node => node.id === 'farm').i;
   const isOrder = (order, verb, node) => order?.verb === verb && order.node === node;
   let squadOrder, personalOrder, memberId, pending;
+  let running = false;
   const steps = [
     { title: '托管开启时下令', focus: '#commander-panel', channel: 'text',
       hint: '查看指挥官战报。保持托管开启，输入「2队 防守 马厩」并下达。玩家命令优先，AI 继续调度其余部队。',
@@ -58,6 +59,7 @@ export function setupCommanderTraining(sim) {
         if (!pending) this.message = '请查看「玩家指挥」中的回执，再按提示重试。';
         return;
       }
+      if (action.result?.order || action.result?.calls?.some(call => call.order)) running = true;
       const order = action.channel === 'callout'
         ? action.result.calls.find(call => call.ok && isOrder(call.order, 'steal', farm))?.order
         : action.result?.order;
@@ -66,21 +68,29 @@ export function setupCommanderTraining(sim) {
           ? '请开启指挥托管，再按提示下达文字指令。' : '请按当前步骤操作，实际回执见「玩家指挥」。';
         return;
       }
+      // 这两条练习指令留到玩家亲自撤销，给阅读提示和观察行军留出时间。
+      if (action.channel === 'squad') {
+        sim.raidOrderOf('p', action.squad).until = order.until = Infinity;
+        order.releaseOnAchievement = false;
+      } else if (action.channel === 'unit') {
+        sim.raidUnitOrderOf('p', action.unitId).until = order.until = Infinity;
+      }
       pending = { action, order, deadline: sim.t + RECEIVE_SECONDS };
       this.message = order ? '已下达，等待队员接令…' : '';
     },
 
     update(exercise, dt, stepSimulation) {
+      if (running) stepSimulation(sim, dt);
       if (!exercise.step) return false;
       if (pending) {
         const { order, action, deadline } = pending;
-        if (order && (order.status === 'pending' || order.status === 'active')) stepSimulation(sim, dt);
         const received = order?.status === 'active' ? order.units.filter(id => sim.unitById(id)?.order === order).length : 0;
-        if (!order || received) {
+        const achieved = order?.status === 'done' && order.achieved && order.units.some(id => order.arrived[id]);
+        if (!order || received || achieved) {
           exercise.step.received?.(pending);
           exercise.stepIndex++;
           pending = null;
-          this.message = order ? `已有 ${received} 人接令。` : action.result?.message || '';
+          this.message = achieved ? '命令目标已达成。' : order ? `已有 ${received} 人接令。` : action.result?.message || '';
           return true;
         }
         if (sim.t >= deadline || order.status === 'done' || order.status === 'expired') {

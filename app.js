@@ -9,6 +9,7 @@ var Sim;
 var selection = 0;
 var arathiMode;
 var readBattleSave;
+var assignBattleModelGenders;
 var hasPreviousBattle = false;
 var initialGameStarting = false;
 var loadBattlefields = {
@@ -138,6 +139,8 @@ async function selectBattlefield(key) {
   battleWrap.dataset.battlefield = battlefield;
   $('battle-name').textContent = mode.name;
   $('battle-subtitle').textContent = mode.subtitle;
+  $('rules-profile').hidden = Boolean(mode.fixedRulesProfile);
+  $('arathi-rules-label').hidden = !mode.fixedRulesProfile;
   document.title = mode.name + ' · 战场模拟';
   $('objective-label').textContent = mode.objectiveLabel;
   $('objective-hint').textContent = mode.objectiveHint;
@@ -156,15 +159,15 @@ function generateLineup(kind) {
 function newRun(fromSave) {
   const s = fromSave || null;
   // 阵容模式：评级阵容（配比合理）/ 完全随机（对手每个位置各抽各的）
-  const mode = s && s.mode === 'random' ? 'random' : 'rated';
+  const lineupMode = s && s.mode === 'random' ? 'random' : 'rated';
   run = {
     wave: s ? s.wave : 1,
     comp: Object.assign({}, DEFAULT_COMP),
     /* 没配过队伍就按当前模式给一套：评级模式给评级阵容，随机模式随机抽。
        之后玩家自己在「配置职业」里改什么就是什么，只有对手每战重抽。 */
-    lineup: s && s.lineup ? s.lineup.slice() : generateLineup(mode),
-    mode: mode,
-    rulesProfile: s?.rulesProfile === 'wotlk' ? 'wotlk' : 'standard',
+    lineup: s && s.lineup ? s.lineup.slice() : generateLineup(lineupMode),
+    mode: lineupMode,
+    rulesProfile: mode.fixedRulesProfile ?? (s?.rulesProfile === 'wotlk' ? 'wotlk' : 'standard'),
     foeLineup: null,
     // 公平模式：双方数值完全对等，只比阵容和打法（默认开）
     fair: s && s.fair !== undefined ? !!s.fair : true,
@@ -190,7 +193,7 @@ function startBattle() {
   Sim.reset({
     wave: run.wave,
     headP: 0,
-    respawnEvery: Sim.referenceRespawn ?? RESPAWN_WAVE,
+    respawnEvery: mode.fixedRulesProfile ? Sim.defaultRespawn : 10,
     commanderMode: 2,          // AI 指挥官（老兵）：双边开战 —— 我方与敌方各一名
   });
   Sim.capMul = { p: 1, e: 1 };
@@ -209,6 +212,7 @@ function startBattle() {
   battleSeatUnit = Sim.add('p', seat.role, seat.trait, pBuff, seat.cls);
   battleSeatUnit.pendingEntry = true;
   for (const u of makeSquad(null, null, run.foeLineup, size)) Sim.add('e', u.role, u.trait, eBuff, u.cls);
+  assignBattleModelGenders(Sim.units, Sim.t);
   Sim.interleave();
 
   phase = 'prep';
@@ -231,6 +235,7 @@ function openBattleEntry(seat, buffs) {
   battleEntry = { seat, buffs };
   $('entry-title').textContent = '备战';
   $('entry-watch').textContent = '开始观战';
+  $('entry-training').hidden = false;
   $('entry-spec').value = '';
   refreshEntryChoice();
   const clock = $('prep-clock');
@@ -259,7 +264,8 @@ function openTraining(event) {
   V3.setEntryMarker(null);
   $('prep').hidden = true;
   battleWrap.setAttribute('data-training', '');
-  training.open();
+  const exitLabel = phase === 'prep' && trainingReturn.prepVisible ? '返回备战' : undefined;
+  training.open({ exitLabel });
 }
 
 function closeTraining() {
@@ -288,11 +294,13 @@ function clearBattleEntry() {
   if (!battleEntry) return;
   battleEntry = null;
   $('prep').hidden = true;
+  $('entry-training').hidden = true;
   window.V3?.setEntryMarker(null);
 }
 
 function beginFight() {
   phase = 'fight';
+  $('entry-training').hidden = true;
   Sim.openStartGates?.();
   Engine.setSpeed(1);
 }
@@ -303,6 +311,7 @@ function finishPrep() {
     finishBattleEntry();
     return;
   }
+  if (document.activeElement === $('entry-training')) $('entry-join').focus({ preventScroll: true });
   beginFight();
   $('entry-title').textContent = '以身入局';
   $('prep-countdown').hidden = true;
@@ -328,7 +337,10 @@ function finishBattleEntry(spec) {
     unit = null;   // raidFor 的 sig 会因单位列表变化自动重排小队
   }
   if (unit) unit.pendingEntry = false;
-  if (!unit) unit = Sim.add('p', CLASSES[cls].role, seat.trait, buffs, cls);
+  if (!unit) {
+    unit = Sim.add('p', CLASSES[cls].role, seat.trait, buffs, cls);
+    unit.modelGender = battleSeatUnit?.modelGender;
+  }
   battleSeatUnit = null;
   if (spec) unit.cd = 0;
   Sim.interleave();
@@ -358,6 +370,9 @@ function bindBattleEntry() {
   spec.insertAdjacentHTML('beforeend', groupedSpecOptions());
   spec.addEventListener('change', refreshEntryChoice);
   $('entry-watch').addEventListener('click', () => finishBattleEntry());
+  $('entry-training').addEventListener('click', event => {
+    if (phase === 'prep' && battleEntry) openTraining(event);
+  });
   form.addEventListener('submit', event => {
     event.preventDefault();
     if (playableClass(spec.value)) finishBattleEntry(spec.value);
@@ -483,7 +498,7 @@ Engine.start = function () {
     }
 
     characterControls?.updateEntryRespawn();
-    if (window.V3) V3.render(ts, raw, Sim, mode);
+    if (window.V3) V3.render(ts, raw, Sim, mode, phase === 'fight' && this.speed > 0 && $('prep').hidden);
     characterControls?.refresh();
     if (refreshUi) { refreshTop(); refreshSide(); }
   };
@@ -702,7 +717,10 @@ function refreshFollowState() {
   const restoreFocus = id === null && (document.activeElement === release || document.activeElement === perspective);
   release.hidden = perspective.hidden = id === null;
   perspective.setAttribute('aria-pressed', String(isChaseView));
-  $('camera-pan').hidden = !window.V3 || Boolean(window.FXDEMO) || isChaseView;
+  const hideCameraPan = !window.V3 || Boolean(window.FXDEMO) || isChaseView;
+  $('camera-pan').hidden = hideCameraPan;
+  $('camera-stick').hidden = hideCameraPan;
+  $('camera-auto-status').hidden = !window.V3?.battleCamera.isAutoFollowView;
   $('orbit-viewhint').hidden = isChaseView;
   $('chase-viewhint').hidden = !isChaseView;
   if (id !== null) perspective.disabled = Sim.unitById(id)?.dead !== false;
@@ -1380,8 +1398,7 @@ function bindLineMode() {
       o.orderLineMode = ((o.orderLineMode == null ? 1 : o.orderLineMode) + 1) % 3;
       m = o.orderLineMode;
     }
-    const hint = $('orbit-viewhint').querySelector('.mouse-viewhint');
-    hint.textContent = '左拖旋转 · 右拖或 WASD／方向键平移 · 滚轮缩放 · H 去向虚线：' + names[m];
+    $('order-line-hint').textContent = 'H 去向虚线（' + names[m] + '）';
   });
 }
 
@@ -1437,12 +1454,14 @@ function bind() {
   });
   $('battlefield').addEventListener('change', e => selectBattlefield(e.target.value));
   $('rules-profile').addEventListener('change', e => {
+    if (mode.fixedRulesProfile) return;
     const profile = e.target.value === 'wotlk' ? 'wotlk' : 'standard';
     if (profile === run.rulesProfile) return;
     run.rulesProfile = profile;
     startBattle();
   });
   $('camera-overview').addEventListener('click', () => window.V3?.overview());
+  $('camera-home').addEventListener('click', () => window.V3?.showStartingView());
   $('camera-perspective').addEventListener('click', () => window.V3?.toggleChaseView());
   $('camera-release').addEventListener('click', () => window.V3?.followUnit(null));
   $('stage3d').addEventListener('battle-camera-change', refreshFollowState);
@@ -1624,10 +1643,11 @@ window.addEventListener('DOMContentLoaded', async () => {
     const module = await import('./js/arathi-mode.js');
     arathiMode = module.arathiMode;
     const { V3 } = await import('./js/render3d.js');
+    ({ assignBattleModelGenders } = await import('./js/unit-forms.js'));
     const { CharacterControls, TOUCH_PLAY_MEDIA } = await import('./js/character-controls.js');
     const { Training } = await import('./js/training.js');
     const { bindBattleMusic } = await import('./js/battle-music.js');
-    V3.init($('stage3d'), $('camera-pan'));
+    V3.init($('stage3d'), $('camera-pan'), $('battle-minimap'), $('camera-stick'));
     window.V3 = V3;
     characterControls = new CharacterControls(V3, () => training?.active
       ? { sim: training.exercise?.sim, playing: Boolean(training.exercise), blocked: !training.canOperate }
@@ -1637,7 +1657,10 @@ window.addEventListener('DOMContentLoaded', async () => {
       dismissMenu: () => closeRaidMenu(true),
     });
     touchPlay = matchMedia(TOUCH_PLAY_MEDIA);
-    touchPlay.addEventListener('change', event => { if (!event.matches) closeBattleInfo(); });
+    touchPlay.addEventListener('change', event => {
+      V3.battleCamera.releaseStick();
+      if (!event.matches) closeBattleInfo();
+    });
     bindBattleMusic($('btn-music'));
     bind();
     if (canEnterBattle()) await startInitialGame();

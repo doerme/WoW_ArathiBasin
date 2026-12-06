@@ -137,7 +137,7 @@ async function burnTower(sim) {
 const setupLesson = { basics, arathi: captureStable, canyon: captureFlag, frostpass: burnTower, commander: setupCommanderTraining };
 
 export async function createTrainingExercise(lesson, mode) {
-  const sim = mode.createSimulation('standard');
+  const sim = mode.createSimulation();
   const options = lesson.id === 'commander' ? { commanderMode: 1, target: Infinity, lineMode: 1 } : { lineMode: 0 };
   sim.reset({ time: Infinity, ...options });
   sim.openStartGates?.();
@@ -259,9 +259,9 @@ export class Training {
     } catch {}
   }
 
-  open({ required = false } = {}) {
+  open({ required = false, exitLabel = required ? '进入战场' : '返回战场' } = {}) {
     this.required = required;
-    this.exitButton.textContent = required ? '进入战场' : '返回战场';
+    this.exitButton.textContent = exitLabel;
     this.root.hidden = false;
     this.showMenu();
   }
@@ -345,17 +345,15 @@ export class Training {
     const exercise = this.exercise;
     if (!exercise) return;
     let advanced = false;
-    if (this.canOperate) {
-      if (exercise.commander) {
-        advanced = exercise.commander.update(exercise, dt, stepSimulation);
-      } else {
-        stepSimulation(exercise.sim, dt);
-        if (exercise.sim.controlledUnit()) advanced = exercise.advance(this.controls.target);
-        else {
-          this.failed = true;
-          this.controls.clearInput();
-          this.updateGoal();
-        }
+    if (exercise.commander) {
+      advanced = exercise.commander.update(exercise, dt, stepSimulation);
+    } else if (this.canOperate) {
+      stepSimulation(exercise.sim, dt);
+      if (exercise.sim.controlledUnit()) advanced = exercise.advance(this.controls.target);
+      else {
+        this.failed = true;
+        this.controls.clearInput();
+        this.updateGoal();
       }
     }
     if (advanced) {
@@ -384,7 +382,7 @@ export class Training {
     else if (step) this.hint.textContent = step.hint || (this.touch.matches ? step.touch : step.keyboard);
     else if (this.required) this.hint.textContent = this.allComplete
       ? '五项训练均已完成。选择「进入战场」继续。' : '返回练习列表，继续完成其余训练。';
-    else this.hint.textContent = '可在练习列表选择下一项，也可返回战场。';
+    else this.hint.textContent = `可在练习列表选择下一项，也可${this.exitButton.textContent}。`;
     this.retry.textContent = step ? '重试本项' : '重练本项';
     if (step?.focus && step.focus !== this.commandFocus) {
       this.commandFocus = step.focus;

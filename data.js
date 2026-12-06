@@ -1391,7 +1391,6 @@ function compModeOf(key) {
 
 /* ---------- 物资箱：每个据点附近刷一个，谁先蹭到算谁的 ---------- */
 var CRATE_PICK_R = 28;      // 碰到箱子的距离
-var CRATE_RESPAWN = 24;     // 被捡走后多久再刷一个
 var CRATE_BUFF = 15;        // 增益持续秒数
 var CRATE_DMG = 1.25;       // 伤害 +25%
 var CRATE_SPD = 2.0;        // 速度 +100%
