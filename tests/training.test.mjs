@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { createCanyonRules } from '../canyon.js';
 import { createFrostpassRules } from '../frostpass.js';
+import { canWalk, contains, towerBuildings } from '../js/frostpass-map.js';
 import { createTrainingExercise, TRAINING_LESSONS } from '../js/training.js';
 
 const scripts = ['data.js', 'arathi-terrain.js', 'sim.js', 'arathi.js']
@@ -28,17 +29,19 @@ function tick(exercise, seconds, selected) {
   }
 }
 
-function followGuide(exercise, stop, maxSeconds) {
+function followGuide(exercise, stop, maxSeconds, { forward = 1, touch = true } = {}) {
   const { actor, sim } = exercise;
   for (let i = 0; i < maxSeconds * 60 && !stop(); i++) {
-    const { point } = exercise.step.marker();
+    const guide = exercise.step.marker();
+    assert.ok(guide, '可通行的位置应有路标');
+    const { point } = guide;
     sim.aimControl(Math.atan2(point.x - actor.x, point.y - actor.y), 0);
-    sim.setControlInput(1, 0, true);
+    sim.setControlInput(forward, 0, touch);
     tick(exercise, dt);
   }
   sim.setControlInput(0, 0);
   assert.ok(stop(), `${exercise.lesson.title}应能沿路标完成${exercise.step?.title}。`
-    + JSON.stringify({ x: actor.x, y: actor.y, floor: actor.floor, waypoint: exercise.step?.marker().point }));
+    + JSON.stringify({ x: actor.x, y: actor.y, floor: actor.floor, waypoint: exercise.step?.marker?.()?.point }));
 }
 
 test('基础训练根据真实移动、转向、跳跃、选中和伤害依次推进', async () => {
@@ -111,15 +114,70 @@ test('霜狼训练能从塔外走上楼，焚塔倒计时仅应用于练习实�
   const regularRules = createFrostpassRules();
   assert.equal(sim.reinforcementRules.burnTime, 8);
   assert.equal(regularRules.reinforcementRules.burnTime, 30);
-  followGuide(exercise, () => actor.floor === tower.floor && !actor.ramp, 25);
+  followGuide(exercise, () => actor.floor === tower.floor && !actor.ramp, 25, { touch: false });
   assert.equal(exercise.step.title, '点燃哨塔');
-  followGuide(exercise, () => Math.hypot(actor.x - tower.x, actor.y - tower.y) < 4, 8);
+  followGuide(exercise, () => Math.hypot(actor.x - tower.x, actor.y - tower.y) < 4, 8, { touch: false });
   tick(exercise, 6);
   assert.equal(exercise.step.title, '等待敌堡开门');
   assert.equal(sim.fortGates.e, false);
   tick(exercise, 8);
   assert.equal(exercise.step, undefined);
   assert.equal(tower.destroyed, true);
+  assert.equal(sim.fortGates.e, true);
+});
+
+test('折岩哨塔从两侧和背面返回正门时，摇杆路标沿可通行的雪路引导', async () => {
+  const { bounds: { minX, maxX, minY, maxY }, entry } = towerBuildings['slate-beacon'];
+  const startPoints = [
+    { x: minX - 24, y: (minY + maxY) / 2 },
+    { x: maxX + 24, y: (minY + maxY) / 2 },
+    { x: (minX + maxX) / 2, y: minY - 24 },
+  ];
+  for (const point of startPoints) {
+    const exercise = await start('frostpass');
+    const { actor, sim } = exercise;
+    Object.assign(actor, point);
+    assert.equal(canWalk(actor, entry, sim.fortGates), false, '外墙应挡住直穿');
+    const guide = exercise.step.marker();
+    assert.equal(guide.label, '沿雪路绕到正门');
+    assert.ok(canWalk(actor, guide.point, sim.fortGates));
+    followGuide(exercise, () => actor.floor === 'slate-beacon' && !actor.ramp, 65, { forward: 0.65 });
+  }
+});
+
+test('折岩哨塔进门后和爬楼中途均可折返，下楼后仍可沿路标回到旗帜', async () => {
+  const exercise = await start('frostpass');
+  const { actor, sim } = exercise;
+  const tower = sim.towers.find(node => node.id === 'slate-beacon');
+  const { bounds, stair, entry, approach } = towerBuildings[tower.id];
+  const distance = point => Math.hypot(actor.x - point.x, actor.y - point.y);
+  const touch = { forward: 0.6 };
+  const backtrack = (stop, point) => {
+    sim.aimControl(point ? Math.atan2(point.x - actor.x, point.y - actor.y) : 0, 0);
+    sim.setControlInput(0.6, 0, true);
+    for (let i = 0; i < 600 && !stop(); i++) tick(exercise, dt);
+    sim.setControlInput(0, 0);
+    assert.ok(stop(), '应该能沿原路线折返');
+  };
+
+  followGuide(exercise, () => actor.y < bounds.maxY - 22, 12, touch);
+  assert.equal(exercise.step.marker().label, '楼梯入口');
+  backtrack(() => distance(entry) < 2, entry);
+  backtrack(() => !contains(bounds, actor) && actor.y > bounds.maxY + 20, approach);
+  assert.equal(exercise.step.marker().label, '哨塔正门');
+  followGuide(exercise, () => actor.ramp === tower.id && actor.y < stair.a.y - 45, 25, touch);
+  backtrack(() => !actor.ramp);
+  assert.equal(actor.floor, null);
+  assert.equal(exercise.step.marker().label, '沿楼梯上楼');
+  followGuide(exercise, () => actor.floor === tower.id && !actor.ramp, 25, touch);
+  assert.equal(exercise.step.marker().label, '二楼走道');
+  backtrack(() => !actor.floor && !actor.ramp);
+  followGuide(exercise, () => actor.floor === tower.id && !actor.ramp, 25, touch);
+  followGuide(exercise, () => distance(tower) < 4, 12, touch);
+  tick(exercise, 6);
+  assert.equal(exercise.step.title, '等待敌堡开门');
+  tick(exercise, 8);
+  assert.equal(exercise.step, undefined);
   assert.equal(sim.fortGates.e, true);
 });
 

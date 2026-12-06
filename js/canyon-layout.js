@@ -3,7 +3,7 @@ import { groundSamplesClear, groundSlope } from './ground-slope.js';
 // 地形、建筑和寻路网格使用同一套原始布局坐标。
 export const canyonBounds = { w: 1280, h: 1680 };
 export const canyonYard = 3;
-export const canyonLevels = { tunnel: 2, hut: 4, grave: 8, flag: 14, loft: 22 };
+export const canyonLevels = { tunnel: 2, hut: 4, grave: 8, flag: 14, loft: 34 };
 const { w: width, h: depth } = canyonBounds;
 const middle = depth / 2;
 const endWall = 84;

@@ -1347,24 +1347,25 @@ function buildTower(root, tower, clothTexture) {
       right - left - 0.5, 0.3, 0.65);
   }
 
-  const run = stair.b.y - stair.a.y;
+  const { slopeStart, slopeEnd } = stair;
+  const run = slopeEnd.y - slopeStart.y;
   const steps = Math.ceil(Math.abs(run) / 4.1);
   for (let i = 0; i < steps; i++) {
     const fraction = (i + 0.5) / steps;
-    const pz = stair.a.y + run * fraction;
+    const pz = slopeStart.y + run * fraction;
     const top = base + rise * fraction;
     const tread = masonry ? paint.stone[i % paint.stone.length] : i % 2 ? 0x816e56 : 0x927d64;
-    ground.add('box', tread, stair.a.x, top - 1.6, pz,
+    ground.add('box', tread, slopeStart.x, top - 1.6, pz,
       stair.width, 3.2, Math.abs(run) / steps + 0.3);
     if (i % 3 === 0) {
       for (const edge of [-1, 1]) {
-        ground.add('box', 0x4a4241, stair.a.x + edge * (stair.width / 2 - 1), top + 5, pz, 2.2, 11, 2.2);
+        ground.add('box', 0x4a4241, slopeStart.x + edge * (stair.width / 2 - 1), top + 5, pz, 2.2, 11, 2.2);
       }
     }
   }
   for (const edge of [-1, 1]) {
-    ground.add('box', 0x635547, stair.a.x + edge * (stair.width / 2 - 1), base + rise / 2 + 10,
-      (stair.a.y + stair.b.y) / 2, 2.4, 2.4, Math.hypot(run, rise), 0, 0, Math.atan2(rise, -run));
+    ground.add('box', 0x635547, slopeStart.x + edge * (stair.width / 2 - 1), base + rise / 2 + 10,
+      (slopeStart.y + slopeEnd.y) / 2, 2.4, 2.4, Math.hypot(run, rise), 0, 0, Math.atan2(rise, -run));
   }
   const rackX = bounds.maxX - 4;
   ground.add('box', masonry ? 0x55646f : 0x614635, rackX, base + 5, z, 2.3, 9, 16);
@@ -2489,6 +2490,14 @@ function observeBuildings(view, buildings) {
       }
       leaveCave();
       if (view.isChaseView) {
+        const tower = buildings.get(sim.trainingTowerId);
+        if (tower) {
+          const { id, bounds, bevel } = tower.layout;
+          if (unit.floor === id || unit.ramp === id || containsBeveled(bounds, bevel, location)) {
+            show(tower, unit.floor === id && !unit.ramp ? 2 : 1, true);
+            return;
+          }
+        }
         show(null, 0);
         return;
       }

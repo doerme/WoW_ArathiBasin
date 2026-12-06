@@ -162,11 +162,13 @@ function buildStair(root, link, surface, trim, boardTrim) {
       }
     }
   } else {
-    for (let i = 0; i < 10; i++) {
-      const step = (i + 0.5) / 10;
-      const y = (high - low) * step;
-      box(structure, surface, 0, y - 2.8, length * step, width, 5.6, length / 10 + 0.9);
-      box(structure, trim, 0, y + 0.1, length * (i + 1) / 10 - 1.6, width - 0.8, 1.4, 2.5);
+    const rise = high - low;
+    const steps = Math.max(10, Math.ceil(Math.abs(rise) / 3));
+    const tread = length / steps;
+    for (let i = 0; i < steps; i++) {
+      const y = rise * (i + 0.5) / steps;
+      box(structure, surface, 0, y - 2.8, tread * (i + 0.5), width, 5.6, tread + 0.9);
+      box(structure, trim, 0, y + 0.1, tread * (i + 1) - 1.6, width - 0.8, 1.4, 2.5);
     }
   }
   return structure;
@@ -273,8 +275,10 @@ function buildStoneKeep(groups, roof, camp, stone, beam, trim, fabric) {
   pitchedRoof(roof, midX, attic.height + 25, z,
     attic.right - attic.left + 12, attic.bottom - attic.top + 12, 28, palette.p.shingles, beam);
   for (const [x, rise] of [[flagDeck.left + 9, 35], [flagDeck.right - 9, 27]]) {
-    const back = flagDeck.top + 9, base = flagDeck.height + 24;
+    const back = flagDeck.top + 9, base = attic.height;
     box(upper, beam, x, flagDeck.height + 9, flagDeck.top, 12, 18, 9);
+    const supportBase = flagDeck.height + 18, supportTop = base - 6.5;
+    box(roof, beam, x, (supportBase + supportTop) / 2, flagDeck.top, 12, supportTop - supportBase, 9).castShadow = true;
     mesh(roof, new THREE.CylinderGeometry(17, 21, 9, 8), beam, x, base - 2, back).castShadow = true;
     mesh(roof, new THREE.CylinderGeometry(16, 17, rise, 8), stone, x, base + rise / 2, back).castShadow = true;
     for (const height of [base + 5, base + rise - 2]) {
@@ -302,8 +306,10 @@ function buildTimberCamp(groups, roof, camp, beam, trim, fabric) {
     for (const offset of [-24, 24]) box(roof, beam, x, attic.height + 18, z + offset, 5, 36, 5);
   }
   pitchedRoof(roof, (attic.left + attic.right) / 2, attic.height + 25, z, 181, 86, 27, palette.e.shingles, trim);
-  const x = flagDeck.right - 11, back = flagDeck.bottom - 13, height = flagDeck.height + 24;
+  const x = flagDeck.right - 11, back = flagDeck.bottom - 13, height = attic.height;
   box(upper, beam, x, flagDeck.height + 10, flagDeck.bottom, 13, 20, 10);
+  const supportBase = flagDeck.height + 20, supportTop = height - 4;
+  box(roof, beam, x, (supportBase + supportTop) / 2, flagDeck.bottom, 13, supportTop - supportBase, 10).castShadow = true;
   const platform = mesh(roof, new THREE.CylinderGeometry(22, 18, 8, 6), beam, x, height, back);
   platform.castShadow = true;
   for (const dx of [-13, 13]) {
@@ -761,6 +767,10 @@ export function mountCanyonScene(view, root) {
     },
     update(sim, now) {
       const followed = view.isChaseView ? sim.unitById(view.followedUnitId) : null;
+      const aim = view.controls.target;
+      const closeHallView = !level && !view.isChaseView && view.battleCamera.tacticalView
+        && view.camera.position.distanceToSquared(aim) <= 510 ** 2;
+      const aimX = aim.x / canyonScale, aimY = aim.y / canyonScale, aimZ = aim.z / canyonScale;
       for (const buff of sim.canyonBuffs) {
         const { marker, icon } = supplies.get(buff.id);
         marker.visible = sim.t >= buff.readyAt;
@@ -772,17 +782,21 @@ export function mountCanyonScene(view, root) {
       for (const side of sides) {
         const { layout, buildings, flags } = camps[side];
         const { groups, wallMeshes, stairs, tunnelRoof, roof } = buildings;
-        const cutaway = level > 0 && selected === side;
-        for (let i = 0; i < groups.length; i++) groups[i].visible = !cutaway || i < level;
-        tunnelRoof.visible = !cutaway || level > 1;
+        const [hall, flagDeck] = layout.decks;
+        const insideHall = closeHallView && aimY < flagDeck.height && aimX >= hall.left && aimX <= hall.right
+          && aimZ >= hall.top && aimZ <= hall.bottom;
+        // The opening squad starts under the flag deck. Reveal the hall while inspecting it up close.
+        const cutawayLevel = insideHall ? 1 : selected === side ? level : 0;
+        for (let i = 0; i < groups.length; i++) groups[i].visible = !cutawayLevel || i < cutawayLevel;
+        tunnelRoof.visible = cutawayLevel !== 1;
         const loft = layout.decks[2].floor;
-        roof.visible = !cutaway && followed?.floor !== loft
+        roof.visible = !cutawayLevel && followed?.floor !== loft
           && followed?.ramp?.a?.floor !== loft && followed?.ramp?.b?.floor !== loft;
         for (const { object, link } of stairs) {
-          object.visible = !cutaway || (Number(link.a.floor?.[1]) || 1) <= level;
+          object.visible = !cutawayLevel || (Number(link.a.floor?.[1]) || 1) <= cutawayLevel;
         }
         for (const { wall, full, cut } of wallMeshes) {
-          const hidden = wall.kind !== 'tunnel' && cutaway && wall.level === level;
+          const hidden = wall.kind !== 'tunnel' && wall.level === cutawayLevel;
           full.visible = !hidden;
           cut.visible = hidden;
         }

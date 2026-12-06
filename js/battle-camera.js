@@ -17,12 +17,21 @@ const IDLE_FOLLOW_DELAY = 6000;
 const FOLLOW_SEARCH_INTERVAL = 250;
 const TACTICAL_DISTANCE = 780;
 const TACTICAL_PITCH = MathUtils.degToRad(55);
+const STARTING_DISTANCE = 340;
+const STARTING_LOOK_AHEAD = 36;
+const FOLLOW_PITCH = MathUtils.degToRad(44);
+const FOLLOW_CLEARANCE_PITCHES = [55, 65, 75].map(MathUtils.degToRad);
 const CHASE_PITCH = -0.22;
 export const CHASE_PITCH_LIMIT = 0.58;
 const CHASE_CLEARANCE = 2;
 const UP = new Vector3(0, 1, 0);
 const EDITABLE = 'input, select, textarea, [contenteditable]:not([contenteditable="false"])';
 const DIALOG = '#lineup-modal:not(.hidden), #result:not(.hidden), #battle-info[open], #training[data-screen="menu"]:not([hidden])';
+
+function rearOffset(vector, yaw, pitch, distance) {
+  const horizontal = Math.cos(pitch) * distance;
+  return vector.set(-Math.sin(yaw) * horizontal, Math.sin(pitch) * distance, -Math.cos(yaw) * horizontal);
+}
 
 export class BattleCamera {
   constructor(camera, controls, container, directionPad, stick) {
@@ -51,9 +60,13 @@ export class BattleCamera {
     this.stick = stick;
     this.stickDrag = null;
     this.orbitGesture = false;
+    this.rotationDrag = false;
     this.tacticalView = true;
     this.idleSince = null;
     this.nextFollowSearch = 0;
+    this.autoFollowPose = null;
+    this.followEye = new Vector3();
+    this.followSubject = new Vector3();
     this.setControlBindings();
 
     controls.addEventListener('change', () => {
@@ -116,13 +129,22 @@ export class BattleCamera {
 
   setControlBindings() {
     const free = this.usesTacticalControls;
+    const rotate = !free || this.rotationDrag;
     this.controls.enableDamping = !free;
     this.controls.mouseButtons = {
-      LEFT: free ? -1 : MOUSE.ROTATE,
+      LEFT: rotate ? MOUSE.ROTATE : -1,
       MIDDLE: free ? MOUSE.PAN : MOUSE.DOLLY,
       RIGHT: MOUSE.PAN,
     };
-    this.controls.touches = { ONE: free ? TOUCH.PAN : TOUCH.ROTATE, TWO: TOUCH.DOLLY_PAN };
+    this.controls.touches = { ONE: rotate ? TOUCH.ROTATE : TOUCH.PAN, TWO: TOUCH.DOLLY_PAN };
+  }
+
+  toggleRotationDrag() {
+    if (!this.usesTacticalControls || !this.inputAvailable()) return this.rotationDrag;
+    this.noteManualInput();
+    this.rotationDrag = !this.rotationDrag;
+    this.setControlBindings();
+    return this.rotationDrag;
   }
 
   bindEdgePan(canvas) {
@@ -316,6 +338,7 @@ export class BattleCamera {
     const usedTacticalControls = this.usesTacticalControls;
     this.followedUnitId = id;
     this.viewMode = mode;
+    if (!this.isAutoFollowView) this.autoFollowPose = null;
     if (!usedTacticalControls || !this.usesTacticalControls) this.edgePointer = null;
     this.controls.enabled = !this.isChaseView;
     this.setControlBindings();
@@ -344,9 +367,13 @@ export class BattleCamera {
     this.noteManualInput();
   }
 
-  centerOn(sim, x, z, { elevation, reset = false } = {}) {
+  centerOn(sim, x, z, { elevation, startingView = false, startingYaw = Math.PI, startingPitch = 44 } = {}) {
     if (!Number.isFinite(x) || !Number.isFinite(z)) return;
-    const useDefaultPose = reset || this.fitOnResize || !this.tacticalView || !this.usesTacticalControls;
+    const useDefaultPose = startingView || this.fitOnResize || !this.tacticalView || !this.usesTacticalControls;
+    if (startingView) {
+      x += Math.sin(startingYaw) * STARTING_LOOK_AHEAD;
+      z += Math.cos(startingYaw) * STARTING_LOOK_AHEAD;
+    }
     x = MathUtils.clamp(x, 0, sim.field.w);
     z = MathUtils.clamp(z, 0, sim.field.h);
     this.clearInput();
@@ -356,7 +383,9 @@ export class BattleCamera {
     this.setView(() => {
       const { target } = this.controls;
       const { position } = this.camera;
-      if (useDefaultPose) {
+      if (startingView) {
+        rearOffset(position, startingYaw, MathUtils.degToRad(startingPitch), STARTING_DISTANCE);
+      } else if (useDefaultPose) {
         position.set(0, Math.sin(TACTICAL_PITCH) * TACTICAL_DISTANCE, Math.cos(TACTICAL_PITCH) * TACTICAL_DISTANCE);
       } else {
         position.sub(target);
@@ -465,12 +494,47 @@ export class BattleCamera {
     this.fitOnResize = false;
     this.wasDead = false;
     this.observedDeaths = closest.deaths;
+    const back = this.delta.copy(this.camera.position).sub(this.controls.target);
+    this.autoFollowPose = {
+      distance: back.length(),
+      yaw: Math.atan2(-back.x, -back.z),
+      pitch: Math.atan2(back.y, Math.hypot(back.x, back.z)),
+    };
     this.selectUnit(closest.id, 'auto-follow');
+  }
+
+  updateAutoFollowPose(sim, width, depth, elevation, unit, unitYaw, dt, occlusion) {
+    const pose = this.autoFollowPose;
+    const blend = 1 - Math.exp(-6 * dt);
+    const turn = Number.isFinite(unitYaw) ? unitYaw - pose.yaw : 0;
+    const yaw = pose.yaw + Math.atan2(Math.sin(turn), Math.cos(turn)) * blend;
+    const preferredPitch = MathUtils.lerp(pose.pitch, FOLLOW_PITCH, blend);
+    const subject = this.followSubject.set(unit.x, elevation, unit.y);
+
+    // Try the current height before raising the orbit, keeping the user's zoom at corners and walls.
+    for (const pitch of [preferredPitch, pose.pitch, ...FOLLOW_CLEARANCE_PITCHES]) {
+      if (pitch < preferredPitch) continue;
+      const eye = rearOffset(this.followEye, yaw, pitch, pose.distance).add(this.desired);
+      if (eye.x >= 0 && eye.x <= width && eye.z >= 0 && eye.z <= depth
+        && eye.y < sim.groundAt(eye.x, eye.z) + 30) continue;
+      if (occlusion) {
+        const ray = this.delta.copy(eye).sub(subject);
+        const distance = ray.length();
+        if (occlusion.distance(subject, ray.normalize(), distance) < distance - 0.1) continue;
+      }
+      pose.yaw = yaw;
+      pose.pitch = pitch;
+      this.camera.position.copy(eye);
+      this.controls.target.copy(this.desired);
+      this.camera.lookAt(this.controls.target);
+      return true;
+    }
+    return false;
   }
 
   update(dt, sim, width, depth, overviewScale = 1, {
     now = performance.now(), allowIdleFollow = false, minimapDragging = false,
-    units = sim.units ?? [], canSee = () => true,
+    units = sim.units ?? [], canSee = () => true, unitYaw, getOcclusion,
   } = {}) {
     this.controls.update(dt);
     const doc = this.container.ownerDocument;
@@ -504,10 +568,17 @@ export class BattleCamera {
 
     const unit = this.followedUnitId === null ? null : sim.unitById(this.followedUnitId);
     if (unit) {
-      this.desired.set(unit.x, sim.elevationAt(unit.x, unit.y, unit) + 14, unit.y);
+      const elevation = sim.elevationAt(unit.x, unit.y, unit) + 14;
+      this.desired.set(unit.x, elevation, unit.y);
       const blend = this.wasDead && !unit.dead ? 1 : 1 - Math.exp(-12 * dt);
       this.desired.lerpVectors(target, this.desired, blend);
       this.wasDead = unit.dead;
+      if (this.isAutoFollowView) {
+        const followed = this.updateAutoFollowPose(sim, width, depth, elevation, unit, unitYaw?.(unit), dt, getOcclusion?.());
+        if (!followed) this.stopFollowing();
+        this.rememberPose();
+        return followed ? unit : null;
+      }
     } else {
       if (this.followedUnitId !== null) this.stopFollowing();
       const x = MathUtils.clamp(target.x, 0, width);

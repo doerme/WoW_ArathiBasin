@@ -54,6 +54,51 @@ function guideRoute(actor, route, destination) {
   };
 }
 
+function guideTower(sim, actor, node, { towerBuildings, canWalk, contains, containsBeveled, routeBetween, transitionFraction }) {
+  const { approach, entry, bounds, bevel, stairApproach, stair, landing } = towerBuildings[node.id];
+  const walk = point => canWalk(actor, point, sim.fortGates);
+  const towerMarker = (point, label, radius, heightOffset = 3) => ({ ...marker(point, label, radius), heightOffset });
+  let destination, detour = [], retryAt = 0;
+
+  function guideAround(goal, label) {
+    if (destination !== goal || (detour[0] ? !walk(detour[0]) : sim.t >= retryAt)) {
+      destination = goal;
+      detour = routeBetween(actor, goal, sim.fortGates);
+      retryAt = sim.t + 0.25;
+    }
+    while (detour.length > 1 && walk(detour[1])) detour.shift();
+    return detour[0] ? towerMarker(detour[0], label) : null;
+  }
+
+  function climb() {
+    const { a, b, id } = stair;
+    const progress = actor.ramp === id ? transitionFraction(stair, actor) : 0;
+    const ahead = Math.min(1, progress + 24 / gap(a, b));
+    return towerMarker({ x: a.x + (b.x - a.x) * ahead, y: a.y + (b.y - a.y) * ahead, ramp: id },
+      '沿楼梯上楼', 6, 6);
+  }
+
+  return () => {
+    if (actor.ramp === stair.id) return climb();
+    if (actor.floor === node.floor) {
+      if (walk(node)) return towerMarker(node, '二楼旗帜');
+      if (walk(landing)) return towerMarker(landing, '二楼走道');
+      return guideAround(node, '二楼走道');
+    }
+    if (contains(bounds, actor, 17) && containsBeveled(bounds, bevel, actor)) {
+      if (walk(stair.a)) {
+        if (gap(actor, stair.a) <= 10) return climb();
+        return towerMarker(stair.a, '楼梯入口', 8);
+      }
+      if (walk(stairApproach)) return towerMarker(stairApproach, '楼梯前空地');
+      return guideAround(stair.a, '通往楼梯的走道');
+    }
+    if (walk(entry)) return towerMarker(entry, '哨塔正门');
+    if (walk(approach)) return towerMarker(approach, '绕到哨塔正门');
+    return guideAround(approach, '沿雪路绕到正门');
+  };
+}
+
 function basics(sim) {
   const flag = sim.nodes.find(node => node.id === 'st').flag;
   const spawn = { x: flag.x + 75, y: flag.y };
@@ -112,24 +157,23 @@ async function captureFlag(sim) {
 }
 
 async function burnTower(sim) {
-  const { towerBuildings, routeBetween } = await import('./frostpass-map.js');
+  const map = await import('./frostpass-map.js');
   const node = sim.towers.find(tower => tower.id === 'slate-beacon');
-  const { approach } = towerBuildings[node.id];
+  const { approach, entry } = map.towerBuildings[node.id];
   // The exercise keeps the objective data used by the siege rules and leaves the garrison off the field.
   sim.units.length = 0;
   sim.reinforcementRules = { ...sim.reinforcementRules, burnTime: 8 };
+  sim.trainingTowerId = node.id;
   const actor = addMage(sim, approach);
-  const path = routeBetween(approach, node, sim.fortGates);
-  const route = guideRoute(actor, path, '二楼旗帜');
-  const flag = () => marker(node, '二楼旗帜');
-  return { actor, yaw: yawToward(approach, path[0]), steps: [
-    { title: '登上折岩哨塔', keyboard: '用 WASD 跟随路标进塔，沿楼梯登上二楼。',
-      touch: '推动摇杆进塔，沿路标登上二楼。', marker: route,
+  const route = guideTower(sim, actor, node, map);
+  return { actor, yaw: yawToward(approach, entry), steps: [
+    { title: '登上折岩哨塔', keyboard: '用 WASD 跟随路标从正门进塔，沿楼梯登上二楼。',
+      touch: '推动摇杆跟随路标从正门进塔，沿楼梯登上二楼。', marker: route,
       passed: () => actor.floor === node.floor && !actor.ramp },
     { title: '点燃哨塔', hint: '沿路标走近二楼旗帜，停在原地直到点燃读条结束。', marker: route,
       timer: () => node.channeler === actor ? `点燃 ${secondsLeft(actor.capNeed, actor.capT)} 秒` : '',
       passed: () => node.burningBy === 'p' },
-    { title: '等待敌堡开门', hint: '首座攻坚塔焚毁后，霜砾堡的堡门会开启。练习等待 8 秒。', marker: flag,
+    { title: '等待敌堡开门', hint: '首座攻坚塔焚毁后，霜砾堡的堡门会开启。练习等待 8 秒。',
       timer: () => `焚毁 ${secondsLeft(node.burningUntil, sim.t)} 秒`, passed: () => node.destroyed && sim.fortGates.e },
   ] };
 }
@@ -393,9 +437,9 @@ export class Training {
   setWaypoint(target) {
     this.ring.visible = Boolean(target);
     if (!target) return;
-    const { point, radius } = target;
+    const { point, radius, heightOffset = 0.8 } = target;
     const height = this.exercise.sim.elevationAt(point.x, point.y, point);
-    this.ring.position.set(point.x, height + 0.8, point.y);
+    this.ring.position.set(point.x, height + heightOffset, point.y);
     this.ring.scale.set(radius, radius, 1);
   }
 

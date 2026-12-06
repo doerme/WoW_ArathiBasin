@@ -67,6 +67,8 @@ export const canyonMode = {
   objectiveLabel: '旗帜',
   objectiveHint: '己旗归位才可交旗',
   compactFeed: true,
+  startingExit: headquarters.p.tunnel.points[0],
+  startingPitch: 65,
   overviewOffset: [0, 900 * canyonScale, canyonBounds.h / 2 + 380 * canyonScale],
   createSimulation: profile => createSimulation(createCanyonRules(profile)),
   mountScene: viewMount,

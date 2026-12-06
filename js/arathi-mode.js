@@ -36,6 +36,7 @@ export const arathiMode = {
   objectiveLabel: '据 点',
   objectiveHint: '小圈开旗 · 大圈看战况',
   compactFeed: false,
+  startingExit: ArathiMap.startGates.p,
   overviewOffset: [0, 1340 * ARATHI_SCALE, 820 * ARATHI_SCALE],
   createSimulation: () => createSimulation(ArathiRules),
   mountScene: mountArathiScene,

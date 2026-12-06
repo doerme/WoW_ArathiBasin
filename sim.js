@@ -136,7 +136,8 @@ var Simulation = {
       const { a, b } = edge;
       const from = (a.floor || null) === floor ? a : b;
       const end = from === a ? b : a;
-      if ((from.floor || null) !== floor || Math.hypot(from.x - unit.x, from.y - unit.y) > entryReach) continue;
+      if ((from.floor || null) !== floor
+          || Math.hypot(from.x - unit.x, from.y - unit.y) > (edge.entryTolerance ?? entryReach)) continue;
       const projection = ((end.x - from.x) * dx + (end.y - from.y) * dy) / Math.hypot(end.x - from.x, end.y - from.y);
       if (projection < 0.45 || !canWalk(unit, from)) continue;
       this.dismount(unit);

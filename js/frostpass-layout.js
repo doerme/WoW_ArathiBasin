@@ -239,7 +239,10 @@ const towerDimensions = {
   },
 };
 
-function makeTower(id, name, side, x, y, { base, crownYards, supplyTower = false, bypassSide = 1, front = side === 'p' ? -1 : 1 }) {
+function makeTower(id, name, side, x, y, {
+  base, crownYards, supplyTower = false, bypassSide = 1, front = side === 'p' ? -1 : 1,
+  stairLandingDepth = 0,
+}) {
   const { width, depth, rise, upperHeight, roofRise } = towerDimensions[side][supplyTower ? 'rear' : 'front'];
   const scaleX = width / 80, scaleY = depth / 76;
   const at = (dx, dy) => point(x + dx * scaleX, y + dy * scaleY);
@@ -255,6 +258,8 @@ function makeTower(id, name, side, x, y, { base, crownYards, supplyTower = false
   const crown = rise + upperHeight + (side === 'p' ? 15 : roofRise + 5);
   if (crownYards !== undefined) base = heightForYards(crownYards) - crown;
   const door = { x, y: y + front * depth / 2, width: 40 * scaleX, front };
+  const lowerLanding = 27 + stairLandingDepth;
+  const upperLanding = -24 - stairLandingDepth;
   return {
     id, name, side, x, y, base, bounds, door, platform, opening, bevel, platformBevel, rise, roofRise,
     crownElevation: base + crown, supplyTower,
@@ -262,9 +267,12 @@ function makeTower(id, name, side, x, y, { base, crownYards, supplyTower = false
       vertical: false, fixed: door.y, doors: [{ center: x, width: door.width }],
     }, bevel),
     upperWalls: perimeter(bounds, upperHeight, 5, null, bevel),
-    stair: { id, a: at(-26, 27), b: { ...at(-26, -24), floor: id }, width: 20 * scaleX },
-    stairApproach: at(4, 29),
-    landing: { ...at(2, -24), floor: id },
+    stair: {
+      id, a: at(-26, lowerLanding), b: { ...at(-26, upperLanding), floor: id },
+      slopeStart: at(-26, 27), slopeEnd: at(-26, -24), width: 20 * scaleX,
+    },
+    stairApproach: at(4, Math.max(29, lowerLanding)),
+    landing: { ...at(2, upperLanding), floor: id },
     approach: at(0, front * 58),
     entry: at(0, front * 25),
     bypass: [at(bypassSide * 54, -54), at(bypassSide * 54, 54)],
@@ -275,7 +283,7 @@ function makeTower(id, name, side, x, y, { base, crownYards, supplyTower = false
 
 export const towerBuildings = Object.fromEntries([
   makeTower('pine-beacon', '风钩哨塔', 'p', 1123, 771, { base: 77, bypassSide: -1 }),
-  makeTower('slate-beacon', '折岩哨塔', 'e', 653, 1704, { base: 72 }),
+  makeTower('slate-beacon', '折岩哨塔', 'e', 653, 1704, { base: 72, stairLandingDepth: 4 }),
   makeTower('snow-beacon', '雪垛哨塔', 'p', 695, 942, { crownYards: 180 }),
   makeTower('rime-beacon', '雾凇哨塔', 'e', 1166, 1591, { base: 60, bypassSide: -1 }),
   makeTower('drift-guard', '雪门堡垒', 'p', 488, 438, { base: 160, supplyTower: true, front: 1 }),
@@ -819,6 +827,10 @@ addTrail([passes[0], ridgeRedoubt.approach, ridgeRedoubt.yard], ridgeRedoubt.gat
 addRoad(terraceFork, plainTerrace, 21);
 addTrail([snowfield, waypoint(693, 1550, 32), plainSouthSlope, waypoint(665, 1624, 59),
   ...slate.bypass, waypoint(798, 1804, 44), southApproach], 27);
+addTrail([slate.bypass[0],
+  waypoint(slate.bounds.minX - 14, slate.y - 54, slate.base),
+  waypoint(slate.bounds.minX - 14, slate.y + 54, slate.base),
+  slate.approach], 22);
 
 export const eastLedgeApproach = waypoint(1136, 1120, 40);
 const ledgeTurn = waypoint(1246, 1565, 55);
@@ -962,7 +974,7 @@ function valleyGround(x, y) {
   return alpineShoulder - headroom * Math.expm1((alpineShoulder - elevation) / headroom);
 }
 
-// A shared height grid keeps ray and navigation queries cheap during 40v40.
+// A shared height grid keeps ray and navigation queries cheap during battles.
 export const groundGridSpacing = 7;
 const gridSize = groundGridSpacing;
 const columns = Math.ceil(w / gridSize) + 1;
@@ -1038,8 +1050,8 @@ export function elevationAt(x, y, entity) {
       const start = groundAt(mine.portal.a.x, mine.portal.a.y);
       return start + (mineFloorAt(mine, mine.portal.b.x) - start) * t;
     }
-    const { base, rise, stair: { a, b } } = towerBuildings[entity.ramp];
-    return base + rise * unitFraction((y - a.y) / (b.y - a.y));
+    const { base, rise, stair: { slopeStart, slopeEnd } } = towerBuildings[entity.ramp];
+    return base + rise * unitFraction((y - slopeStart.y) / (slopeEnd.y - slopeStart.y));
   }
   const mine = caveFloors[entity?.floor];
   if (mine) return mineFloorAt(mine, x);

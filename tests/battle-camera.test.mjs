@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { BoxGeometry, Group, InstancedMesh, Matrix4, Mesh, MeshBasicMaterial, PerspectiveCamera, PlaneGeometry, Vector3 } from '../lib/three/three.module.min.js';
+import { BoxGeometry, Group, InstancedMesh, Matrix4, Mesh, MeshBasicMaterial, MOUSE, PerspectiveCamera, PlaneGeometry, TOUCH, Vector3 } from '../lib/three/three.module.min.js';
 import { BattleCamera } from '../js/battle-camera.js';
 import { cameraFootprint, minimapPoint } from '../js/battle-minimap.js';
 import { CameraOcclusion } from '../js/camera-occlusion.js';
@@ -197,13 +197,13 @@ test('自由镜头靠边时按当前朝向平移，拖拽、覆盖、离焦和�
   assertPan(tick(), [0, 0], 0, '窗口失焦');
 });
 
-test('六秒后锁定离画布中心最近的可见友军，保持镜头距离和方向', () => {
+test('六秒后锁定离画布中心最近的可见友军，从后上方跟随并保持镜头距离', () => {
   const { rig, sim, ally, controls, camera, frame } = setupIdleFollow();
   const farther = { ...ally, id: 2, x: 1090 };
   sim.units.unshift(farther, { ...ally, id: 3, x: 1000, side: 'e' }, { ...ally, id: 4, x: 1000, dead: true },
     { ...ally, id: 5, x: 1000, npc: true }, { ...ally, id: 6, x: 1000, pendingEntry: true }, { ...ally, id: 7, x: 1860 },
     { ...ally, id: 8, x: 1000 });
-  const options = { canSee: unit => unit.id !== 8 };
+  const options = { canSee: unit => unit.id !== 8, unitYaw: () => Math.PI / 2 };
   const offset = camera.position.clone().sub(controls.target);
   frame(100, options);
   frame(6099, options);
@@ -217,7 +217,49 @@ test('六秒后锁定离画布中心最近的可见友军，保持镜头距离�
   frame(6116, options);
   assert.equal(rig.followedUnitId, ally.id);
   assert.ok(controls.target.x > before);
-  assert.ok(camera.position.clone().sub(controls.target).distanceTo(offset) < 1e-9);
+  assert.ok(camera.position.clone().sub(controls.target).distanceTo(offset) < 150);
+  for (let now = 6132; now <= 8132; now += 16) frame(now, options);
+  const back = camera.position.clone().sub(controls.target);
+  assert.ok(Math.abs(back.length() - offset.length()) < 1e-9);
+  assert.ok(back.x < 0 && back.y > 0 && Math.abs(back.z) < 0.01);
+});
+
+test('角色原地跨越 180° 转身时，摄像机沿最短方向平滑转动', () => {
+  const { camera, controls, frame, rig } = setupIdleFollow();
+  const angle = Math.PI / 180;
+  let yaw = 179 * angle;
+  const options = { unitYaw: () => yaw };
+  frame(0);
+  for (let now = 6000; now <= 8000; now += 16) frame(now, options);
+  const previous = camera.position.clone();
+  yaw = -179 * angle;
+  frame(8016, options);
+  const back = camera.position.clone().sub(controls.target);
+  assert.equal(rig.viewMode, 'auto-follow');
+  assert.ok(camera.position.distanceTo(previous) < 3);
+  assert.ok(back.z > 0);
+  for (let now = 8032; now <= 10032; now += 16) frame(now, options);
+  const renderedYaw = Math.atan2(controls.target.x - camera.position.x, controls.target.z - camera.position.z);
+  assert.ok(Math.abs(renderedYaw - yaw) < 1e-5);
+});
+
+test('后方有遮挡时抬高镜头并保留缩放，完全遮挡时保留最后一个清晰镜位', () => {
+  const { camera, controls, rig, frame } = setupIdleFollow();
+  const distance = camera.position.distanceTo(controls.target);
+  const clearFromAbove = { distance: (_origin, ray, length) => ray.y >= 0.85 ? length : 1 };
+  const blocked = { distance: () => 1 };
+  frame(0);
+  frame(6000, { getOcclusion: () => clearFromAbove });
+  assert.equal(rig.viewMode, 'auto-follow');
+  const back = camera.position.clone().sub(controls.target);
+  assert.ok(back.y / back.length() > 0.85);
+  assert.ok(Math.abs(back.length() - distance) < 1e-9);
+  const position = camera.position.clone();
+  const target = controls.target.clone();
+  frame(6016, { getOcclusion: () => blocked });
+  assert.equal(rig.viewMode, 'free');
+  assert.deepEqual(camera.position.toArray(), position.toArray());
+  assert.deepEqual(controls.target.toArray(), target.toArray());
 });
 
 test('持续操作和主动取景阻止跟随，手动拖动后重新计满六秒', () => {
@@ -333,6 +375,34 @@ test('定位从全图恢复战术镜头，自由镜头定位保留方向和距�
   rig.centerOn(sim, -20, 2240);
   assert.deepEqual(controls.target.toArray(), [0, 40, 2000]);
   assert.deepEqual(camera.position.clone().sub(controls.target).toArray(), offset.toArray());
+});
+
+test('己方出生点从我方后方看向出发路线，小地图定位沿用缩放和角度', () => {
+  const { camera, controls, rig, sim } = setup();
+  rig.centerOn(sim, 340, 680, { elevation: 55, startingView: true, startingYaw: Math.PI / 2 });
+  const offset = camera.position.clone().sub(controls.target);
+  assert.deepEqual(controls.target.toArray(), [376, 55, 680]);
+  assert.ok(Math.abs(offset.length() - 340) < 1e-9);
+  assert.ok(Math.abs(Math.atan2(offset.y, -offset.x) * 180 / Math.PI - 44) < 1e-9);
+  assert.ok(camera.position.x < 340);
+  rig.centerOn(sim, 600, 900);
+  assert.ok(camera.position.clone().sub(controls.target).distanceTo(offset) < 1e-9);
+});
+
+test('旋转视角切换鼠标左拖和单指拖动，保留右拖与双指操作', () => {
+  const { frame, rig, controls } = setupIdleFollow();
+  frame(0);
+  frame(6000);
+  assert.equal(rig.viewMode, 'auto-follow');
+  assert.equal(controls.touches.ONE, TOUCH.PAN);
+  assert.equal(rig.toggleRotationDrag(), true);
+  assert.equal(rig.viewMode, 'free');
+  assert.equal(controls.mouseButtons.LEFT, MOUSE.ROTATE);
+  assert.equal(controls.mouseButtons.RIGHT, MOUSE.PAN);
+  assert.deepEqual(controls.touches, { ONE: TOUCH.ROTATE, TWO: TOUCH.DOLLY_PAN });
+  assert.equal(rig.toggleRotationDrag(), false);
+  assert.equal(controls.mouseButtons.LEFT, -1);
+  assert.deepEqual(controls.touches, { ONE: TOUCH.PAN, TWO: TOUCH.DOLLY_PAN });
 });
 
 test('小地图以真实比例映射宽高并截取镜头视锥的地面轮廓', () => {

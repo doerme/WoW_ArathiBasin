@@ -357,9 +357,9 @@ function makeRangeRing(radius, color, opacity) {
   return { mesh, geometry, material, radius: r };
 }
 
-function poseState(unit, time) {
+function poseState(unit, time, startingYaw) {
   return {
-    x: unit.x, z: unit.y, time, yaw: unit.side === 'p' ? 0.9 : 0.9 - Math.PI,
+    x: unit.x, z: unit.y, time, yaw: unit.side === 'p' ? startingYaw ?? 0.9 : 0.9 - Math.PI,
     stride: 0, gait: 0, revivedAt: -Infinity, wasDead: unit.dead,
   };
 }
@@ -617,6 +617,7 @@ export class UnitFigures {
     const immersion = unit.dead || mounted ? 0 : Math.min(waterDepth * 0.82, formHeight(form, appearance) * 0.43);
     this.root.position.set(unit.x, floor + fall * 3.6 - immersion + swim * stroke * 0.75, unit.y);
     const yaw = unit.manualYaw ?? (motion.force > 0 ? strike.yaw : state.yaw);
+    state.renderedYaw = yaw;
     const quadruped = form === 'bear' || form === 'cat' || form === 'wolf';
     const swimLean = quadruped ? 0 : swim * (0.12 + 0.53 * state.gait);
     this.root.rotation.set(swimLean - fall * Math.PI / 2, yaw, -0.15 * motion.sweep, 'YXZ');
@@ -835,7 +836,8 @@ export class UnitFigures {
     for (const unit of units) {
       let view = this.views.get(unit);
       if (!view) {
-        view = { state: poseState(unit, time), bar: makeHealthBar(), capBar: makeCapBar(), resBar: makeResBar(), chargeBar: makeChargeBar() };
+        const startingYaw = time === 0 && !unit.npc ? detailView?.startingYaw : undefined;
+        view = { state: poseState(unit, time, startingYaw), bar: makeHealthBar(), capBar: makeCapBar(), resBar: makeResBar(), chargeBar: makeChargeBar() };
         this.scene.add(view.bar.sprite);
         this.scene.add(view.capBar.sprite);
         this.scene.add(view.resBar.sprite);

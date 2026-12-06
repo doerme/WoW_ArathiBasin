@@ -53,8 +53,15 @@ export const forts = Object.fromEntries(Object.entries(layout.forts).map(([side,
 export const towerBuildings = Object.fromEntries(Object.entries(layout.towerBuildings).map(([id, tower]) => [
   id, {
     bounds: worldBounds(tower.bounds),
+    bevel: tower.bevel * frostpassScale,
     approach: worldPoint(tower.approach),
-    stair: { id, a: worldPoint(tower.stair.a), b: worldPoint(tower.stair.b) },
+    entry: worldPoint(tower.entry),
+    stairApproach: worldPoint(tower.stairApproach),
+    landing: worldPoint(tower.landing),
+    stair: {
+      id, a: worldPoint(tower.stair.a), b: worldPoint(tower.stair.b),
+      ...(id === 'slate-beacon' && { entryTolerance: 12 }),
+    },
     sentry: worldPoint(tower.sentry, { range: tower.sentry.range * frostpassScale }),
   },
 ]));
@@ -120,7 +127,7 @@ export const valleyHalfWidthAt = y => layout.valleyHalfWidthAt(y / frostpassScal
 export const groundAt = (x, y) => layout.groundAt(x / frostpassScale, y / frostpassScale) * frostpassScale;
 export const elevationAt = (x, y, entity) =>
   layout.elevationAt(x / frostpassScale, y / frostpassScale, entity) * frostpassScale;
-export const contains = layout.contains;
+export const { contains, containsBeveled } = layout;
 
 export function referenceElevation(site) {
   const point = layoutPoint(site);

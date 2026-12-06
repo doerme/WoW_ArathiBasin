@@ -735,13 +735,18 @@ export function createCanyonRules(profile) {
     advance(unit, goal, dt, multiplier) {
       const dx = goal.x - unit.x, dy = goal.y - unit.y;
       const length = Math.hypot(dx, dy);
-      if (length < 0.01 || dt <= 0) return;
-      const current = elevationAt(unit.x, unit.y, unit);
-      const ahead = Math.min(8, length) / length;
-      const rise = elevationAt(unit.x + dx * ahead, unit.y + dy * ahead, unit) - current;
-      const speed = this.movementSpeed(unit, unit.speed || 260) * multiplier
-        * clamp(1 - rise / Math.min(8, length) * 0.55, 0.48, 1.12);
-      const fraction = Math.min(1, speed * dt / length);
+      if (dt <= 0 || (length < 0.01 && !unit.transit)) return;
+      let speed = this.movementSpeed(unit, unit.speed || 260) * multiplier;
+      // A transit still needs to commit its destination floor inside the position tolerance.
+      let fraction = 1;
+      if (length >= 0.01) {
+        const sample = Math.min(8, length);
+        const ahead = sample / length;
+        const current = elevationAt(unit.x, unit.y, unit);
+        const rise = elevationAt(unit.x + dx * ahead, unit.y + dy * ahead, unit) - current;
+        speed *= clamp(1 - rise / sample * 0.55, 0.48, 1.12);
+        fraction = Math.min(1, speed * dt / length);
+      }
       const next = { x: unit.x + dx * fraction, y: unit.y + dy * fraction, floor: unit.floor };
       if (!unit.transit && !canWalk(unit, next)) {
         const x = unit.x, y = unit.y;

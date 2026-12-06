@@ -235,7 +235,6 @@ body:has(>.wrap[data-training]){overflow:hidden}
 
 @media (max-width:860px){
   body{padding:var(--battle-top) var(--battle-right) max(16px,var(--battle-bottom)) var(--battle-left)}
-  #prep:not([hidden]){max-height:calc(100dvh - var(--battle-top) - var(--battle-bottom) - 12px)}
 }
 
 @media (max-width:650px){

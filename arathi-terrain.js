@@ -1085,6 +1085,8 @@ const ArathiMap = (() => {
       };
     }),
     bases: { p: worldSite(BASES.p), e: worldSite(BASES.e) },
+    startGates: Object.fromEntries(Object.entries(ARATHI_START_GATES).map(([side, { x, y }]) =>
+      [side, worldPoint({ x, y })])),
     graveyards: Object.fromEntries(Object.entries(ARATHI_GRAVEYARDS).map(([id, site]) => [
       id, worldPoint({ ...site, serviceId: 'arathi-grave-' + id }),
     ])),

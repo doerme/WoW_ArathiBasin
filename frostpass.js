@@ -6,7 +6,7 @@ import {
 import { startRecon, updateRecon } from './js/frostpass-recon.js';
 
 export const Frostpass = {
-  size: 40,
+  size: 25,
   time: 900,
   reinforcements: 400,
   respawn: 12,
@@ -562,6 +562,7 @@ function teamOrders(sim, side) {
 }
 
 const groupRoles = ['defend', 'siege', 'assault', 'logistics', 'advance'];
+const groupSize = Frostpass.size / groupRoles.length;
 
 function assignGroups(sim, roster) {
   const available = roster.slice();
@@ -577,11 +578,11 @@ function assignGroups(sim, roster) {
   };
   // 先为有人驻扎的作战组各留一个治疗位，后勤和剩余作战位再按岗位适配排序。
   for (const group of [1, 2, 4, 0]) {
-    const slot = group * 8;
+    const slot = group * groupSize;
     if (slot < assigned.length) assigned[slot] = take(group, true);
   }
   for (let slot = 0; slot < assigned.length; slot++) {
-    assigned[slot] ??= take(Math.min(Math.floor(slot / 8), groupRoles.length - 1));
+    assigned[slot] ??= take(Math.min(Math.floor(slot / groupSize), groupRoles.length - 1));
   }
   return assigned;
 }
@@ -858,19 +859,20 @@ export function createFrostpassRules(profile = 'standard') {
           if (!unit.npc) roster.push(unit);
         }
         for (const [i, unit] of assignGroups(this, roster).entries()) {
-          unit.frostSlot = i % 8;
-          const group = Math.min(Math.floor(i / 8), groups.length - 1);
-          unit.frostOrder = group === 3 && unit.frostSlot >= 4 && split ? split : groups[group];
-          if (group === 4 && unit.frostSlot < 5 && reserve) unit.frostOrder = reserve;
-          if (group === 3 && unit.frostSlot === 3) {
+          const slot = i % groupSize;
+          const group = Math.min(Math.floor(i / groupSize), groups.length - 1);
+          unit.frostSlot = slot;
+          unit.frostOrder = group === 3 && slot >= 2 && split ? split : groups[group];
+          if (group === 4 && slot < 3 && reserve) unit.frostOrder = reserve;
+          if (group === 3 && slot === groupSize - 1) {
             const disputed = this.mines.find(mine => mine.contested &&
               (unit.floor === mineInteriors[mine.id].floor || distance(unit, mine) <= mine.radius + 240));
             unit.frostOrder = minePatrolOrder(this, unit, disputed || homeMine);
           }
-          const courier = (group === 3 && unit.frostSlot < (isClassic ? 4 : 2))
-            || (!isClassic && group === 4 && unit.frostSlot >= 6);
+          const courier = (group === 3 && slot < (isClassic ? groupSize - 1 : 2))
+            || (!isClassic && group === 4 && slot >= 3);
           if (findSalvage && courier && !unit.dead && !unit.salvageCargo) {
-            const mine = isClassic && unit.frostSlot < 2 ? mineStockFor(this, unit, reserved) : null;
+            const mine = isClassic && slot < 2 ? mineStockFor(this, unit, reserved) : null;
             if (mine) {
               unit.frostOrder = { ...order('拾取 · 矿料', mine), mine };
             } else {

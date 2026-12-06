@@ -4,6 +4,7 @@ const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
 
 const { Frostpass, createFrostpassRules } = require('../frostpass.js');
+const { frostpassMode } = require('../js/frostpass-mode.js');
 const {
   approachDistances, canWalk, captainPosts, contains, elevationAt, forts, frostCave, frostpassBounds, groundAt,
   landmarks, mineInteriors, northBridge, objectives, passes, playableBounds, referenceElevation, snowlineBridge,
@@ -14,7 +15,9 @@ const previousScale = Math.sqrt(17 / 7) * 1.12;
 
 const source = ['data.js', 'arathi-terrain.js', 'sim.js']
   .map(file => readFileSync(join(__dirname, '..', file), 'utf8')).join('\n');
-const { createSimulation, lineupForMode, makeSquad } = new Function(source + '\nreturn { createSimulation, lineupForMode, makeSquad };')();
+const { createSimulation, lineupForMode, makeSquad, playableClass, RATED_SLOTS } = new Function(source + `
+  return { createSimulation, lineupForMode, makeSquad, playableClass, RATED_SLOTS };
+`)();
 
 function start(profile) {
   const sim = createSimulation(createFrostpassRules(profile));
@@ -80,9 +83,10 @@ function claimPoint(sim, unit, point) {
 }
 
 function addRatedArmies(sim, rng) {
+  const { size, ratedCounts } = frostpassMode;
   for (const side of Frostpass.sides) {
-    const lineup = lineupForMode('rated', rng, Frostpass.size, [10, 8, 6, 10, 6]);
-    for (const u of makeSquad(null, rng, lineup, Frostpass.size)) sim.add(side, u.role, u.trait, null, u.cls);
+    const lineup = lineupForMode('rated', rng, size, ratedCounts);
+    for (const u of makeSquad(null, rng, lineup, size)) sim.add(side, u.role, u.trait, null, u.cls);
   }
   sim.interleave();
 }
@@ -90,6 +94,26 @@ function addRatedArmies(sim, rng) {
 function seededRandom(seed) {
   return () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296);
 }
+
+test('霜狼默认、评级和随机阵容均有 25 个有效席位', () => {
+  const { size, defaultLineup, ratedCounts } = frostpassMode;
+  assert.equal(size, 25);
+  assert.deepEqual(ratedCounts, [6, 5, 4, 6, 4]);
+  let offset = 0;
+  for (const [index, count] of ratedCounts.entries()) {
+    const group = defaultLineup.slice(offset, offset + count);
+    assert.equal(group.length, count);
+    assert.ok(group.every(cls => RATED_SLOTS[index].pool.includes(cls)));
+    offset += count;
+  }
+  const rng = seededRandom(173);
+  const lineups = [defaultLineup, ...['rated', 'random'].map(kind => lineupForMode(kind, rng, size, ratedCounts))];
+  for (const lineup of lineups) {
+    assert.equal(lineup.length, size);
+    assert.ok(lineup.every(playableClass));
+    assert.equal(makeSquad(null, rng, lineup, size).length, size);
+  }
+});
 
 function playThrough(sim, maxTime, onSnapshot) {
   const events = new Set();
@@ -651,9 +675,9 @@ test('矿室军资保持洞层，可拾取运出，洞内单位没有夺矿资�
 
 test('后勤巡查单位在矿室和洞口往返，并可改派附近争夺中的矿洞', () => {
   const sim = start();
-  const roster = Array.from({ length: 40 }, () => add(sim, 'p'));
+  const roster = Array.from({ length: Frostpass.size }, () => add(sim, 'p'));
   const [home, disputed] = sim.mines;
-  const scout = roster[27];
+  const scout = roster[19];
   const { chamber, portal } = mineInteriors[home.id];
   sim.allocate();
   assert.equal(scout.frostOrder.point, chamber);
@@ -671,6 +695,21 @@ test('后勤巡查单位在矿室和洞口往返，并可改派附近争夺中�
   disputed.contested = true;
   sim.allocate();
   assert.equal(scout.frostOrder.point, mineInteriors[disputed.id].chamber);
+});
+
+test('五人后勤组同时护送己方矿车、截击敌方矿车和巡查矿室', () => {
+  const sim = start();
+  const roster = Array.from({ length: Frostpass.size }, () => add(sim, 'p'));
+  sim.t = Frostpass.wagonInterval;
+  sim.afterProjectiles(0);
+  sim.allocate();
+
+  const own = sim.wagons.find(wagon => wagon.side === 'p');
+  const enemy = sim.wagons.find(wagon => wagon.side === 'e');
+  const mine = sim.mines.find(mine => mine.homeSide === 'p');
+  assert.ok(own && enemy);
+  assert.deepEqual(roster.slice(15, 20).map(unit => unit.frostOrder.point),
+    [own, own, enemy, enemy, mineInteriors[mine.id].chamber]);
 });
 
 test('完整堡门封锁行军，破门后绕过回廊进入大厅且墙体仍挡住视线', () => {
@@ -1000,9 +1039,9 @@ test('前线队长守卫各自岗哨，常规阵亡损失援军，经典围攻�
   }
 });
 
-test('攻城组破门后途经前院进入大厅并在室内攻击指挥官或近卫', () => {
+test('突击组破门后途经前院进入大厅并在室内攻击指挥官或近卫', () => {
   const sim = start();
-  const attackers = Array.from({ length: 17 }, () => add(sim, 'p'));
+  const attackers = Array.from({ length: 11 }, () => add(sim, 'p'));
   const lead = attackers.at(-1);
   const decoy = add(sim, 'e');
   const fort = forts.e;
@@ -1196,7 +1235,7 @@ test('军械站开放期和只领一次奖励受限，支援小队同一时间�
 
 test('敌方正式队员掉落军资，后勤捡取、死亡后交接、运回营地积攒战备', () => {
   const sim = start();
-  const roster = Array.from({ length: 40 }, () => add(sim, 'p'));
+  const roster = Array.from({ length: Frostpass.size }, () => add(sim, 'p'));
   const enemy = add(sim, 'e');
   const drop = sim.graveyards.find(node => node.owner === 'p');
   sim.t = Frostpass.wagonInterval;
@@ -1211,7 +1250,7 @@ test('敌方正式队员掉落军资，后勤捡取、死亡后交接、运回�
   assert.equal(sim.salvage.length, 1);
   assert.equal(cargo.amount, 4);
   assert.equal(cargo.side, 'p');
-  const [collector, backup] = roster.slice(24, 26);
+  const [collector, backup] = roster.slice(15, 17);
   place(collector, drop);
   place(backup, drop);
 
@@ -1250,7 +1289,7 @@ test('敌方正式队员掉落军资，后勤捡取、死亡后交接、运回�
   assert.deepEqual(sim.salvage, []);
 });
 
-test('常规 40 对 40 的 AI 分配战线、争夺目标并正常结算', () => {
+test('常规 25 对 25 的 AI 分配战线、争夺目标并正常结算', () => {
   const rng = seededRandom(173);
   const random = Math.random;
   Math.random = rng;
@@ -1260,7 +1299,7 @@ test('常规 40 对 40 的 AI 分配战线、争夺目标并正常结算', () =>
     sim.step(1 / 20);
     for (const side of Frostpass.sides) {
       const roster = sim.units.filter(unit => unit.side === side && !unit.npc);
-      assert.equal(roster.length, 40);
+      assert.equal(roster.length, 25);
       const targets = new Set(roster.map(unit => unit.frostOrder.point));
       assert.equal(targets.size, 6);
       const mine = sim.mines.find(node => node.homeSide === side);
@@ -1465,7 +1504,7 @@ test('经典围攻通过指挥官决胜，零援军与常规限时不结束对�
   assert.deepEqual([simultaneous.over, simultaneous.reason, simultaneous.winner], [true, 'commander', 'draw']);
 });
 
-test('经典围攻的 40 对 40 AI 回交两类资源并以指挥官决胜', () => {
+test('经典围攻的 25 对 25 AI 回交两类资源并以指挥官决胜', () => {
   const random = Math.random;
   try {
     // 经典对局没有时限。每个种子最多观察 30 分钟的模拟时间。
@@ -1477,7 +1516,7 @@ test('经典围攻的 40 对 40 AI 回交两类资源并以指挥官决胜', () 
       const sim = start('classic');
       addRatedArmies(sim, rng);
       for (const side of Frostpass.sides) {
-        assert.equal(sim.units.filter(unit => unit.side === side && !unit.npc).length, 40);
+        assert.equal(sim.units.filter(unit => unit.side === side && !unit.npc).length, 25);
       }
       const events = [...playThrough(sim, Frostpass.time * 2)];
       if (sim.over && sim.reason === 'commander'

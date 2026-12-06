@@ -7,14 +7,16 @@ import { mountFrostpassScene } from './frostpass-scene.js';
 import { revivalService, secondsUntil as secondsLeft } from './battlefield-services.js';
 import { BATTLEFIELD_SAVE_KEYS } from './battlefield-saves.js';
 
-const { teamNames, sides } = Frostpass;
-const ratedCounts = [10, 8, 6, 10, 6];
+const { size, teamNames, sides } = Frostpass;
+const ratedCounts = [6, 5, 4, 6, 4];
+const ratedRoles = ['治疗', '前排', '潜行', '远程', '机动'];
+const ratedHint = ratedCounts.map((count, index) => count + ' ' + ratedRoles[index]).join(' · ');
 const defaultLineup = [
-  'discpriest', 'hpal', 'rstsham', 'rdruid', 'mwmonk', 'preservation', 'hpal', 'rdruid', 'rstsham', 'discpriest',
-  'warrior', 'pwar', 'retpal', 'gdruid', 'fdk', 'bdk', 'vengeance', 'ensham',
-  'assassin', 'subtlety', 'fdruid', 'havoc', 'subtlety', 'fdruid',
-  'markhunter', 'bmhunter', 'firemage', 'frostmage', 'affwarlock', 'deswarlock', 'bdruid', 'shadowpriest', 'devastation', 'elsham',
-  'havoc', 'warrior', 'assassin', 'survhunter', 'wwmonk', 'survhunter',
+  'discpriest', 'hpal', 'rstsham', 'rdruid', 'mwmonk', 'preservation',
+  'warrior', 'pwar', 'retpal', 'gdruid', 'fdk',
+  'assassin', 'subtlety', 'fdruid', 'havoc',
+  'markhunter', 'bmhunter', 'firemage', 'frostmage', 'affwarlock', 'deswarlock',
+  'havoc', 'warrior', 'assassin', 'survhunter',
 ];
 
 const pct = value => Math.round(Math.max(0, Math.min(1, value)) * 100);
@@ -158,8 +160,8 @@ function nodeStatus(sim, node) {
 export const frostpassMode = {
   id: 'frostpass',
   name: '霜狼山谷',
-  subtitle: '40 对 40 · 雪谷攻防',
-  size: Frostpass.size,
+  subtitle: `${size} 对 ${size} · 雪谷攻防`,
+  size,
   saveKey: BATTLEFIELD_SAVE_KEYS.frostpass,
   teamNames,
   defaultLineup,
@@ -168,6 +170,7 @@ export const frostpassMode = {
   objectiveLabel: '战场目标',
   objectiveHint: '点击定位',
   compactFeed: true,
+  startingExit: northBridge.a,
   castLabelDistance: 850,
   overviewOffset: [0, 1770, 108],
   overviewZoomLimit: 1.2,
@@ -176,7 +179,7 @@ export const frostpassMode = {
   mountScene: mountFrostpassScene,
   services,
   clock: remaining => Math.floor(remaining / 60) + ':' + String(remaining % 60).padStart(2, '0'),
-  lineupHint: kind => kind === 'random' ? '40 个位置独立随机' : '10 治疗 · 8 前排 · 6 潜行 · 10 远程 · 6 机动',
+  lineupHint: kind => kind === 'random' ? `${size} 个位置独立随机` : ratedHint,
   feed: sim => sim.frostEvents,
 
   result(sim, win, draw) {

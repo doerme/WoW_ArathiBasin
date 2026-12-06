@@ -363,7 +363,8 @@ test('中场高程南北对称，外侧岩壁起伏各异，隧道经独立分�
   const { p, e } = headquarters;
   assert.deepEqual(Sim.field, canyonBounds);
   assert.deepEqual(canyonBounds, { w: 2560, h: 3360 });
-  assert.deepEqual(p.decks.map(deck => deck.height), [12, 84, 132]);
+  assert.deepEqual(p.decks.map(deck => deck.height), [12, 84, 204]);
+  assert.deepEqual(e.decks.map(deck => deck.height), [12, 84, 204]);
   assert.equal(p.decks[1].right - p.decks[1].left, 488);
   assert.equal(p.decks[1].bottom - p.decks[1].top, 304);
   assert.equal(p.walls[0].thickness, 16);
@@ -379,7 +380,7 @@ test('中场高程南北对称，外侧岩壁起伏各异，隧道经独立分�
   assert.equal(p.flag.y + e.flag.y, canyonBounds.h);
   for (const camp of [p, e]) {
     const { flag, grave, lookouts, buffs, direction } = camp;
-    for (const [point, yards] of [[flag, 28], [grave, 16], [lookouts[0], 44], ...buffs.map(buff =>
+    for (const [point, yards] of [[flag, 28], [grave, 16], [lookouts[0], 68], ...buffs.map(buff =>
       [buff, buff.hut ? 8 : 4])]) {
       assert.equal(elevationAt(point.x, point.y, point), yards * canyonYard);
     }

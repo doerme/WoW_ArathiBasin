@@ -339,9 +339,13 @@ var V3 = {
   showStartingView() {
     if (!this.sim) return;
     const point = this.sim.spawnPoint({ side: 'p', dead: false });
+    const exit = this.mode?.startingExit;
+    this.startingYaw = exit ? Math.atan2(exit.x - point.x, exit.y - point.y) : Math.PI;
     this.centerTacticalView(point.x, point.y, {
       elevation: this.sim.elevationAt(point.x, point.y, point) + 12,
-      reset: true,
+      startingView: true,
+      startingYaw: this.startingYaw,
+      startingPitch: this.mode?.startingPitch,
     });
   },
 
@@ -631,6 +635,7 @@ var V3 = {
       camera: this.battleCamera.activeCamera,
       viewportHeight: this.renderer.domElement.clientHeight,
       followed: chaseUnit ?? sim.unitById(this.followedUnitId),
+      startingYaw: this.startingYaw,
       canSee,
       waterDepthAt: sim.waterDepthAt,
     };
@@ -679,6 +684,8 @@ var V3 = {
     const followed = this.battleCamera.update(dt, sim, this.W, this.H, overviewScale, {
       now, allowIdleFollow: allowIdleFollow && !sim.control?.unit,
       minimapDragging: this.minimap?.pointer != null, units, canSee,
+      unitYaw: unit => this.figures.views.get(unit)?.state.renderedYaw,
+      getOcclusion: () => this.cameraOcclusion ??= new CameraOcclusion(this.mapRoot),
     });
     const ringUnit = chaseUnit ? this.controlTarget : followed;
     this.followRing.visible = Boolean(ringUnit && !ringUnit.dead && this.canSee(ringUnit)
