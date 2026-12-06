@@ -489,6 +489,8 @@ function buildFlag(root, side) {
   const pole = mesh(banner, new THREE.CylinderGeometry(1.3, 1.7, 38, 7), material(colors.trim), 0, 19, 0);
   pole.castShadow = true;
   const cloth = mesh(banner, new THREE.PlaneGeometry(33, 18, 8, 3), flagMaterial, 16.5, 28, 0);
+  // Keep moving flags out of the static camera index.
+  pole.userData.cameraOcclusion = cloth.userData.cameraOcclusion = false;
   const badge = createFlagBadge(colors.flag);
   badge.name = side + '-carrier-badge';
   root.add(badge);
@@ -805,13 +807,14 @@ export function mountCanyonScene(view, root) {
         const carrier = flag.status === 'carried' && flag.carrier && !flag.carrier.dead && flag.carrier.side !== side
           ? flag.carrier : null;
         const point = carrier || flag;
-        const floor = worldElevationAt(point.x, point.y, point);
         const { banner, cloth, badge } = flags;
         const drawn = flag.status !== 'resetting' && visible(point);
-        banner.visible = drawn;
+        banner.visible = drawn && (!carrier || carrier !== followed);
+        badge.visible = Boolean(carrier && drawn && !view.isChaseView);
+        if (!banner.visible) continue;
+        const floor = worldElevationAt(point.x, point.y, point);
         banner.position.set(point.x - (carrier ? carrier.face * 9 : 0), floor + (carrier ? 8 : 0), point.y);
         banner.rotation.y = carrier?.face < 0 ? Math.PI : 0;
-        badge.visible = Boolean(carrier && drawn && !view.isChaseView);
         if (badge.visible) badge.position.set(point.x, floor + unitModelHeight(carrier, sim.t) + 31, point.y);
         const vertices = cloth.geometry.attributes.position;
         for (let i = 0; i < vertices.count; i++) {

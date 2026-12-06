@@ -14,6 +14,7 @@ import { BattleMinimap } from './battle-minimap.js';
 import { createBattleSky } from './battle-sky.js';
 import { CameraOcclusion } from './camera-occlusion.js';
 import { UnitFigures } from './unit-figures.js';
+import { unitModelHeight } from './unit-forms.js';
 import { assignEquipment, skillModelAppearance } from './visual-config.js';
 import { animateGatePortal, animatePetModel, companionLunge, createGatePortal, createPetModel, createTotemModel, disposeSummonModel } from './summon-models.js';
 import { CastHud } from './cast-hud.js';
@@ -70,6 +71,22 @@ function fitView(camera, target, direction, samples, near, far, margin, bottomIn
     else near = distance;
   }
   return { distance: far, target: fittedTarget.copy(target).addScaledVector(shift, far) };
+}
+
+function formationBounds(sim, units) {
+  const box = new THREE.Box3();
+  const point = new THREE.Vector3();
+  for (const unit of units) {
+    if (!unit || unit.side !== 'p' || unit.dead || unit.npc) continue;
+    const { x, y: z } = unit;
+    const floor = sim.elevationAt(x, z, unit);
+    const top = floor + unitModelHeight(unit, sim.t) + 12;
+    box.expandByPoint(point.set(x - 16, floor, z - 16));
+    box.expandByPoint(point.set(x + 16, top, z + 16));
+  }
+  if (box.isEmpty()) return null;
+  const { min, max } = box;
+  return [min.x, max.x].flatMap(x => [min.y, max.y].flatMap(y => [min.z, max.z].map(z => new THREE.Vector3(x, y, z))));
 }
 
 var V3 = {
@@ -371,6 +388,24 @@ var V3 = {
     });
   },
 
+  focusFriendlyFormation() {
+    const { sim, startingYaw } = this;
+    const bounds = formationBounds(sim, sim.units);
+    if (bounds) this.focusBounds(bounds, [-Math.sin(startingYaw) * 260, 380, -Math.cos(startingYaw) * 260]);
+  },
+
+  trackFriendlyFormation(unitIds, dt) {
+    const { sim, battleCamera } = this;
+    if (!battleCamera.fitOnResize || !this.cameraBounds) return;
+    const units = unitIds?.map(id => sim.unitById(id)) ?? sim.units;
+    const bounds = formationBounds(sim, units);
+    if (!bounds) return;
+    this.cameraBounds = bounds;
+    const center = bounds[0].clone().lerp(bounds.at(-1), 0.5);
+    this.fitCamera(0.05, center, 1 - Math.exp(-6 * dt));
+    battleCamera.rememberPose();
+  },
+
   focusPoint(x, z, elevation, range = 1, viewMode = 'free') {
     if (!this.sim || !Number.isFinite(x) || !Number.isFinite(z)) return;
     this.map?.clearCutaway?.();
@@ -429,7 +464,7 @@ var V3 = {
   },
 
   /* 自动取景沿当前视线后退，确保地图提供的取景点全部落在画框内。 */
-  fitCamera(margin = 0.05) {
+  fitCamera(margin = 0.05, center = this.controls?.target, blend = 1) {
     if (!this.controls || !this.sim) return;
     const target = this.controls.target;
     const dir = this.camera.position.clone().sub(target);
@@ -442,10 +477,11 @@ var V3 = {
     ];
 
     const overview = !this.cameraBounds && this.map?.overviewScale > 1;
-    const fit = fitView(this.camera, overview ? this.overviewTarget() : target, dir, samples,
+    const fit = fitView(this.camera, overview ? this.overviewTarget() : center, dir, samples,
       this.controls.minDistance, this.controls.maxDistance, margin, overview ? this.overviewBottomInset() : 0);
-    target.copy(fit.target);
-    this.camera.position.copy(target).addScaledVector(dir, fit.distance);
+    const distance = THREE.MathUtils.lerp(this.camera.position.distanceTo(target), fit.distance, blend);
+    target.lerp(fit.target, blend);
+    this.camera.position.copy(target).addScaledVector(dir, distance);
   },
 
   /* ================= pixelfx 特效 ================= */
@@ -616,7 +652,7 @@ var V3 = {
 
   /* ================= 每帧渲染 ================= */
 
-  render(now, dt, sim, mode, allowIdleFollow = false) {
+  render(now, dt, sim, mode, { allowIdleFollow = false, showCastLabels = true } = {}) {
     if (!this.renderer || !this.figures) return;
     this.showBattle(mode, sim);
     const chaseUnit = this.battleCamera.chaseUnit(sim, () => this.overview());
@@ -718,10 +754,10 @@ var V3 = {
     });
     this.updateEntryMarker(camera);
     this.updateCharacterFeedback(control, chasePose, camera);
-    const showCastLabels = !chaseUnit && distance <= (mode.castLabelDistance ?? Infinity);
-    if (showCastLabels) this.castHud.render(sim, camera, now, sim.elevationAt, entity => this.canSee(entity));
+    const castLabelsVisible = showCastLabels && !chaseUnit && distance <= (mode.castLabelDistance ?? Infinity);
+    if (castLabelsVisible) this.castHud.render(sim, camera, now, sim.elevationAt, entity => this.canSee(entity));
     else if (this.castLabelsVisible) this.castHud.reset();
-    this.castLabelsVisible = showCastLabels;
+    this.castLabelsVisible = castLabelsVisible;
   },
 
   // 一条模拟事件只派发一次，范围、弹射和治疗各走自己的表现。

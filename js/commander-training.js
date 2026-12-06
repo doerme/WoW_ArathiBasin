@@ -53,6 +53,7 @@ export function setupCommanderTraining(sim) {
 
   return { steps, commander: {
     message: '',
+    cameraUnitIds: null,
     record(exercise, action) {
       if (!exercise.step) return;
       if (action.result?.ok === false) {
@@ -87,6 +88,8 @@ export function setupCommanderTraining(sim) {
         const received = order?.status === 'active' ? order.units.filter(id => sim.unitById(id)?.order === order).length : 0;
         const achieved = order?.status === 'done' && order.achieved && order.units.some(id => order.arrived[id]);
         if (!order || received || achieved) {
+          const resumedOrder = action.channel === 'cancel-unit' ? sim.unitById(action.unitId)?.order : null;
+          this.cameraUnitIds = (order ?? resumedOrder)?.units.slice() ?? this.cameraUnitIds;
           exercise.step.received?.(pending);
           exercise.stepIndex++;
           pending = null;

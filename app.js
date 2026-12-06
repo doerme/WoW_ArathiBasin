@@ -498,7 +498,9 @@ Engine.start = function () {
     }
 
     characterControls?.updateEntryRespawn();
-    if (window.V3) V3.render(ts, raw, Sim, mode, phase === 'fight' && this.speed > 0 && $('prep').hidden);
+    if (window.V3) V3.render(ts, raw, Sim, mode, {
+      allowIdleFollow: phase === 'fight' && this.speed > 0 && $('prep').hidden,
+    });
     characterControls?.refresh();
     if (refreshUi) { refreshTop(); refreshSide(); }
   };
@@ -1436,15 +1438,31 @@ function closeBattleInfo() {
   return true;
 }
 
-function bind() {
+function bindNativeGestures() {
+  let lastPointerType;
+  const clearPointerType = () => { lastPointerType = undefined; };
+  document.addEventListener('pointerdown', event => { lastPointerType = event.pointerType; }, { capture: true });
+  document.addEventListener('keydown', clearPointerType, { capture: true });
   const suppressNativeGesture = event => {
-    if (!event.target.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) {
-      event.preventDefault();
-    }
+    const touch = event.pointerType === 'touch' || lastPointerType === 'touch';
+    if (!touch && event.target.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return;
+    if (!touch && event.type === 'dragstart' && event.target.closest?.('.raid-slot[data-id]')) return;
+    event.preventDefault();
   };
   for (const type of ['contextmenu', 'selectstart', 'dragstart']) {
     document.addEventListener(type, suppressNativeGesture, { capture: true });
   }
+  const command = $('pc-input');
+  command.addEventListener('beforeinput', clearPointerType);
+  command.addEventListener('select', () => {
+    // Some mobile editors select a word directly without dispatching selectstart.
+    if (lastPointerType === 'touch' && command.selectionStart !== command.selectionEnd) {
+      command.setSelectionRange(command.selectionEnd, command.selectionEnd);
+    }
+  });
+}
+
+function bind() {
   bindBattleEntry();
   bindLineMode();
   bindPlayerCommand();
@@ -1637,6 +1655,7 @@ async function startInitialGame() {
   }
 }
 
+bindNativeGestures();
 window.addEventListener('DOMContentLoaded', async () => {
   if (location.protocol === 'file:') {
     setGameLoading();

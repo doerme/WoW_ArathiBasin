@@ -218,6 +218,7 @@ test('战场指挥接令后继续行军，阅读提示期间可保留待撤销�
   observe(2);
   assert.ok(alternate.order.units.some(id => sim.unitById(id).order === alternate.order));
   assert.equal(exercise.step.title, '托管开启时下令');
+  assert.equal(commander.cameraUnitIds, null);
 
   const text = sim.playerCommand('2队 防守 马厩');
   assert.equal(text.ok, true);
@@ -228,6 +229,7 @@ test('战场指挥接令后继续行军，阅读提示期间可保留待撤销�
   assert.equal(text.order.status, 'pending');
   settle();
   assert.ok(text.order.units.some(id => sim.unitById(id).order === text.order));
+  assert.deepEqual(commander.cameraUnitIds, text.order.units);
   const distanceAtReceipt = text.order.units.map(id => distanceTo(id, stable));
   observe(4);
   assert.ok(text.order.units.some((id, i) => distanceAtReceipt[i] - distanceTo(id, stable) > 10),
@@ -254,6 +256,7 @@ test('战场指挥接令后继续行军，阅读提示期间可保留待撤销�
   record('unit', personal, { unitId: memberId });
   settle();
   assert.equal(sim.unitById(memberId).order, personal.order);
+  assert.deepEqual(commander.cameraUnitIds, [memberId]);
   assert.ok(!groupOrder.units.includes(memberId));
   const framesToOccupy = Math.ceil((45 + sim.assaultWindow) / dt);
   for (let frame = 0; frame < framesToOccupy && !groupOrder.achieved; frame++) {
@@ -267,6 +270,7 @@ test('战场指挥接令后继续行军，阅读提示期间可保留待撤销�
   record('cancel-unit', sim.raidCancelUnitOrder('p', memberId), { unitId: memberId });
   settle();
   assert.equal(sim.unitById(memberId).order, groupOrder);
+  assert.deepEqual(commander.cameraUnitIds, groupOrder.units);
   record('cancel-squad', sim.raidCancelSquadOrder('p', 0), { squad: 0 });
   settle();
   assert.equal(sim.raidOrderOf('p', 0), null);

@@ -371,7 +371,7 @@ export class Training {
       this.view.container.inert = false;
       this.view.showBattle(mode, exercise.sim);
       if (exercise.commander) {
-        this.view.overview();
+        this.view.focusFriendlyFormation();
         this.showCommandPanels(true);
         this.heading.focus({ preventScroll: true });
       } else {
@@ -395,7 +395,9 @@ export class Training {
     if (!exercise) return;
     let advanced = false;
     if (exercise.commander) {
+      const before = exercise.sim.t;
       advanced = exercise.commander.update(exercise, dt, stepSimulation);
+      if (exercise.sim.t !== before) this.view.trackFriendlyFormation(exercise.commander.cameraUnitIds, dt);
     } else if (this.canOperate) {
       stepSimulation(exercise.sim, dt);
       if (exercise.sim.controlledUnit()) advanced = exercise.advance(this.controls.target);
@@ -416,7 +418,7 @@ export class Training {
     }
     const target = this.canOperate ? exercise.step.marker?.() : null;
     this.setWaypoint(target);
-    this.view.render(now, dt, exercise.sim, exercise.mode);
+    this.view.render(now, dt, exercise.sim, exercise.mode, { showCastLabels: !exercise.commander });
     this.placePin(target);
     const timer = exercise.commander ? exercise.commander.message : this.canOperate ? exercise.step.timer?.() : '';
     if (this.timer.textContent !== (timer || '')) this.timer.textContent = timer || '';
