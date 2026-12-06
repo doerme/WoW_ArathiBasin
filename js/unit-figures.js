@@ -9,6 +9,7 @@ import { EquipmentDetail } from './equipment-detail.js';
 import { companionLunge } from './summon-models.js';
 import { createWingGeometries, WING_MEMBRANES, WING_PARTS } from './dracthyr-wings.js';
 import { drawMouth, makeMouthGeometry, MOUTH_PARTS } from './animal-mouths.js';
+import { humanFaceGeometries, humanFaceMap } from './human-faces.js';
 
 import { modelOverride, skillModelAppearance } from './visual-config.js';
 
@@ -17,7 +18,7 @@ const TEAM = { p: 0x73c3f5, e: 0xf08361 };
 // Per-unit capacity includes detailed armor, facial features, a mount, and dragon claws.
 const MAX_PARTS = {
   block: 56, head: 76, shield: 2, taper: 24, panel: 60, blade: 32,
-  face: 1, femaleFace: 1, femaleHair: 1, torso: 1, femaleTorso: 1, limb: 10, foot: 4,
+  face: 1, maleFace: 1, femaleFace: 1, maleHair: 1, femaleHair: 1, torso: 1, femaleTorso: 1, limb: 10, foot: 4,
   ...WING_PARTS,
   ...MOUTH_PARTS,
   gearPlate: 28, gearArc: 26, gearRing: 24, gearEdge: 30, gearHook: 12, gearHookLeft: 8, gearKite: 20, gearPennon: 12, ring: 1,
@@ -131,7 +132,7 @@ function bodyGeometry(sections, sides) {
   return geometry;
 }
 
-function sweptHairGeometry() {
+function sweptHairGeometry(female) {
   const rings = 8, sides = 28;
   const positions = [0, 2.76, -0.18], indices = [];
   for (let ring = 1; ring <= rings; ring++) {
@@ -141,11 +142,12 @@ function sweptHairGeometry() {
       const angle = 2 * Math.PI * side / sides;
       const forward = Math.cos(angle), lateral = Math.sin(angle);
       const forehead = THREE.MathUtils.smoothstep(forward, -0.28, 0.94);
-      const hairline = THREE.MathUtils.lerp(2.14, 1.13, forehead) + lateral * forehead * 0.24;
+      const hairline = female ? THREE.MathUtils.lerp(2.14, 1.13, forehead) + lateral * forehead * 0.24
+        : THREE.MathUtils.lerp(1.86, 1.07, forehead) + lateral * forehead * 0.10;
       const polar = progress * hairline;
       const radius = Math.sin(polar);
-      positions.push((2.13 - 0.15 * edge) * radius * lateral,
-        0.18 + 2.58 * Math.cos(polar), -0.18 + (2.29 - 0.27 * edge) * radius * forward);
+      positions.push((2.13 - 0.115 * edge) * radius * lateral,
+        0.18 + 2.58 * Math.cos(polar), -0.18 + (2.29 - 0.19 * edge) * radius * forward);
     }
   }
   for (let side = 0; side < sides; side++) {
@@ -393,13 +395,9 @@ export class UnitFigures {
         [-0.05, 0.46, 0.46, 0.04, 0.10], [0.07, 0.46, 0.45, 0.04, 0.035], [0.22, 0.485, 0.50, -0.025],
         [0.38, 0.40, 0.43, -0.045], [0.46, 0.27, 0.24, -0.06], [0.5, 0, 0, -0.075],
       ], 24),
-      femaleFace: bodyGeometry([
-        [-0.5, 0, 0, 0.18], [-0.45, 0.265, 0.23, 0.16], [-0.28, 0.365, 0.39, 0.12],
-        [-0.18, 0.41, 0.43, 0.07, 0.015], [-0.11, 0.455, 0.455, 0.04, 0.123],
-        [-0.05, 0.477, 0.46, 0.04, 0.083], [0.07, 0.46, 0.45, 0.04, 0.03], [0.22, 0.484, 0.50, -0.026],
-        [0.38, 0.397, 0.43, -0.043], [0.46, 0.26, 0.24, -0.06], [0.5, 0, 0, -0.07],
-      ], 24),
-      femaleHair: sweptHairGeometry(),
+      ...humanFaceGeometries,
+      maleHair: sweptHairGeometry(false),
+      femaleHair: sweptHairGeometry(true),
       torso: bodyGeometry([
         [-0.5, 0, 0, -0.03], [-0.45, 0.34, 0.34, -0.03], [-0.34, 0.40, 0.43, -0.02],
         [-0.17, 0.38, 0.40, 0], [0.04, 0.43, 0.44, 0], [0.22, 0.49, 0.50, 0.01],
@@ -446,6 +444,10 @@ export class UnitFigures {
     this.opaqueMaterial = new THREE.MeshLambertMaterial();
     this.faceMaterial = new THREE.MeshPhongMaterial({ specular: 0x1b1512, shininess: 16 });
     this.stealthMaterial = new THREE.MeshLambertMaterial({ transparent: true, opacity: 0.42, depthWrite: false });
+    this.humanFaceMaterial = this.faceMaterial.clone();
+    this.humanFaceMaterial.map = humanFaceMap;
+    this.stealthFaceMaterial = this.stealthMaterial.clone();
+    this.stealthFaceMaterial.map = humanFaceMap;
     this.wingMaterial = new THREE.MeshLambertMaterial({ side: THREE.DoubleSide, vertexColors: true });
     this.stealthWingMaterial = this.stealthMaterial.clone();
     this.stealthWingMaterial.setValues({ side: THREE.DoubleSide, vertexColors: true, forceSinglePass: true });
@@ -494,9 +496,12 @@ export class UnitFigures {
     for (const shape of BODY_SHAPES) {
       const mouth = Object.hasOwn(MOUTH_PARTS, shape);
       const membrane = WING_MEMBRANES.has(shape);
-      let material = shape === 'face' || shape === 'femaleFace' ? this.faceMaterial : this.opaqueMaterial;
+      let material = shape === 'face' ? this.faceMaterial : this.opaqueMaterial;
       let stealthMaterial = this.stealthMaterial;
-      if (mouth) {
+      if (Object.hasOwn(humanFaceGeometries, shape)) {
+        material = this.humanFaceMaterial;
+        stealthMaterial = this.stealthFaceMaterial;
+      } else if (mouth) {
         material = this.mouthMaterial;
         stealthMaterial = this.stealthMouthMaterial;
       } else if (membrane) {

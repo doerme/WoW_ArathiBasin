@@ -1,12 +1,12 @@
 
 import { Color, MathUtils, Object3D, Vector3 } from '../lib/three/three.module.min.js';
 import { gearPalette } from './gear-parts.js';
+import { FEMALE_SKIN, MALE_SKIN } from './human-faces.js';
 import { drawDracthyr, dracthyrSkin, isHumanForm } from './unit-forms.js';
 import {
   drawChestArmor, drawCloak, drawGlove, drawHeldWeapon, drawHelmet, drawLegArmor, drawPauldron,
 } from './unit-wearables.js';
 
-const FACE = 0xc69777;
 const DEMON_FACE = 0x675a70;
 const HAIR = 0x3e3028;
 const CHESTNUT = 0x513629;
@@ -31,6 +31,7 @@ export class BipedPose {
     this.bend = new Vector3();
     this.underlayer = new Color();
     this.trousers = new Color();
+    this.faceTint = new Color();
   }
 
   place(name, parent, x, y, z, pitch = 0, roll = 0, yaw = 0) {
@@ -91,27 +92,15 @@ function drawHumanCore(rig, batch, body, head, width, color, coveredHead, team, 
   rig.drawPart(batch, body, 'head', LEATHER, 0, 12.88, 0.12, width * 0.52, 0.72, female ? 3.16 : 3.28);
   rig.drawPart(batch, body, 'panel', team, 0, 12.9, female ? 2.87 : 2.99, 1.42, 0.78, 0.31);
   rig.drawPart(batch, body, 'head', face, 0, 24.03, 0.13, female ? 1.22 : 1.39, 2.04, 1.43, 0.10);
-  rig.drawPart(batch, head, female ? 'femaleFace' : 'face', face, 0, 0, 0.02,
-    female ? 3.92 : 4.15, 4.94, female ? 3.85 : 3.95);
-  rig.drawPart(batch, head, 'head', 0x89574d, 0, -1.25, female ? 1.92 : 1.98, female ? 0.46 : 0.49, 0.074, 0.13);
-  for (const side of [-1, 1]) {
-    const x = side * (female ? 0.74 : 0.78);
-    const eyeZ = female ? 1.75 : 1.80;
-    rig.drawPart(batch, head, 'head', hair, x, 0.32, eyeZ, 0.49, 0.15, 0.17, 0, side * 0.08);
-    if (rig.equipmentDetail) {
-      rig.drawPart(batch, head, 'head', 0xd6c6b5, x, 0.30, eyeZ + 0.10, 0.33, 0.091, 0.084);
-      rig.drawPart(batch, head, 'head', 0x57564c, x, 0.30, eyeZ + 0.17, 0.115, 0.091, 0.047);
-    }
-    rig.drawPart(batch, head, 'head', hair, x, 0.63, eyeZ + 0.04,
-      female ? 0.49 : 0.53, female ? 0.072 : 0.10, 0.13, 0, side * 0.11);
-    if (!coveredHead) rig.drawPart(batch, head, 'head', face, side * (female ? 1.76 : 1.85), -0.10, -0.12, 0.40, 0.73, 0.44);
+  if (face !== DEMON_FACE) {
+    // The skin color is baked into the texture, so brighten it with the hit flash.
+    const tint = rig.biped.faceTint.setScalar(1 + rig.hitFlash * 2.8);
+    rig.drawPart(batch, head, female ? 'femaleFace' : 'maleFace', tint, 0, 0, 0.02, 1, 1, 1);
   }
   if (!coveredHead) {
-    if (female) {
-      rig.drawPart(batch, head, 'femaleHair', hair, 0, 0, 0, 1, 1, 1);
-    } else {
-      rig.drawPart(batch, head, 'head', hair, 0.02, 1.22, -0.45, 2.37, 1.77, 2.40, -0.30, 0.10);
-      rig.drawPart(batch, head, 'head', hair, 0, 0.48, -0.88, 2.32, 1.59, 1.77);
+    rig.drawPart(batch, head, female ? 'femaleHair' : 'maleHair', hair, 0, 0, 0, 1, 1, 1);
+    for (const side of [-1, 1]) {
+      rig.drawPart(batch, head, 'head', face, side * (female ? 1.77 : 1.84), -0.13, -0.14, 0.35, 0.66, 0.39);
     }
   }
   if (female) {
@@ -124,7 +113,16 @@ function drawHumanCore(rig, batch, body, head, width, color, coveredHead, team, 
 function drawDemonFeatures(rig, batch, head, stride, casting, color) {
   const membrane = 0x34333f;
   const horn = 0x544a5a;
+  rig.drawPart(batch, head, 'face', DEMON_FACE, 0, 0, 0.02, 4.15, 4.94, 3.95);
+  rig.drawPart(batch, head, 'head', 0x89574d, 0, -1.25, 1.98, 0.49, 0.074, 0.13);
   for (const side of [-1, 1]) {
+    const eyeX = side * 0.78;
+    rig.drawPart(batch, head, 'head', HAIR, eyeX, 0.32, 1.80, 0.49, 0.15, 0.17, 0, side * 0.08);
+    if (rig.equipmentDetail) {
+      rig.drawPart(batch, head, 'head', 0xd6c6b5, eyeX, 0.30, 1.90, 0.33, 0.091, 0.084);
+      rig.drawPart(batch, head, 'head', 0x57564c, eyeX, 0.30, 1.97, 0.115, 0.091, 0.047);
+    }
+    rig.drawPart(batch, head, 'head', HAIR, eyeX, 0.63, 1.84, 0.53, 0.10, 0.13, 0, side * 0.11);
     rig.drawPart(batch, head, 'taper', horn, side * 1.81, 3.22, -0.37, 1.48, 4.45, 1.4, -0.41, -side * 0.44);
     rig.drawPart(batch, head, 'blade', color, side * 3.17, 5.75, -1.55, 1.05, 3.82, 0.74, -0.52, -side * 0.63);
     rig.drawPart(batch, head, 'head', color, side * 0.78, 0.31, 1.94, 0.48, 0.17, 0.14);
@@ -291,7 +289,7 @@ export function drawBiped(rig, batch, unit, form, stride, casting, loadout, moti
   const female = unit.modelGender === 'female' && isHumanForm(form);
   const variant = unit.cls === 'devastation' ? 'red' : 'teal';
   const skin = dragon ? dracthyrSkin(variant, color) : null;
-  const face = demon ? DEMON_FACE : FACE;
+  const face = demon ? DEMON_FACE : female ? FEMALE_SKIN : MALE_SKIN;
   const baseWidth = dragon ? 6.55 : demon ? 10.8 : robe ? 8.25 : unit.role === 'melee' ? 9.55 : unit.role === 'scout' ? 7.9 : 8.65;
   const width = baseWidth * (female ? 0.90 : 1);
   const shoulderSpan = dragon ? 4.05 : width * 0.44 + 0.36;
