@@ -5,6 +5,10 @@ import { architectureShapes, stoneCourses, timberFrame } from './frostpass-archi
 import { buildCanyonLandscape } from './canyon-landscape.js';
 import { canyonScale, elevationAt as worldElevationAt } from './canyon-map.js';
 
+const FLAG_POLE_HEIGHT = 38;
+const CARRIED_FLAG_SCALE = 0.64;
+const CARRIED_FLAG_BACK = 8;
+
 const palette = {
   p: { flag: 0x65bfff, stone: 0x8a9699, beam: 0x52616b, trim: 0xb5ad94, fabric: 0x365d81, spirit: 0xc7eeff,
     courses: [0x6f7f86, 0x87949a, 0x929d9e, 0x79878b], shingles: [0x3c4968, 0x4c5c77] },
@@ -486,7 +490,8 @@ function buildFlag(root, side) {
   const banner = new THREE.Group();
   banner.name = side + '-flag';
   root.add(banner);
-  const pole = mesh(banner, new THREE.CylinderGeometry(1.3, 1.7, 38, 7), material(colors.trim), 0, 19, 0);
+  const pole = mesh(banner, new THREE.CylinderGeometry(1.3, 1.7, FLAG_POLE_HEIGHT, 7), material(colors.trim),
+    0, FLAG_POLE_HEIGHT / 2, 0);
   pole.castShadow = true;
   const cloth = mesh(banner, new THREE.PlaneGeometry(33, 18, 8, 3), flagMaterial, 16.5, 28, 0);
   // Keep moving flags out of the static camera index.
@@ -782,7 +787,7 @@ export function mountCanyonScene(view, root) {
         }
       }
       for (const side of sides) {
-        const { layout, buildings, flags } = camps[side];
+        const { layout, buildings } = camps[side];
         const { groups, wallMeshes, stairs, tunnelRoof, roof } = buildings;
         const [hall, flagDeck] = layout.decks;
         const insideHall = closeHallView && aimY < flagDeck.height && aimX >= hall.left && aimX <= hall.right
@@ -802,20 +807,38 @@ export function mountCanyonScene(view, root) {
           full.visible = !hidden;
           cut.visible = hidden;
         }
+      }
+    },
 
+    syncFlags(sim, now, { unitYaw, unitJumpTop, chaseUnit, chasePose }) {
+      for (const side of sides) {
         const flag = sim.flags[side];
         const carrier = flag.status === 'carried' && flag.carrier && !flag.carrier.dead && flag.carrier.side !== side
           ? flag.carrier : null;
         const point = carrier || flag;
-        const { banner, cloth, badge } = flags;
+        const { banner, cloth, badge } = camps[side].flags;
         const drawn = flag.status !== 'resetting' && visible(point);
-        banner.visible = drawn && (!carrier || carrier !== followed);
+        banner.visible = drawn;
         badge.visible = Boolean(carrier && drawn && !view.isChaseView);
-        if (!banner.visible) continue;
+        if (!drawn) continue;
         const floor = worldElevationAt(point.x, point.y, point);
-        banner.position.set(point.x - (carrier ? carrier.face * 9 : 0), floor + (carrier ? 8 : 0), point.y);
-        banner.rotation.y = carrier?.face < 0 ? Math.PI : 0;
-        if (badge.visible) badge.position.set(point.x, floor + unitModelHeight(carrier, sim.t) + 31, point.y);
+        if (carrier) {
+          const height = unitModelHeight(carrier, sim.t);
+          const pose = carrier === chaseUnit ? chasePose : null;
+          const top = unitJumpTop(carrier) ?? pose?.top ?? floor + height;
+          const yaw = unitYaw(carrier) ?? (carrier.face < 0 ? -Math.PI / 2 : Math.PI / 2);
+          const scale = Math.min(CARRIED_FLAG_SCALE, height / FLAG_POLE_HEIGHT);
+          banner.scale.setScalar(scale);
+          // The cloth extends along local +X, which rotates into the carrier's rear direction.
+          banner.rotation.y = yaw + Math.PI / 2;
+          banner.position.set(carrier.x - Math.sin(yaw) * CARRIED_FLAG_BACK,
+            top + 2 - FLAG_POLE_HEIGHT * scale, carrier.y - Math.cos(yaw) * CARRIED_FLAG_BACK);
+          if (badge.visible) badge.position.set(carrier.x, top + 31, carrier.y);
+        } else {
+          banner.scale.setScalar(1);
+          banner.rotation.y = 0;
+          banner.position.set(flag.x, floor, flag.y);
+        }
         const vertices = cloth.geometry.attributes.position;
         for (let i = 0; i < vertices.count; i++) {
           const x = vertices.getX(i);

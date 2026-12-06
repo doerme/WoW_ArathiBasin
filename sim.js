@@ -1550,11 +1550,15 @@ var Simulation = {
       && this.t >= blockedUntil && !this.inWater(unit.x, unit.y);
   },
 
-  controlJumpHeight(unit) {
+  controlJumpProgress(unit) {
     const control = this.control;
-    if (control?.unit !== unit || !this.controlJumpActive(control)) return 0;
-    const progress = (this.t - control.jumpStartedAt) / CONTROL_JUMP_DURATION;
-    return CONTROL_JUMP_HEIGHT * 4 * progress * (1 - progress);
+    if (!control || control.unit !== unit || unit.dead || control.jumpStartedAt == null) return null;
+    return (this.t - control.jumpStartedAt) / CONTROL_JUMP_DURATION;
+  },
+
+  controlJumpHeight(unit) {
+    const progress = this.controlJumpProgress(unit);
+    return progress != null && progress >= 0 && progress < 1 ? CONTROL_JUMP_HEIGHT * 4 * progress * (1 - progress) : 0;
   },
 
   targetableForControl(unit, target) {

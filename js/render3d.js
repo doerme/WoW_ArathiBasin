@@ -666,7 +666,8 @@ var V3 = {
     this.map.update?.(sim, now);
     const units = sim.units.filter(unit => this.canSee(unit)
       && (!chaseUnit || unit.side === chaseUnit.side || !unit.stealth || !sim.isHidden(unit, chaseUnit)));
-    const chaseLift = control ? sim.controlJumpHeight(chaseUnit) : 0;
+    const jumper = sim.control?.unit;
+    const jumpProgress = jumper ? sim.controlJumpProgress(jumper) : null;
     const canSee = point => this.canSee(point);
     const detailView = {
       camera: this.battleCamera.activeCamera,
@@ -675,20 +676,22 @@ var V3 = {
       startingYaw: this.startingYaw,
       canSee,
       waterDepthAt: sim.waterDepthAt,
-      jumpingUnit: sim.controlJumpActive(sim.control) ? sim.control.unit : null,
+      controlJump: jumpProgress == null ? null : { unit: jumper, progress: jumpProgress, lift: sim.controlJumpHeight(jumper) },
       showChaseModel: chaseUnit ? pose => {
         this.cameraOcclusion ??= new CameraOcclusion(this.mapRoot);
-        pose.floor = sim.elevationAt(chaseUnit.x, chaseUnit.y, chaseUnit);
         this.battleCamera.updateChasePose(pose, control?.pitch, dt, this.cameraOcclusion);
         return !this.battleCamera.chaseAtEye;
       } : undefined,
     };
-    const chasePose = this.figures.sync(units, sim.t, sim.elevationAt, sim.totems, chaseUnit, chaseLift, detailView);
+    const chasePose = this.figures.sync(units, sim.t, sim.elevationAt, sim.totems, chaseUnit, detailView);
+    const unitYaw = unit => this.figures.views.get(unit)?.state.renderedYaw;
+    const unitJumpTop = unit => this.figures.views.get(unit)?.state.jumpTop;
+    this.map.syncFlags?.(sim, now, { unitYaw, unitJumpTop, chaseUnit, chasePose });
     const overviewScale = this.map.overviewScale ?? 1;
     const followed = this.battleCamera.update(dt, sim, this.W, this.H, overviewScale, {
       now, allowIdleFollow: allowIdleFollow && !sim.control?.unit,
       minimapDragging: this.minimap?.pointer != null, units, canSee,
-      unitYaw: unit => this.figures.views.get(unit)?.state.renderedYaw,
+      unitYaw,
       getOcclusion: () => this.cameraOcclusion ??= new CameraOcclusion(this.mapRoot),
       framedFocus: Boolean(this.cameraBounds && this.battleCamera.fitOnResize),
       restoreOverview: () => this.overview(),

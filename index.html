@@ -301,6 +301,7 @@
   .chase-health-label{display:flex; justify-content:space-between; gap:5px; align-items:baseline; font-size:11px}
   .chase-health-label strong{min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
   .chase-health-label span{font:700 10px/1 ui-monospace,monospace; white-space:nowrap}
+  #chase-flag-status{flex:none; color:#ffc980; font-size:10px; font-weight:700; white-space:nowrap}
   .chase-health meter{display:block; width:100%; height:8px; margin-top:4px; appearance:none}
   .chase-health meter::-webkit-meter-bar{background:#080c0c; border:0; border-radius:1px; height:8px}
   .chase-health meter::-webkit-meter-optimum-value{background:var(--health-color); border-radius:1px}
@@ -782,7 +783,7 @@
         <div class="ov ov-r" id="hud-e">15</div>
         <div id="chase-hud" hidden>
           <div class="chase-health" id="chase-self">
-            <div class="chase-health-label"><strong></strong><span></span></div>
+            <div class="chase-health-label"><strong></strong><small id="chase-flag-status" hidden>持有敌旗</small><span></span></div>
             <meter min="0" max="1" value="0" aria-label="自身生命"></meter>
           </div>
           <div class="chase-health" id="chase-target" hidden>

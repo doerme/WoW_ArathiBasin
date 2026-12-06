@@ -97,14 +97,16 @@ test('阿拉希训练等待马厩确认归属', async () => {
 });
 
 test('战歌训练的路标经由隧道和楼梯通往可交旗的位置', async () => {
-  const exercise = await start('canyon');
-  const { sim, actor } = exercise;
-  followGuide(exercise, () => sim.flags.e.carrier === actor, 8);
-  assert.equal(exercise.step.title, '把旗带回家');
-  assert.equal(sim.score.p, 0);
-  followGuide(exercise, () => !exercise.step, 90);
-  assert.equal(sim.score.p, 1);
-  assert.equal(sim.flags.e.status, 'home');
+  for (const input of [{ touch: false }, { touch: true, forward: 0.65 }]) {
+    const exercise = await start('canyon');
+    const { sim, actor } = exercise;
+    followGuide(exercise, () => sim.flags.e.carrier === actor, 8, input);
+    assert.equal(exercise.step.title, '把旗带回家');
+    assert.equal(sim.score.p, 0);
+    followGuide(exercise, () => !exercise.step, 90, input);
+    assert.equal(sim.score.p, 1);
+    assert.equal(sim.flags.e.status, 'home');
+  }
 });
 
 test('霜狼训练能从塔外走上楼，焚塔倒计时仅应用于练习实例', async () => {

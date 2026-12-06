@@ -18,6 +18,8 @@ const HUNTERS = new Set(['hunter', 'markhunter', 'survhunter', 'bmhunter']);
 const TEAM = { p: 0x73c3f5, e: 0xf08361 };
 const WALK_STRIDE_RATE = 0.27;
 const RUN_STRIDE_RATE = 0.23;
+const JUMP_LANDING_TIME = 0.12;
+const CONTROL_JUMP_LANDING_PROGRESS = 0.24; // 0.12 s after the 0.5 s jump arc.
 // Per-unit capacity includes detailed armor, facial features, a mount, and dragon claws.
 const MAX_PARTS = {
   block: 56, head: 76, shield: 2, taper: 24, panel: 60, blade: 32,
@@ -372,6 +374,52 @@ function usesGroundGait(unit, time, airborne) {
   return !unit.dead && !unit.mounted && !airborne && unit.state !== 'food' && !(unit.mountCastUntil > time);
 }
 
+function posePulse(progress, start, peak, end) {
+  const { smoothstep } = THREE.MathUtils;
+  return smoothstep(progress, start, peak) * (1 - smoothstep(progress, peak, end));
+}
+
+function jumpPose(unit, state, time, controlJump) {
+  if (unit.dead) {
+    state.jumpRoute = state.jumpRouteLandedAt = null;
+    return null;
+  }
+  const manual = controlJump?.unit === unit ? controlJump : null;
+  const manualAirborne = manual && manual.progress >= 0 && manual.progress < 1;
+  const route = unit.transit?.committed && unit.ramp?.jump ? unit.ramp : null;
+  if (route && route !== state.jumpRoute) state.jumpRouteStart = manualAirborne ? manual.progress : 0;
+  if (!route && state.jumpRoute && !manualAirborne) state.jumpRouteLandedAt = time;
+  state.jumpRoute = route;
+
+  if (route || manualAirborne) {
+    state.jumpRouteLandedAt = null;
+    let progress = manual?.progress ?? 0;
+    if (route) {
+      const { a, b } = route;
+      const dx = b.x - a.x, dy = b.y - a.y;
+      const along = ((unit.x - a.x) * dx + (unit.y - a.y) * dy) / (dx * dx + dy * dy);
+      progress = THREE.MathUtils.lerp(state.jumpRouteStart, 1, THREE.MathUtils.clamp(along, 0, 1));
+    }
+    return {
+      airborne: true, lift: manual?.lift ?? 0,
+      weight: THREE.MathUtils.smoothstep(progress, 0, 0.16),
+      takeoff: posePulse(progress, 0, 0.12, 0.36),
+      tuck: posePulse(progress, 0.08, 0.46, 0.86),
+      reach: posePulse(progress, 0.54, 0.82, 1),
+      land: 0, rearLand: 0,
+    };
+  }
+
+  const recovery = state.jumpRouteLandedAt != null ? (time - state.jumpRouteLandedAt) / JUMP_LANDING_TIME
+    : manual ? (manual.progress - 1) / CONTROL_JUMP_LANDING_PROGRESS : Infinity;
+  if (recovery < 0 || recovery >= 1) return null;
+  return {
+    airborne: false, lift: 0, weight: 1 - THREE.MathUtils.smoothstep(recovery, 0, 1),
+    takeoff: 0, tuck: 0, reach: 0,
+    land: posePulse(recovery, 0, 0.30, 1), rearLand: posePulse(recovery, 0.15, 0.55, 1),
+  };
+}
+
 const BOW = { grip: 'bow' };
 const STAFF = { grip: 'staff' };
 const UNARMED = { grip: 'fists' };
@@ -472,6 +520,7 @@ export class UnitFigures {
     this.ringMaterial = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.88, depthWrite: false });
     this.handGlowMaterial = handGlowMaterial();
     this.root = new THREE.Object3D();
+    this.saddleOffset = new THREE.Vector3();
     this.pivot = new THREE.Object3D();
     this.part = new THREE.Object3D();
     this.biped = new BipedPose();
@@ -604,7 +653,7 @@ export class UnitFigures {
   }
 
   drawUnit(unit, state, time, floor, appearance, outfit, chase, detailed = this.forceEquipmentDetail,
-    waterDepth = 0, airborne = false, showChaseModel) {
+    waterDepth = 0, airborne = false, showChaseModel, jump = null) {
     this.equipmentDetail = detailed;
     if (unit.dead && unit.deadT >= 1.6) return;
     const team = TEAM[unit.side];
@@ -614,13 +663,14 @@ export class UnitFigures {
     const revive = THREE.MathUtils.smoothstep(time - state.revivedAt, 0, 0.22);
     const mounted = unit.mounted && !unit.dead;
     const mounting = !unit.dead && unit.mountCastUntil > time;
-    const swim = unit.dead || mounted ? 0 : THREE.MathUtils.smoothstep(waterDepth, 4, 18);
+    const gaitBlend = jump ? 1 - jump.weight : airborne ? 0 : 1;
+    const swim = unit.dead || mounted ? 0 : THREE.MathUtils.smoothstep(waterDepth, 4, 18) * (jump ? gaitBlend : 1);
     const stroke = swim ? Math.sin(time * 5.3 + unit.id * 0.73) : 0;
     const step = Math.sin(state.stride);
-    const groundStride = airborne ? 0 : step * state.gait;
+    const groundStride = step * state.gait * gaitBlend;
     const stride = unit.dead ? 0 : THREE.MathUtils.lerp(groundStride,
       stroke * (0.34 + 0.66 * state.gait), swim);
-    const run = usesGroundGait(unit, time, airborne) ? (state.run ?? 0) * state.gait * (1 - swim) : 0;
+    const run = usesGroundGait(unit, time, false) ? (state.run ?? 0) * state.gait * gaitBlend * (1 - swim) : 0;
     const canShowCast = !unit.dead && !mounted && !mounting;
     const casting = canShowCast && Boolean(unit.castKind);
     const release = canShowCast && !casting && unit.spellPoseUntil > time ? spellReleaseMotion(unit, time) : null;
@@ -636,7 +686,8 @@ export class UnitFigures {
     this.hitFlash = !unit.dead && unit.hitFlash > 0 ? 0.63 : 0;
     this.shade = unit.dead ? 1 - fall * 0.52 : 1;
     const immersion = unit.dead || mounted ? 0 : Math.min(waterDepth * 0.82, formHeight(form, appearance) * 0.43);
-    this.root.position.set(unit.x, floor + fall * 3.6 - immersion + swim * stroke * 0.75, unit.y);
+    const lift = jump?.lift ?? 0;
+    this.root.position.set(unit.x, floor + lift + fall * 3.6 - immersion + swim * stroke * 0.75, unit.y);
     const yaw = unit.manualYaw ?? (motion.force > 0 ? strike.yaw : state.yaw);
     state.renderedYaw = yaw;
     const quadruped = form === 'bear' || form === 'cat' || form === 'wolf';
@@ -655,24 +706,41 @@ export class UnitFigures {
     const runLift = scale * run * (quadruped ? 0.85 : 1.25) * step * step;
     this.root.position.y += runLift;
     const riderHeight = mounted ? riderLift(form, appearance) : 0;
+    const mountGait = state.gait * gaitBlend;
     if (mounted) {
-      const bounce = Math.cos(state.stride * 2) * state.gait * 1.15;
+      const bounce = Math.cos(state.stride * 2) * mountGait * 1.15;
       this.root.position.y += bounce + riderHeight;
     }
     const rise = 0.72 + 0.28 * revive;
+    const modelHeight = formHeight(form, appearance) * rise;
+    const cameraBase = this.root.position.y - runLift;
+    let mountFloor = this.root.position.y - riderHeight;
+    if (jump) {
+      const { takeoff, tuck, reach, land, rearLand } = jump;
+      if (mounted) {
+        mountFloor -= 0.45 * Math.max(land, rearLand);
+        this.root.rotation.x += -0.17 * takeoff - 0.07 * tuck + 0.09 * reach;
+        this.saddleOffset.set(0, riderHeight, 0).applyQuaternion(this.root.quaternion);
+        this.root.position.set(unit.x, mountFloor, unit.y).add(this.saddleOffset);
+      } else {
+        this.root.rotation.x += quadruped ? -0.14 * takeoff + 0.09 * reach : 0.12 * takeoff + 0.14 * tuck + 0.08 * land;
+        this.root.position.y -= scale * land * (quadruped ? 0.20 : 0.54);
+      }
+    }
+    state.jumpTop = jump ? this.root.position.y + modelHeight : undefined;
     let pose;
     if (chase) {
-      const cameraBase = this.root.position.y - runLift;
-      const top = cameraBase + formHeight(form, appearance) * rise;
-      pose = { x: unit.x, y: cameraBase + EYE_HEIGHT[form] * scale * rise, z: unit.y, yaw, height: top - floor, top };
+      const top = cameraBase + modelHeight;
+      pose = { x: unit.x, y: cameraBase + EYE_HEIGHT[form] * scale * rise, z: unit.y, yaw, height: top - floor - lift, top, floor };
       if (showChaseModel && !showChaseModel(pose)) return pose;
     }
     if (mounted) {
-      this.root.position.y -= riderHeight;
+      const { x, y, z } = this.root.position;
+      this.root.position.set(unit.x, mountFloor, unit.y);
       this.root.scale.setScalar(1);
       this.root.updateMatrix();
-      this.drawMount(batch, unit.side, team, state.stride, state.gait);
-      this.root.position.y += riderHeight;
+      this.drawMount(batch, unit.side, team, state.stride, mountGait, jump);
+      this.root.position.set(x, y, z);
     }
     this.root.scale.set(scale, scale * rise, scale);
     this.root.updateMatrix();
@@ -680,26 +748,26 @@ export class UnitFigures {
       case 'bear':
       case 'cat':
       case 'wolf':
-        drawQuadruped(this, batch, form, stride, team, motion.force, color, outfit, handGlow, release, run, state.stride);
+        drawQuadruped(this, batch, form, stride, team, motion.force, color, outfit, handGlow, release, run, state.stride, jump);
         break;
       case 'moonkin': {
         const duration = CLASSES.bdruid.skills.burst.burstT;
         const flare = !unit.dead && unit.burstT - time > duration - 0.85;
-        drawMoonkin(this, batch, stride, casting, team, flare, time, color, outfit, handGlow, release, run);
+        drawMoonkin(this, batch, stride, casting, team, flare, time, color, outfit, handGlow, release, run, jump);
         break;
       }
       case 'tree':
-        drawTree(this, batch, stride, casting, team, color, outfit, handGlow, release, run);
+        drawTree(this, batch, stride, casting, team, color, outfit, handGlow, release, run, jump);
         break;
       default:
         drawBiped(this, batch, unit, form, mounted ? 0 : stride, casting, loadout, motion, team,
           color, form === 'demon' ? undefined : outfit, mounted, eating ? time : 0, mounting, handGlow, release,
-          casting || release || motion.force > 0 ? 0 : swim, run, state.stride);
+          casting || release || motion.force > 0 ? 0 : swim, run, state.stride, jump);
     }
     return pose;
   }
 
-  drawMount(batch, side, team, phase, gait) {
+  drawMount(batch, side, team, phase, gait, jump) {
     const { coat, mane, muzzle, metal } = STEED_COATS[side];
     const body = this.root.matrix;
     this.drawPart(batch, body, 'head', coat, 0, 15.2, -1, 6.8, 6.2, 14.5);
@@ -720,10 +788,14 @@ export class UnitFigures {
       this.drawPart(batch, body, 'head', metal, flank * 5.95, 17.2, -3.65, 0.6, 1.3, 1.3);
       for (const end of [-1, 1]) {
         const swing = Math.sin(phase * 0.84 + flank * 1.2 + end * 1.9) * gait;
-        const leg = this.setPivot(flank * 4.05, 13.4, end * 8.5, swing * 0.67);
+        const impact = end > 0 ? jump?.land ?? 0 : jump?.rearLand ?? 0;
+        const jumpPitch = jump ? -end * (0.86 * jump.tuck + 0.38 * jump.takeoff - 0.29 * jump.reach + 0.34 * impact) : 0;
+        const kneePitch = jump ? end * (1.74 * jump.tuck + 0.43 * jump.takeoff + 0.64 * impact) : 0;
+        const leg = this.setPivot(flank * 4.05, 13.4, end * 8.5, swing * 0.67 + jumpPitch);
         this.drawPart(batch, leg, 'taper', coat, 0, -3.3, 0, 3.5, 7, 3.3, 0, Math.PI);
-        this.drawPart(batch, leg, 'block', mane, 0, -9.2, -0.35 + swing * 0.7, 1.9, 6.0, 2.1, -swing * 0.24);
-        this.drawPart(batch, leg, 'block', 0x28232a, 0, -12.2, 0.45, 2.9, 2.1, 3.4);
+        const knee = this.biped.place('knee', leg, 0, -6.2, 0, kneePitch);
+        this.drawPart(batch, knee, 'block', mane, 0, -3, -0.35 + swing * 0.7, 1.9, 6.0, 2.1, -swing * 0.24);
+        this.drawPart(batch, knee, 'block', 0x28232a, 0, -6, 0.45, 2.9, 2.1, 3.4);
       }
     }
   }
@@ -871,7 +943,7 @@ export class UnitFigures {
     }
   }
 
-  sync(units, time, elevationAt, totems = [], chaseUnit = null, chaseLift = 0, detailView) {
+  sync(units, time, elevationAt, totems = [], chaseUnit = null, detailView) {
     const wolfPacks = totems.filter(totem => totem.kind === 'wolves' && totem.hp > 0 && time < totem.until);
     const scourgePacks = totems.filter(totem => totem.kind === 'scourge' && totem.hp > 0 && time < totem.until);
     const cloneCount = units.filter(unit => !unit.dead && time < unit.cloneT).length;
@@ -937,21 +1009,23 @@ export class UnitFigures {
       const floor = elevationAt(unit.x, unit.y, unit);
       const chase = unit === chaseUnit;
       const waterDepth = detailView?.waterDepthAt?.(unit.x, unit.y) ?? 0;
-      const airborne = Boolean(unit.transit?.committed || unit === detailView?.jumpingUnit || chase && chaseLift > 0);
+      const jump = jumpPose(unit, view.state, time, detailView?.controlJump);
+      const airborne = Boolean(unit.transit?.committed || jump?.airborne);
       this.updatePose(unit, view.state, time, waterDepth, airborne);
       const base = this.modelFor(unit.cls);
       if (!unit.dead || !view.state.form) view.state.form = unitForm(unit, time, base);
       const appearance = formAppearance(unit, view.state.form, base);
       const outfit = this.equipmentFor?.(unit);
-      const pose = this.drawUnit(unit, view.state, time, floor + (chase ? chaseLift : 0),
+      const pose = this.drawUnit(unit, view.state, time, floor,
         appearance, outfit, chase, this.forceEquipmentDetail || detailUnits.has(unit), waterDepth, airborne,
-        detailView?.showChaseModel);
+        detailView?.showChaseModel, jump);
       if (!unit.dead && time < unit.cloneT) this.drawClones(unit, view.state, time, elevationAt, outfit);
       if (chase) chasePose = pose;
       if (!this.showIndicators) continue;
       const height = unitModelHeight(unit, time, appearance, view.state.form);
+      const indicatorFloor = view.state.jumpTop == null ? floor : view.state.jumpTop - height;
       if (chaseUnit) {
-        if (unit.side !== chaseUnit.side) updateHealthBar(view.bar, unit, floor, height, true);
+        if (unit.side !== chaseUnit.side) updateHealthBar(view.bar, unit, indicatorFloor, height, true);
         else view.bar.sprite.visible = false;
         view.capBar.sprite.visible = view.resBar.sprite.visible = view.chargeBar.sprite.visible = false;
         if (view.healRing) view.healRing.mesh.visible = false;
@@ -959,10 +1033,10 @@ export class UnitFigures {
         continue;
       }
       if (!unit.dead) this.drawTeamRing(unit, floor, TEAM[unit.side], elevationAt);
-      updateHealthBar(view.bar, unit, floor, height);
-      updateCapBar(view.capBar, unit, floor, height);
-      updateResBar(view.resBar, unit, floor, height);
-      updateChargeBar(view.chargeBar, unit, floor, height);
+      updateHealthBar(view.bar, unit, indicatorFloor, height);
+      updateCapBar(view.capBar, unit, indicatorFloor, height);
+      updateResBar(view.resBar, unit, indicatorFloor, height);
+      updateChargeBar(view.chargeBar, unit, indicatorFloor, height);
       this.updateRangeRings(view, unit, floor, time);
     }
     for (const pack of wolfPacks) this.drawWolfPack(pack, time, elevationAt, detailView?.canSee);

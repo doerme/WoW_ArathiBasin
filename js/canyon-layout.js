@@ -56,7 +56,7 @@ function buildHeadquarters(side) {
   ];
   const { left: flagLeft, right: flagRight } = decks[1];
   const link = (a, b, width, options = {}) => ({ a: point(...a), b: point(...b), width, ...options });
-  const branch = link([580, 286], [580, 184, 2], 34, { slope: true });
+  const branch = link([580, 286], [580, 202, 2], 34, { slope: true });
   const loftStair = link([700, 274, 2], [700, 184, 3], 25);
   const ramp = link([710, 316, 2], [710, 550], 80, { outer: true });
   const flankWidth = 42, flankX = flagLeft + flankWidth / 2 + 2;
@@ -88,7 +88,8 @@ function buildHeadquarters(side) {
   for (const x of [tunnelLeft, tunnelRight]) {
     walls.push({ ...edge(point(x, 316), point(x, 505), 34, tunnel * canyonYard), level: 1, kind: 'tunnel' });
   }
-  const tunnelRoute = [point(600, 180, 2), branch.b, branch.a, ...tunnelPoints,
+  const branchApproach = point(branch.b.x + branch.width / 2 + 3, mirror(branch.b.y) - 12, 2);
+  const tunnelRoute = [branchApproach, branch.b, branch.a, ...tunnelPoints,
     point(621, 601), point(608, 660), point(628, 713), point(662, 760), point(660, 797)];
   const ridge = [ramp.a, ramp.b, point(778, 579), point(853, 633), point(911, 678),
     point(924, 740), point(905, 795)];

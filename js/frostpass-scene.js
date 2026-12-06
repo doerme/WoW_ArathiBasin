@@ -12,6 +12,7 @@ import {
 import { architectureShapes, bannerTexture, canopy, lantern, stoneCourses, stonePortal, timberFrame,
   windowInset } from './frostpass-architecture.js';
 import { elevationAt as worldElevationAt, frostpassExpansion, frostpassScale } from './frostpass-map.js';
+import { buildTowerFire, towerFireAssets } from './frostpass-tower-fire.js';
 import { unitModelHeight } from './unit-forms.js';
 
 const sideColor = { p: 0x58b8ed, e: 0xe56542, neutral: 0xa2a8a7 };
@@ -909,15 +910,18 @@ function wallMesh(batch, wall, y, color, height = wall.height) {
     Math.hypot(dx, dz) + wall.thickness, height, wall.thickness, -Math.atan2(dz, dx));
 }
 
-function cutawayWalls(base, upper, walls, y, paint, timber = false) {
+function cutawayWalls(base, upper, walls, y, paint, { timber = false, flushTrim = false } = {}) {
   const sill = 8;
+  const trimHeight = 3.2;
   for (const wall of walls) {
+    const trimBase = wall.height - (flushTrim ? trimHeight : 2);
+    const wallTop = flushTrim ? trimBase : wall.height;
     wallMesh(base, wall, y, paint.dark, sill);
-    wallMesh(upper, wall, y + sill, paint.wall, wall.height - sill);
-    const stoneHeight = timber ? 11 : wall.height - sill - 2;
+    wallMesh(upper, wall, y + sill, paint.wall, wallTop - sill);
+    const stoneHeight = timber ? 11 : trimBase - sill;
     stoneCourses(upper, wall, y + sill, stoneHeight, paint.stone);
-    if (timber) timberFrame(upper, wall, y + sill + stoneHeight, wall.height - sill - stoneHeight, paint.dark);
-    wallMesh(upper, wall, y + wall.height - 2, paint.trim, 3.2);
+    if (timber) timberFrame(upper, wall, y + sill + stoneHeight, wallTop - sill - stoneHeight, paint.dark);
+    wallMesh(upper, wall, y + trimBase, paint.trim, trimHeight);
   }
 }
 
@@ -1142,7 +1146,7 @@ function buildFort(batch, root, fort) {
   }
 
   buildCourtyard(batch, fort);
-  cutawayWalls(batch, walls, fort.hallWalls, base, paint, !masonry);
+  cutawayWalls(batch, walls, fort.hallWalls, base, paint, { timber: !masonry });
   wallMesh(batch, fort.galleryWall, base, paint.dark);
   floorSlab(batch, gallery, base + 0.9, paint.wall);
   floorSlab(batch, hall, base + 1.3, masonry ? 0x92908a : 0x886e55);
@@ -1304,7 +1308,7 @@ function buildWatchBand(batch, tower, deck, paint) {
   }
 }
 
-function buildTower(root, tower, clothTexture) {
+function buildTower(root, tower, clothTexture, fireAssets) {
   const { x, y: z, base, rise, roofRise, bounds, door, bevel, platform, platformBevel, opening, stair, side } = tower;
   const paint = shades[side];
   const masonry = side === 'p';
@@ -1319,8 +1323,9 @@ function buildTower(root, tower, clothTexture) {
   const ground = newBatch(), lower = newBatch(), deck = newBatch(), upper = newBatch(), cover = newBatch();
 
   beveledSlab(towerGroup, bounds, bevel, base + 0.65, paint.stone[1], 3.2);
-  cutawayWalls(ground, lower, tower.walls, base, paint, !masonry);
-  cutawayWalls(deck, upper, tower.upperWalls, deckY, paint, !masonry);
+  // The lower trim shares the railing's wall line. End it at the deck to avoid overlapping faces.
+  cutawayWalls(ground, lower, tower.walls, base, paint, { timber: !masonry, flushTrim: true });
+  cutawayWalls(deck, upper, tower.upperWalls, deckY, paint, { timber: !masonry });
   buildWatchBand(upper, tower, deckY, paint);
   const entrance = door.y + front * 0.8;
   if (masonry) {
@@ -1417,16 +1422,7 @@ function buildTower(root, tower, clothTexture) {
   const roofTop = tower.crownElevation;
   const standard = bannerModel(cap, clothTexture, x, roofTop - 1.5, z, 25, 15, 16, sideColor[side]);
   const caption = label(towerGroup, tower.name, x, roofTop + 29, z, 1.12);
-
-  const fire = new THREE.Group();
-  towerGroup.add(fire);
-  const flameShape = new THREE.ConeGeometry(0.5, 1, 5);
-  const flames = [[-26, -17, 18], [7, 12, 19], [23, -18, 15], [18, 24, 12]].map(([dx, dz, height], i) => ({
-    flame: mesh(fire, flameShape, new THREE.MeshBasicMaterial({ color: [0xffa32f, 0xffe29b, 0xf8712e][i % 3] }),
-      x + dx, deckY + 6 + height / 2, z + dz),
-    height,
-  }));
-  fire.visible = false;
+  const fire = buildTowerFire(towerGroup, tower, fireAssets);
   let level = 0, burnt = false;
   function show(next) {
     level = next;
@@ -1451,13 +1447,7 @@ function buildTower(root, tower, clothTexture) {
       }
       marker.update(node, now);
       if (cap.visible) standard.sway(now);
-      fire.visible = !node.destroyed && node.burningUntil > time && level !== 1;
-      if (!fire.visible) return;
-      for (const [i, { flame, height }] of flames.entries()) {
-        const wave = Math.sin(now / 86 + i * 1.9);
-        flame.scale.set(height * 0.52, height * (1.05 + wave * 0.21), height * 0.63);
-        flame.rotation.z = wave * 0.19;
-      }
+      fire.update(!node.destroyed && node.burningUntil > time, level, now);
     },
   };
 }
@@ -2592,10 +2582,11 @@ export function mountFrostpassScene(view, root) {
     const height = groundAt(fort.x, fort.y);
     label(landscape, fort.name, fort.x, height + model.exteriorHeight + 19, fort.y, 1.30);
   }
+  const fireAssets = towerFireAssets();
   for (const site of objectives) {
     if (site.kind === 'tower') {
       const tower = towerBuildings[site.id];
-      const model = buildTower(landscape, tower, cloth);
+      const model = buildTower(landscape, tower, cloth, fireAssets);
       towers.set(site.id, model);
       buildings.set(site.id, { layout: tower, model });
     } else {

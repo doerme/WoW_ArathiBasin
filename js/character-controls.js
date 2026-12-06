@@ -43,6 +43,7 @@ export class CharacterControls {
     this.touchPlay = this.view.battleCamera.touchPlay;
     this.healthHud = this.doc.querySelector('#chase-hud');
     this.selfHud = this.doc.querySelector('#chase-self');
+    this.flagStatus = this.doc.querySelector('#chase-flag-status');
     this.targetHud = this.doc.querySelector('#chase-target');
     this.keys = new Set();
     this.actionPointers = new Map();
@@ -508,6 +509,7 @@ export class CharacterControls {
     this.touch.hidden = !actor;
     this.stage.closest?.('.wrap')?.toggleAttribute('data-controlled', Boolean(actor));
     this.healthHud.hidden = !watched;
+    this.flagStatus.hidden = !watched || this.view.mode?.id !== 'canyon' || !this.sim.carriesObjective(watched);
     this.stage.classList.toggle('character-targeting', Boolean(watched));
     this.stage.classList.toggle('character-active', Boolean(actor));
     this.doc.querySelector('#chase-viewhint').parentElement.classList.toggle('character-hidden-hint', Boolean(actor));

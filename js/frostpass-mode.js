@@ -136,7 +136,7 @@ function nodeStatus(sim, node) {
   }
   if (node.burningUntil > sim.t) {
     const remaining = secondsLeft(sim, node.burningUntil);
-    return [node.burningBy, '焚毁 ' + remaining + ' 秒', 'burning', 1 - remaining / sim.reinforcementRules.burnTime, '#dd865c'];
+    return [node.burningBy, '燃烧中 · ' + remaining + ' 秒', 'burning', 1 - remaining / sim.reinforcementRules.burnTime, '#dd865c'];
   }
   if (node.capturing && node.progress > 0) {
     return [node.capturing, '开旗 ' + pct(node.progress) + '%', 'active', node.progress];

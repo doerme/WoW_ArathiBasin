@@ -359,6 +359,20 @@ test('双方各自的楼梯和外坡可双向通行，抵达各自楼层的高�
   }
 });
 
+test('双方旗台都能沿后墙绕过室内斜坡，后墙和楼板开口仍阻挡移动', () => {
+  for (const { decks, direction, tunnel: { branch } } of Object.values(headquarters)) {
+    const deck = decks[1];
+    const rear = direction === 1 ? deck.top : deck.bottom;
+    const span = branch.width / 2 + 4 * canyonScale;
+    const endpoints = y => [-span, span].map(offset => ({ x: branch.b.x + offset, y, floor: deck.floor }));
+    const [left, right] = endpoints(rear + 26 * canyonScale * direction);
+    assert.ok(canWalk(left, right));
+    assert.ok(canWalk(right, left));
+    assert.equal(canWalk(...endpoints(rear + canyonScale * direction)), false);
+    assert.equal(canWalk(...endpoints(branch.b.y + 6 * canyonScale * direction)), false);
+  }
+});
+
 test('中场高程南北对称，外侧岩壁起伏各异，隧道经独立分支上旗台', () => {
   const { p, e } = headquarters;
   assert.deepEqual(Sim.field, canyonBounds);

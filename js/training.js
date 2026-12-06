@@ -173,7 +173,7 @@ async function burnTower(sim) {
       timer: () => node.channeler === actor ? `点燃 ${secondsLeft(actor.capNeed, actor.capT)} 秒` : '',
       passed: () => node.burningBy === 'p' },
     { title: '等待敌堡开门', hint: '首座攻坚塔焚毁后，霜砾堡的堡门会开启。练习等待 8 秒。',
-      timer: () => `焚毁 ${secondsLeft(node.burningUntil, sim.t)} 秒`, passed: () => node.destroyed && sim.fortGates.e },
+      timer: () => `燃烧中 · ${secondsLeft(node.burningUntil, sim.t)} 秒后焚毁`, passed: () => node.destroyed && sim.fortGates.e },
   ] };
 }
 
