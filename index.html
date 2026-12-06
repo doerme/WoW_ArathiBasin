@@ -59,12 +59,13 @@
   .obar #bar-e{background:linear-gradient(90deg,#8f3626,#e6a68e)}
   .tgt{font:700 9.5px ui-monospace,monospace; color:#6f775f; letter-spacing:.04em}
 
-  #btn-restart, #btn-fair, #btn-lineup, #btn-mode, #btn-music, #battlefield{
+  #btn-restart, #btn-fair, #btn-lineup, #btn-mode, #btn-music, #battlefield, #duel-foe{
     background:transparent; border:1px solid var(--line2); color:#9aa287;
     padding:6px 12px; font-size:11px; letter-spacing:.08em; cursor:pointer; transition:.15s;
   }
   #btn-restart:hover, #btn-fair:hover, #btn-lineup:hover, #btn-mode:hover, #btn-music:hover:not(:disabled){border-color:#6d7a5c; color:var(--gold)}
   #battlefield{color:var(--gold); background:var(--panel); font-family:inherit; max-width:100%}
+  #duel-foe{color:#e0a68e; background:var(--panel); font-family:inherit; max-width:100%}
   #battlefield:focus-visible, #btn-music:focus-visible{outline:1px solid var(--gold); outline-offset:2px}
   #btn-fair.on{color:#9fd4a8; border-color:#4d6a4a; background:rgba(110,170,120,.10)}
   #btn-fair i, #btn-mode i, #btn-music i{font-style:normal; opacity:.6; font-size:9.5px; letter-spacing:0; margin-left:4px}
@@ -721,6 +722,7 @@
     <a class="visual-editor-link" id="visual-editor-link" href="visual-editor.html">外观配置</a>
     <button id="btn-lineup">配置职业</button>
     <button id="btn-mode">阵容模式<i>评级</i></button>
+    <select id="duel-foe" aria-label="对手职业" hidden></select>
     <button id="btn-fair">公平模式<i>开</i></button>
     <button type="button" id="btn-music" aria-label="背景音乐" aria-pressed="false" title="背景音乐" disabled>背景音乐<i aria-hidden="true">待播放</i></button>
     <button type="button" id="btn-training" hidden>新手训练</button>

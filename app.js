@@ -78,6 +78,7 @@ function saveRun(wave = run.wave) {
   try {
     localStorage.setItem(mode.saveKey, JSON.stringify({
       wave, comp: run.comp, fair: run.fair, lineup: run.lineup, mode: run.mode,
+      foeSpec: run.foeSpec || 'random',
     }));
   } catch (e) { /* 无痕模式忽略 */ }
 }
@@ -100,6 +101,8 @@ function loadRun() {
       lineup: lineup.length === size && lineup.every(playableClass)
         ? lineup
         : generateLineup(d.mode === 'random' ? 'random' : 'rated'),
+      // 决斗点名的对手专精：非法值交给 newRun 兜底回 'random'
+      foeSpec: d.foeSpec === 'random' || playableClass(d.foeSpec) ? d.foeSpec : undefined,
     };
   } catch (e) { return null; }
 }
@@ -145,6 +148,13 @@ async function selectBattlefield(key) {
   closeLineup();
   $('result').classList.add('hidden');
   newRun(loadRun());
+  /* 决斗限定：对手职业下拉只在决斗场出现，值跟随存档（默认随机按热度） */
+  const foeSel = $('duel-foe');
+  foeSel.hidden = wanted.id !== 'duel';
+  if (!foeSel.options.length) {
+    foeSel.innerHTML = '<option value="random">对手：随机（按热度）</option>' + groupedSpecOptions();
+  }
+  foeSel.value = run.foeSpec;
   $('btn-music').disabled = false;
 }
 
@@ -164,6 +174,8 @@ function newRun(fromSave) {
        之后玩家自己在「配置职业」里改什么就是什么，只有对手每战重抽。 */
     lineup: s && s.lineup ? s.lineup.slice() : generateLineup(lineupMode),
     mode: lineupMode,
+    /* 决斗限定：对手专精。'random'=按热度加权现抽，其余=玩家点名的专精。 */
+    foeSpec: s && (s.foeSpec === 'random' || playableClass(s.foeSpec)) ? s.foeSpec : 'random',
     foeLineup: null,
     // 公平模式：双方数值完全对等，只比阵容和打法（默认开）
     fair: s && s.fair !== undefined ? !!s.fair : true,
@@ -195,9 +207,12 @@ function startBattle() {
   Sim.capMul = { p: 1, e: 1 };
 
   /* 对手阵容按模式现抽：评级模式配比恒定、人选有浮动；随机模式纯看运气。
-     每一战重抽一次，所以「继续」进下一战时会看到不同的对手。 */
+     每一战重抽一次，所以「继续」进下一战时会看到不同的对手。
+     决斗例外：玩家点名了对手专精（run.foeSpec）就照单全收，选随机才走热度加权。 */
   const { size } = mode;
-  run.foeLineup = generateLineup(run.mode);
+  run.foeLineup = mode.id === 'duel' && run.foeSpec && run.foeSpec !== 'random'
+    ? [run.foeSpec]
+    : generateLineup(run.mode);
 
   const allies = makeSquad(null, null, run.lineup, size);
   const seatIndex = allies.findLastIndex(unit => unit.cls === run.lineup[size - 1]);
@@ -1474,6 +1489,17 @@ function bind() {
     if (button) setBattleInfoTab(button.dataset.infoTab);
   });
   $('battlefield').addEventListener('change', e => selectBattlefield(e.target.value));
+  /* 决斗点名对手：换对手没法「战斗中生效」（人都在场上），照 btn-mode 的
+     语义直接重开这一战，点一下立刻看到新对手。 */
+  $('duel-foe').addEventListener('change', e => {
+    if (!run) return;
+    const v = e.target.value;
+    if (v !== 'random' && !playableClass(v)) return;
+    run.foeSpec = v;
+    saveRun();
+    $('result').classList.add('hidden');
+    startBattle();
+  });
   $('camera-overview').addEventListener('click', () => window.V3?.overview());
   $('camera-home').addEventListener('click', () => window.V3?.showStartingView());
   V3.battleCamera.bindRotationPad($('camera-rotate'));
