@@ -242,3 +242,53 @@ test('目标面板：读秒状态渲染（圈内/出圈倒计时）', async () =
   assert.ok(elements['duel-ring-p'].textContent.includes('出圈'));
   assert.ok(elements['duel-ring-e'].textContent.includes('圈内'));
 });
+
+/* ---------- 决斗 1v1 门槛放宽（2026-12-06） ----------
+   15v15 团战语义的爆发/战术门（带病≥2、圈内≥4 敌、AOE 圈≥2 人、
+   被减速才开…）在 1v1 永远不满足——邪DK 军团 CD 75s 一局都开不出来。
+   决斗场规则：唯一目标就是「人堆」，大招单挑照开。 */
+
+/* 陪练：防护战坦度高打得慢，保证 40s 窗口内大招能转起来 */
+function duelVsDummy(spec, role) {
+  const sim = createSimulation(createDuelRules(CLASSES));
+  sim.reset({ commanderMode: 0, seed: 3 });
+  const p = sim.add('p', role, 'steady', null, spec);
+  sim.add('e', 'melee', 'steady', null, 'pwar');
+  sim.step(0.05);
+  return { sim, p };
+}
+
+test('决斗 1v1：邪DK 湮疮汁液染病主目标，亡骸军团开得出来', () => {
+  const { sim, p } = duelVsDummy('udk', 'melee');
+  let detonate = 0, legion = 0;
+  const origBurst = sim.castWoundBurst.bind(sim);
+  sim.castWoundBurst = (u, t, s) => { if (u === p) detonate++; return origBurst(u, t, s); };
+  const origSelf = sim.castSelfAttack.bind(sim);
+  sim.castSelfAttack = (u, s) => { if (u === p && s?.name === '亡骸军团') legion++; return origSelf(u, s); };
+  const foe = () => sim.units.find(o => o.side === 'e');
+  for (let i = 0; i < 800 && !sim.over; i++) sim.step(0.05);
+  assert.ok(detonate >= 1, '决斗里应能打出至少一次湮疮引爆，实际 ' + detonate);
+  assert.ok(sim.hasDisease(foe()) || foe().dead, '1v1 汁液应染病主目标（疫病引擎不能在单挑断链）');
+  assert.ok(legion >= 1, '邪DK 亡骸军团在 1v1 应开得出来（15v15 门带病≥2/圈≥4 敌在单挑永不满足）');
+});
+
+test('决斗 1v1：AOE 爆发技单挑照开（神圣新星/地震术样本）', () => {
+  for (const [spec, role] of [['priest', 'ranged'], ['shaman', 'ranged']]) {
+    const { sim, p } = duelVsDummy(spec, role);
+    const burstName = CLASSES[spec].skills.burst.name;
+    let fired = 0;
+    const origChoose = sim.chooseSkill.bind(sim);
+    sim.chooseSkill = (u, t) => { const r = origChoose(u, t); if (u === p && r?.s?.name === burstName) fired++; return r; };
+    for (let i = 0; i < 800 && !sim.over; i++) sim.step(0.05);
+    assert.ok(fired >= 1, spec + ' 的 ' + burstName + '（圈内≥2敌门槛）在 1v1 应开得出来');
+  }
+});
+
+test('决斗 1v1：武器战剑刃风暴单挑照开（原门=被减速时才开）', () => {
+  const { sim, p } = duelVsDummy('warrior', 'melee');
+  let storm = 0;
+  const origChoose = sim.chooseSkill.bind(sim);
+  sim.chooseSkill = (u, t) => { const r = origChoose(u, t); if (u === p && r?.s?.name === '剑刃风暴') storm++; return r; };
+  for (let i = 0; i < 800 && !sim.over; i++) sim.step(0.05);
+  assert.ok(storm >= 1, '剑刃风暴（解控/压奶/≥2敌门）在 1v1 应照开：目标在圈内即开');
+});

@@ -1256,8 +1256,11 @@ var Simulation = {
     const burstDmg = u.atk * (s.woundBurst || 0.20) * stacks * INSTANT_BALANCE * tax;
     let juiced = 0;
     if (stacks > 0) {
+      /* 决斗 1v1：汁液「只溅别人」的设计在没有别人时疫病永远铺不出来，
+         军团/食腐/尸爆整条疫病引擎跟着死——1v1 下主目标自己吃疫病。 */
+      const juiceSelf = this.battlefield === 'duel';
       for (const o of this.units) {
-        if (o.dead || o.side === u.side || o === t || !this.canAffect(u, o)) continue;
+        if (o.dead || o.side === u.side || (o === t && !juiceSelf) || !this.canAffect(u, o)) continue;
         if (this.distanceBetween(o, t) > (s.juice || 30)) continue;
         if (this.t < (o.immuneT || 0)) continue;
         this.addDot(o, { name: '坏死疫病', dot: 10, dotMul: 0.05, style: 'shadow', fxSchool: 'shadow' }, u);
@@ -4746,7 +4749,9 @@ var Simulation = {
         if (!(t.rootT > this.t + (b.cast || 2)) && t.hp / t.maxHp > 0.35) ok = false;
       }
       /* 亡骸军团（邪DK）：开在人堆中央、开在病圈里——带病 ≥2 或圈里 ≥4 敌才开；
-         病圈没铺出来就先引爆一发传病再开（Playbook 第一纪律的 AI 落点）。 */
+         病圈没铺出来就先引爆一发传病再开（Playbook 第一纪律的 AI 落点）。
+         决斗 1v1：病圈永远铺不出第二个人——唯一目标带病就算铺好，
+         「湮疮汁液传病 → 军团」的节奏落在同一人身上照样成立。 */
       if (ok && b.scourge) {
         let near = 0, diseased = 0;
         for (const o of this.units) {
@@ -4754,7 +4759,8 @@ var Simulation = {
           if (this.distanceBetween(o, t || u) <= (b.radius || 120)) near++;
           if (this.hasDisease(o)) diseased++;
         }
-        ok = !!t && !t.dead && (diseased >= 2 || near >= 4);
+        ok = !!t && !t.dead && (diseased >= 2 || near >= 4
+          || (this.battlefield === 'duel' && this.hasDisease(t)));
       }
       /* 百发百中（射击猎）：评级集火窗口——目标带猎人印记（信号灯亮了）
          或正面团战（≥3 敌接战）才开；单挑放空窗浪费 30s CD。 */
@@ -4772,7 +4778,10 @@ var Simulation = {
           if (o.dead || o.side === u.side) continue;
           if (this.distanceBetween(o, t) <= b.aoe) near++;
         }
-        ok = near >= 2 || (b.breakCap && this.nearFlag(t));
+        /* 决斗 1v1：唯一目标在圈内就算值回 CD——AOE 大招单挑照开
+           （神圣新星/地震术/地狱火/神鹤引项踢/冰霜巨龙/龙息术） */
+        ok = near >= 2 || (b.breakCap && this.nearFlag(t))
+          || (this.battlefield === 'duel' && near >= 1);
       }
       /* 剑刃风暴三时机（原版 Wiki 战术）：①被减速/定身时开 —— 解控追杀，
          这是它作为「免控形态技」的核心用法；②8 码内有敌方治疗 —— 引导期间
@@ -4789,7 +4798,10 @@ var Simulation = {
           }
         }
         const tgtClose = t && !t.dead && dist(t.x, t.y, u.x, u.y) <= b.radius;
-        ok = !this.carriesObjective(u) && ((snared && tgtClose) || healerNear || near >= 2);
+        /* 决斗 1v1：没有治疗可压、也几乎吃不到减速（近战互搏对面不拉距离），
+           目标在旋风圈内就开——单挑的大伤害按钮照按。 */
+        ok = !this.carriesObjective(u) && ((snared && tgtClose) || healerNear || near >= 2
+          || (this.battlefield === 'duel' && tgtClose));
       }
       /* 性格挂钩（平衡德·星辰坠落）：防守型（稳重/死忠/死守）不裸开 ——
          等主目标周围扎堆 ≥2 人、或正在守点/抢旗时才开；进攻型（勇猛/游击/
@@ -4800,7 +4812,7 @@ var Simulation = {
           if (o.dead || o.side === u.side) continue;
           if (this.distanceBetween(o, t) <= (b.r || 150)) near++;
         }
-        if (near < 2 && !this.nearFlag(t)) ok = false;
+        if (near < 2 && !this.nearFlag(t) && this.battlefield !== 'duel') ok = false;
       }
       if (ok) {
         u.burstCd = this.t + b.cd;
@@ -6875,7 +6887,8 @@ var Simulation = {
           near++;
           if (od < nd) { nd = od; nearT = o; }
         }
-        if (near >= 2) tct = nearT;
+        /* 决斗 1v1：唯一敌人也在圈内——群盲当单体恐惧用 */
+        if (near >= 2 || (this.battlefield === 'duel' && near >= 1)) tct = nearT;
       }
       if (tc.kind === 'stun' || (tc.kind === 'fear' && !tc.fearAll)) {
         const R = tc.range || u.range;
@@ -6905,7 +6918,8 @@ var Simulation = {
             near++;
             if (od < nd) { nd = od; nearT = o; }
           }
-          if (nearT && (near >= 2 || (this.capNodeOf(u) && near >= 1))) tct = nearT;
+          if (nearT && (near >= 2 || (this.capNodeOf(u) && near >= 1)
+              || (this.battlefield === 'duel' && near >= 1))) tct = nearT;
         }
       }
       /* 窒息：只对「会施法的人」用 —— 沉默近战没有收益，别浪费 22 秒 CD。
@@ -6936,10 +6950,15 @@ var Simulation = {
           near++;
           if (od < nd) { nd = od; nearT = o; }
         }
-        if (nearT && (near >= 2 || this.capNodeOf(nearT))) tct = nearT;
+        /* 血魔之握：把身边一圈敌人拽到面前，方便队友 AOE。
+           只在圈里 ≥2 人（或目标正在开旗值得拽出来）时放，别浪费 25 秒 CD。
+           决斗 1v1：拽唯一敌人到自己脸上 = 近战化追击的位移技，照放。 */
+        if (nearT && (near >= 2 || this.capNodeOf(nearT)
+            || (this.battlefield === 'duel' && near >= 1))) tct = nearT;
       }
       /* 平心之环（disarm）：缴械一圈近战，让菜刀队 3 秒出不了手。
-         只在圈里 ≥2 个近战、或有旗手时放 —— 缴械远程等于白给。 */
+         只在圈里 ≥2 个近战、或有旗手时放 —— 缴械远程等于白给。
+         决斗 1v1：缴掉对面菜刀的武器 3 秒 = 决斗神技，单人照放。 */
       if (tc.kind === 'disarm') {
         const R = tc.range || u.range;
         let near = 0, nearT = null, nd = 1e9;
@@ -6953,7 +6972,8 @@ var Simulation = {
           near++;
           if (od < nd) { nd = od; nearT = o; }
         }
-        if (nearT && (near >= 2 || this.capNodeOf(nearT))) tct = nearT;
+        if (nearT && (near >= 2 || this.capNodeOf(nearT)
+            || (this.battlefield === 'duel' && near >= 1))) tct = nearT;
       }
       /* 风剪（kick）：只断正在读条的人。找不到读条目标就不放 —— 打断的价值
          全在「掐掉那一口治疗/爆发」，对近战平砍放等于白交 12 秒 CD。 */
