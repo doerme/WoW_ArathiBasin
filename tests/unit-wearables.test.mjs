@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { Color, Matrix4, Scene, Vector3 } from '../lib/three/three.module.min.js';
+import { Color, Euler, Matrix4, Scene, Vector3 } from '../lib/three/three.module.min.js';
 import { projectileColors } from '../js/combat-fx.js';
 import equipment from '../js/equipment-appearances.js';
 import { defaultEquipment, UnitFigures } from '../js/unit-figures.js';
@@ -389,7 +389,20 @@ test('法系法杖随角色背部移动，双手仍可摆动和施法', () => {
   assert.ok(sockets[0].z > 0);
 });
 
-test('各持盾专精站立和行走时侧握并收近武器尖端，随挥击切换姿势', () => {
+const weaponTip = matrix => new Vector3(0, 1, 0).transformDirection(matrix);
+const weaponFace = matrix => new Vector3(0, 0, 1).transformDirection(matrix);
+
+function assertReadyWeaponPose(matrix, side, cls) {
+  const axis = weaponTip(matrix);
+  const elevation = Math.atan2(axis.y, Math.hypot(axis.x, axis.z));
+  const inwardYaw = Math.atan2(-side * axis.x, axis.z);
+  assert.ok(Math.abs(elevation - Math.PI / 6) < 0.02, cls);
+  assert.ok(Math.abs(inwardYaw - 0.12) < 0.02, cls);
+  const face = weaponFace(matrix);
+  assert.ok(face.x < -0.98 && Math.abs(face.y) < 0.02, cls);
+}
+
+test('各持盾专精的主手刀面朝左，随挥击切换姿势', () => {
   const figures = new UnitFigures(new Scene(), 1, { showIndicators: false });
   const { biped: pose } = figures;
   const place = pose.place.bind(pose);
@@ -417,26 +430,28 @@ test('各持盾专精站立和行走时侧握并收近武器尖端，随挥击�
       assert.equal(sockets.length, 2, cls);
       return sockets;
     };
-    const heldWeaponAxis = (action, stance) => {
+    const heldWeaponMatrix = (action, stance) => {
       const [shield, weapon] = drawPose(action, stance);
       assert.equal(shield.parent, pose.bones.elbow.matrixWorld);
       assert.equal(weapon.parent, pose.bones.wrist.matrixWorld);
-      const face = new Vector3(0, 0, 1).transformDirection(shield.matrix);
+      const toBody = figures.root.matrix.clone().invert();
+      const face = new Vector3(0, 0, 1).transformDirection(toBody.clone().multiply(shield.matrix));
       assert.ok(face.x < -0.75 && face.z > 0.3, cls);
-      return new Vector3(0, 1, 0).transformDirection(weapon.matrix);
+      return toBody.multiply(weapon.matrix);
     };
-    const resting = heldWeaponAxis({});
-    assert.ok(resting.x > 0.28 && resting.x < 0.45 && resting.y > 0.75, cls);
+    const resting = heldWeaponMatrix({});
+    assertReadyWeaponPose(resting, 1, cls);
     for (const stride of [-Math.PI / 2, Math.PI / 2]) {
-      const direction = heldWeaponAxis({}, { stride, gait: 1 });
-      assert.ok(direction.x > 0.28 && direction.x < 0.45 && direction.y > 0.65, cls);
+      assertReadyWeaponPose(heldWeaponMatrix({}, { stride, gait: 1, yaw: 1.5 }), 1, cls);
     }
-    const strike = time => heldWeaponAxis({ weaponStrike: { time, hand: 1, yaw: 0 } });
-    for (const time of [1, 0.86]) {
-      const direction = strike(time);
-      assert.ok(direction.y > 0.25 && direction.z > 0.45, cls);
-    }
-    assert.ok(strike(0.69).distanceTo(resting) < 1e-6);
+    const strike = time => heldWeaponMatrix({ weaponStrike: { time, hand: 1, yaw: 0 } });
+    const peak = strike(1);
+    const strikeRotation = new Matrix4().makeRotationFromEuler(new Euler(2.6, 0, -0.24 + 0.25 * 0.68, 'YXZ'));
+    const previousPeak = figures.root.matrix.clone().invert().multiply(pose.bones.wrist.matrixWorld).multiply(strikeRotation);
+    assert.ok(weaponTip(peak).distanceTo(weaponTip(previousPeak)) < 1e-6, cls);
+    assert.ok(weaponFace(peak).distanceTo(weaponFace(previousPeak)) < 1e-6, cls);
+    assert.ok(weaponTip(strike(0.86)).angleTo(weaponTip(resting)) < weaponTip(peak).angleTo(weaponTip(resting)), cls);
+    assertReadyWeaponPose(strike(0.69), 1, cls);
 
     const [weapon, shield] = drawPose({ state: 'food' });
     assert.equal(weapon.parent, figures.root.matrix);
@@ -446,11 +461,11 @@ test('各持盾专精站立和行走时侧握并收近武器尖端，随挥击�
     assert.ok(new Vector3().setFromMatrixPosition(shield.matrix).z < -3.5);
     assert.ok(new Vector3(0, 0, 1).transformDirection(shield.matrix).z < -0.9);
 
-    assert.ok(heldWeaponAxis({}).distanceTo(resting) < 1e-6);
+    assertReadyWeaponPose(heldWeaponMatrix({}), 1, cls);
   }
 });
 
-test('单持和双持武器在走跑时保持握点，尖端向身体收拢', () => {
+test('单持和双持武器在走跑、转身时保持握点，尖端朝前上方且刀面朝左', () => {
   const figures = new UnitFigures(new Scene(), 1, { showIndicators: false });
   const { biped: pose } = figures;
   const place = pose.place.bind(pose);
@@ -462,16 +477,16 @@ test('单持和双持武器在走跑时保持握点，尖端向身体收拢', ()
       const side = Math.sign(x);
       assert.deepEqual([x, y, z], [side * 0.27, -0.22, 0.41]);
       const local = figures.root.matrix.clone().invert().multiply(matrix);
-      sockets.push({ side, axis: new Vector3(0, 1, 0).transformDirection(local) });
+      sockets.push({ side, matrix: local });
     }
     return matrix;
   };
-  const stances = [{}, ...[-Math.PI / 2, Math.PI / 2].flatMap(stride =>
-    [0, 1].map(run => ({ stride, gait: 1, run })))];
-  for (const [cls, sides, outwardLimit] of [
-    ['outlaw', [1], -0.15],
-    ['fdk', [-1, 1], 0.18],
-    ['ensham', [-1, 1], -0.15],
+  const stances = [{}, { yaw: Math.PI }, ...[-Math.PI / 2, Math.PI / 2].flatMap(stride =>
+    [0, 1].map(run => ({ stride, gait: 1, run, yaw: Math.PI / 2 })))];
+  for (const [cls, sides] of [
+    ['outlaw', [1]],
+    ['fdk', [-1, 1]],
+    ['ensham', [-1, 1]],
   ]) {
     const outfit = equipment.resolve(equipment.specTemplateFor(cls).slots);
     for (const stance of stances) {
@@ -479,7 +494,7 @@ test('单持和双持武器在走跑时保持握点，尖端向身体收拢', ()
       sockets.length = 0;
       draw(figures, 'humanoid', outfit, { cls, role: CLASSES[cls].role }, stance);
       assert.deepEqual(sockets.map(({ side }) => side), sides, cls);
-      for (const { side, axis } of sockets) assert.ok(side * axis.x < outwardLimit, cls);
+      for (const { side, matrix } of sockets) assertReadyWeaponPose(matrix, side, cls);
     }
   }
 });

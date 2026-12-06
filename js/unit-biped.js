@@ -1,5 +1,5 @@
 
-import { Color, MathUtils, Object3D, Vector3 } from '../lib/three/three.module.min.js';
+import { Color, Euler, MathUtils, Object3D, Quaternion, Vector3 } from '../lib/three/three.module.min.js';
 import { gearPalette } from './gear-parts.js';
 import { FEMALE_SKIN, MALE_SKIN } from './human-faces.js';
 import { drawDracthyr, dracthyrSkin, isHumanForm } from './unit-forms.js';
@@ -13,6 +13,9 @@ const CHESTNUT = 0x513629;
 const LEATHER = 0x514131;
 const BELT = 0x76604a;
 const SIDE_GRIP_YAW = Math.PI / 3;
+const READY_WEAPON_PITCH = Math.PI / 3;
+const READY_WEAPON_INWARD_YAW = 0.12;
+const READY_WEAPON_FACE_TURN = new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), -Math.PI / 2);
 const DOWN = new Vector3(0, -1, 0);
 const EMPTY_OUTFIT = {};
 
@@ -33,6 +36,9 @@ export class BipedPose {
     this.underlayer = new Color();
     this.trousers = new Color();
     this.faceTint = new Color();
+    this.weaponAngles = new Euler(0, 0, 0, 'YXZ');
+    this.readyWeaponRotation = new Quaternion();
+    this.strikeWeaponRotation = new Quaternion();
   }
 
   place(name, parent, x, y, z, pitch = 0, roll = 0, yaw = 0) {
@@ -49,6 +55,21 @@ export class BipedPose {
     bone.quaternion.setFromUnitVectors(DOWN, this.direction.subVectors(end, start).normalize());
     bone.updateMatrix();
     return bone.matrixWorld.multiplyMatrices(root, bone.matrix);
+  }
+
+  placeOneHandedWeapon(wristMatrix, side, attack, pitch, roll, yaw) {
+    const { shoulder, elbow, wrist } = this.bones;
+    const angles = this.weaponAngles;
+    const resting = this.readyWeaponRotation
+      .setFromEuler(angles.set(READY_WEAPON_PITCH, -side * READY_WEAPON_INWARD_YAW, 0))
+      .multiply(READY_WEAPON_FACE_TURN);
+    // Convert the body-relative ready angle to wrist space before blending.
+    const bodyToWrist = this.strikeWeaponRotation.copy(shoulder.quaternion)
+      .multiply(elbow.quaternion).multiply(wrist.quaternion).invert();
+    resting.premultiply(bodyToWrist);
+    const striking = this.strikeWeaponRotation.setFromEuler(angles.set(pitch, yaw, roll));
+    angles.setFromQuaternion(resting.slerp(striking, attack));
+    return this.place('weapon', wristMatrix, side * 0.27, -0.22, 0.41, angles.x, angles.z, angles.y);
   }
 
   gripPoint(side, ranged) {
@@ -288,7 +309,10 @@ function drawArm(rig, batch, pose, root, side, stride, run, loadout, motion, mou
       } else if (type !== 'fist') {
         roll += side * 0.12 * (1 - attack);
       }
-      const anchor = pose.place('weapon', wrist, side * 0.27, -0.22, 0.41, pitch, roll + side * 0.25 * arc, yaw);
+      roll += side * 0.25 * arc;
+      const anchor = type === 'fist'
+        ? pose.place('weapon', wrist, side * 0.27, -0.22, 0.41, pitch, roll, yaw)
+        : pose.placeOneHandedWeapon(wrist, side, attack, pitch, roll, yaw);
       drawHeldWeapon(rig, batch, anchor, type, item);
     }
   }
