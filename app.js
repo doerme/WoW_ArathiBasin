@@ -71,7 +71,7 @@ var trainingReturn;
 function $(id) { return document.getElementById(id); }
 function teamNames() { return mode.teamNames || DEFAULT_TEAM_NAMES; }
 function rosterUnits() { return Sim.units.filter(unit => !unit.npc); }
-function canEnterBattle() { return hasPreviousBattle || training?.allComplete === true; }
+function canEnterBattle() { return hasPreviousBattle || training?.allComplete === true || training?.skipped === true; }
 
 /* ---------------- 存档 ---------------- */
 function saveRun(wave = run.wave) {

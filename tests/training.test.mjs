@@ -5,7 +5,7 @@ import * as THREE from '../lib/three/three.module.min.js';
 import { createCanyonRules } from '../canyon.js';
 import { createFrostpassRules } from '../frostpass.js';
 import { canWalk, contains, towerBuildings } from '../js/frostpass-map.js';
-import { createTrainingExercise, TRAINING_LESSONS } from '../js/training.js';
+import { createTrainingExercise, TRAINING_LESSONS, Training } from '../js/training.js';
 
 const scripts = ['data.js', 'arathi-terrain.js', 'sim.js', 'arathi.js']
   .map(file => readFileSync(new URL('../' + file, import.meta.url), 'utf8'));
@@ -14,6 +14,28 @@ const { CLASSES, createSimulation, ArathiRules } = new Function(
 )();
 const rules = { arathi: () => ArathiRules, canyon: createCanyonRules, frostpass: createFrostpassRules };
 const dt = 1 / 60;
+
+test('跳过教程允许进入战场，保存跳过选择且保留真实训练进度', () => {
+  let stored = JSON.stringify({ completed: ['basics'] });
+  const training = Object.create(Training.prototype);
+  Object.assign(training, {
+    required: true,
+    skipped: false,
+    completed: new Set(),
+    root: { ownerDocument: { defaultView: { localStorage: {
+      getItem: () => stored,
+      setItem: (key, value) => { stored = value; },
+    } } } },
+  });
+  assert.equal(training.canExit, false);
+  training.skipped = true;
+  training.save();
+  assert.equal(training.canExit, true);
+  assert.equal(training.allComplete, false);
+  assert.deepEqual(JSON.parse(stored), {
+    inviteSeen: true, completed: ['basics'], skipped: true,
+  });
+});
 
 test('战场指挥持续跟随部队时保持镜头海拔，不重新缩放取景', () => {
   const source = readFileSync(new URL('../js/render3d.js', import.meta.url), 'utf8');

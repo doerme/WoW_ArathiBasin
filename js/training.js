@@ -212,6 +212,7 @@ export class Training {
     this.choices = root.querySelector('#training-choices');
     this.lessonsButton = root.querySelector('#training-lessons');
     this.exitButton = root.querySelector('#training-exit');
+    this.skipButton = root.querySelector('#training-skip');
     this.goal = root.querySelector('#training-goal');
     this.progress = root.querySelector('#training-progress');
     this.hint = root.querySelector('#training-copy');
@@ -224,6 +225,10 @@ export class Training {
     this.request = 0;
 
     this.completed = new Set(readCompletedLessons(win));
+    this.skipped = false;
+    try {
+      this.skipped = JSON.parse(win.localStorage.getItem(STORAGE_KEY))?.skipped === true;
+    } catch {}
 
     this.ring = new Mesh(new RingGeometry(0.78, 1, 36), new MeshBasicMaterial({ color: 0xffd67b, depthWrite: false }));
     this.ring.rotation.x = -Math.PI / 2;
@@ -253,6 +258,12 @@ export class Training {
     this.exitButton.addEventListener('click', () => {
       if (this.active && this.canExit) this.exit();
     });
+    this.skipButton.addEventListener('click', () => {
+      if (!this.active || !this.required) return;
+      this.skipped = true;
+      this.save();
+      this.exit();
+    });
     this.touch.addEventListener('change', () => this.updateGoal());
     win.visualViewport?.addEventListener('resize', () => {
       if (!this.commanderExercise) return;
@@ -273,7 +284,7 @@ export class Training {
 
   get allComplete() { return TRAINING_LESSONS.every(lesson => this.completed.has(lesson.id)); }
 
-  get canExit() { return !this.required || this.allComplete; }
+  get canExit() { return !this.required || this.allComplete || this.skipped; }
 
   get canOperate() { return Boolean(this.exercise?.step && !this.failed); }
 
@@ -304,13 +315,14 @@ export class Training {
     for (const id of readCompletedLessons(win)) this.completed.add(id);
     try {
       win.localStorage.setItem(STORAGE_KEY, JSON.stringify({
-        inviteSeen: true, completed: [...this.completed],
+        inviteSeen: true, completed: [...this.completed], skipped: this.skipped,
       }));
     } catch {}
   }
 
   open({ required = false, exitLabel = required ? '进入战场' : '返回战场' } = {}) {
     this.required = required;
+    this.skipButton.hidden = !required || this.allComplete || this.skipped;
     this.exitButton.textContent = exitLabel;
     this.root.hidden = false;
     this.showMenu();
@@ -342,10 +354,11 @@ export class Training {
     const unlocked = this.completed.has('basics');
     const instruction = this.allComplete
       ? (this.required ? '全部训练均已完成，可以进入战场。' : '全部训练均已完成，可挑选任意一项重练。')
-      : this.required ? (unlocked ? '任选剩余的练习，全部完成后进入战场。' : '先完成基础操控。五项训练完成后可进入战场。')
+      : this.required ? (unlocked ? '任选剩余的练习，或点击「跳过教程」直接进入战场。' : '先完成基础操控，或点击「跳过教程」直接进入战场。')
         : (unlocked ? '任选一项练习。' : '先完成基础操控，再选择战场或指挥练习。');
     this.menuStatus.textContent = `已完成 ${this.completed.size} / ${TRAINING_LESSONS.length} 项。${message ?? instruction}`;
     this.exitButton.hidden = !this.canExit;
+    this.skipButton.hidden = !this.required || this.allComplete || this.skipped;
     for (const [index, button] of Array.from(this.choices.children).entries()) {
       const lesson = TRAINING_LESSONS[index];
       button.disabled = lesson.id !== 'basics' && !unlocked;
@@ -413,6 +426,7 @@ export class Training {
         this.completed.add(exercise.lesson.id);
         this.save();
         this.exitButton.hidden = !this.canExit;
+        this.skipButton.hidden = !this.required || this.allComplete || this.skipped;
         this.controls.clearInput();
       }
       this.updateGoal();
