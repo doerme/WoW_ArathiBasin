@@ -98,7 +98,7 @@ const ANIMALS = {
   },
 };
 
-export function drawQuadruped(rig, batch, form, stride, team, attack = 0, color, outfit, handGlow, release) {
+export function drawQuadruped(rig, batch, form, stride, team, attack = 0, color, outfit, handGlow, release, run = 0, phase = 0) {
   const shape = ANIMALS[form];
   const { mane, muzzle, torso, chest, chestY, head, mouth, nose, legs, hipY, pawX, gait } = shape;
   const coat = color ?? shape.coat;
@@ -134,8 +134,11 @@ export function drawQuadruped(rig, batch, form, stride, team, attack = 0, color,
     for (const end of [-1, 1]) {
       const frontRight = end === 1 && side === 1;
       const lift = frontRight ? release?.lift ?? 0 : 0;
-      const pitch = MathUtils.lerp(stride * gait * side * end, -1.08, lift);
-      const leg = rig.setPivot(side * pawX, hipY, end * 6.3, pitch);
+      const legPhase = phase + (end < 0 ? 2.8 : 0) + side * (form === 'bear' ? 0.59 : 0.31);
+      const lope = Math.sin(legPhase) * (gait + 0.24);
+      const pawLift = Math.max(0, -Math.cos(legPhase)) * run * (form === 'bear' ? 0.60 : 1.18);
+      const pitch = MathUtils.lerp(MathUtils.lerp(stride * gait * side * end, lope, run), -1.08, lift);
+      const leg = rig.setPivot(side * pawX, hipY + pawLift, end * 6.3, pitch);
       rig.drawPart(batch, leg, 'limb', coat, 0, 1 - hipY / 2, 0, legs[0], hipY + 0.6, legs[1]);
       rig.drawPart(batch, leg, 'foot', mane, 0, 1.32 - hipY, 0.94, legs[0] + 0.45, 2.66, legs[2] * 1.06);
       if (handGlow && end === 1 && (!release || frontRight)) rig.drawHandGlow(leg, handGlow, 0, 2.1 - hipY, 1.5);
@@ -156,7 +159,7 @@ export function drawQuadruped(rig, batch, form, stride, team, attack = 0, color,
   drawSpecFormGear(rig, batch, form, outfit, headY, headZ);
 }
 
-export function drawMoonkin(rig, batch, stride, casting, team, flare, phase, color, outfit, handGlow, release) {
+export function drawMoonkin(rig, batch, stride, casting, team, flare, phase, color, outfit, handGlow, release, run = 0) {
   const body = rig.root.matrix;
   const headY = 27.5;
   const headZ = 2;
@@ -169,7 +172,8 @@ export function drawMoonkin(rig, batch, stride, casting, team, flare, phase, col
     rig.drawPart(batch, body, 'head', 0xf5dca3, side * 2.3, 28.3, 6.45, 1.5, 1.5, 1.1);
     rig.drawPart(batch, body, 'block', 0x3f2d55, side * 2.3, 28.4, 7.32, 0.9, 0.95, 0.55);
     rig.drawPart(batch, body, 'taper', 0xad90cd, side * 3.3, 31.8, 0.9, 1.45, 7.1, 1.5, -0.27, -side * 0.38);
-    const foot = rig.setPivot(side * 3.6, 7, 0, side * stride * 0.35);
+    const step = side * stride;
+    const foot = rig.setPivot(side * 3.6, 7 + Math.max(0, -step) * run * 1.1, 0, step * (0.35 + 0.25 * run));
     rig.drawPart(batch, foot, 'block', 0x8b674c, 0, -3.6, 0, 3.6, 7, 3);
     rig.drawPart(batch, foot, 'head', 0xd3a664, 0, -5.5, 1.5, 2.6, 1.5, 3.6);
     const charge = release?.charge ?? Number(casting);
@@ -277,7 +281,7 @@ export function drawDracthyr(rig, batch, head, stride, casting, team, skin, ches
   rig.drawPart(batch, body, 'block', gold, fin.x, fin.y + 1.1, fin.z - 0.6, 0.2, 2.2, 1.2, 0, tailSwing * 0.9);
 }
 
-export function drawTree(rig, batch, stride, casting, team, color, outfit, handGlow, release) {
+export function drawTree(rig, batch, stride, casting, team, color, outfit, handGlow, release, run = 0) {
   const body = rig.root.matrix;
   const headY = 27;
   const headZ = 1.7;
@@ -289,7 +293,8 @@ export function drawTree(rig, batch, stride, casting, team, color, outfit, handG
   for (const side of [-1, 1]) {
     rig.drawPart(batch, body, 'head', side < 0 ? newLeaf : leaf, side * 5.9, 31.7, -1.6, 4.7, 3.8, 4.1);
     rig.drawPart(batch, body, 'block', 0xb8df7d, side * 2.15, 27.9, 5.6, 1.25, 1.08, 0.9);
-    const root = rig.setPivot(side * 3.8, 9, 0, side * stride * 0.35);
+    const step = side * stride;
+    const root = rig.setPivot(side * 3.8, 9 + Math.max(0, -step) * run * 0.9, 0, step * (0.35 + 0.23 * run));
     rig.drawPart(batch, root, 'taper', dark, 0, -4.2, 0, 3, 9, 3, -0.14, side * 0.21);
     rig.drawPart(batch, root, 'head', bark, side * 0.8, -7.6, 2.6, 3.2, 1.55, 3.6);
     const charge = release?.charge ?? Number(casting);

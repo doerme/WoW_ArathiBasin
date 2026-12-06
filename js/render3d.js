@@ -638,6 +638,7 @@ var V3 = {
       startingYaw: this.startingYaw,
       canSee,
       waterDepthAt: sim.waterDepthAt,
+      jumpingUnit: sim.controlJumpActive(sim.control) ? sim.control.unit : null,
     };
     const chasePose = this.figures.sync(units, sim.t, sim.elevationAt, sim.totems, chaseUnit, chaseLift, detailView);
     if (chasePose) {

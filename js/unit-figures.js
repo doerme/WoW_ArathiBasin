@@ -15,6 +15,8 @@ import { modelOverride, skillModelAppearance } from './visual-config.js';
 
 const HUNTERS = new Set(['hunter', 'markhunter', 'survhunter', 'bmhunter']);
 const TEAM = { p: 0x73c3f5, e: 0xf08361 };
+const WALK_STRIDE_RATE = 0.27;
+const RUN_STRIDE_RATE = 0.23;
 // Per-unit capacity includes detailed armor, facial features, a mount, and dragon claws.
 const MAX_PARTS = {
   block: 56, head: 76, shield: 2, taper: 24, panel: 60, blade: 32,
@@ -360,8 +362,12 @@ function makeRangeRing(radius, color, opacity) {
 function poseState(unit, time, startingYaw) {
   return {
     x: unit.x, z: unit.y, time, yaw: unit.side === 'p' ? startingYaw ?? 0.9 : 0.9 - Math.PI,
-    stride: 0, gait: 0, revivedAt: -Infinity, wasDead: unit.dead,
+    stride: 0, gait: 0, run: Number(!(time < unit.slowT)), revivedAt: -Infinity, wasDead: unit.dead,
   };
+}
+
+function usesGroundGait(unit, time, airborne) {
+  return !unit.dead && !unit.mounted && !airborne && unit.state !== 'food' && !(unit.mountCastUntil > time);
 }
 
 const BOW = { grip: 'bow' };
@@ -555,10 +561,11 @@ export class UnitFigures {
     return this.pivot.matrixWorld;
   }
 
-  updatePose(unit, state, time) {
+  updatePose(unit, state, time, waterDepth, airborne) {
     const elapsed = Math.max(0, time - state.time);
     const dx = unit.x - state.x, dz = unit.y - state.z;
-    const distance = Math.hypot(dx, dz);
+    const previewDistance = (unit.previewMoveSpeed || 0) * elapsed;
+    const distance = previewDistance || Math.hypot(dx, dz);
     const reviving = state.wasDead && !unit.dead;
     if (reviving) {
       state.revivedAt = time;
@@ -566,7 +573,8 @@ export class UnitFigures {
     }
     const target = unit.castTgt || unit.castFriends?.find(friend => friend !== unit && !friend.dead) || unit.tgt;
     const aim = target && !target.dead && (unit.kiting || unit.castKind || unit.state === 'fight');
-    const move = !unit.dead && !reviving && distance >= 0.12 && distance < 40;
+    const minDistance = unit.moving || previewDistance ? 0.001 : 0.12;
+    const move = !unit.dead && !reviving && unit.moving !== false && distance >= minDistance && distance < 40;
     if (!unit.dead) {
       const tx = aim ? target.x - unit.x : dx, tz = aim ? target.y - unit.y : dz;
       if (unit.manualYaw !== undefined) {
@@ -575,18 +583,23 @@ export class UnitFigures {
         const difference = Math.atan2(tx, tz) - state.yaw;
         state.yaw += Math.atan2(Math.sin(difference), Math.cos(difference)) * Math.min(1, elapsed * 18);
       }
+      const blend = Math.min(1, elapsed * 16);
+      state.run = THREE.MathUtils.lerp(state.run, time < unit.slowT ? 0 : 1, blend);
       if (move) {
         const forward = dx * Math.sin(state.yaw) + dz * Math.cos(state.yaw);
-        state.stride += distance * (forward < 0 ? -0.27 : 0.27);
+        const onFoot = usesGroundGait(unit, time, airborne) ? 1 - THREE.MathUtils.smoothstep(waterDepth, 4, 18) : 0;
+        const rate = THREE.MathUtils.lerp(WALK_STRIDE_RATE, RUN_STRIDE_RATE, state.run * onFoot);
+        state.stride += distance * (forward < 0 ? -rate : rate);
       }
-      state.gait = THREE.MathUtils.lerp(state.gait, move ? 1 : 0, Math.min(1, elapsed * 16));
+      state.gait = THREE.MathUtils.lerp(state.gait, move ? 1 : 0, blend);
     }
     Object.assign(state, {
       x: unit.x, z: unit.y, time, wasDead: unit.dead,
     });
   }
 
-  drawUnit(unit, state, time, floor, appearance, outfit, chase, detailed = this.forceEquipmentDetail, waterDepth = 0) {
+  drawUnit(unit, state, time, floor, appearance, outfit, chase, detailed = this.forceEquipmentDetail,
+    waterDepth = 0, airborne = false) {
     this.equipmentDetail = detailed;
     if (unit.dead && unit.deadT >= 1.6) return;
     const team = TEAM[unit.side];
@@ -598,8 +611,11 @@ export class UnitFigures {
     const mounting = !unit.dead && unit.mountCastUntil > time;
     const swim = unit.dead || mounted ? 0 : THREE.MathUtils.smoothstep(waterDepth, 4, 18);
     const stroke = swim ? Math.sin(time * 5.3 + unit.id * 0.73) : 0;
-    const stride = unit.dead ? 0 : THREE.MathUtils.lerp(Math.sin(state.stride) * state.gait,
+    const step = Math.sin(state.stride);
+    const groundStride = airborne ? 0 : step * state.gait;
+    const stride = unit.dead ? 0 : THREE.MathUtils.lerp(groundStride,
       stroke * (0.34 + 0.66 * state.gait), swim);
+    const run = usesGroundGait(unit, time, airborne) ? (state.run ?? 0) * state.gait * (1 - swim) : 0;
     const canShowCast = !unit.dead && !mounted && !mounting;
     const casting = canShowCast && Boolean(unit.castKind);
     const release = canShowCast && !casting && unit.spellPoseUntil > time ? spellReleaseMotion(unit, time) : null;
@@ -620,7 +636,8 @@ export class UnitFigures {
     state.renderedYaw = yaw;
     const quadruped = form === 'bear' || form === 'cat' || form === 'wolf';
     const swimLean = quadruped ? 0 : swim * (0.12 + 0.53 * state.gait);
-    this.root.rotation.set(swimLean - fall * Math.PI / 2, yaw, -0.15 * motion.sweep, 'YXZ');
+    const runLean = casting || release || motion.force > 0 ? 0 : run * (quadruped ? 0.05 : 0.15);
+    this.root.rotation.set(swimLean + runLean - fall * Math.PI / 2, yaw, -0.15 * motion.sweep, 'YXZ');
     if (eating) {
       /* 重心下坐 + 轻微呼吸起伏；人形坐得深（腿折向前），异形浅坐趴歇 */
       const breathe = Math.sin(time * 2.1 + unit.id * 1.7) * 0.45;
@@ -630,6 +647,8 @@ export class UnitFigures {
       this.root.rotation.set(-0.14, yaw, 0, 'YXZ');
     }
     const scale = modelScale(form, appearance);
+    const runLift = scale * run * (quadruped ? 0.85 : 1.25) * step * step;
+    this.root.position.y += runLift;
     if (mounted) {
       const bounce = Math.cos(state.stride * 2) * state.gait * 1.15;
       this.root.position.y += bounce;
@@ -645,25 +664,26 @@ export class UnitFigures {
       case 'bear':
       case 'cat':
       case 'wolf':
-        drawQuadruped(this, batch, form, stride, team, motion.force, color, outfit, handGlow, release);
+        drawQuadruped(this, batch, form, stride, team, motion.force, color, outfit, handGlow, release, run, state.stride);
         break;
       case 'moonkin': {
         const duration = CLASSES.bdruid.skills.burst.burstT;
         const flare = !unit.dead && unit.burstT - time > duration - 0.85;
-        drawMoonkin(this, batch, stride, casting, team, flare, time, color, outfit, handGlow, release);
+        drawMoonkin(this, batch, stride, casting, team, flare, time, color, outfit, handGlow, release, run);
         break;
       }
       case 'tree':
-        drawTree(this, batch, stride, casting, team, color, outfit, handGlow, release);
+        drawTree(this, batch, stride, casting, team, color, outfit, handGlow, release, run);
         break;
       default:
         drawBiped(this, batch, unit, form, mounted ? 0 : stride, casting, loadout, motion, team,
           color, form === 'demon' ? undefined : outfit, mounted, eating ? time : 0, mounting, handGlow, release,
-          casting || release || motion.force > 0 ? 0 : swim);
+          casting || release || motion.force > 0 ? 0 : swim, run, state.stride);
     }
     if (chase) {
-      const top = this.root.position.y + formHeight(form, appearance) * rise;
-      return { x: unit.x, y: this.root.position.y + EYE_HEIGHT[form] * this.root.scale.y, z: unit.y,
+      const cameraBase = this.root.position.y - runLift;
+      const top = cameraBase + formHeight(form, appearance) * rise;
+      return { x: unit.x, y: cameraBase + EYE_HEIGHT[form] * this.root.scale.y, z: unit.y,
         yaw, height: top - floor, top };
     }
   }
@@ -904,15 +924,16 @@ export class UnitFigures {
         this.views.set(unit, view);
       }
       const floor = elevationAt(unit.x, unit.y, unit);
-      this.updatePose(unit, view.state, time);
+      const chase = unit === chaseUnit;
+      const waterDepth = detailView?.waterDepthAt?.(unit.x, unit.y) ?? 0;
+      const airborne = Boolean(unit.transit?.committed || unit === detailView?.jumpingUnit || chase && chaseLift > 0);
+      this.updatePose(unit, view.state, time, waterDepth, airborne);
       const base = this.modelFor(unit.cls);
       if (!unit.dead || !view.state.form) view.state.form = unitForm(unit, time, base);
       const appearance = formAppearance(unit, view.state.form, base);
-      const chase = unit === chaseUnit;
       const outfit = this.equipmentFor?.(unit);
       const pose = this.drawUnit(unit, view.state, time, floor + (chase ? chaseLift : 0),
-        appearance, outfit, chase, this.forceEquipmentDetail || detailUnits.has(unit),
-        detailView?.waterDepthAt?.(unit.x, unit.y));
+        appearance, outfit, chase, this.forceEquipmentDetail || detailUnits.has(unit), waterDepth, airborne);
       if (!unit.dead && time < unit.cloneT) this.drawClones(unit, view.state, time, elevationAt, outfit);
       if (chase) chasePose = pose;
       if (!this.showIndicators) continue;

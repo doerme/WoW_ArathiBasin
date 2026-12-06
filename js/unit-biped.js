@@ -12,6 +12,7 @@ const HAIR = 0x3e3028;
 const CHESTNUT = 0x513629;
 const LEATHER = 0x514131;
 const BELT = 0x76604a;
+const SIDE_GRIP_YAW = Math.PI / 3;
 const DOWN = new Vector3(0, -1, 0);
 const EMPTY_OUTFIT = {};
 
@@ -153,11 +154,15 @@ function drawRobe(rig, batch, root, side, width, item, clothing, stride, mounted
   }
 }
 
-function drawLeg(rig, batch, pose, root, side, stride, mounted, eatingTime, width, clothing, skin, outfit, robe, female) {
+function drawLeg(rig, batch, pose, root, side, stride, run, recovery, mounted, eatingTime, width, clothing, skin, outfit, robe, female) {
   const dragon = Boolean(skin);
   const sitting = eatingTime > 0;
-  const swing = mounted ? -0.62 : sitting ? (dragon ? -0.8 : -1.45) : side * stride * 0.43;
-  const kneePitch = mounted ? 0.83 : sitting ? (dragon ? 0.6 : 0.83) : Math.max(0, side * -stride) * 0.53;
+  const step = side * stride;
+  const swing = mounted ? -0.62 : sitting ? (dragon ? -0.8 : -1.45) : step * (0.43 + 0.30 * run);
+  const forward = Math.max(0, -step);
+  const runningKnee = forward * 0.16 + Math.max(0, step) * 0.48 + Math.max(0, -side * recovery) * 1.34;
+  const kneePitch = mounted ? 0.83 : sitting ? (dragon ? 0.6 : 0.83)
+    : MathUtils.lerp(forward * 0.53, runningKnee, run);
   const hipHeight = dragon ? 11.5 : 11.8;
   const hipX = dragon ? 2.2 : mounted ? 5.05 : width * (female ? 0.26 : 0.23);
   const legBuild = female ? 0.93 : 1;
@@ -184,7 +189,7 @@ function drawLeg(rig, batch, pose, root, side, stride, mounted, eatingTime, widt
     }
   }
   if (outfit.legs) drawLegArmor(rig, batch, hip, knee, outfit.legs, dragon, robe && !mounted);
-  if (robe) drawRobe(rig, batch, root, side, width, outfit.chest, clothing, stride, mounted, sitting);
+  if (robe) drawRobe(rig, batch, root, side, width, outfit.chest, clothing, stride * (1 + run * 0.35), mounted, sitting);
 }
 
 function drawStowedWeapon(rig, batch, pose, root, type, item, side, width, backDepth, mounted, sitting, heavy, team) {
@@ -205,7 +210,7 @@ function drawStowedWeapon(rig, batch, pose, root, type, item, side, width, backD
   drawHeldWeapon(rig, batch, anchor, type, item, heavy, team);
 }
 
-function drawArm(rig, batch, pose, root, side, stride, loadout, motion, mounted, stowed,
+function drawArm(rig, batch, pose, root, side, stride, run, loadout, motion, mounted, stowed,
   eatLift, eatingTime, shoulderSpan, shoulderY, color, team, skin, face, outfit, twoHanded, ranged, mainType, handGlow, release, swim, female) {
   const dragon = Boolean(skin);
   const upper = dragon ? 4.22 : 4.24;
@@ -218,9 +223,9 @@ function drawArm(rig, batch, pose, root, side, stride, loadout, motion, mounted,
   const arc = striking ? motion.arc : 0;
   const pitch = mounted ? -0.88
     : eatingTime ? (side === 1 ? -0.58 - eatLift * 0.52 : -0.25)
-      : -side * stride * 0.36 * (1 - attack) - attack * 1.10;
+      : -side * stride * (0.36 + 0.20 * run) * (1 - attack) - attack * 1.10;
   const bend = mounted ? -0.60 : eatingTime ? -0.65 - eatLift * 0.42
-    : -0.12 - attack * 0.36 - Math.max(0, side * stride) * 0.16 * (1 - attack);
+    : -0.12 - attack * 0.36 - (0.62 * run + Math.max(0, side * stride) * 0.16) * (1 - attack);
   const charge = release?.charge ?? (stowed && !mounted && !eatingTime && !swim ? 1 : 0);
   const lift = side === 1 ? release?.lift ?? 0 : 0;
   if (twoHanded) {
@@ -257,8 +262,9 @@ function drawArm(rig, batch, pose, root, side, stride, loadout, motion, mounted,
   if (outfit.hands) drawGlove(rig, batch, wrist, outfit.hands, dragon);
   if (handGlow && (!release || side === 1)) rig.drawHandGlow(wrist, handGlow, 0, dragon ? -1.25 : -0.87, 0.65);
   if (stowed || twoHanded || eatingTime) return;
-  if (side === -1 && loadout.grip === 'shield') {
-    const anchor = pose.place('weapon', forearm, -0.49, -2.28, 1.71);
+  const shieldGrip = loadout.grip === 'shield';
+  if (side === -1 && shieldGrip) {
+    const anchor = pose.place('weapon', forearm, -1.14, -2.28, 1.4, 0, 0, -SIDE_GRIP_YAW);
     drawHeldWeapon(rig, batch, anchor, 'shield', loadout.off, false, team);
   } else if (side === -1 && loadout.off?.grip === 'focus') {
     const anchor = pose.place('weapon', wrist, 0, -0.54, 0.81, Math.PI);
@@ -273,19 +279,21 @@ function drawArm(rig, batch, pose, root, side, stride, loadout, motion, mounted,
     } else if (type && type !== 'fists') {
       let pitch = type === 'fist' ? Math.PI : -2.55 - 0.43 * attack;
       let roll = type === 'sword' && item?.spec && loadout.grip === 'dual' ? -side * 0.14 : side * 0.2;
-      if (type === 'sword' && loadout.grip === 'shield') {
-        // The blade follows local +Y. Raise its pitch as the forearm swings forward.
+      let yaw = 0;
+      if (shieldGrip) {
         pitch = 0.68 + 1.92 * attack;
         roll = -0.24;
+        yaw = SIDE_GRIP_YAW * (1 - attack);
       }
-      const anchor = pose.place('weapon', wrist, side * 0.27, -0.22, 0.41, pitch, roll + side * 0.25 * arc);
+      const anchor = pose.place('weapon', wrist, side * 0.27, -0.22, 0.41, pitch, roll + side * 0.25 * arc, yaw);
       drawHeldWeapon(rig, batch, anchor, type, item);
     }
   }
 }
 
 export function drawBiped(rig, batch, unit, form, stride, casting, loadout, motion, team, color,
-  outfit = EMPTY_OUTFIT, mounted = false, eatingTime = 0, mounting = false, handGlow = null, release = null, swim = 0) {
+  outfit = EMPTY_OUTFIT, mounted = false, eatingTime = 0, mounting = false, handGlow = null, release = null,
+  swim = 0, run = 0, phase = 0) {
   const pose = rig.biped;
   const root = rig.root.matrix;
   const dragon = form === 'dracthyr';
@@ -318,8 +326,7 @@ export function drawBiped(rig, batch, unit, form, stride, casting, loadout, moti
   const mainType = loadout.main?.model ?? loadout.weapon ?? loadout.grip;
   const heavy = loadout.grip === 'twoHanded';
   const sitting = eatingTime > 0;
-  const stowed = casting || release || mounting || mounted || swim > 0.45
-    || (sitting && mainType === 'sword' && loadout.grip === 'shield');
+  const stowed = casting || release || mounting || mounted || swim > 0.45 || (sitting && loadout.grip === 'shield');
   const twoHanded = !stowed && !eatingTime && (heavy || mainType === 'staff' && motion.reach > 0);
   const ranged = mainType === 'crossbow' || mainType === 'gun';
   if (stowed) {
@@ -334,9 +341,11 @@ export function drawBiped(rig, batch, unit, form, stride, casting, loadout, moti
     const held = pose.fitWeapon(root, shoulderSpan, shoulderY, dragon ? 8.5 : 8.24, ranged);
     drawHeldWeapon(rig, batch, held, mainType, loadout.main, heavy);
   }
+  const armRun = casting || release || motion.force > 0 ? 0 : run;
+  const recovery = Math.cos(phase);
   for (const side of [-1, 1]) {
-    drawLeg(rig, batch, pose, root, side, stride, mounted, eatingTime, width, clothing, skin, outfit, robe, female);
-    drawArm(rig, batch, pose, root, side, stride, loadout, motion, mounted, stowed,
+    drawLeg(rig, batch, pose, root, side, stride, run, recovery, mounted, eatingTime, width, clothing, skin, outfit, robe, female);
+    drawArm(rig, batch, pose, root, side, stride, armRun, loadout, motion, mounted, stowed,
       eatLift, eatingTime, shoulderSpan, shoulderY, undershirt, team, skin, face, outfit, twoHanded, ranged, mainType, handGlow, release, swim, female);
   }
 }

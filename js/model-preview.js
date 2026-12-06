@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from '../lib/three/addons/controls/OrbitControls.js';
 import { defaultEquipment, UnitFigures } from './unit-figures.js';
-import { unitForm, unitModelHeight } from './unit-forms.js';
+import { modelScale, unitForm, unitModelHeight } from './unit-forms.js';
 import { isWearableForm } from './unit-biped.js';
 import { animateGatePortal, animatePetModel, companionLunge, createGatePortal, createPetModel, createTotemModel, disposeSummonModel } from './summon-models.js';
 
@@ -13,6 +13,7 @@ export function createModelPreview(panel) {
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x111810);
   const camera = new THREE.PerspectiveCamera(33, 1, 1, 500);
+  const halfFovSlope = Math.tan(camera.fov * Math.PI / 360);
   camera.position.set(58, 42, 86);
   const renderer = new THREE.WebGLRenderer({ antialias: true });
   renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
@@ -34,7 +35,7 @@ export function createModelPreview(panel) {
   const ground = new THREE.GridHelper(140, 14, 0x535d42, 0x2e382d);
   scene.add(ground);
 
-  let appearance, outfit, unit, summon, framing, pose = 'idle', poseStart = 0;
+  let appearance, outfit, unit, summon, framing, frameRequest, pose = 'idle', poseStart = 0;
   const figures = new UnitFigures(scene, 1, {
     modelFor: () => appearance || {}, equipmentFor: () => outfit, showIndicators: false, forceEquipmentDetail: true,
     summonFor: () => summon?.appearance || {},
@@ -52,13 +53,17 @@ export function createModelPreview(panel) {
     camera.aspect = width / height;
     camera.updateProjectionMatrix();
     renderer.setSize(width, height, false);
+    if (frameRequest) frameCamera(...frameRequest);
   }).observe(panel);
 
-  function frameCamera(height, distance, targetRatio = 0.45) {
-    const key = height + '/' + distance + '/' + targetRatio;
+  function frameCamera(height, distance, targetRatio = 0.45, halfWidth = 0) {
+    frameRequest = [height, distance, targetRatio, halfWidth];
+    const fitDistance = Math.max(distance, halfWidth / (halfFovSlope * camera.aspect));
+    const key = height + '/' + fitDistance + '/' + targetRatio;
     if (framing === key) return;
     framing = key;
-    const offset = camera.position.clone().sub(controls.target).setLength(distance);
+    controls.maxDistance = Math.max(190, fitDistance);
+    const offset = camera.position.clone().sub(controls.target).setLength(fitDistance);
     controls.target.y = height * targetRatio;
     camera.position.copy(controls.target).add(offset);
     controls.update();
@@ -78,8 +83,10 @@ export function createModelPreview(panel) {
     const grip = outfit?.weaponLoadout?.grip ?? settings?.equipment?.grip ?? defaultEquipment(unit, form).grip;
     const needsRoom = !unit.mounted && isWearableForm(form) && (grip === 'twoHanded' || grip === 'staff');
     const padding = needsRoom ? 12 : fitting ? 5 : 8;
-    const distance = Math.max(fitting ? 64 : 100, (height / 2 + padding) / Math.tan(camera.fov * Math.PI / 360));
-    frameCamera(height, distance, needsRoom ? 0.54 : 0.45);
+    const distance = Math.max(fitting ? 64 : 100, (height / 2 + padding) / halfFovSlope);
+    const gait = action === 'run' || action === 'walk';
+    const halfWidth = gait && ['bear', 'cat', 'wolf'].includes(form) ? 24 * modelScale(form, settings) : 0;
+    frameCamera(height, distance, needsRoom ? 0.54 : 0.45, halfWidth);
     if (pose !== action) {
       pose = action;
       poseStart = performance.now() / 1000;
@@ -119,7 +126,10 @@ export function createModelPreview(panel) {
     unit.handGlowSchool = unit.castStyle;
     unit.mountCastUntil = pose === 'summon' ? Infinity : 0;
     unit.mounted = pose === 'ride';
-    unit.y = pose === 'walk' || unit.mounted ? Math.sin(elapsed * 2) * 7 : 0;
+    unit.y = unit.mounted ? Math.sin(elapsed * 2) * 7 : 0;
+    unit.previewMoveSpeed = pose === 'run' ? 42 : pose === 'walk' ? 26 : 0;
+    unit.slowT = pose === 'walk' ? Infinity : 0;
+    unit.manualYaw = unit.previewMoveSpeed ? -Math.PI / 6 : undefined;
     unit.weaponStrike = pose === 'strike' ? {
       time: now - (elapsed % 0.8), yaw: 0.6, hand: Math.floor(elapsed / 0.8) % 2 ? -1 : 1,
     } : null;

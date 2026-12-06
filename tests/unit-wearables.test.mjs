@@ -317,7 +317,7 @@ test('施法、召唤和骑乘把武器绘制一次并挂在对应的背部或�
   }
 });
 
-test('剑盾持握时剑刃朝前，坐下收剑时盾牌与剑同步换挂点', () => {
+test('各持盾专精站立和行走时沿 Y 轴侧握，挥击和收起时切换到对应姿势', () => {
   const figures = new UnitFigures(new Scene(), 1, { showIndicators: false });
   const { biped: pose } = figures;
   const place = pose.place.bind(pose);
@@ -327,35 +327,54 @@ test('剑盾持握时剑刃朝前，坐下收剑时盾牌与剑同步换挂点',
     if (name === 'weapon') sockets.push({ parent, matrix: matrix.clone() });
     return matrix;
   };
-  const swordAxis = matrix => new Vector3(0, 1, 0).transformDirection(matrix);
-  const outfits = [undefined, equipment.resolve(equipment.specTemplateFor('pwar').slots)];
-  for (const outfit of outfits) {
-    const drawPose = unit => {
+  const loadouts = [
+    ...['pwar', 'ppal', 'hpal'].map(cls => [cls, undefined]),
+    ...['pwar', 'ppal', 'hpal', 'rstsham'].map(cls => [cls, equipment.specTemplateFor(cls).slots]),
+    ['pwar', { mainHand: 'miststeel-axe', offHand: 'amberlight-shield' }],
+    ['elsham', { mainHand: 'amberlight-mace', offHand: 'amberlight-shield' }],
+  ];
+  for (const [cls, slots] of loadouts) {
+    const unit = { cls, role: CLASSES[cls].role };
+    const form = unitForm(unit, 1, {});
+    const outfit = equipment.resolve(slots);
+    assert.equal((outfit?.weaponLoadout ?? defaultEquipment(unit, form)).grip, 'shield', cls);
+    const drawPose = (action, stance) => {
       reset(figures);
       sockets.length = 0;
-      draw(figures, 'humanoid', outfit, unit);
-      assert.equal(sockets.length, 2);
+      draw(figures, form, outfit, { ...unit, ...action }, stance);
+      assert.equal(sockets.length, 2, cls);
       return sockets;
     };
-    for (const weaponStrike of [null, { time: 1, hand: 1, yaw: 0 }, { time: 0.86, hand: 1, yaw: 0 }]) {
-      const [shield, sword] = drawPose({ weaponStrike });
+    const heldWeaponAxis = (action, stance) => {
+      const [shield, weapon] = drawPose(action, stance);
       assert.equal(shield.parent, pose.bones.elbow.matrixWorld);
-      assert.equal(sword.parent, pose.bones.wrist.matrixWorld);
-      const blade = swordAxis(sword.matrix);
-      assert.ok(blade.y > 0 && blade.z > 0);
+      assert.equal(weapon.parent, pose.bones.wrist.matrixWorld);
+      const face = new Vector3(0, 0, 1).transformDirection(shield.matrix);
+      assert.ok(face.x < -0.75 && face.z > 0.3, cls);
+      return new Vector3(0, 1, 0).transformDirection(weapon.matrix);
+    };
+    const resting = heldWeaponAxis({});
+    assert.ok(resting.x > 0.45 && resting.y > 0.75, cls);
+    for (const stride of [-Math.PI / 2, Math.PI / 2]) {
+      const direction = heldWeaponAxis({}, { stride, gait: 1 });
+      assert.ok(direction.x > 0.45 && direction.y > 0.65, cls);
     }
+    const strike = time => heldWeaponAxis({ weaponStrike: { time, hand: 1, yaw: 0 } });
+    for (const time of [1, 0.86]) {
+      const direction = strike(time);
+      assert.ok(direction.y > 0.25 && direction.z > 0.45, cls);
+    }
+    assert.ok(strike(0.69).distanceTo(resting) < 1e-6);
 
-    const [sword, shield] = drawPose({ state: 'food' });
-    assert.equal(sword.parent, figures.root.matrix);
+    const [weapon, shield] = drawPose({ state: 'food' });
+    assert.equal(weapon.parent, figures.root.matrix);
     assert.equal(shield.parent, figures.root.matrix);
-    assert.ok(new Vector3().setFromMatrixPosition(sword.matrix).x > 5);
-    assert.ok(new Vector3(0, 15, 0).applyMatrix4(sword.matrix).y > 0);
+    assert.ok(new Vector3().setFromMatrixPosition(weapon.matrix).x > 5, cls);
+    assert.ok(new Vector3(0, 15, 0).applyMatrix4(weapon.matrix).y > 0, cls);
     assert.ok(new Vector3().setFromMatrixPosition(shield.matrix).z < -3.5);
     assert.ok(new Vector3(0, 0, 1).transformDirection(shield.matrix).z < -0.9);
 
-    const [heldShield, heldSword] = drawPose({});
-    assert.equal(heldShield.parent, pose.bones.elbow.matrixWorld);
-    assert.equal(heldSword.parent, pose.bones.wrist.matrixWorld);
+    assert.ok(heldWeaponAxis({}).distanceTo(resting) < 1e-6);
   }
 });
 

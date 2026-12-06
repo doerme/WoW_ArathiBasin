@@ -6,6 +6,7 @@ const LOADOUTS = {
   bdk: { grip: 'twoHanded', weapon: 'axe' },
   udk: { grip: 'twoHanded', weapon: 'axe' },
   pwar: { grip: 'shield', weapon: 'sword' },
+  ppal: { grip: 'shield', weapon: 'sword' },
   hpal: { grip: 'shield', weapon: 'mace' },
   paladin: { grip: 'shield', weapon: 'mace' },
   fdk: { grip: 'dual', weapon: 'sword' },
