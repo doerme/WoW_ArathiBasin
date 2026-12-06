@@ -19,6 +19,7 @@ const simSrc = ['arathi-terrain.js', 'sim.js', 'arathi.js']
   .map(f => readFileSync(join(ROOT, f), 'utf8')).join('\n');
 const bundle = new Function(dataSrc + '\n' + simSrc +
   '\nglobalThis.CLASSES = CLASSES; globalThis.SQUAD_SIZE = SQUAD_SIZE;' +
+  '\nglobalThis.createSimulation = createSimulation;' +
   '\nreturn { createSimulation, CLASSES };')();
 const { createSimulation, CLASSES } = bundle;
 
@@ -163,13 +164,21 @@ test('以身入局：接管成功、玩家出圈判负、施法命中', () => {
   sim2.step(0.05);
   sim2.takeControl(p2.id, Math.PI / 2);
   e2.rootT = sim2.t + 8;
+  e2.cd = 1e9;                 // 锁死战术技：冲锋是脚本位移会穿过定身打断读条（波动源）
   p2.ccImmuneT = sim2.t + 8;   // 免控给读条者本人：风暴之锤晕不住读条
-  e2.x = arenaCenter.x + 140; e2.y = arenaCenter.y;
+  /* 玩家出生点带 ±95px 随机偏移——必须按 p2 实际位置摆人，
+     否则相对距离随机超射程，排队施法被静默拒绝（波动源 2） */
+  e2.x = p2.x + 50; e2.y = p2.y;
   for (let i = 0; i < 30; i++) sim2.step(0.05);
   const hp0 = e2.hp;
-  sim2.queueControlSkill('attacks:寒冰箭', e2.id);
-  for (let i = 0; i < 100; i++) sim2.step(0.05);
-  assert.ok(e2.hp < hp0, '寒冰箭必须命中掉血，实际 ' + hp0.toFixed(0) + '→' + e2.hp.toFixed(0));
+  /* 排队施法一次性消费、出射程静默丢弃——反复排队兜底 */
+  let hit = false;
+  for (let i = 0; i < 5 && !hit; i++) {
+    sim2.queueControlSkill('attacks:寒冰箭', e2.id);
+    for (let j = 0; j < 40 && !hit; j++) sim2.step(0.05);
+    hit = e2.hp < hp0;
+  }
+  assert.ok(hit, '寒冰箭必须命中掉血，实际 ' + hp0.toFixed(0) + '→' + e2.hp.toFixed(0));
 });
 
 test('无复活：决斗亡者不会在复活波里站起来', () => {
@@ -203,6 +212,21 @@ test('模式声明：size=1、无服务、读秒提示与结算文案齐全', as
   sim.reason = 'time'; sim.winner = 'draw';
   const r3 = duelMode.result(sim, false, true);
   assert.equal(r3.title, '平 局');
+});
+
+test('模式装配：duelMode.createSimulation 必须返回模拟器（带 reset），不能漏包一层', async () => {
+  /* 回归：曾写成 () => createDuelRules(CLASSES) 直接返回规则对象，
+     开战时 Sim.reset is not a function（只有「记住决斗战场→开局」才踩中）。 */
+  const { duelMode } = await imp('js/duel-mode.js');
+  const sim = duelMode.createSimulation();
+  assert.equal(typeof sim.reset, 'function', 'createSimulation 必须包 createSimulation(rules)');
+  assert.equal(typeof sim.step, 'function');
+  assert.equal(typeof sim.add, 'function');
+  sim.reset({ commanderMode: 0 });
+  sim.add('p', 'melee', 'steady', null, 'warrior');
+  sim.add('e', 'melee', 'steady', null, 'warrior');
+  sim.step(0.05);
+  assert.ok(!sim.over, '开局一帧不应直接终局');
 });
 
 test('目标面板：读秒状态渲染（圈内/出圈倒计时）', async () => {

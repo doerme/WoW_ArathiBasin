@@ -46,7 +46,9 @@ export function createDuelRules(CLASSES) {
       /* 决斗无据点，但 sim 的 nearFlag/图腾摆放等通用件会迭代 this.nodes
          （阿拉希/峡谷在各自 resetObjectives 里建）——给空数组兜底 */
       this.nodes = [];
-      this.flags = { p: null, e: null };
+      /* 无旗场：与阿拉希基础 reset 同约定置 null（battle-minimap 等消费方
+         对 null flags 有守卫；{p:null,e:null} 会让 Object.values 迭代出 null 炸渲染） */
+      this.flags = null;
     },
 
     onSpawn(unit) {

@@ -2,6 +2,7 @@
    WoW 决斗仪式感三件套：中央旗杆（插旗）、决斗大圈（出圈判负线，读秒时红脉冲）、
    圆形场地盘 + 环沿立柱。坐标约定对齐全仓：three.js (x, elevation, z=sim.y)。 */
 
+import * as THREE from '../lib/three/three.module.min.js';
 import {
   arenaCenter, arenaRadius, duelRing, groundHeight,
 } from './duel-map.js';

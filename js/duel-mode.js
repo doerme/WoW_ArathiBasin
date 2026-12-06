@@ -29,7 +29,7 @@ export const duelMode = {
   compactFeed: true,
   commanderMode: 0,          // 1v1 无指挥总线：默认 commanderThink 依赖 nodes，决斗不开
   overviewOffset: [0, 560, 520],
-  createSimulation: () => createDuelRules(CLASSES),
+  createSimulation: () => createSimulation(createDuelRules(CLASSES)),
   mountScene: mountDuelScene,
   services: [],
   clock: remaining => remaining,
