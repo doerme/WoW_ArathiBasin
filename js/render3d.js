@@ -652,7 +652,7 @@ var V3 = {
 
   /* ================= 每帧渲染 ================= */
 
-  render(now, dt, sim, mode, { allowIdleFollow = false, showCastLabels = true } = {}) {
+  render(now, dt, sim, mode, { allowIdleFollow = false, allowOccludedFreeView = false, showCastLabels = true } = {}) {
     if (!this.renderer || !this.figures) return;
     this.showBattle(mode, sim);
     const chaseUnit = this.battleCamera.chaseUnit(sim, () => this.overview());
@@ -694,6 +694,7 @@ var V3 = {
       unitYaw,
       getOcclusion: () => this.cameraOcclusion ??= new CameraOcclusion(this.mapRoot),
       framedFocus: Boolean(this.cameraBounds && this.battleCamera.fitOnResize),
+      allowOccludedFreeView,
       restoreOverview: () => this.overview(),
     });
     this.updateServices?.(sim, this.battleCamera.activeCamera, canSee, now);

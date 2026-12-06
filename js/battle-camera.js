@@ -667,13 +667,13 @@ export class BattleCamera {
     this.safeTacticalView = true;
   }
 
-  resolveTacticalPose(dt, sim, occlusion, allowBelowTerrain, framedFocus, restoreOverview) {
+  resolveTacticalPose(dt, sim, occlusion, { allowBelowTerrain, framedFocus, allowOccludedFocus, restoreOverview }) {
     const { position } = this.camera;
     const { target } = this.controls;
     const last = this.safeTacticalView ? this.safeCamera.position : null;
     const previous = last && !this.tacticalJump && !occlusion.containsSolid(last) ? last : null;
     this.tacticalJump = false;
-    const clear = (point, focus = target, checkFocus = true, from = previous) =>
+    const clear = (point, focus = target, checkFocus = !allowOccludedFocus, from = previous) =>
       this.tacticalPoseClear(point, focus, occlusion, sim, allowBelowTerrain, from, checkFocus);
 
     if (clear(position) || (framedFocus && clear(position, target, false))) {
@@ -704,7 +704,7 @@ export class BattleCamera {
         this.useTacticalPose(candidate, target);
         return;
       }
-      if (clear(candidate, target, false)) exterior = this.tacticalExterior.copy(candidate);
+      if (!allowOccludedFocus && clear(candidate, target, false)) exterior = this.tacticalExterior.copy(candidate);
     }
     const minimum = this.camera.near * 4;
     for (const angle of [pitch, ...higher]) {
@@ -723,7 +723,7 @@ export class BattleCamera {
     }
 
     // An opaque roof can legitimately cover the selected focus. Keep the exterior in view.
-    if (exterior || clear(position, target, false)) {
+    if (exterior || (!allowOccludedFocus && clear(position, target, false))) {
       this.useTacticalPose(exterior ?? position, target);
     } else if (!last || !clear(last, this.safeTarget, false, null)) {
       this.safeTacticalView = false;
@@ -803,7 +803,7 @@ export class BattleCamera {
   }
 
   update(dt, sim, width, depth, overviewScale = 1, {
-    now = performance.now(), allowIdleFollow = false, minimapDragging = false,
+    now = performance.now(), allowIdleFollow = false, allowOccludedFreeView = false, minimapDragging = false,
     units = sim.units ?? [], canSee = () => true, unitYaw, getOcclusion, restoreOverview, framedFocus = false,
   } = {}) {
     this.controls.update(dt);
@@ -839,7 +839,13 @@ export class BattleCamera {
 
     const unit = this.followedUnitId === null ? null : sim.unitById(this.followedUnitId);
     const occlusion = !this.isChaseView && getOcclusion?.();
-    const allowBelowTerrain = framedFocus || unit?.floor != null || unit?.ramp != null;
+    const keepFramedFocus = framedFocus && this.fitOnResize;
+    const occlusionOptions = {
+      framedFocus: keepFramedFocus,
+      allowBelowTerrain: keepFramedFocus || unit?.floor != null || unit?.ramp != null,
+      allowOccludedFocus: allowOccludedFreeView && this.viewMode === 'free' && !this.fitOnResize,
+      restoreOverview,
+    };
     if (unit) {
       const elevation = sim.elevationAt(unit.x, unit.y, unit) + 14;
       this.desired.set(unit.x, elevation, unit.y);
@@ -849,7 +855,7 @@ export class BattleCamera {
       if (this.isAutoFollowView) {
         const followed = this.updateAutoFollowPose(sim, width, depth, elevation, unit, unitYaw?.(unit), dt, occlusion);
         if (!followed) this.stopFollowing();
-        if (occlusion?.poseClear) this.resolveTacticalPose(dt, sim, occlusion, allowBelowTerrain, framedFocus, restoreOverview);
+        if (occlusion?.poseClear) this.resolveTacticalPose(dt, sim, occlusion, occlusionOptions);
         this.rememberPose();
         return followed ? unit : null;
       }
@@ -865,7 +871,7 @@ export class BattleCamera {
     position.add(this.delta);
     target.copy(this.desired);
 
-    if (occlusion?.poseClear) this.resolveTacticalPose(dt, sim, occlusion, allowBelowTerrain, framedFocus, restoreOverview);
+    if (occlusion?.poseClear) this.resolveTacticalPose(dt, sim, occlusion, occlusionOptions);
     else if (!this.fitOnResize && !this.isChaseView) this.keepAboveGround(sim, width, depth);
     this.rememberPose();
     return unit;

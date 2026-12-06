@@ -692,6 +692,57 @@ test('全图遮挡时抬高镜位，开门后恢复玩家请求的缩放与地�
   assert.deepEqual(rig.activeCamera.position.toArray(), requested.toArray());
 });
 
+test('训练手动向前平移时，远处焦点被遮挡也保持镜头俯角与距离', () => {
+  const { win, rig, camera, controls, tick } = setup();
+  camera.near = 10;
+  const map = new Group();
+  addBox(map, [1000, 216, 1260], [100, 24, 20]);
+  const occlusion = new CameraOcclusion(map);
+  const options = { getOcclusion: () => occlusion, allowOccludedFreeView: true };
+  const frame = () => tick({ ...options, framedFocus: rig.fitOnResize });
+  frame();
+  assert.equal(rig.fitOnResize, true);
+  const offset = camera.position.clone().sub(controls.target);
+  assert.equal(occlusion.segmentClear(controls.target, camera.position), true);
+
+  dispatch(win, 'keydown', { code: 'KeyW' });
+  for (let i = 1; i <= 12; i++) {
+    const previous = rig.activeCamera.position.clone();
+    frame();
+    const delta = rig.activeCamera.position.clone().sub(previous);
+    assertPan(delta, [0, -1], FRAME_DISTANCE, `向前平移第 ${i} 帧`);
+    assert.ok(rig.activeCamera.position.clone().sub(rig.activeTarget).distanceTo(offset) < 1e-8);
+    if (i === 1) assert.equal(occlusion.segmentClear(controls.target, camera.position), false);
+  }
+  dispatch(win, 'keyup', { code: 'KeyW' });
+  const stopped = rig.activeCamera.position.clone();
+  frame();
+  assert.equal(rig.fitOnResize, false);
+  assert.deepEqual(rig.activeCamera.position.toArray(), stopped.toArray());
+});
+
+test('训练手动向前平移遇到实体墙时仍检查近裁剪面和移动路径', () => {
+  const { win, rig, camera, tick } = setup();
+  camera.near = 10;
+  const map = new Group();
+  const wall = addBox(map, [1000, 295, 1384], [80, 18, 6]);
+  wall.visible = false;
+  const occlusion = new CameraOcclusion(map);
+  const options = { getOcclusion: () => occlusion, allowOccludedFreeView: true };
+  tick(options);
+
+  const previous = rig.activeCamera.position.clone();
+  wall.visible = true;
+  dispatch(win, 'keydown', { code: 'ArrowUp' });
+  tick(options);
+  dispatch(win, 'keyup', { code: 'ArrowUp' });
+
+  assert.equal(occlusion.poseClear(camera.position, camera.getWorldDirection(new Vector3()), camera), false);
+  const active = rig.activeCamera;
+  assert.equal(occlusion.poseClear(active.position, active.getWorldDirection(new Vector3()), active), true);
+  assert.equal(occlusion.segmentClear(previous, active.position), true);
+});
+
 test('全图上一个镜位被关门埋住后也要复核，必要时回全图', () => {
   const { rig, camera, controls, tick } = setup();
   const map = new Group();

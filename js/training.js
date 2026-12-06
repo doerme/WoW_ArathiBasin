@@ -419,7 +419,10 @@ export class Training {
     }
     const target = this.canOperate ? exercise.step.marker?.() : null;
     this.setWaypoint(target);
-    this.view.render(now, dt, exercise.sim, exercise.mode, { showCastLabels: !exercise.commander });
+    this.view.render(now, dt, exercise.sim, exercise.mode, {
+      showCastLabels: !exercise.commander,
+      allowOccludedFreeView: Boolean(exercise.commander),
+    });
     this.placePin(target);
     const timer = exercise.commander ? exercise.commander.message : this.canOperate ? exercise.step.timer?.() : '';
     if (this.timer.textContent !== (timer || '')) this.timer.textContent = timer || '';
