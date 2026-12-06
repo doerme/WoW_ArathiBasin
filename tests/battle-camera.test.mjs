@@ -16,6 +16,41 @@ const PAN_SPEED = 500 * 0.65;
 const FRAME_DISTANCE = PAN_SPEED * FRAME_SECONDS;
 const TAP_DISTANCE = PAN_SPEED * 0.15;
 
+test('观战自由镜头穿过地形和模型时保持玩家设置的镜位', () => {
+  const { rig, camera, controls, tick } = setup();
+  rig.fitOnResize = false;
+  camera.position.set(1000, 10, 1400);
+  const requested = camera.position.clone();
+  const target = controls.target.clone();
+  tick({
+    avoidObstacles: false,
+    getOcclusion: () => { throw new Error('观战不应查询模型遮挡'); },
+  });
+  assert.equal(rig.activeCamera, camera);
+  assert.deepEqual(camera.position.toArray(), requested.toArray());
+  assert.deepEqual(controls.target.toArray(), target.toArray());
+});
+
+test('观战自动跟随遇到高地和模型遮挡时不抬高镜头或解除跟随', () => {
+  const { rig, camera, controls, sim, frame } = setupIdleFollow();
+  const distance = camera.position.distanceTo(controls.target);
+  const options = {
+    avoidObstacles: false,
+    getOcclusion: () => { throw new Error('观战不应查询模型遮挡'); },
+  };
+  frame(0, options);
+  frame(6000, options);
+  const baseline = setupIdleFollow();
+  baseline.frame(0, options);
+  baseline.frame(6000, options);
+  baseline.frame(6016, options);
+  sim.groundAt = () => 10000;
+  frame(6016, options);
+  assert.equal(rig.viewMode, 'auto-follow');
+  assert.deepEqual(camera.position.toArray(), baseline.camera.position.toArray());
+  assert.ok(Math.abs(camera.position.distanceTo(controls.target) - distance) < 1e-9);
+});
+
 function dispatch(target, type, properties) {
   target.dispatchEvent(Object.assign(new Event(type, { cancelable: true }), properties));
 }

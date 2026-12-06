@@ -773,7 +773,7 @@ export class BattleCamera {
     this.selectUnit(closest.id, 'auto-follow');
   }
 
-  updateAutoFollowPose(sim, width, depth, elevation, unit, unitYaw, dt, occlusion) {
+  updateAutoFollowPose(sim, width, depth, elevation, unit, unitYaw, dt, occlusion, avoidObstacles = true) {
     const pose = this.autoFollowPose;
     const blend = 1 - Math.exp(-6 * dt);
     const turn = Number.isFinite(unitYaw) ? unitYaw - pose.yaw : 0;
@@ -785,7 +785,7 @@ export class BattleCamera {
     for (const pitch of [preferredPitch, pose.pitch, ...FOLLOW_CLEARANCE_PITCHES]) {
       if (pitch < preferredPitch) continue;
       const eye = rearOffset(this.followEye, yaw, pitch, pose.distance).add(this.desired);
-      if (eye.x >= 0 && eye.x <= width && eye.z >= 0 && eye.z <= depth
+      if (avoidObstacles && eye.x >= 0 && eye.x <= width && eye.z >= 0 && eye.z <= depth
         && eye.y < sim.groundAt(eye.x, eye.z) + 30) continue;
       if (occlusion) {
         const ray = this.delta.copy(eye).sub(subject);
@@ -805,6 +805,7 @@ export class BattleCamera {
   update(dt, sim, width, depth, overviewScale = 1, {
     now = performance.now(), allowIdleFollow = false, allowOccludedFreeView = false, minimapDragging = false,
     units = sim.units ?? [], canSee = () => true, unitYaw, getOcclusion, restoreOverview, framedFocus = false,
+    avoidObstacles = true,
   } = {}) {
     this.controls.update(dt);
     const doc = this.container.ownerDocument;
@@ -838,7 +839,8 @@ export class BattleCamera {
       allowIdleFollow && !this.touchPlay?.matches && inputAvailable && doc.hasFocus?.() !== false && !usingCamera, units, canSee);
 
     const unit = this.followedUnitId === null ? null : sim.unitById(this.followedUnitId);
-    const occlusion = !this.isChaseView && getOcclusion?.();
+    if (!avoidObstacles) this.safeTacticalView = false;
+    const occlusion = avoidObstacles && !this.isChaseView && getOcclusion?.();
     const keepFramedFocus = framedFocus && this.fitOnResize;
     const occlusionOptions = {
       framedFocus: keepFramedFocus,
@@ -853,7 +855,7 @@ export class BattleCamera {
       this.desired.lerpVectors(target, this.desired, blend);
       this.wasDead = unit.dead;
       if (this.isAutoFollowView) {
-        const followed = this.updateAutoFollowPose(sim, width, depth, elevation, unit, unitYaw?.(unit), dt, occlusion);
+        const followed = this.updateAutoFollowPose(sim, width, depth, elevation, unit, unitYaw?.(unit), dt, occlusion, avoidObstacles);
         if (!followed) this.stopFollowing();
         if (occlusion?.poseClear) this.resolveTacticalPose(dt, sim, occlusion, occlusionOptions);
         this.rememberPose();
@@ -872,7 +874,7 @@ export class BattleCamera {
     target.copy(this.desired);
 
     if (occlusion?.poseClear) this.resolveTacticalPose(dt, sim, occlusion, occlusionOptions);
-    else if (!this.fitOnResize && !this.isChaseView) this.keepAboveGround(sim, width, depth);
+    else if (avoidObstacles && !this.fitOnResize && !this.isChaseView) this.keepAboveGround(sim, width, depth);
     this.rememberPose();
     return unit;
   }

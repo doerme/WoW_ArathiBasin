@@ -655,6 +655,7 @@ var V3 = {
   render(now, dt, sim, mode, { allowIdleFollow = false, allowOccludedFreeView = false, showCastLabels = true } = {}) {
     if (!this.renderer || !this.figures) return;
     this.showBattle(mode, sim);
+    const avoidObstacles = Boolean(this.battleWrap?.hasAttribute('data-training'));
     const chaseUnit = this.battleCamera.chaseUnit(sim, () => this.overview());
     if (this.chaseViewer !== chaseUnit) {
       this.skillTrails.clear();
@@ -678,8 +679,8 @@ var V3 = {
       waterDepthAt: sim.waterDepthAt,
       controlJump: jumpProgress == null ? null : { unit: jumper, progress: jumpProgress, lift: sim.controlJumpHeight(jumper) },
       showChaseModel: chaseUnit ? pose => {
-        this.cameraOcclusion ??= new CameraOcclusion(this.mapRoot);
-        this.battleCamera.updateChasePose(pose, control?.pitch, dt, this.cameraOcclusion);
+        if (avoidObstacles) this.cameraOcclusion ??= new CameraOcclusion(this.mapRoot);
+        this.battleCamera.updateChasePose(pose, control?.pitch, dt, avoidObstacles ? this.cameraOcclusion : undefined);
         return !this.battleCamera.chaseAtEye;
       } : undefined,
     };
@@ -695,6 +696,7 @@ var V3 = {
       getOcclusion: () => this.cameraOcclusion ??= new CameraOcclusion(this.mapRoot),
       framedFocus: Boolean(this.cameraBounds && this.battleCamera.fitOnResize),
       allowOccludedFreeView,
+      avoidObstacles,
       restoreOverview: () => this.overview(),
     });
     this.updateServices?.(sim, this.battleCamera.activeCamera, canSee, now);
