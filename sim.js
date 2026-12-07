@@ -2089,8 +2089,23 @@ var Simulation = {
   },
 
   /* 遵从率采样：阿拉希=岗位等于命令目标；其他战场自行定义（如峡谷=覆盖生效中） */
+  /* 遵从率逐帧口径（2026-12-07 移动意图仲裁·C）：旧口径只看 task 字段
+     是否等于命令点——人被风筝走/交战缠住照样记「遵从」，统计假绿
+     （实测引擎 99.3% vs 位移口径 12s 到场仅 60%）。新口径三档：
+     已到场（命令圈 1.15 倍内）/ 本帧位移不明显背离节点 / 原地（开旗、
+     读条、被控不算违令）。_obeyX/_obeyY 只在采样循环里更新，
+     两次采样之间的位移即真实移动方向。 */
   orderObeyHit(u, o) {
-    return u.task === o.node;
+    const t = this.commandTargetOf(o.node);
+    if (!t) return u.task === o.node;
+    const dx = t.x - u.x, dy = t.y - u.y;
+    const d = Math.hypot(dx, dy) || 1;
+    if (d <= (t.r || 55) * 1.15) return true;
+    const mx = u.x - (u._obeyX ?? u.x), my = u.y - (u._obeyY ?? u.y);
+    u._obeyX = u.x; u._obeyY = u.y;
+    const ml = Math.hypot(mx, my);
+    if (ml < 0.5) return true;
+    return (mx * dx + my * dy) / (ml * d) > -0.1;
   },
 
   /* 目标词表匹配：战场提供 commandNodeAliases 则用之（动态实体目标），

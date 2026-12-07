@@ -466,17 +466,25 @@ var ArathiRules = {
     for (const s of st) {
       if (s.retakers) quota[s.i] = Math.max(quota[s.i], Math.min(2, s.retakers.size));
       if (s.own === side) continue;
-      if (s.n.assaultBy === side) quota[s.i] = Math.max(quota[s.i], Math.min(4, 2 + s.foeIn));
+      if (s.n.assaultBy === side) {
+        /* 铁匠铺是开局主攻锚点：8 人主力过桥路上一旦有人进圈开始开旗，
+           这条「进攻点只留 2~4 人护旗」会把主力当场裁掉 4 人抽去别处
+           （实测 t=11 bs 8→5、马厩被吸到 8）。bs 未易手前护旗下限 6。 */
+        const capMax = s.i === NODE_BS ? Math.max(6, 2 + s.foeIn) : Math.min(4, 2 + s.foeIn);
+        quota[s.i] = Math.max(quota[s.i], capMax);
+      }
       else if (s.capping) quota[s.i] = Math.max(quota[s.i], 2);
     }
 
     /* 开局部署：别让家门口的近点把主力全吸走。
        常规抢点打分里，离基地最近的马厩 / 农场距离惩罚最小、分数最高，
        于是开局一大堆人挤去开近点，湖心铁匠铺反倒没人冲。
-       这里开局前九秒直接按「离己方基地多远」摆阵：
-         铁匠铺(湖心) 8 人主力 · 近点(马厩/农场) 2 人 · 次近点(伐木场/矿洞) 2 人
-       余下 3 人分给对面的两个远点当骚扰。两军都用同一套规则、各自按自己的
-       基地算距离，180° 对称不会被破坏。九秒后交回常规指挥官。 */
+       这里开局前九秒直接按「离己方基地多远」摆阵（用户拍板）：
+         铁匠铺(湖心) 8 人主力 · 近点(马厩/农场) 1 人 · 次近点(伐木场/矿洞) 2 人
+       近点 1 人开旗+常驻就够了（紧挨墓地、丢了秒回，重兵压近点
+       等于把机动权白送）；余下 4 人分给对面远点当机动。两军都用同一套
+       规则、各自按自己的基地算距离，180° 对称不会被破坏。
+       九秒后交回常规指挥官。 */
     if (this.t < 9) {
       const base = ArathiMap.bases[side];
       const order = this.nodes.map((n, i) => ({
@@ -484,10 +492,17 @@ var ArathiRules = {
       })).sort((a, b) => a.d - b.d);
       const open = [0, 0, 0, 0, 0];
       open[NODE_BS] = 8;                 // 主力直插湖心
-      open[order[0].i] = 2;             // 家门口的近点，只留两个人开旗
-      open[order[1].i] = 2;             // 次近点（伐木场 / 矿洞）
-      open[order[3].i] = 2;
-      open[order[4].i] = 1;
+      /* 按「离基地距离」给其余四点派 1/2/2/1。铁匠铺已被主攻占用——
+         order 里它常落在第 3~4 位（湖心到两边基地都是中距），直接
+         open[order[3].i]=2 会把 8 覆盖成 2，主力整批塌掉、被第 5 步
+         打分吸去近点（实测 st 堆 6 人、bs 全程无人，桥头大乱斗的根源）。
+         所以按序遍历时跳过 bs。 */
+      const OPEN_CNT = [1, 2, 2, 1];
+      let oi = 0;
+      for (const { i } of order) {
+        if (i === NODE_BS || oi >= OPEN_CNT.length) continue;
+        open[i] = OPEN_CNT[oi++];
+      }
       // 已经在开旗的人别被抽走，再把这个阵型对齐到在编人数
       for (let i = 0; i < open.length; i++) open[i] = Math.max(open[i], quota[i]);
       /* 开局阵型同样服从守点表：已经开下来的点只留固定守军，
@@ -566,6 +581,10 @@ var ArathiRules = {
           const pc = cand.find(c => c.s.i === prevMain);
           if (pc && cand[0].sc - pc.sc < 10) mainI = prevMain;
         }
+        /* 开局主攻锚：铁匠铺权重 1.8 的分差常被近点的 opening 加分 +
+           距离优势抵消（64.8-23 vs 36+16-10），main 在 st/bs 间抽签，
+           抽中近点就是「一群人挤马厩」。bs 易手前 main 钉死湖心。 */
+        if (this.t < 45 && st[NODE_BS].own !== side) mainI = NODE_BS;
         this.allocMain[side] = mainI;
         const toMain = clamp(Math.round(rest * 0.55), Math.min(4, rest), rest);
         quota[mainI] += toMain;
@@ -602,12 +621,33 @@ var ArathiRules = {
     const prevTask = new Map();
     for (const u of list) prevTask.set(u.id, u.task);
 
+    /* 近点旗手选型（用户拍板）：离家最近的点优先冰法/猎人——
+       1 个人守旗拼的是「1vN 能拖多久」，远程点控（冰法的减速冻结、
+       猎人的雷达视野+风筝）拖旗最强；潜行次之，被人抓到还能消失
+       脱身或转偷点。都凑不齐才轮到别的职业。 */
+    const b0 = ArathiMap.bases[side];
+    let nearI = 0, nearD = Infinity;
+    this.nodes.forEach((n, i) => {
+      const d = Math.hypot(n.x - b0.x, n.y - b0.y);
+      if (d < nearD) { nearD = d; nearI = i; }
+    });
+
     const pairs = [];
     for (const u of list) {
       for (let i = 0; i < this.nodes.length; i++) {
         if (quota[i] <= assigned[i]) continue;
         if (st[i].retakers && !st[i].retakers.has(u)) continue;
-        pairs.push({ u, i, sc: this.postScore(u, st[i], hasHome) });
+        let sc = this.postScore(u, st[i], hasHome);
+        /* 只在「近点只需 1 人」时做选型（开局开旗 + 常驻守旗）；
+           进攻态 quota≥2 时按常规打分，否则会把主力里的冰法/猎人
+           成批拽离铁匠铺（实测 BS 占有率被拉爆）。 */
+        if (i === nearI && quota[i] <= 1) {
+          const ck = LEGACY_CLASS[u.cls] || u.cls;
+          if (ck === 'frostmage' || ck === 'markhunter'
+            || ck === 'bmhunter' || ck === 'survhunter') sc += 55;
+          else if (this.stealthOf(u)) sc += 30;
+        }
+        pairs.push({ u, i, sc });
       }
     }
     pairs.sort((a, b) => b.sc - a.sc);
@@ -640,6 +680,30 @@ var ArathiRules = {
           u2.task = prevTask.get(u2.id);
           moved[a] = null; moved[b] = null;
         }
+      }
+    }
+    /* 团长规矩：不到万不得已不单留治疗 —— 排岗收尾后若某个点只剩
+       1 个在编者且是治疗，从别的点对调一个非治疗过来。只从「人数 ≥2」
+       的点抽人，不然只是把「单留治疗」挪到别处；retakers 圈内选不出
+       替补、或全队再无在职非治疗，才算「万不得已」保留原样。 */
+    {
+      const nodeCnt = this.nodes.map(() => 0);
+      for (const u of list) {
+        if (u.task >= 0 && u.task < nodeCnt.length) nodeCnt[u.task]++;
+      }
+      for (let i = 0; i < this.nodes.length; i++) {
+        if (nodeCnt[i] !== 1) continue;
+        const lone = list.find(u => u.task === i && this.isHealer(u));
+        if (!lone) continue;
+        const swap = list.find(o => o !== lone && !this.isHealer(o)
+          && o.task >= 0 && o.task < nodeCnt.length && o.task !== i
+          && nodeCnt[o.task] >= 2
+          && !(st[i].retakers && !st[i].retakers.has(o))
+          && !(st[o.task].retakers && !st[o.task].retakers.has(lone)));
+        if (!swap) continue;
+        const j = swap.task;
+        this.setTask(swap, i);
+        this.setTask(lone, j);
       }
     }
     /* 潜行渗透：潜行游击队（贼 ×2 + 野德）抽出来摸没人守的点。
@@ -1233,6 +1297,15 @@ var ArathiRules = {
     const noNav = (d < 70 || (noNavHold && d < 95))
       && !ArathiMap.inWater(u.x, u.y) && !ArathiMap.inWater(tgt.x, tgt.y);
     if (d < 70) u.noNavUntil = this.t + 3;
+    /* 受令近战「边走边打」（2026-12-07 移动意图仲裁）：目标在命令圈外
+       但还在挥砍范围内——脚下继续向命令点走，手上照打（攻击判定只看
+       距离、不挡路）。走出射程后粘性闸放下目标，恢复纯赶路。 */
+    if (this.orderBusy(u) && n && u.role === 'melee'
+        && Math.hypot(tgt.x - n.x, tgt.y - n.y) > n.r + 50
+        && dist(u.x, u.y, tgt.x, tgt.y) <= u.range + 16) {
+      this.moveTo(u, n.x, n.y, dt, 1, noNav);
+      return;
+    }
     this.moveTo(u, tgt.x, tgt.y, dt, 1, noNav);
   },
 
@@ -1628,6 +1701,26 @@ var ArathiRules = {
     }
     if (duck) return duck;
 
+    /* 受令单位粘性闸（2026-12-07 移动意图仲裁·B 离场窗口·执行端）：
+       命令圈外的目标限时——接战窗口（leaveT）过 = 打不完也走人；
+       血线跌破 35% = 止损线，立刻脱离。近战例外：目标还在挥砍范围内
+       就边走边打（移动层朝命令点走、手上照打），走出射程同样放下。
+       dropT 缓冲防「放下 → 记仇回接」把窗口绕穿。 */
+    if (this.orderBusy(u) && u.tgt && !u.tgt.dead) {
+      const nS = this.nodes[u.task] || this.nodes[NODE_BS];
+      const dnS = Math.hypot(u.tgt.x - nS.x, u.tgt.y - nS.y);
+      if (dnS > nS.r + 50) {
+        const dS = Math.hypot(u.tgt.x - u.x, u.tgt.y - u.y);
+        const inHit = dS <= u.range + 16;
+        const win = this.t < (u.leaveT || 0);
+        if (u.hp < u.maxHp * 0.35 || (!(u.role === 'melee' && inHit) && !win)) {
+          u.dropT = this.t + 4; u.dropId = u.tgt.id;
+          u.tgt = null;
+          return null;
+        }
+      }
+    }
+
     /* 目标粘性提前（2026-12-07 桥头蹦迪修复）：旧版粘性判定在函数尾部
        且只认 96px——目标距离在阈值上下抖动 / 视野敌人数在 BLOB_SIZE
        上下抖动时，「视野交战重评分」和「尾部粘性」两套逻辑交替接管，
@@ -1675,15 +1768,32 @@ var ArathiRules = {
             if (score < bestScore) { bestScore = score; near = o; }
           }
           if (near) {
-            /* 受令赶路不接战：正在执行玩家/指挥官命令、人还没到目标圈时，
-               视野里的零散敌人不当回事 —— 命令优先级高于顺手收割
-               （矿洞奉命去伐木场，半路在铁匠铺跟人缠上，就是典型死法）。
-               被打了有生存反射兜底；挡在目标圈附近的敌人不算路过（那是任务本身）。 */
+            /* 受令赶路接战闸（2026-12-07 移动意图仲裁·B 离场窗口）：
+               人类行为模型——团长让你去 A 点，路上遇敌怎么办：
+               · 没命令 / 人已在 A 圈内 = 照常交战（支援就是打它）；
+               · 敌挡在去 A 的路上（比人更近）= 打穿过去，窗口 5s；
+               · 敌在路旁且残血 = 收尾权，窗口 3.5s；
+               · 其余（满血路旁敌人）= 不理，继续赶路（矿洞死法防线保留）。
+               窗口统一在粘性闸（目标粘性提前块）执行：到期/血线跌破
+               止损线就放下目标归队；近战贴身目标例外——边走边打。 */
             const od = u.order;
             const on = od && od.status === 'active' && this.t < (od.until || 0)
               ? this.nodes[od.node] : null;
-            const marching = on && dist(u.x, u.y, on.x, on.y) > on.r + 40;
-            if (!marching) return near;   // 落单敌人在接敌距离内：交战，禁止无视
+            if (!on) return near;
+            const duO = dist(u.x, u.y, on.x, on.y);
+            if (duO <= on.r + 40) return near;              // 已到支援圈：交战即执行命令
+            const dnO = dist(near.x, near.y, on.x, on.y);
+            const inCircle = dnO <= on.r + 50;
+            /* 挡路打穿只给近战——有「边走边打」能力（移动层朝命令点走、
+               手上照打）；远程停下打挡路敌就是站桩 5s 的脱岗，维持旧硬闸
+               （绕开走 / 被打了有生存反射兜底）。 */
+            const onPath = !inCircle && dnO <= duO && u.role === 'melee';
+            const finishing = near.hp / near.maxHp <= 0.30 || near.hp < u.hp * 0.6;
+            if (inCircle || onPath || finishing) {
+              u.leaveT = this.t + (inCircle ? 6 : onPath ? 5 : 3.5);
+              return near;   // 圈内敌/挡路敌/残血收尾：接，限窗
+            }
+            /* 满血路旁敌：不理，落到后续块（贴脸由评分段兜底＝边走边打） */
           }
         }
       }
