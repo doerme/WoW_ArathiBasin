@@ -135,7 +135,7 @@ test('阿拉希允许从岛边落水和被击退下崖，按实际落点结算',
   assert.ok(unit.hp < unit.maxHp);
 });
 
-test('阿拉希接管角色可双向游过湖面和农场支流，入水下马并从对岸上岸', () => {
+test('阿拉希接管角色可双向游过湖面和农场支流，深水自动下马、浅水可骑乘，从对岸上岸', () => {
   for (const [a, b] of [[world(1095, 570), world(936, 570)], [world(1300, 650), world(1300, 806)]]) {
     for (const [from, to] of [[a, b], [b, a]]) {
       const { sim, unit } = setup(ArathiRules, from);
@@ -147,7 +147,8 @@ test('阿拉希接管角色可双向游过湖面和农场支流，入水下马�
         sim.t += 1 / 60;
         sim.updateUnit(unit, 1 / 60);
         crossedDeepWater ||= ArathiMap.deepWaterAt(unit.x, unit.y);
-        if (sim.inWater(unit.x, unit.y)) assert.equal(unit.mounted, false);
+        /* 深浅水口径（2026-12-07 拍板）：浅水骑乘不下马，深水必须下马 */
+        if (ArathiMap.deepWaterAt(unit.x, unit.y)) assert.equal(unit.mounted, false);
       }
       assert.ok(crossedDeepWater);
       assert.ok(Math.hypot(unit.x - to.x, unit.y - to.y) <= 1);
