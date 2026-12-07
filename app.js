@@ -1077,7 +1077,9 @@ function renderBottom() {
   if (phase === 'fight') {
     el.className = 'fightbar';
     const feed = mode.feed(Sim).slice(-3).reverse();
-    const feedHtml = feed.map(e => '<span>' + e.text + '</span>').join('');
+    const feedHtml = feed.map(e =>
+      e.color ? '<span style="color:' + e.color + '">' + e.text + '</span>'
+              : '<span>' + e.text + '</span>').join('');
     const roster = rosterUnits();
     const allies = roster.filter(u => u.side === 'p' && !u.dead).length;
     const foes = roster.filter(u => u.side === 'e' && !u.dead).length;
@@ -1156,6 +1158,10 @@ function refreshSide() {
   refreshSquad();
   renderBottom();
   refreshCommander();
+  /* 团队框架跟随战斗刷新（用户拍板：每次调整编队/命令都要刷出来）。
+     buildRaidFrame 内部有 sig 缓存——编组、队令、单标没变时只更新
+     血条，不重建 DOM；AI 指挥官重编组/下新令时这里就会重画。 */
+  buildRaidFrame();
 }
 
 function fmtComp(c) {
@@ -1280,7 +1286,8 @@ function refreshCommander(sim = commandSimulation()) {
   const feed = $('cmd-feed');
   if (!feed) return;
   const list = (sim.reports || []).filter(r =>
-    r.type === 'intent' || r.type === 'result' || r.type === 'refuse' || r.type === 'order')
+    r.type === 'intent' || r.type === 'result' || r.type === 'refuse' || r.type === 'order'
+    || r.type === 'intel')   // 敌情预警：指挥官「敌X人压向某点」提前喊话
     .slice(-5).reverse();
   renderCommandReports(feed, list, r => r.type);
 }

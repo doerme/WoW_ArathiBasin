@@ -248,7 +248,7 @@ export function createDuelRules(CLASSES) {
       if (unit.controlKiter && foe.rootT > this.t && d < unit.range
           && this.t >= unit.riseUntil) {
         this.moveAway(unit, foe.x - unit.x, foe.y - unit.y, dt,
-          Math.max(unit.kite == null ? 0.5 : unit.kite, 1.1));
+          unit.kite == null ? 0.5 : unit.kite);
         this.driftBlast(unit, foe);
         return;
       }

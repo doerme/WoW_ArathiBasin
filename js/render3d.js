@@ -1155,71 +1155,158 @@ var V3 = {
     }
   },
 
-  /* --- 箱盖小标记：疗愈=一片叶子 / 疾行=一双飞翼短靴 / 锋锐=一把大宝剑。
-     2D 时代箱盖上就有剪影小图标，3D 里用低模几何还原 —— 立在箱盖上，
-     跟着箱子一起旋转，远处一眼分清是哪种物资。 */
-  makeCrateIcon(kind) {
+  /* --- 物资箱悬浮物资（2026-12-07 概念图 v2 定稿）：
+     疗愈=荧光绿叶（荧光=不发光照材质，自体发亮）/ 疾行=一双带白翼的棕色短靴 /
+     锋锐=剑尖朝下竖悬的大宝剑。居中、竖直，悬浮在箱口上方缓慢自转。 */
+  makeCrateItem(kind) {
     const grp = new THREE.Group();
-    const leafMat = new THREE.MeshLambertMaterial({ color: 0x5cbf62 });
+    const glowLeaf = new THREE.MeshBasicMaterial({ color: 0x7dff7d });
     const stemMat = new THREE.MeshLambertMaterial({ color: 0x3a7a3e });
-    const bootMat = new THREE.MeshLambertMaterial({ color: 0x6a5a3c });
-    const wingMat = new THREE.MeshLambertMaterial({
-      color: 0xe8f2ff, transparent: true, opacity: 0.85, side: THREE.DoubleSide });
+    const bootMat = new THREE.MeshLambertMaterial({ color: 0x8a6a3e });
+    const soleMat = new THREE.MeshLambertMaterial({ color: 0x5c4426 });
+    const wingMat = new THREE.MeshBasicMaterial({
+      color: 0xf2f7ff, transparent: true, opacity: 0.92, side: THREE.DoubleSide });
     const steelMat = new THREE.MeshLambertMaterial({ color: 0xc8d5d5 });
     const goldMat = new THREE.MeshLambertMaterial({ color: 0xd0a94e });
     if (kind === 'heal') {
-      /* 叶子：压扁的球体 + 短叶柄，斜插在箱盖上 */
-      const leaf = new THREE.Mesh(new THREE.SphereGeometry(4.2, 8, 6), leafMat);
-      leaf.scale.set(1.15, 0.32, 0.62);
-      leaf.position.set(1.1, 1.6, 0);
-      leaf.rotation.z = -0.5;
+      /* 荧光绿叶：压扁的球体 + 短叶柄 + 中脉，整体微倾悬浮 */
+      const leaf = new THREE.Mesh(new THREE.SphereGeometry(5.0, 8, 6), glowLeaf);
+      leaf.scale.set(1.15, 0.30, 0.62);
+      leaf.position.set(0.8, 1.8, 0);
+      leaf.rotation.z = -0.35;
       grp.add(leaf);
-      const stem = new THREE.Mesh(new THREE.BoxGeometry(0.9, 2.6, 0.9), stemMat);
-      stem.position.set(-1.9, 1.0, 0);
-      stem.rotation.z = 0.5;
+      const stem = new THREE.Mesh(new THREE.BoxGeometry(1.0, 3.2, 1.0), stemMat);
+      stem.position.set(-2.6, 0.4, 0);
+      stem.rotation.z = 0.55;
       grp.add(stem);
+      const vein = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.3, 0.3), stemMat);
+      vein.position.set(1.0, 1.8, 0.85);
+      vein.rotation.z = -0.35;
+      grp.add(vein);
     } else if (kind === 'spd') {
-      /* 飞翼短靴：两只小靴子，鞋跟各挂一片白翅膀 */
+      /* 飞翼短靴：两只小靴子（靴筒+鞋头+鞋底），鞋跟各挂一片白翅膀 */
       for (const side of [-1, 1]) {
-        const boot = new THREE.Mesh(new THREE.BoxGeometry(2.6, 3.2, 4.6), bootMat);
-        boot.position.set(side * 2.4, 1.7, 0);
+        const boot = new THREE.Mesh(new THREE.BoxGeometry(2.8, 3.6, 5.0), bootMat);
+        boot.position.set(side * 2.6, 2.0, 0);
         grp.add(boot);
-        const toe = new THREE.Mesh(new THREE.BoxGeometry(2.6, 1.4, 1.6), bootMat);
-        toe.position.set(side * 2.4, 1.1, 2.9);
+        const toe = new THREE.Mesh(new THREE.BoxGeometry(2.8, 1.6, 1.8), bootMat);
+        toe.position.set(side * 2.6, 1.2, 3.2);
         grp.add(toe);
+        const sole = new THREE.Mesh(new THREE.BoxGeometry(3.0, 0.8, 5.4), soleMat);
+        sole.position.set(side * 2.6, 0.3, 0.2);
+        grp.add(sole);
+        const cuff = new THREE.Mesh(new THREE.BoxGeometry(3.2, 1.0, 5.2), soleMat);
+        cuff.position.set(side * 2.6, 3.8, 0);
+        grp.add(cuff);
         const wingGeo = new THREE.Shape();
         wingGeo.moveTo(0, 0);
-        wingGeo.quadraticCurveTo(4.5, 2.6, 7, 1.2);
-        wingGeo.quadraticCurveTo(4, 0.6, 0, -1.2);
+        wingGeo.quadraticCurveTo(5.0, 3.0, 8.0, 1.4);
+        wingGeo.quadraticCurveTo(4.5, 0.6, 0, -1.4);
         wingGeo.closePath();
         const wing = new THREE.Mesh(new THREE.ShapeGeometry(wingGeo), wingMat);
-        wing.position.set(side * 3.4, 2.8, -1.6);
+        wing.position.set(side * 3.8, 3.2, -1.8);
         wing.rotation.y = side * 0.9;
         grp.add(wing);
       }
     } else {
-      /* 大宝剑：剑身 + 护手 + 柄头，斜插在箱盖上 */
-      const blade = new THREE.Mesh(new THREE.BoxGeometry(1.7, 9.5, 0.8), steelMat);
-      blade.position.set(0, 5.6, 0);
+      /* 大宝剑：剑尖朝下竖悬——剑身在上、尖锥朝下指向箱口，金护手 + 缠柄 */
+      const blade = new THREE.Mesh(new THREE.BoxGeometry(1.8, 9.5, 0.8), steelMat);
+      blade.position.y = 1.0;
       grp.add(blade);
-      const tip = new THREE.Mesh(new THREE.ConeGeometry(1.15, 2.4, 4), steelMat);
-      tip.position.y = 11.4;
+      const tip = new THREE.Mesh(new THREE.ConeGeometry(1.2, 2.6, 4), steelMat);
+      tip.rotation.x = Math.PI;                       // 锥尖朝下
+      tip.position.y = -4.8;
       grp.add(tip);
-      const guard = new THREE.Mesh(new THREE.BoxGeometry(5.4, 1.1, 1.3), goldMat);
-      guard.position.y = 0.8;
+      const fuller = new THREE.Mesh(new THREE.BoxGeometry(0.6, 8.6, 1.0), goldMat);
+      fuller.position.y = 1.0;
+      grp.add(fuller);
+      const guard = new THREE.Mesh(new THREE.BoxGeometry(5.8, 1.2, 1.4), goldMat);
+      guard.position.y = 6.2;
       grp.add(guard);
-      const hilt = new THREE.Mesh(new THREE.BoxGeometry(1.1, 2.6, 1.1), bootMat);
-      hilt.position.y = -1.4;
+      const hilt = new THREE.Mesh(new THREE.BoxGeometry(1.1, 2.8, 1.1), bootMat);
+      hilt.position.y = 7.9;
       grp.add(hilt);
-      const pommel = new THREE.Mesh(new THREE.SphereGeometry(0.9, 6, 5), goldMat);
-      pommel.position.y = -2.9;
+      const pommel = new THREE.Mesh(new THREE.SphereGeometry(1.0, 6, 5), goldMat);
+      pommel.position.y = 9.6;
       grp.add(pommel);
-      grp.rotation.z = 0.34;
     }
     return grp;
   },
 
-  /* --- 物资箱：小木箱 + 底光 + 箱盖标记 --- */
+  /* --- 物资箱箱体（概念图 v2 定稿）：魔兽风木箱——木条拼板箱体 +
+     银灰金属箍带与四角雕花护角 + 正面纹章牌；盖子沿后上沿铰链向后
+     翻开约 146°（炉石开箱式，几乎摊在箱背上），箱口露出紫色发光
+     内衬。基座 y=0 落地，盖子翻向 -z（箱子自身朝向由 syncCrates 定）。 */
+  makeCrateChest() {
+    const grp = new THREE.Group();
+    const wood = new THREE.MeshLambertMaterial({ color: 0x9b7146 });
+    const steel = new THREE.MeshLambertMaterial({ color: 0xb9c2c9 });
+    const steelDark = new THREE.MeshLambertMaterial({ color: 0x8f9aa3 });
+    const gold = new THREE.MeshLambertMaterial({ color: 0xc9a24a });
+    const innerGlow = new THREE.MeshBasicMaterial({ color: 0x9a5ce0, transparent: true, opacity: 0.9 });
+    const innerDeep = new THREE.MeshLambertMaterial({ color: 0x4a2d6e });
+
+    /* 箱体 + 箱口内衬 */
+    const body = new THREE.Mesh(new THREE.BoxGeometry(16, 12, 12), wood);
+    body.position.y = 6;
+    body.castShadow = true;
+    grp.add(body);
+    const liner = new THREE.Mesh(new THREE.BoxGeometry(14, 1.0, 10), innerDeep);
+    liner.position.y = 11.6;
+    grp.add(liner);
+    const mouth = new THREE.Mesh(new THREE.BoxGeometry(13.6, 0.5, 9.6), innerGlow);
+    mouth.position.y = 12.1;
+    grp.add(mouth);
+
+    /* 金属箍带：左右两条竖箍 + 上下两道横箍 */
+    for (const sx of [-5, 5]) {
+      const band = new THREE.Mesh(new THREE.BoxGeometry(1.8, 12.4, 12.4), steel);
+      band.position.set(sx, 6, 0);
+      grp.add(band);
+    }
+    for (const sy of [1.0, 11.2]) {
+      const rim = new THREE.Mesh(new THREE.BoxGeometry(16.4, 1.4, 12.4), steelDark);
+      rim.position.y = sy;
+      grp.add(rim);
+    }
+    /* 四角雕花护角 + 顶珠 */
+    for (const sx of [-7.6, 7.6]) for (const sz of [-6.6, 6.6]) {
+      const post = new THREE.Mesh(new THREE.BoxGeometry(1.6, 12.8, 1.6), steelDark);
+      post.position.set(sx, 6, sz);
+      grp.add(post);
+      const knob = new THREE.Mesh(new THREE.SphereGeometry(1.0, 6, 5), steel);
+      knob.position.set(sx, 12.9, sz);
+      grp.add(knob);
+    }
+    /* 正面纹章牌 */
+    const plate = new THREE.Mesh(new THREE.BoxGeometry(3.4, 4.0, 0.8), gold);
+    plate.position.set(0, 6.4, 6.2);
+    grp.add(plate);
+
+    /* 盖子：铰链在后上沿（y=12, z=-6），整体后翻 146° */
+    const lid = new THREE.Group();
+    lid.position.set(0, 12, -6);
+    const lidTop = new THREE.Mesh(new THREE.BoxGeometry(15.2, 3.2, 10.8), wood);
+    lidTop.position.set(0, 1.6, 5.4);
+    lidTop.castShadow = true;
+    lid.add(lidTop);
+    const lidTrim = new THREE.Mesh(new THREE.BoxGeometry(15.6, 1.0, 11.2), steel);
+    lidTrim.position.set(0, 3.1, 5.4);
+    lid.add(lidTrim);
+    const lidLip = new THREE.Mesh(new THREE.BoxGeometry(15.2, 1.6, 1.2), steelDark);
+    lidLip.position.set(0, 0.8, 10.6);
+    lid.add(lidLip);
+    const lidInner = new THREE.Mesh(new THREE.BoxGeometry(13.8, 0.4, 9.4), innerGlow);
+    lidInner.position.set(0, 0.3, 5.4);
+    lid.add(lidInner);
+    lid.rotation.x = -2.55;
+    grp.add(lid);
+    return grp;
+  },
+
+  /* --- 物资箱：魔兽风开盖木箱 + 箱口悬浮物资 + 底光（概念图 v2 定稿） ---
+     箱子落地不再整体打转（盖子翻向要稳定），只按每箱固定偏角微转；
+     悬浮物资自转 + 上下浮动，像刚从箱口里浮出来。 */
   syncCrates(now) {
     const seen = new Set();
     for (const c of (this.sim.crates || [])) {
@@ -1228,30 +1315,26 @@ var V3 = {
       let m = this.crateMeshes.get(c);
       if (!m) {
         const ty = crateTypeOf(c.kind);
-        const box = new THREE.Mesh(
-          new THREE.BoxGeometry(16, 14, 16),
-          new THREE.MeshLambertMaterial({ color: 0x8a6236 })
-        );
-        box.castShadow = true;
+        const grp = this.makeCrateChest();
         const glow = new THREE.Mesh(
           new THREE.CircleGeometry(22, 20),
           new THREE.MeshBasicMaterial({ color: new THREE.Color(ty.color), transparent: true, opacity: 0.3 })
         );
         glow.rotation.x = -Math.PI / 2;
         glow.position.y = 0.3;
-        const grp = new THREE.Group();
-        grp.add(box); grp.add(glow);
+        grp.add(glow);
+        const item = this.makeCrateItem(c.kind === 'heal' ? 'heal' : c.kind === 'spd' ? 'spd' : 'dmg');
+        item.position.y = 18;
+        grp.add(item);
         this.dynamicRoot.add(grp);
-        this.crateMeshes.set(c, { grp, box, glow });
-        /* 箱盖标记挂在 box 上：跟着箱子一起旋转，立在箱盖顶面 */
-        const icon = this.makeCrateIcon(c.kind === 'heal' ? 'heal' : c.kind === 'spd' ? 'spd' : 'dmg');
-        icon.position.y = 7.4;
-        box.add(icon);
-        m = this.crateMeshes.get(c);
+        this.crateMeshes.set(c, { grp, item, glow, yaw: ((c.bob * 2.7) % 1 - 0.5) * 1.6 });
       }
-      const bob = Math.sin(now / 450 + c.bob) * 2.2;
-      m.grp.position.set(c.x, this.sim.elevationAt(c.x, c.y, c) + 9 + bob, c.y);
-      m.box.rotation.y = now / 1400;
+      m = this.crateMeshes.get(c);
+      const bob = Math.sin(now / 500 + c.bob) * 1.8;
+      m.item.position.y = 18 + bob;
+      m.item.rotation.y = now / 900;
+      m.grp.position.set(c.x, this.sim.elevationAt(c.x, c.y, c) + 0.4, c.y);
+      m.grp.rotation.y = m.yaw;
     }
     for (const [c, m] of this.crateMeshes) {
       if (seen.has(c)) continue;

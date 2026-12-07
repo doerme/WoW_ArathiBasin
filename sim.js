@@ -153,7 +153,11 @@ var Simulation = {
   },
   respawnAtFor() { return this.nextRespawn; },
   inWater() { return false; },
-  canMountAt(u) { return !this.inWater(u.x, u.y); },
+  /* 深水口径（用户拍板）：骑乘只认深水——浅水照常骑马趟水，深水才被迫
+     下马。没有深浅概念的战场默认深水=整片水域（保持旧口径）。 */
+  deepWaterAt(u) { return this.inWater(u.x, u.y); },
+  canMountAt(u) { return !this.deepWaterAt(u); },
+  canStandAt(x, y) { return true; },   // 地形覆盖：该坐标能否站立（集合落点用）
   mountCastTime: 3,
   layerAt() { return 0; },
   canAffect() { return true; },
@@ -232,6 +236,13 @@ var Simulation = {
     this.cmdThinkT = { p: 9, e: 9 };
     this.cmdIntent = { p: null, e: null };
     this.cmdFocus = { p: null, e: null };
+    /* 使命制战术编组状态（tacticalSquads）：使命表/指挥风格/接警冷却逐局清零 */
+    this.squadMission = { p: {}, e: {} };
+    this._cmdStyle = { p: null, e: null };
+    this._tacDone = { p: false, e: false };
+    this._reactT = { p: -99, e: -99 };
+    this._regroupN = { p: 0, e: 0 };
+    this._regroupT = { p: -99, e: -99 };
     this.focusMarks = [];
     this.lineMode = opts.lineMode != null ? opts.lineMode : 1;
     this.cmdStat = { issued: 0, activated: 0, refused: 0, achieved: 0,
@@ -329,6 +340,7 @@ var Simulation = {
       burstCd: 0,       // 大招冷却到期时刻
       atkIdx: 0,        // 无 CD 技能轮转索引
       foodT: 0,         // 吃喝结束时刻，> 当前时间表示正在坐着吃
+      foodOrder: null,  // 落座时的命令引用：同一条命令内允许喝完归队，换命令即起身
       foodCd: 0,        // 下一轮吃喝的最早时刻
       foodSpot: null,   // 吃喝落座点：脚下是大路/旗圈时，就近找的僻静角落
       foodSpotT: 0,     // 找不到落座点时的重试时刻（别每帧全图扫）
@@ -1488,7 +1500,7 @@ var Simulation = {
     u.buffKind = ''; u.buffColor = '#f4ce6e'; u.crate = null; u.crateT = 0;
     u.skillCd = 0; u.healCutT = 0; u.atkCd = {};
     u.burstCd = 0; u.atkIdx = 0;
-    u.foodT = 0; u.foodCd = 0; u.foodSpot = null; u.foodSpotT = 0;
+    u.foodT = 0; u.foodCd = 0; u.foodSpot = null; u.foodSpotT = 0; u.foodOrder = null;
     u.dotT = 0; u.dotDps = 0; u.dotFrom = null;
     u.dots = [];
     u.seedT = 0; u.seedBy = 0; u.seedVisual = null;
@@ -1931,12 +1943,16 @@ var Simulation = {
     }
   },
 
-  pushEvent(text) {
+  pushEvent(text, color) {
     const last = this.events[this.events.length - 1];
     if (last && last.text === text && this.t - last.t < 3) return;
-    this.events.push({ t: this.t, text });
+    this.events.push({ t: this.t, text, color });
     if (this.events.length > 60) this.events = this.events.slice(-40);
   },
+
+  /* 阵营广播色（2026-12-07 拍板）：据点突袭/占领广播按发起方着色，
+     联盟蓝 / 部落红，与真实战场公告一致。 */
+  SIDE_COLOR: { p: '#0070DD', e: '#C41E3A' },
 
   /* ---------------- 主循环 ---------------- */
   step(dt) {
@@ -2011,8 +2027,10 @@ var Simulation = {
     // 守点视野 + 物资箱：放在重排之前，指挥官才能按最新警报调人
     // 先算潜行/现形，再让视野、分岗、索敌读到最新的可见性
     this.updateStealth();
+    this.computeVisibility();  // 战争迷雾：指挥官情报层的视野覆盖（潜行判定已在 updateStealth 里更新）
     this.updateAuras();     // 腐风灵气：移速光环 + 邪DK帧级计时（壁垒回充/雪球清零）
     this.updateBattlefieldAlerts();
+    this.updateIntelWarn(); // 敌情预警播报：可见敌群压向己方点提前喊话
     this.updateZones(dt);   // 日光术：区域内敌人持续沉默（在 AI 决策前结算）
     this.updateBattlefieldSupplies(dt);
 
@@ -2050,9 +2068,13 @@ var Simulation = {
      四级优先级：物理硬状态 > 命令 > 生存反射(2s) > 单位意愿。
      命令只决定「去哪、干什么」，怎么打仍由单位 AI 自己决定。 */
 
-  /* 结构化战报：headless 测试可断言，UI 直接渲染。 */
+  /* 结构化战报：headless 测试可断言，UI 直接渲染。
+     敌方指挥官的播报不进战报（用户拍板：指挥官战报只显示我方）；
+     调试需要看双方时置 sim.showFoeReports = true。 */
   pushReport(type, text, meta) {
-    const r = Object.assign({ t: this.t, type, text, source: 'ai_commander' }, meta || {});
+    meta = meta || {};
+    if (meta.side === 'e' && meta.source !== 'player' && !this.showFoeReports) return null;
+    const r = Object.assign({ t: this.t, type, text, source: 'ai_commander' }, meta);
     this.reports.push(r);
     if (this.reports.length > 120) this.reports = this.reports.slice(-80);
     /* 只有意图/结果/抗命进顶部 feed，避免「已传达」把战报刷满 */
@@ -2480,6 +2502,9 @@ var Simulation = {
       if (u) u.squad = g;
     }));
     const st = { sig, squads, where: table };
+    /* 玩家手动编过队的标记要跨重建存活（sig 随存活集合变化重建 st），
+       AI 编队用它判断「玩家编辑过的队不碰」。 */
+    if (old) st.playerEdited = old.playerEdited;
     this.raidSquads[side] = st;
     return st;
   },
@@ -2506,6 +2531,7 @@ var Simulation = {
     st.squads[g].push(id);
     st.where[id] = g;
     u.squad = g;
+    st.playerEdited = true;   // 玩家手动编过队：AI 编队不再碰这一侧（托管除外）
     /* 拖进已有命令的小队 → 继承该队命令；死人不继承，复活再编也不吃旧命令。 */
     let inherited = null;
     const order = g >= 0 ? this.raidOrderOf(side, g) : null;
@@ -2662,6 +2688,7 @@ var Simulation = {
       until: this.t + (spec.life || CMD_LIFE),
       status: 'pending',
       reason: spec.reason || '',
+      squadText: spec.squadText || '',
       intentKey: spec.intentKey || '',
       arrived: {}, achieved: false, refused: {}, queued: {},
     };
@@ -2710,12 +2737,24 @@ var Simulation = {
     }
     /* 玩家覆盖 AI 的次数：只算本次直接撤空的 AI 单子，不重复计历史。 */
     if (o.source === 'player') this.cmdStat.aiOverridden += overridden;
+    /* 非点队令（无 squadText 的散人令）在团队框架上挂「单」标记
+       （用户拍板：单人指令也要在框架里体现）。不覆盖玩家个人令；
+       命令随 until 过期后标记自动消失。点队令走队角标，不打「单」。 */
+    if (!o.squadText && o.source !== 'player' && this.raidUnitOrders) {
+      for (const id of o.units) {
+        const rec = this.raidUnitOrders[o.side] && this.raidUnitOrders[o.side][id];
+        if (rec && this.t < rec.until) continue;   // 玩家个人令优先
+        this.raidUnitOrders[o.side] = this.raidUnitOrders[o.side] || {};
+        this.raidUnitOrders[o.side][id] = { orderId: o.id, verb: o.verb, node: o.node,
+          until: o.until, ai: true, squad: (this.unitById(id) || {}).squad };
+      }
+    }
     this.orders.push(o);
     this.cmdStat.issued++;
-    this.pushReport('order', '已传达：' + o.units.length + ' 人 '
+    this.pushReport('order', '已传达：' + (o.squadText || o.units.length + ' 人 ')
       + this.verbText(o.verb) + ((this.commandTargetOf(o.node) || {}).name || '')
       + '（约 ' + Math.round(o.startAt - this.t) + ' 秒后行动）',
-      { source: o.source, node: o.node, verb: o.verb, priority: o.priority,
+      { source: o.source, side: o.side, node: o.node, verb: o.verb, priority: o.priority,
         units: o.units.length, orderId: o.id });
     return o;
   },
@@ -2755,9 +2794,10 @@ var Simulation = {
     return this.orderActive(u) && this.t >= (u.orderReflexT || 0);
   },
 
-  /* 命令落地的阻挡原因：临时物理状态（被控/读条/开旗）只排队，
-     状态一解除立刻归队；残血 / 死守性格才是真正的抗命。
-     理由一律写进战报，绝不静默不动。 */
+  /* 命令落地的阻挡原因：只剩临时物理状态（被控/读条/开旗），一律排队，
+     状态一解除立刻归队。指挥命令高于一切（用户拍板）：残血、性格都不再
+     抗命——残血的单位会在赴任途中找安全窗口吃喝回血；性格只管风格系数，
+     不否决指挥。理由一律写进战报，绝不静默不动。 */
   orderBlock(u, o) {
     if (this.t < (u.ccT || 0) || this.t < (u.blindT || 0)
         || this.t < (u.cycloneT || 0) || this.t < (u.dissolveT || 0)
@@ -2766,13 +2806,6 @@ var Simulation = {
     if (u.state === 'capture' || (u.capNode && u.capT > 0))
       return { text: '正在开旗', retry: true };
     if (u.castKind) return { text: '读条中', retry: true };
-    if (o.verb === 'assault' && u.hp < u.maxHp * 0.35)
-      return { text: '血量过低', retry: false };
-    /* 死守性格 + 命令要求离开己方据点：确定性抗命，玩家学得会规律 */
-    if (u.trait === 'turtle' && (o.verb === 'assault' || o.verb === 'steal')) {
-      const hn = this.nodes && this.nodes[u.task];
-      if (hn && hn.owner === u.side) return { text: '死守性格拒不离岗', retry: false };
-    }
     return null;
   },
 
@@ -2786,7 +2819,9 @@ var Simulation = {
     u.taskT = -999;
     u.commitTask = null; u.commitT = 0;
     u.crate = null; u.crateT = 0;        // 命令压过捡箱意愿
-    if (this.t < u.foodT) u.foodT = 0;  // 命令压过吃喝意愿
+    /* 吃喝不再由命令落地直接掐断（用户拍板：残血受令者允许先吃完再走）：
+       落座时的命令已记在 u.foodOrder，新命令落地 → u.order 变化 →
+       updateUnit 的 foodOrder 口径自动起身归队；同一条命令内喝完自己走。 */
   },
 
   /* 每帧推进命令状态机：延迟 → 激活 → 完成/过期 → 交还调度器。 */
@@ -2818,7 +2853,7 @@ var Simulation = {
               if (o.source === 'player') this.cmdStat.playerRefused++;
               this.pushReport('refuse', (CLASSES[u.cls] || CLASSES.warrior).name
                 + ' 拒绝执行：' + blk.text,
-                { source: o.source, node: o.node, verb: o.verb, unit: id });
+                { source: o.source, side: o.side, node: o.node, verb: o.verb, unit: id });
             }
             continue;
           }
@@ -2826,8 +2861,63 @@ var Simulation = {
           u.orderAt = this.t;
           this.applyOrderTask(u, o.node);
         }
+        /* 集合再进攻（用户拍板 2026-12-07：集合位固定在离点 400px 处——
+           130 太近，走到集合位早就挨打了）。多人进攻令先在目标来向
+           400px 处集合；落点不可站立/在水里时沿来向往回找干地面
+           （最低退到旗圈外 60px），找不到就跳过集合直接进攻。
+           离点不足 460px 时不再折返集合（集合位会在身后，没有意义）。
+           全员到位或 12 秒超时才转「进攻」。回防令、守家令、单人令不集合。 */
+        if (o.units.length >= 2 && (o.verb === 'assault' || o.verb === 'steal')) {
+          const tn = this.commandTargetOf(o.node);
+          const mem = o.units.map(id => this.unitById(id)).filter(u => u && !u.dead);
+          if (tn && mem.length >= 2) {
+            const cx = mem.reduce((a, u) => a + u.x, 0) / mem.length;
+            const cy = mem.reduce((a, u) => a + u.y, 0) / mem.length;
+            const dx = cx - tn.x, dy = cy - tn.y;
+            const d = Math.hypot(dx, dy) || 1;
+            if (d > 460) {
+              let spot = null;
+              for (const dry of [true, false]) {          // 先挑干地面，找不到再放宽到可站立
+                for (let rr = 400; rr >= tn.r + 60; rr -= 10) {
+                  const x = tn.x + dx / d * rr, y = tn.y + dy / d * rr;
+                  if (this.canStandAt(x, y) && (!dry || !this.inWater(x, y))) {
+                    spot = { x, y, dist: rr }; break;
+                  }
+                }
+                if (spot) break;
+              }
+              if (spot) {
+                o.rally = { x: spot.x, y: spot.y };
+                o.rallyT = this.t + 12;
+                o.phase = 'rally';
+                o.arrivedRally = {};
+                this.pushReport('order',
+                  (o.squadText || mem.length + ' 人') + ' 在 ' + tn.name
+                  + ' 来向 ' + Math.round(spot.dist) + ' 码处集合，人齐进攻',
+                  { source: o.source, side: o.side, node: o.node, verb: o.verb, orderId: o.id });
+              }
+            }
+          }
+        }
       }
       if (o.status !== 'active') continue;
+      /* 集合阶段推进：全员到位（活着的人都在集合半径内）或 12 秒超时
+         → 转「进攻」，播报人齐；先到的遇敌照打，不算弃集合。 */
+      if (o.phase === 'rally' && o.rally) {
+        const mem = o.units.map(id => this.unitById(id)).filter(u => u && !u.dead);
+        for (const u of mem) {
+          if (o.arrivedRally[u.id]) continue;
+          if (Math.hypot(u.x - o.rally.x, u.y - o.rally.y) <= 70) o.arrivedRally[u.id] = this.t;
+        }
+        const inN = mem.filter(u => o.arrivedRally[u.id]).length;
+        if (inN >= mem.length || this.t >= o.rallyT) {
+          o.phase = 'go';
+          const tn = this.commandTargetOf(o.node);
+          this.pushReport('order',
+            (o.squadText || inN + ' 人') + ' 集合完毕，进攻 ' + ((tn || {}).name || ''),
+            { source: o.source, side: o.side, node: o.node, verb: o.verb, orderId: o.id });
+        }
+      }
       /* 排队重试 + 复活归队：命令有效期内，只要临时物理状态解除、
          或单位在复活波里重新站起来的，立刻重新钉到命令目标点。
          命令优先于单位意愿，绝不因为一次 1.5 秒的读条就把人丢下。 */
@@ -2861,7 +2951,7 @@ var Simulation = {
           this.cmdStat.achieved++;
           if (o.source === 'player') this.cmdStat.playerAchieved++;
           this.pushReport('result', verdict + '，命令达成',
-            { source: o.source, node: o.node, verb: o.verb });
+            { source: o.source, side: o.side, node: o.node, verb: o.verb });
         }
       }
       /* 命令达成即释放 —— 但玩家命令例外：还没到场的受令人不许提前放走。
@@ -2992,10 +3082,398 @@ var Simulation = {
     const phase = this.t < 40 ? 'opening' : (this.timeLimit - this.t < 40 ? 'endgame' : 'midgame');
     this.pushReport('intent', '意图：' + title + '（' + reason + '）',
       { source: 'ai_commander', side, node, verb, phase });
+    /* 意图切换 = 大态势变化：顺手按新任务重编小队（编队只是 UI/指挥通道，
+       不改单位行为）。hold（稳住阵线）不算切换，避免反复重组。
+       使命制战术编组（tacticalSquads）不随意图重组——使命队人员长期稳定，
+       方向由点队命令调整，重组只在开局与减员补位时发生。 */
+    if (verb !== 'hold' && !this.tacticalSquads) this.autoRegroup(side, title);
   },
 
-  /* 老兵 AI 指挥官：慢思考（5.5~8 秒），产出「谁 × 干什么 × 去哪」。
-     抢分 / 回防 / 偷点 / 末盘止损五类意图；最短存活 8 秒 + 15% 变更代价。 */
+  /* ---------- 半上帝视角（战争迷雾）· 指挥官情报层 ----------
+     指挥官只能看到「己方单位 VISION_R 圆的并集」里的敌情，魔兽争霸式。
+     只过滤指挥官的决策输入：单位自身索敌/战斗走 visionFoes（本来就视野受限），
+     守军求援警报（updateAlerts）不经过这里、原样保留。
+     潜行仍走察觉判定；分层地图（矿洞地下层）按层隔离。
+     开旗读条只有被看见才知道；开成（所有权翻转）是全局事件，无需视野。 */
+  computeVisibility() {
+    const alive = [];
+    for (const u of this.units) {
+      if (u.dead) continue;
+      u._seenByP = false; u._seenByE = false;
+      alive.push(u);
+    }
+    for (const f of alive) {
+      const key = f.side === 'p' ? '_seenByP' : '_seenByE';
+      const r = VISION_R + (f.visionBonus || 0);
+      for (const u of alive) {
+        if (u.side === f.side || u[key]) continue;
+        if (dist(f.x, f.y, u.x, u.y) >= r) continue;
+        if (u.stealth && !this.seenBySide(u, f.side)) continue;
+        u[key] = true;
+      }
+    }
+  },
+
+  /* 雾内敌情：点圈内敌人里有多少被 side 看见 + 是否看见有人开旗。
+     watched = 圈边有没有「眼睛」（己方单位贴得够近）——没眼睛 = 情报黑箱。 */
+  fogFoesAt(side, n) {
+    const key = side === 'p' ? '_seenByP' : '_seenByE';
+    const layer = this.layerAt(n.x, n.y);
+    let foeIn = 0, capping = false;
+    for (const u of this.units) {
+      if (u.dead || u.side === side || dist(u.x, u.y, n.x, n.y) > n.r) continue;
+      if (this.layerAt(u.x, u.y, u) !== layer) continue;
+      if (!u[key]) continue;
+      foeIn++;
+      if (u.state === 'capture') capping = true;
+    }
+    let watched = false;
+    for (const u of this.units) {
+      if (u.dead || u.side !== side) continue;
+      if (dist(u.x, u.y, n.x, n.y) < VISION_R + n.r
+        && this.layerAt(u.x, u.y, u) === layer) { watched = true; break; }
+    }
+    return { foeIn, capping, watched };
+  },
+
+  /* 敌情预警播报：可见敌群压向己方点 → 提前喊话（210 视野下邻点守军
+     能在敌军出点时就看到，走廊全程覆盖，提前量 ≈ 走廊行军 5 秒上下）。
+     「路过 vs 来偷」：移动方向投影指向该点、或已贴近旗圈才算来意，
+     顺路经过的不报。每点 25 秒冷却防刷屏。 */
+  updateIntelWarn() {
+    if (!this.nodes || !this.nodes.length) return;
+    if (this.t < 10) return;
+    if (this.t - (this._intelT || 0) < 1) return;
+    this._intelT = this.t;
+    for (const side of ['p', 'e']) {
+      const key = side === 'p' ? '_seenByP' : '_seenByE';
+      const clusters = this.nodes.map(() => []);
+      for (const u of this.units) {
+        if (u.dead || u.side === side || !u[key]) continue;
+        /* 用数组下标而非 n.i：部分战场（训练图）的 nodes 没有 i 字段 */
+        this.nodes.forEach((n, ni) => {
+          if (n.owner !== side) return;
+          if (dist(u.x, u.y, n.x, n.y) < VISION_R + 60) clusters[ni].push(u);
+        });
+      }
+      this.nodes.forEach((n, ni) => {
+        if (n.owner !== side || this.t < (n._intelCd || 0)) return;
+        const grp = clusters[ni];
+        if (grp.length < 2) return;
+        let incoming = 0;
+        for (const u of grp) {
+          const moved = u._ix == null ? 0 : Math.hypot(u.x - u._ix, u.y - u._iy);
+          const toward = moved > 8
+            ? ((n.x - u.x) * (u.x - u._ix) + (n.y - u.y) * (u.y - u._iy))
+              / (moved * Math.max(30, dist(u.x, u.y, n.x, n.y)))
+            : 0;
+          if (dist(u.x, u.y, n.x, n.y) < n.r + 40 || toward > 0.35) incoming++;
+        }
+        if (incoming < 2) return;
+        n._intelCd = this.t + 25;
+        this.pushReport('intel', '敌 ' + incoming + ' 人压向 ' + n.name + '，谁近谁回',
+          { source: 'ai_commander', side, verb: 'intel', node: ni, phase: 'intel' });
+        /* 接警快响应：预警一出，指挥官马上抽人回防（用户拍板） */
+        this.commanderReact(side, ni, incoming);
+      });
+    }
+    for (const u of this.units) { u._ix = u.x; u._iy = u.y; }
+  },
+
+  /* AI 指挥官编队（2026-12-07 拍板 A+B）：按当前任务把人编进小队——
+     开局摆阵编一次，意图切换时重组（finishThink 钩子，hold 不算切换）。
+     编队只是「谁跟谁一队」的 UI/指挥通道，直接写表不走 assignSquad，
+     不触发命令继承、不改任何单位行为。
+     规矩：玩家手动编过的队不碰（assignSquad 置 playerEdited），
+     托管开启 = AI 全权（delegate）；一场 ≤4 次 + 25 秒冷却防抖。 */
+  autoRegroup(side, why) {
+    if (!this.raidFor || !this.raidSquads) return;
+    this._regroupN = this._regroupN || { p: 0, e: 0 };
+    this._regroupT = this._regroupT || { p: -99, e: -99 };
+    if (this._regroupN[side] >= 4) return;
+    if (this.t - this._regroupT[side] < 25) return;
+    if (this.t < 2) return;   // 开局第一拍任务还没分完，等第二拍（<9s 仍在开局窗口）
+    const st = this.raidFor(side);
+    if (st.playerEdited && !this.delegate) return;
+    /* 按任务分桶：有任务的按点归队，没任务的进机动桶。 */
+    const byNode = new Map();
+    const free = [];
+    for (const u of this.units) {
+      if (u.dead || u.side !== side || u.npc) continue;
+      if (u.task != null && u.task >= 0 && u.task < this.nodes.length)
+        byNode.set(u.task, (byNode.get(u.task) || []).concat(u.id));
+      else free.push(u.id);
+    }
+    if (!byNode.size && !free.length) return;
+    const squads = Array.from({ length: 8 }, () => []);
+    /* 换桶换队：不同任务不混编一队（宁可留空位），播报才不会一支队伍
+       同时挂两个点名。5 人上限照旧，大桶自动跨队。 */
+    const put = (id, g) => {
+      if (g < 8 && squads[g].length < 5) { squads[g].push(id); return g; }
+      const free = squads.findIndex(arr => arr.length < 5);
+      if (free >= 0) { squads[free].push(id); return free; }
+      return -1;
+    };
+    let cursor = 0;
+    for (const ids of byNode.values()) {
+      for (const id of ids) put(id, cursor);
+      cursor++;
+    }
+    for (const id of free) put(id, cursor);
+    let changed = false;
+    squads.forEach((ids, g) => {
+      if (JSON.stringify(ids) !== JSON.stringify(st.squads[g].filter(id =>
+        this.unitById(id) && !this.unitById(id).dead))) changed = true;
+      st.squads[g] = ids.slice();
+      ids.forEach(id => { st.where[id] = g; const u = this.unitById(id); if (u) u.squad = g; });
+    });
+    this._regroupN[side]++;
+    this._regroupT[side] = this.t;
+    if (!changed) return;
+    /* 播报：点名各队归属（只报整队归属清晰的桶，最多 4 桶防刷屏） */
+    const parts = [];
+    let k = 0;
+    for (const [task, ids] of byNode) {
+      if (k++ >= 4) break;
+      const gs = [];
+      for (let g = 0; g < 8; g++) {
+        if (squads[g].length && squads[g].every(id => ids.includes(id))) gs.push(g + 1);
+      }
+      if (gs.length) parts.push(gs.map(x => x + '队').join('') + ' ' + this.nodes[task].name);
+    }
+    this.pushReport('result', (side === 'p' ? '我方' : '敌方') + '重新编队（' + why + '）：'
+      + (parts.join(' · ') || '机动'), { source: 'ai_commander', side, phase: 'regroup' });
+  },
+
+  /* ---------- 战术编组（2026-12-07 用户拍板：编队先行、点队命令） ----------
+     编队是「有意识的组织」不是 UI 摆设：指挥官按自己的风格把人编成使命队
+     （拖住组/抢点组/守家位/潜行组/机动组），命令下给「队」，减员补员。
+     没有硬性模板——构成看指挥喜欢（风格开局随机掷定），凑不齐自动降级，
+     播报照实说构成。 */
+  squadDesc(ids) {
+    let heal = 0, tank = 0, rest = 0;
+    for (const id of ids) {
+      const u = this.unitById(id);
+      if (!u) continue;
+      const t = this.classTags(u);
+      if (t.heal) heal++;
+      else if (t.tank) tank++;
+      else rest++;
+    }
+    const parts = [];
+    if (heal) parts.push(heal + '奶');
+    if (tank) parts.push(tank + '坦');
+    if (rest) parts.push(rest + '输出');
+    return parts.join('') || '?';
+  },
+
+  tacticalRegroup(side, why) {
+    if (!this.tacticalSquads || !this.raidFor) return this.autoRegroup(side, why);
+    this._regroupN = this._regroupN || { p: 0, e: 0 };
+    this._regroupT = this._regroupT || { p: -99, e: -99 };
+    const opening = why === '开局编组';
+    if (!opening) {
+      if (this._regroupN[side] >= 4) return;
+      if (this.t - this._regroupT[side] < 25) return;
+    }
+    if (this.t < 2) return;
+    const st = this.raidFor(side);
+    if (st.playerEdited && !this.delegate) return;
+    const alive = this.units.filter(u => !u.dead && u.side === side && !u.npc);
+    if (!alive.length) return;
+    /* 指挥风格：开局掷一次（没有硬性编队要求，全看指挥喜欢） */
+    if (!this._cmdStyle) this._cmdStyle = {};
+    if (!this._cmdStyle[side]) {
+      this._cmdStyle[side] = {
+        holdN: 3 + Math.floor(Math.random() * 3),      // 拖住组 3~5 人
+        capN: 2 + Math.floor(Math.random() * 2),       // 抢点组 2~3 人
+        withStealth: Math.random() < 0.8,              // 组不组潜行组
+      };
+    }
+    const style = this._cmdStyle[side];
+    this.squadMission = this.squadMission || { p: {}, e: {} };
+    /* 使命目标点：拖住=权重最高的点（铁匠铺优先），抢点=次高，守家=离基地最近 */
+    const byW = this.nodes.map((n, i) => ({ i, n })).sort((a, b) => b.n.w - a.n.w);
+    const holdNode = byW[0].i;
+    const capNode = (byW.find(c => c.i !== holdNode) || byW[0]).i;
+    const base = this.home ? this.home(side) : { x: 0, y: 0 };
+    const homeNode = this.nodes.map((n, i) => ({ i, d: Math.hypot(n.x - base.x, n.y - base.y) }))
+      .sort((a, b) => a.d - b.d)[0].i;
+    /* 选人：按职业能力挑，不「抽最近」。同类内部打散取随机。 */
+    const pool = alive.slice();
+    for (let i = pool.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [pool[i], pool[j]] = [pool[j], pool[i]];
+    }
+    const tags = u => this.classTags(u);
+    const take = pred => {
+      const i = pred ? pool.findIndex(pred) : 0;
+      return i >= 0 ? pool.splice(i, 1)[0] : null;
+    };
+    /* 一队 · 拖住组：2 奶 + 耐久 DPS（坦克优先），去权重最高点拖对面大团 */
+    const hold = [];
+    for (let k = 0; k < 2; k++) { const u = take(u => tags(u).heal); if (u) hold.push(u); }
+    while (hold.length < style.holdN) {
+      const u = take(u => tags(u).tank)
+        || take(u => !tags(u).heal && !tags(u).stealth)
+        || take(null);
+      if (!u) break;
+      hold.push(u);
+    }
+    /* 二队 · 抢点组：1 奶 + 机动 DPS，拿次高点（潜行留给四队） */
+    const cap = [];
+    for (let k = 0; k < 1; k++) { const u = take(u => tags(u).heal); if (u) cap.push(u); }
+    while (cap.length < style.capN) {
+      const u = take(u => tags(u).mobile && !tags(u).stealth)
+        || take(u => !tags(u).stealth) || take(null);
+      if (!u) break;
+      cap.push(u);
+    }
+    /* 三队 · 守家位 1 人：距离为主、scout 鹰眼折算 150px 优势（视野加成
+       = 警报更早，是经典守家选择），看到人来第一时间拉警报 */
+    const hn = this.nodes[homeNode];
+    let home = pool.slice().sort((a, b) =>
+      (Math.hypot(a.x - hn.x, a.y - hn.y) - (tags(a).scout ? 150 : 0))
+      - (Math.hypot(b.x - hn.x, b.y - hn.y) - (tags(b).scout ? 150 : 0)))[0];
+    if (home) pool.splice(pool.indexOf(home), 1);
+    else home = take(u => tags(u).scout) || take(u => tags(u).tank);
+    /* 四队 · 潜行组：全体潜行单位，单走型优先 */
+    const steal = [];
+    if (style.withStealth) {
+      pool.filter(u => tags(u).stealth)
+        .sort((a, b) => (tags(b).lone ? 1 : 0) - (tags(a).lone ? 1 : 0))
+        .forEach(u => steal.push(u));
+      steal.forEach(u => pool.splice(pool.indexOf(u), 1));
+    }
+    /* 机动组：剩余所有人——调度器的自由兵力，不给固定命令 */
+    const mobile = pool;
+    /* 写队表：使命桶各占一个队号，换桶换队不混编，机动组填 5~8 队 */
+    const squads = Array.from({ length: 8 }, () => []);
+    const putAll = (ids, g) => { ids.forEach(u => squads[g].push(u.id)); };
+    putAll(hold, 0); putAll(cap, 1); putAll(home ? [home] : [], 2); putAll(steal, 3);
+    for (const u of mobile) {
+      const g = squads.findIndex((arr, gi) => gi >= 4 && arr.length < 5);
+      if (g >= 0) squads[g].push(u.id);
+    }
+    let changed = false;
+    squads.forEach((ids, g) => {
+      if (JSON.stringify(ids) !== JSON.stringify(st.squads[g].filter(id =>
+        this.unitById(id) && !this.unitById(id).dead))) changed = true;
+      st.squads[g] = ids.slice();
+      ids.forEach(id => { st.where[id] = g; const u = this.unitById(id); if (u) u.squad = g; });
+    });
+    this._regroupN[side]++;
+    this._regroupT[side] = this.t;
+    this.squadMission[side] = {};
+    if (hold.length) this.squadMission[side][0] = { role: 'hold', node: holdNode, n0: hold.length };
+    if (cap.length) this.squadMission[side][1] = { role: 'cap', node: capNode, n0: cap.length };
+    if (home) this.squadMission[side][2] = { role: 'home', node: homeNode, n0: 1 };
+    if (steal.length) this.squadMission[side][3] = { role: 'steal', n0: steal.length };
+    if (!changed && !opening) return;
+    /* 播报：全员构成一条说完（指挥的第一次排兵布阵） */
+    const parts = [];
+    if (hold.length) parts.push('一队（' + this.squadDesc(hold.map(u => u.id)) + '）拖住 ' + this.nodes[holdNode].name);
+    if (cap.length) parts.push('二队（' + this.squadDesc(cap.map(u => u.id)) + '）拿 ' + this.nodes[capNode].name);
+    if (home) parts.push('三队守家（' + this.nodes[homeNode].name + '）');
+    if (steal.length) parts.push('四队潜行');
+    if (mobile.length) parts.push('机动 ' + mobile.length + ' 人');
+    this.pushReport('result', (side === 'p' ? '我方' : '敌方') + '编队（' + why + '）：' + parts.join(' · '),
+      { source: 'ai_commander', side, phase: 'regroup' });
+  },
+
+  /* 点队命令：命令的受令对象是「队」的成员，不是临时抽的散人。
+     播报点名队号与构成：「一队（2奶3坦）→ 拖住 铁匠铺」。
+     命令同步写进 raidOrders——团队框架上该队挂角标（用户拍板：
+     AI 指令也要在框架里体现），过期随 raidOrderOf 的 until 自动消失。
+     玩家刚下过队令（未过期）的队 AI 不抢：玩家优先。 */
+  orderSquad(side, g, verb, node, life, reason, delay) {
+    if (!this.raidFor) return null;
+    const st = this.raidFor(side);
+    const ids = (st.squads[g] || []).map(id => this.unitById(id))
+      .filter(u => u && !u.dead && !u.npc).map(u => u.id);
+    if (!ids.length) return null;
+    const CN = ['一', '二', '三', '四', '五', '六', '七', '八'];
+    this.raidOrders[side] = this.raidOrders[side] || new Array(8).fill(null);
+    const existing = this.raidOrders[side][g];
+    if (existing && this.t < existing.until && !existing.ai) return null;  // 玩家的队令还在
+    const o = this.enqueueOrder({ side, verb, node, units: ids, life, reason,
+      delay, squadText: CN[g] + '队（' + this.squadDesc(ids) + '）' });
+    if (o) this.raidOrders[side][g] = { verb, node, until: o.until, orderId: o.id,
+      units: ids.slice(), ai: true };
+    return o;
+  },
+
+  /* 「不单留治疗」护栏（用户拍板）：抽走某岗位唯一的非治疗，
+     原点就只剩奶单守——这种人不抽。用作 pickOrderUnits 的 eligible。 */
+  notLastNonHeal(side) {
+    return u => {
+      const n = u.task != null && this.nodes[u.task] ? this.nodes[u.task] : null;
+      if (!n || n.owner !== side) return true;
+      const mates = this.units.filter(x => !x.dead && x.side === side && x.task === u.task);
+      const nonHeal = mates.filter(x => !this.classTags(x).heal);
+      return !(nonHeal.length === 1 && nonHeal[0] === u);
+    };
+  },
+
+  /* 接警快响应（2026-12-07 用户拍板）：守家位/守军拉响警报或敌情预警响起，
+     指挥官马上抽人回防——不等 5.5~8 秒的慢思考。按警告人数自由选人，
+     5 秒冷却防刷。 */
+  commanderReact(side, nodeI, foeN) {
+    if (!this.tacticalSquads || !this.nodes || !this.nodes[nodeI]) return;
+    if (!this.commanderSides || !this.commanderSides().includes(side)) return;
+    if (this.t < 9) return;
+    this._reactT = this._reactT || { p: -99, e: -99 };
+    if (this.t - this._reactT[side] < 5) return;
+    const n = this.nodes[nodeI];
+    const want = Math.min(4, Math.max(2, foeN || 2));
+    /* 已有回防令在跑：只把人补到警告人数 */
+    const cur = this.orders.find(o => o.side === side && o.node === nodeI
+      && o.verb === 'defend' && (o.status === 'active' || o.status === 'pending') && this.t < o.until);
+    if (cur) {
+      this.maintainOrder({ side, verb: 'defend', node: nodeI,
+        units: cur.units, life: Math.max(8, cur.until - this.t),
+        reason: n.name + ' 告急，增援补足' }, want);
+      this._reactT[side] = this.t;
+      return;
+    }
+    /* 选人：优先就近机动队（队号 ≥4、无使命的编制）整队抽——有队号播报
+       「五队二人回防矿洞」；机动队凑不齐才散人自由选（用户拍板：
+       根据警告人数自由选人），散人播报职业名。两路都过护栏。 */
+    const guard = this.notLastNonHeal(side);
+    let pick = [], squadTag = null;
+    const stq = this.raidFor ? this.raidFor(side) : null;
+    if (stq && !(stq.playerEdited && !this.delegate)) {
+      let best = null;
+      for (let g = 4; g < 8; g++) {
+        const alive = (stq.squads[g] || []).map(id => this.unitById(id))
+          .filter(u => u && !u.dead && !u.npc && !this.orderActive(u) && guard(u));
+        if (alive.length < 2) continue;
+        const d = alive.reduce((a, u) => a + Math.hypot(u.x - n.x, u.y - n.y), 0) / alive.length;
+        if (!best || d < best.d) best = { g, alive, d };
+      }
+      if (best) { pick = best.alive.slice(0, want); squadTag = best.g; }
+    }
+    if (pick.length < 2) {
+      pick = this.pickOrderUnits(side, nodeI, want, 'defend', guard);
+      squadTag = null;
+    }
+    if (!pick.length) return;
+    const o = this.enqueueOrder({ side, verb: 'defend', node: nodeI,
+      units: pick.map(u => u.id), life: 20, delay: 0.6,
+      reason: n.name + ' 告急（敌 ' + (foeN || 2) + ' 人），接警回防' });
+    if (o) {
+      this._reactT[side] = this.t;
+      const CN = ['一', '二', '三', '四', '五', '六', '七', '八'];
+      const body = squadTag != null
+        ? CN[squadTag] + '队' + pick.length + ' 人'
+        : pick.map(u => (CLASSES[u.cls] || {}).name || u.cls).slice(0, 3).join('、')
+          + (pick.length > 3 ? ' 等' + pick.length + ' 人' : '');
+      this.pushReport('result', '收到，' + body + ' 回防 ' + n.name,
+        { source: 'ai_commander', side, node: nodeI, phase: 'react' });
+    }
+  },
+
+
   /* 集火指令（AI 指挥官通用）：从 8 秒内的冲锋/拉拽接战标记里，
      按击杀顺序表（治疗>远程>近战>坦克）选集火目标。目标变化才发令，
      不与抢分/回防意图抢方向盘——集火只改「打谁」，不改「去哪」。
@@ -3022,13 +3500,28 @@ var Simulation = {
         '开局阵型，先拿中枢', null);
       return;
     }
+    /* 开局第一拍：指挥官排兵布阵（使命编组），之后的命令点队下发 */
+    if (this.tacticalSquads) {
+      if (!this._tacDone) this._tacDone = {};
+      if (!this._tacDone[side]) {
+        this._tacDone[side] = true;
+        this.tacticalRegroup(side, '开局编组');
+      }
+    }
     const st = this.nodes.map((n, i) => {
       const myIn = side === 'p' ? n.pIn : n.eIn;
-      const foeIn = side === 'p' ? n.eIn : n.pIn;
+      /* 迷雾：敌情只认「己方视野覆盖到的」。看不见 ≠ 没人——
+         己方点没眼睛时按 0 处理（有守军自然看得见，盲区=无人守的点，
+         敌人开旗只能等所有权翻转的全局广播）；
+         敌方点没眼睛时按 1 的中性先验打分（不鼓励专挑黑箱冲）。 */
+      const fog = this.fogFoesAt(side, n);
+      const foeIn = fog.watched ? fog.foeIn : (n.owner === side ? 0 : 1);
       return {
         i, n, own: n.owner, myIn, foeIn,
-        foeCapping: (side === 'p' ? n.capE : n.capP) > 0
-          || (n.owner === side && n.assaultBy === foe),
+        watched: fog.watched,
+        /* 确认期（assaultBy）= 旗子正在变色，盯着点的人看得见；
+           盲区里的确认期不可知，开成（所有权翻转）才广播。 */
+        foeCapping: fog.watched && (fog.capping || n.assaultBy === foe),
         assault: n.assaultBy === side,
         dist: mine.reduce((a, u) => a + Math.hypot(u.x - n.x, u.y - n.y), 0) / mine.length,
       };
@@ -3044,7 +3537,10 @@ var Simulation = {
     for (const t0 of threat) {
       const retake = t0.n.assaultBy && this.canRetakeInTime;
       const delay = 1.2;
-      const eligible = retake ? u => u.manualYaw === undefined && this.canRetakeInTime(u, t0.n, delay) : null;
+      const guard = this.notLastNonHeal(side);
+      const eligible = retake
+        ? u => u.manualYaw === undefined && this.canRetakeInTime(u, t0.n, delay) && guard(u)
+        : guard;
       const pick = this.pickOrderUnits(side, t0.i, 2, 'defend', eligible);
       if (!pick.length) continue;
       const seconds = retake ? t0.n.assaultUntil - this.t : 18;
@@ -3057,76 +3553,102 @@ var Simulation = {
       return;
     }
 
-    /* 2) 末盘落后：全员赌一个点（显式意图，不是把家送光） */
-    if (left < 40 && lead < 0) {
-      const c = st.filter(s => s.own !== side)
-        .sort((a, b) => this.nodeExpect(b, ctx) - this.nodeExpect(a, ctx))[0];
-      if (c) {
-        const pick = this.pickOrderUnits(side, c.i, mine.length, 'assault');
-        const o = this.enqueueOrder({ side, verb: 'assault', node: c.i,
-          units: pick.map(u => u.id), life: Math.max(12, Math.min(35, left)), delay: 0.8,
-          reason: '末盘落后 ' + Math.round(-lead) + ' 分，全力抢 ' + c.n.name });
-        this.finishThink(side, '全员抢 ' + c.n.name, c.i, 'assault',
-          '末盘落后 ' + Math.round(-lead) + ' 分，只剩 ' + Math.round(left) + ' 秒', o);
-        return;
+    /* 2) 点队命令（2026-12-07 用户拍板：编队先行）：使命队没令就补令。
+       拖住组拿住权重最高点拖对面大团（拿下转守也不走），抢点组拿次高点。
+       命令的受令对象是整支使命队，播报点名队号与构成。 */
+    const mis = (this.squadMission && this.squadMission[side]) || {};
+    const stq = this.raidFor ? this.raidFor(side) : null;
+    let squadIssued = null;
+    if (stq) {
+      for (const g of Object.keys(mis).map(Number).sort((a, b) => a - b)) {
+        const m = mis[g];
+        if (m.role !== 'hold' && m.role !== 'cap' && m.role !== 'home') continue;
+        const n = this.nodes[m.node];
+        if (!n) continue;
+        /* 开局抢旗期（中枢未定且 t<45）：不下点队钉人令——开局摆阵把
+           主力集中在中枢，使命制这时把人拆成 3~4 人的小队只会啃不动
+           （实测 30s 占点 1.0→0.0）。先集中抢旗，中枢拿下后使命令接管，
+           一队顺势转「拖住」。守家位不受此限——守家是本职，还负责
+           近点开旗（不派令就会被调度器吸去中枢，近点 10 秒没人）。 */
+        if (m.role !== 'home' && this.t < 45 && n.i === NODE_BS && n.owner !== side) continue;
+        const members = (stq.squads[g] || []).map(id => this.unitById(id))
+          .filter(u => u && !u.dead && !u.npc);
+        if (!members.length) continue;
+        if (members.some(u => this.orderActive(u))) continue;   // 队里还有人背着令
+        const verb = n.owner === side ? 'defend' : 'assault';
+        const life = m.role === 'home' ? 60 : 40;
+        /* 守家令即刻出发（delay 0.5）：近点开旗早 7 秒，首点节奏追平摆阵 */
+        const o = this.orderSquad(side, g, verb, m.node, life,
+          (m.role === 'hold' ? '拖住 ' : m.role === 'cap' ? '拿下 ' : '守家 ') + n.name,
+          m.role === 'home' ? 0.5 : undefined);
+        if (o) { squadIssued = { g, m, o, n }; break; }
       }
     }
-
-    /* 3) 主攻：只在「机会窗口」介入，其余时间把方向盘交还调度器。
-       100 局 A/B 证明：每 5~8 秒都把一批人钉在自己选的点上，
-       会锁死调度器最擅长的动态分兵（初版胜率 52%→27%、
-       开旗被打断 73.5→94.8 次/局）。老兵的价值是挑时机，
-       不是替下属走路。 */
-    const cand = st.filter(s => s.own !== side && !s.assault)
-      .map(s => ({ s, sc: this.nodeExpect(s, ctx) }))
-      .sort((a, b) => b.sc - a.sc);
-    const timing = ctx.respSoon > 0 && ctx.respSoon < 9;   // 敌方复活前趁减员
-    const softSpot = st.some(s => s.own !== side && s.foeIn === 0 && s.myIn >= 1);
-    const edge = st.some(s => s.own !== side && s.myIn > s.foeIn && s.myIn >= 2);
-    const opportunity = timing || softSpot || edge || lead < -150;
-    if (!opportunity) {
+    if (squadIssued) {
+      const CN = ['一', '二', '三', '四', '五', '六', '七', '八'];
+      this.finishThink(side, CN[squadIssued.g] + '队'
+        + (squadIssued.m.role === 'hold' ? '拖住 ' : squadIssued.m.role === 'cap' ? '拿下 ' : '守家 ')
+        + squadIssued.n.name,
+        squadIssued.m.node, 'squad', squadIssued.o.reason, squadIssued.o);
+    } else {
       const hold = st.filter(s => s.own === side).sort((a, b) => b.n.w - a.n.w)[0];
       this.finishThink(side, '稳住阵线，由战场调度自行推进',
-        hold ? hold.i : NODE_BS, 'hold',
-        '无明显机会窗口，不占用机动兵力', null);
-    } else if (cand.length) {
-      const prev = this.cmdIntent[side];
-      let target = cand[0];
-      if (prev && (prev.verb === 'assault' || prev.verb === 'steal')) {
-        const pc = cand.find(c => c.s.i === prev.node);
-        if (pc && (this.t < prev.minUntil || cand[0].sc < pc.sc * 1.15)) target = pc;
-      }
-      const s0 = target.s;
-      /* 短促的「箭头」：2~3 人、18 秒，打完立刻交还。
-         机会窗口本身只有几秒，钉太久就变成新的死蹲。 */
-      const want = (lead > 300 && this.t > 60) ? 2
-        : Math.min(3, Math.max(2, Math.round(mine.length * 0.2)));
-      const pick = this.pickOrderUnits(side, s0.i, want, 'assault');
-      if (pick.length) {
-        const why = (timing ? '距敌方复活 ' + Math.round(ctx.respSoon) + ' 秒、' : '')
-          + (softSpot ? '有无人防守的点、' : '')
-          + '圈内 ' + s0.myIn + ':' + s0.foeIn;
-        const o = this.maintainOrder({ side, verb: 'assault', node: s0.i,
-          units: pick.map(u => u.id), life: 18, reason: why }, want);
-        this.finishThink(side, '集中打 ' + s0.n.name, s0.i, 'assault', why, o);
+        hold ? hold.i : NODE_BS, 'hold', '使命队各有安排', null);
+    }
+
+    /* 3) 减员补员：使命队缺员 ≥2 → 从机动组调一人补位并播报 */
+    if (stq && !(stq.playerEdited && !this.delegate)) {
+      for (const g of Object.keys(mis).map(Number)) {
+        const m = mis[g];
+        if (m.role === 'home' || m.role === 'steal' || !m.n0) continue;
+        const cur = (stq.squads[g] || []).map(id => this.unitById(id))
+          .filter(u => u && !u.dead).length;
+        if (m.n0 - cur < 2) continue;
+        const cand = stq.squads.slice(4).flat().map(id => this.unitById(id))
+          .find(u => u && !u.dead && !this.orderActive(u)
+            && !(u.task != null && this.nodes[u.task] && this.isDefender(u, this.nodes[u.task])));
+        if (!cand) continue;
+        for (const arr of stq.squads) { const i = arr.indexOf(cand.id); if (i >= 0) arr.splice(i, 1); }
+        stq.squads[g].push(cand.id);
+        stq.where[cand.id] = g;
+        cand.squad = g;
+        m.n0 = (stq.squads[g] || []).length;
+        const CN2 = ['一', '二', '三', '四', '五', '六', '七', '八'];
+        this.pushReport('result', (side === 'p' ? '我方' : '敌方') + CN2[g] + '队减员，'
+          + ((CLASSES[cand.cls] || {}).name || '') + ' 从机动组补位',
+          { source: 'ai_commander', side, phase: 'regroup' });
+        break;
       }
     }
 
-    /* 4) 偷点：有空点且有潜行单位，另派 1 人（不占主攻兵力） */
+    /* 4) 偷点：潜行组使命优先（四队点队下令），没潜行组退化单人渗透 */
     const targetI = this.cmdIntent[side] ? this.cmdIntent[side].node : -1;
     const empty = st.filter(s => s.own !== side && s.foeIn === 0 && s.i !== targetI
       && this.t >= 10).sort((a, b) => b.n.w - a.n.w)[0];
     if (empty) {
       const already = this.orders.some(o => o.side === side && o.verb === 'steal'
         && o.node === empty.i && (o.status === 'active' || o.status === 'pending'));
-      const sneaks = already ? [] : this.units.filter(u => !u.dead && u.side === side
-        && this.stealthOf(u) && !this.orderActive(u) && u.state !== 'capture'
-        && !this.isDefender(u, this.nodes[u.task]));
-      if (sneaks.length) {
-        const u = sneaks[0];
-        this.enqueueOrder({ side, verb: 'steal', node: empty.i,
-          units: [u.id], life: 20, delay: 2.5,
-          reason: empty.n.name + ' 无人防守，潜行偷点' });
+      if (!already) {
+        const squadSneaks = stq && mis[3]
+          ? (stq.squads[3] || []).map(id => this.unitById(id))
+            .filter(u => u && !u.dead && !this.orderActive(u) && u.state !== 'capture')
+          : [];
+        if (squadSneaks.length) {
+          this.enqueueOrder({ side, verb: 'steal', node: empty.i,
+            units: squadSneaks.slice(0, 2).map(u => u.id), life: 24, delay: 2.5,
+            reason: empty.n.name + ' 无人防守，潜行组出动',
+            squadText: '四队潜行组' });
+        } else {
+          const sneaks = this.units.filter(u => !u.dead && u.side === side
+            && this.stealthOf(u) && !this.orderActive(u) && u.state !== 'capture'
+            && !this.isDefender(u, this.nodes[u.task]));
+          if (sneaks.length) {
+            const u = sneaks[0];
+            this.enqueueOrder({ side, verb: 'steal', node: empty.i,
+              units: [u.id], life: 20, delay: 2.5,
+              reason: empty.n.name + ' 无人防守，潜行偷点' });
+          }
+        }
       }
     }
 
@@ -3137,7 +3659,7 @@ var Simulation = {
       const own = st.filter(s => s.own === side).length;
       this.pushReport('brief', '态势：控 ' + own + '/5 点 · 比分 '
         + Math.floor(this.score[side]) + ':' + Math.floor(this.score[foe])
-        + ' · 存活 ' + mine.length + ' 人', { source: 'ai_commander', phase: 'brief' });
+        + ' · 存活 ' + mine.length + ' 人', { source: 'ai_commander', side, phase: 'brief' });
     }
   },
 
@@ -3147,6 +3669,10 @@ var Simulation = {
     if (!u || u.dead) return null;
     const o = this.orderActive(u) ? u.order : null;
     if (o) {
+      /* 集合阶段：虚线指向坡口集合点（终点目标不变，只是先等人） */
+      if (o.phase === 'rally' && o.rally)
+        return { x: o.rally.x, y: o.rally.y, r: 40, node: o.node,
+          verb: o.verb, ordered: true, flashAt: o.startAt, rally: true };
       const t = this.commandTargetOf(o.node);
       if (t) return { x: t.x, y: t.y, r: t.r, node: o.node,
         verb: o.verb, ordered: true, flashAt: o.startAt };
@@ -3971,12 +4497,13 @@ var Simulation = {
       const foe = this.foeNearby(u, FOOD_SAFE_R);
       /* 修改点（硬安全规则·喝水）：坐下之后条件仍然要持续成立 ——
          身上跳着 DoT、或脚下变成争夺热点，也立刻起身，已回的血保留。
-         指挥官改派岗位（开旗/支援/回防指令）同样立刻起身 —— 吃喝是
-         最低优先级的休闲动作，任何指令都无缝打断它。 */
+         命令打断改为 foodOrder 口径（用户拍板：命令途中血量低允许
+         吃完再走）：落座时记下当时的命令，同一条命令内喝完自动归队；
+         换了新命令（或命令结束）立刻起身，已回的血保留。 */
       if (foe || u.engaged > 0 || this.t - u.lastFightT < FOOD_DELAY
           || this.hasDot(u) || this.hotZone(u)
           || (u.foodTask !== undefined && u.task !== u.foodTask)
-          || this.orderBusy(u)) {          // 命令下达，吃喝立刻中断
+          || u.order !== (u.foodOrder ?? null)) {   // 换了新命令，吃喝立刻中断
         u.foodT = 0;
       } else if (u.hp >= u.maxHp) {
         u.foodT = 0;   // 吃满了：提前起身回岗位，别坐满 6 秒发呆
@@ -4191,7 +4718,7 @@ var Simulation = {
             this.shoot(u, tgt, { s: spike });
             return;
           }
-          if (tgt.rootT - this.t < 1.1) this.moveAway(u, dx, dy, dt, Math.max(kite, 1.1));
+          if (tgt.rootT - this.t < 1.1) this.moveAway(u, dx, dy, dt, kite);
           else this.driftBlast(u, tgt);
           return;
         }
@@ -4209,8 +4736,10 @@ var Simulation = {
           /* 贴脸先钉（新星在 CD 就先跑），再拉开距离 */
           if (controlKite && this.tryTactical(u, tgt, d)) return;
           /* 减速/定身标记给 rules 层 moveAway：速度差在手时横拉/绕圈才成立 */
+          /* 速度红线（2026-12-07 用户立规）：后撤一律基础速度 1.0，
+             不再给 control 专精开提速下限——风筝循环只能靠控制链拉开。 */
           u._kiteSlowed = tgt.slowT > this.t || tgt.rootT > this.t;
-          this.moveAway(u, dx, dy, dt, controlKite ? Math.max(kite, 1.1) : kite);
+          this.moveAway(u, dx, dy, dt, kite);
           this.driftBlast(u, tgt);
         } else {
           /* 跑不动：不再原地傻跑，站住用瞬发/控制反制。
@@ -4229,9 +4758,9 @@ var Simulation = {
       } else if (!u.castKind && kite >= 0.45 && wantRun) {
         // 打带跑：趁下一发冷却，退回射程边缘等机会
         u.panicFrames = 0;
-        u.kiting = true; u.kiteMode = 'run';
+        u.kiting = true;         u.kiteMode = 'run';
         u._kiteSlowed = tgt.slowT > this.t || tgt.rootT > this.t;
-        this.moveAway(u, dx, dy, dt, controlKite ? Math.max(kite, 1.1) : kite);
+        this.moveAway(u, dx, dy, dt, kite);
         this.driftBlast(u, tgt);
       } else {
         u.panicFrames = 0;
@@ -4359,9 +4888,11 @@ var Simulation = {
   },
 
   movementSpeed(u, base = u.speed) {
-    const wet = this.inWater(u.x, u.y);
-    const riding = !wet && u.mounted && u.mountTravel && this.canMountAt(u);
-    const ground = u.role && !u.npc && !wet ? FOOT_SPEED : 1;
+    /* 浅水不减速（用户拍板 2026-12-07）：无论步行还是骑乘，浅水（可涉
+       的水）与陆地同速；只有深水才减速（此时骑乘已被迫下马）。 */
+    const deep = this.deepWaterAt(u);
+    const riding = !deep && u.mounted && u.mountTravel && this.canMountAt(u);
+    const ground = u.role && !u.npc && !deep ? FOOT_SPEED : 1;
     /* 旅行形态 / 扛旗豹疾奔共用一个乘区，取 max 不叠乘：
        疾奔（拾旗后 4s，+50%）期间不进入旅行形态判定，两者互不叠加。
        接战/刚挨打（2s 内，与旅行形态同口径）都会打断形态流转 ——

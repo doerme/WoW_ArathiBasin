@@ -21,7 +21,10 @@ var CRATE_RESPAWN = 24;
 function walkingSpeedFactor(unit, dx, dy, layer) {
   const { x, y } = unit;
   if (ArathiMap.inWater(x, y)) {
-    // 共用移速在水中跳过了步行系数，游泳仍以步行速度为基准。
+    /* 深浅水分工（用户拍板 2026-12-07）：浅水（能骑马趟的）不减速，
+       步行/骑乘都按陆地口径全速；只有深水（骑乘已被迫下马）才吃
+       水中减速——步行系数 + 涉水代价照旧。 */
+    if (!ArathiMap.deepWaterAt(x, y)) return 1;
     const footSpeed = unit.role && !unit.npc ? FOOT_SPEED : 1;
     return footSpeed / ARATHI_WATER_COST;
   }
@@ -199,6 +202,9 @@ var ArathiRules = {
   battlefield: 'arathi',
   field: ArathiMap.field,
   supportsPlayerCommand: true,
+  /* 使命制战术编组（2026-12-07 用户拍板）：编队先行、命令点队、接警快响应。
+     峡谷/霜狼暂不开（用户拍板：先跑通阿拉希）。 */
+  tacticalSquads: true,
   defaultTarget: 2000,
   defaultTime: 200,
   defaultRespawn: RESPAWN_WAVE,
@@ -208,6 +214,8 @@ var ArathiRules = {
   startingScore(opts) { return opts.headP || 0; },
   home(side) { return ArathiMap.bases[side]; },
   inWater: ArathiMap.inWater,
+  deepWaterAt: u => ArathiMap.deepWaterAt(u.x, u.y),
+  canStandAt: (x, y) => ArathiMap.canStand(x, y),
   waterDepthAt: ArathiMap.waterDepthAt,
   layerAt: ArathiMap.layerAt,
   elevationAt: ArathiMap.elevationAt,
@@ -272,7 +280,9 @@ var ArathiRules = {
     const landing = knockback && step.downhill ? ArathiMap.dropLanding(unit.x, unit.y, x, y) : null;
     unit.x = (landing || step).x;
     unit.y = (landing || step).y;
-    if ((unit.mounted || unit.mountCastUntil) && ArathiMap.inWater(unit.x, unit.y)) this.dismount(unit);
+    /* 深水才被迫下马（用户拍板）：浅水骑马趟水，进深水（河道中央）
+       才落马。召唤/上马的浅水放开走 canMountAt 深水口径。 */
+    if ((unit.mounted || unit.mountCastUntil) && ArathiMap.deepWaterAt(unit.x, unit.y)) this.dismount(unit);
     unit.h = ArathiMap.layerAt(unit.x, unit.y);
     unit.arathiDetour = null;
   },
@@ -347,20 +357,29 @@ var ArathiRules = {
     for (const u of this.units) if (!u.dead && u.side === side) all.push(u);
     if (!all.length) return;
 
-    const st = this.nodes.map(n => ({
+    /* 迷雾（2026-12-07 拍板）：敌情只认己方视野覆盖到的。
+       己方点没眼睛按 0（有守军自然看得见；盲区=空点，敌人开成才会
+       通过所有权翻转广播过来）；敌方点没眼睛按 1 中性先验打分，
+       避免「专挑黑箱冲」。潜行已并入 computeVisibility 的察觉判定。 */
+    const fogs = this.nodes.map(n => this.fogFoesAt(side, n));
+    const st = this.nodes.map((n, k) => {
+      const fog = fogs[k];
+      return {
       i: n.i, n,
       own: n.owner,
       myIn: side === 'p' ? n.pIn : n.eIn,
-      // 潜行的人对敌方「看不见」：不算进回防人数，也不暴露开旗进度
-      foeIn: Math.max(0, side === 'p' ? n.eIn - n.eHidden : n.pIn - n.pHidden),
+      foeIn: fog.watched ? fog.foeIn : (n.owner === side ? 0 : 1),
+      watched: fog.watched,
       capping: (side === 'p' ? n.capP : n.capE) > 0,
-      foeCapping: (side === 'p' ? n.capE : n.capP) > 0,
+      /* 确认期 = 旗子变色，盯着点的人看得见；盲区不可知，开成才广播 */
+      foeCapping: fog.watched && (fog.capping || n.assaultBy === foe),
       retakers: n.owner === side && n.assaultBy === foe
         ? new Set(all.filter(u => u.manualYaw === undefined && this.canRetakeInTime(u, n))) : null,
       frac: n.capT / n.capNeed,
       alarm: n.alarm[side] > this.t,
       alarmN: n.alarmN[side],
-    }));
+      };
+    });
 
     /* 正在开旗和正在进岛的单位留在当前岗位。确认期由来得及的原守方回防，
        突袭方留人护旗。 */
@@ -1032,6 +1051,23 @@ var ArathiRules = {
     const tgt = this.pickEnemy(u);
     u.tgt = tgt;
     if (tgt) this.dismount(u);
+    /* 集合再进攻（用户拍板）：背多人进攻令的人先去坡口集合点等大部队，
+       人齐（命令侧全员到位或 12s 超时转 phase='go'）才扑向目标。
+       路上遇敌照打（tgt 已选），打完继续集合；到位后站桩待命。
+       被集火/掉血触发反射的走生存反射层，不在这里拦。 */
+    const ord = this.orderActive(u) ? u.order : null;
+    if (ord && ord.phase === 'rally' && ord.rally) {
+      const dr = dist(u.x, u.y, ord.rally.x, ord.rally.y);
+      if (dr > 70) {
+        u.state = 'move';
+        this.moveTo(u, ord.rally.x, ord.rally.y, dt, 1);
+        return;
+      }
+      if (tgt) { this.fightUnit(u, tgt, dt, n); return; }
+      u.state = 'idle';
+      u.moving = false;
+      return;
+    }
     // 守护德铁鬃：交战中怒气够就叠一层，不打断正常战斗/开旗流程
     this.tryFur(u);
     /* 站在待开的旗圈里被骚扰时怎么办，由性格决定（TRAITS.cap）：
@@ -1174,15 +1210,21 @@ var ArathiRules = {
        ⑤ 没有紧急指挥任务（hotZone 里的任务点被突袭/敌方开旗判定）
        ②不满足时改为向安全区域撤退（下面 foeNearby 分支），不是原地坐下。
        勇猛性格的门槛再砍半 —— 机动进攻型极少坐下，优先保持走位待命。
-       受指挥命令约束的单位（orderBusy）不坐：任务没交回不吃饭。 */
+       受指挥命令约束的单位（orderBusy）默认不坐；但命令高于一切不等于
+       硬扛到死（用户拍板）：血量 <45% 时照样允许找安全窗口坐下吃喝
+       回血再赶路——食物窗口 foodOrder 记住当前命令，吃喝完自动归队，
+       期间新命令/敌人照常打断。 */
     const foodGate = (TRAITS[u.trait].foodAt || 0.4) * (u.trait === 'brave' ? 0.5 : 1);
-    /* 守点人血不满就补满：站在自家旗下等敌人，带 60% 血守旗等于白送
-       第一波伤害。无敌情时守军门槛提到 92% —— 差一口也坐下来吃满再站；
-       机动部队维持性格阈值不变（勇猛 15% 极限压血是故意的）。 */
+    /* 守点人吃满（用户拍板 2026-12-07）：守在自家据点且无敌情时，血不满
+       就坐、一直吃到满——守点令要求的是守住这个点，在点上吃喝不算离岗，
+       不受 orderBusy 的 45% 放行线限制（之前守点令整局常驻，把守军吃喝
+       门槛压到 45%，等于血不满不吃）。机动部队维持性格阈值不变
+       （勇猛 15% 极限压血是故意的）。 */
     const homeNode = this.nodes[u.task];
     const guarding = homeNode && homeNode.owner === u.side && !this.hotZone(u);
-    const gate = guarding ? Math.max(foodGate, 0.92) : foodGate;
-    if (!this.orderBusy(u) && u.hp < u.maxHp * gate
+    const gate = guarding ? 1 : foodGate;
+    const orderEat = this.orderBusy(u) && (guarding || u.hp < u.maxHp * 0.45);
+    if ((!this.orderBusy(u) || orderEat) && u.hp < u.maxHp * gate
         && this.t >= u.foodCd && u.engaged <= 0
         && this.t - u.lastFightT >= FOOD_DELAY
         && !ArathiMap.inWater(u.x, u.y)
@@ -1220,6 +1262,7 @@ var ArathiRules = {
         u.foodCd = this.t + FOOD_TIME + FOOD_CD;
         u.state = 'food';
         u.foodTask = u.task;   // 落座时记住岗位：指挥官改派就得起身
+        u.foodOrder = u.order; // 落座时记住命令：同一条命令内允许喝完归队，换命令即起身
         u.foodSpot = null;
         this.stat.food++;
         this.fx.push({ kind: 'food', x: u.x, y: u.y - 14, t: 0, side: u.side });
@@ -2342,7 +2385,8 @@ var ArathiRules = {
       // 抵墙时舍入误差可能产生极小位移，视作未移动，让寻路开始绕墙。
       if (moved <= 1e-6) return false;
       u.x = x; u.y = y;
-      if ((u.mounted || u.mountCastUntil) && ArathiMap.inWater(x, y)) this.dismount(u);
+      // 深水才被迫下马（用户拍板）：浅水骑马趟水，进深水才落马
+      if ((u.mounted || u.mountCastUntil) && ArathiMap.deepWaterAt(x, y)) this.dismount(u);
       u.moving = true;
       u.walk = (u.walk || 0) + moved / 24;
       return true;
@@ -2781,6 +2825,8 @@ var ArathiRules = {
         if (this.t - n.alarmAt[side] > 6) {
           n.alarmAt[side] = this.t;
           this.pushEvent((side === 'p' ? '联盟' : '部落') + '求援 · ' + n.name + '告急');
+          /* 接警快响应：守军拉响警报，指挥官马上抽人回防（用户拍板） */
+          this.commanderReact(side, n.i, seen);
         }
       } else {
         n.alarmN[side] = 0;
@@ -2832,7 +2878,8 @@ var ArathiRules = {
         n.assaultBy = null; n.assaultUntil = 0;
         n.capAt = this.t;
         this.allocTimer = 0;
-        this.pushEvent((n.owner === 'p' ? '联盟' : '部落') + '完全占领 · ' + n.name);
+        this.pushEvent((n.owner === 'p' ? '联盟' : '部落') + '完全占领 · ' + n.name,
+          this.SIDE_COLOR[n.owner]);
       }
 
       for (const u of this.units) {
@@ -2935,7 +2982,8 @@ var ArathiRules = {
     if (n.owner === side) {
       n.assaultBy = null; n.assaultUntil = 0;
       n.lockT = 1.6;
-      this.pushEvent((side === 'p' ? '联盟' : '部落') + '成功反夺 · ' + n.name);
+      this.pushEvent((side === 'p' ? '联盟' : '部落') + '成功反夺 · ' + n.name,
+        this.SIDE_COLOR[side]);
     } else {
       n.assaultBy = side;
       n.assaultUntil = this.t + this.assaultWindow;
@@ -2944,7 +2992,7 @@ var ArathiRules = {
         this.cmdThinkT[n.owner] = this.t;
       }
       this.pushEvent((side === 'p' ? '联盟' : '部落') + '率先开旗 · ' + n.name
-        + '，' + this.assaultWindow + ' 秒内守住才算数');
+        + '，' + this.assaultWindow + ' 秒内守住才算数', this.SIDE_COLOR[side]);
     }
   },
 
