@@ -49,20 +49,20 @@ var RAID_VERBS = [
 /* 魔兽世界职业色（按职业归色，专精变体统一用本职业标准色）。
    团队框架头像背景按这张表着色，和 WoW 团队框架一致。 */
 var RAID_CLASS_COLORS = {
-  warrior: '#C69B6D', pwar: '#C69B6D',
-  paladin: '#F48CBA', hpal: '#F48CBA', retpal: '#F48CBA',
+  warrior: '#C69B6D', pwar: '#C69B6D', fwar: '#C69B6D',
+  paladin: '#F48CBA', hpal: '#F48CBA', retpal: '#F48CBA', ppal: '#F48CBA',
   hunter: '#AAD372', markhunter: '#AAD372', survhunter: '#AAD372', bmhunter: '#AAD372',
-  rogue: '#FFF468', assassin: '#FFF468', subtlety: '#FFF468',
-  priest: '#FFFFFF', discpriest: '#FFFFFF', shadowpriest: '#FFFFFF',
+  rogue: '#FFF468', assassin: '#FFF468', subtlety: '#FFF468', outlaw: '#FFF468',
+  priest: '#FFFFFF', discpriest: '#FFFFFF', shadowpriest: '#FFFFFF', hpriest: '#FFFFFF',
   shaman: '#0070DD', rstsham: '#0070DD', elsham: '#0070DD', ensham: '#0070DD',
-  mage: '#3FC7EB', firemage: '#3FC7EB', frostmage: '#3FC7EB',
-  warlock: '#8788EE', affwarlock: '#8788EE', deswarlock: '#8788EE',
-  monk: '#00FF98', wwmonk: '#00FF98', mwmonk: '#00FF98',
+  mage: '#3FC7EB', firemage: '#3FC7EB', frostmage: '#3FC7EB', amage: '#3FC7EB',
+  warlock: '#8788EE', affwarlock: '#8788EE', deswarlock: '#8788EE', demwarlock: '#8788EE',
+  monk: '#00FF98', wwmonk: '#00FF98', mwmonk: '#00FF98', bmonk: '#00FF98',
   druid: '#FF7C0A', gdruid: '#FF7C0A', fdruid: '#FF7C0A',
   rdruid: '#FF7C0A', bdruid: '#FF7C0A',
-  dk: '#C41E3A', fdk: '#C41E3A', bdk: '#C41E3A',
+  dk: '#C41E3A', fdk: '#C41E3A', bdk: '#C41E3A', udk: '#C41E3A',
   dh: '#A330C9', havoc: '#A330C9', vengeance: '#A330C9',
-  evoker: '#33937F', devastation: '#33937F', preservation: '#33937F',
+  evoker: '#33937F', devastation: '#33937F', preservation: '#33937F', augvoker: '#33937F',
 };
 var characterControls;
 var training;
