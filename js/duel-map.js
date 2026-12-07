@@ -12,7 +12,7 @@ export const duelField = { w: 900, h: 900 };
 export const arenaCenter = { x: 450, y: 450 };
 export const arenaRadius = 400;         // 场地盘边界（视觉碗沿 + 行走硬边界）
 export const duelRing = 240;            // 决斗判负圈：80 码
-export const ringCountdown = 5;         // 出圈读秒（秒）
+export const ringCountdown = 20;        // 出圈读秒（秒，2026-12-07 拍板 5→20）
 export const spawnOffset = 120;         // 出生点距中心（40 码，近战接敌前先走一小段）
 export const groundHeight = 6;          // 盘面抬升，纯视觉
 

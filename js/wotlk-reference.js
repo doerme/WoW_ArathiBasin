@@ -90,8 +90,8 @@ export const wotlkSpells = {
     "闪现": { spellId: 1953, castMs: 0, rangeYards: [0, 0] },
     "寒冰箭": { spellId: 42842, castMs: 3000, rangeYards: [0, 30] },
     "冰枪术": { spellId: 42914, castMs: 0, rangeYards: [0, 30] },
-    "寒冰屏障": { spellId: 45438, castMs: 0, rangeYards: [0, 0] },
-    "冰霜新星": { spellId: 42917, castMs: 0, rangeYards: [0, 0], procFlags: 664232 },
+    "玄冰壁垒": { spellId: 45438, castMs: 0, rangeYards: [0, 0] },
+    "霜闪": { spellId: 42917, castMs: 0, rangeYards: [0, 0], procFlags: 664232 },
   },
   "术士": {
     "腐蚀术": { spellId: 47813, castMs: 0, rangeYards: [0, 30] },

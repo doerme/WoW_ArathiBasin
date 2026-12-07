@@ -18,6 +18,9 @@ import {
 
 const TEAM_NAMES = { p: '蓝方', e: '红方' };
 
+/* 风筝候选角（相对背向向量，弧度）：横向/绕圈 → 斜后 → 纯背向垫底 */
+const ANG_KITE = [1.2, -1.2, 1.8, -1.8, 0.6, -0.6, 2.4, -2.4, 0.35, -0.35, 0];
+
 /* CLASSES 是 sim 打包脚本里的 var（浏览器全局），ESM 模块读不到——
    由 duel-mode.js 构建打包时传入 */
 export function createDuelRules(CLASSES) {
@@ -149,27 +152,34 @@ export function createDuelRules(CLASSES) {
       this.goTo(unit, goal, dt, 1);
     },
 
-    /* 后撤：全向逃逸扫描（对齐 canyon.moveAway 思路，按决斗圈几何评分）。
-       直退 → 斜后 → 横移 → 大角度内切，挑「移动后离追兵最远且不出圈」
-       的方向。旧版撞到 0.90×圈就切线绕圈——圆弧跑不过直线弦（追兵切
-       内圈走捷径），距离永远锁死，风筝结构性失效；新版出圈方向直接
-       淘汰、转向内旋拉开，追兵被迫掉头，1.25 倍速优势才兑现。 */
+    /* 位移技能落点圈感（霜闪等瞬移）：AI 决斗者不许被一步位移送出判负圈。
+       径向夹回 0.85×duelRing —— 比风筝 0.94 更保守，落点贴沿下一步还能内旋。 */
+    clampDisplace(x, y, floor) {
+      const d = distFromCenter(x, y);
+      if (d <= duelRing * 0.85) return { x, y, floor };
+      const k = (duelRing * 0.85) / d;
+      return { x: arenaCenter.x + (x - arenaCenter.x) * k,
+        y: arenaCenter.y + (y - arenaCenter.y) * k, floor };
+    },
+
+    /* 后撤风筝（2026-12-07 v3 实验回滚定版）：横拉/绕圈评分实测 0/10 翻车
+       （纯横跑在直线追击下距离以敌速缩短，冰法全程贴脸零出手）、减速门
+       控制版 4/10，均不如「离追兵最远」基线 9/10——决斗 1v1 无减速时
+       背向守恒距离就是几何最优，风筝循环靠 CC 链（新星/结界/雪暴）给
+       的速度差窗口读条，不靠跑位方向。横拉语义保留给团战（减速链常驻）。 */
     moveAway(unit, dx, dy, dt, kite) {
       const length = Math.hypot(dx, dy) || 1;
       const ux = -dx / length, uy = -dy / length;   // 「远离追兵」单位向量
-      const mul = unit.controlKiter ? 1.25 : 0.80 + 0.18 * kite;
+      const mul = 0.80 + 0.18 * kite;
       const step = this.movementSpeed(unit) * dt * 6;
       const LIMIT = duelRing * 0.94;
       const foeX = unit.x + dx, foeY = unit.y + dy;
-      const ANG = [0, 0.5, -0.5, 1.0, -1.0, 1.5, -1.5, 2.2, -2.2];
       let best = null, bs = -1e9, bestA = 0;
-      for (const a of ANG) {
+      for (const a of ANG_KITE) {
         const ca = Math.cos(a), sa = Math.sin(a);
         const gx = unit.x + (ux * ca - uy * sa) * step;
         const gy = unit.y + (ux * sa + uy * ca) * step;
         if (distFromCenter(gx, gy) > LIMIT) continue;   // 判负圈方向不要
-        /* 同分偏置：延续上一帧选中的角度——±对称角度评分近似打平时
-           会每帧翻转方向，净位移归零（南北锯齿抖动）。 */
         const score = Math.hypot(gx - foeX, gy - foeY) + (a === unit._kiteAng ? 1.5 : 0);
         if (score > bs) { bs = score; best = { x: gx, y: gy, floor: unit.floor }; bestA = a; }
       }
@@ -186,10 +196,9 @@ export function createDuelRules(CLASSES) {
       unit.face = dx >= 0 ? 1 : -1;
     },
 
-    movePet(pet) {
-      /* 决斗场小，宠物贴主人即可 */
-      if (pet.anchor && !pet.anchor.dead) this.goTo(pet, pet.anchor, 0.016, 1);
-    },
+    /* 宠物跟随用 sim 基类默认 movePet（沙盘 updatePets 已算好跟随步进，
+       直接落位即可）。旧覆写签名错误（只收 pet、引用不存在的 pet.anchor），
+       导致决斗图兽王猎/邪DK 宠物全程钉在出生点——2026-12-07 修复删除。 */
 
     /* ---------- 决斗 AI ---------- */
 
@@ -199,6 +208,33 @@ export function createDuelRules(CLASSES) {
       if (!foe) { unit.state = 'idle'; unit.tgt = null; return; }
       unit.tgt = foe;
       const d = this.distanceBetween(unit, foe);
+      /* 潜行先手纪律（2026-12-07 用户拍板「开局即潜行」）：潜行中不破潜
+         输出——压潜行移速（movementSpeed 自动乘 sd.speed）接近，贴到偷袭
+         距离才先手：有潜行战术技（偷袭/突袭）先开控，否则推进到挥剑圈
+         让第一击吃先手加成（melee() 先算 opening 再破潜，时序已对）。 */
+      if (unit.stealth && this.stealthOf(unit)) {
+        const tc = (CLASSES[unit.cls].skills || {}).tactical;
+        /* 有偷袭技（stealthHold，射程 20 码=60px）先进偷袭距离开控 */
+        if (tc && tc.stealthHold && this.t >= unit.tacCd && d <= 60) {
+          this.castTactical(unit, foe, tc);
+          unit.tacCd = this.t + tc.cd;
+          return;
+        }
+        /* 其余情况潜行接近到挥剑圈沿（≈46px）——首帧 melee 破潜吃先手 */
+        if (d > 46) { this.goTo(unit, foe, dt, 1); return; }
+      }
+      /* 对手潜行中且未被察觉：不能硬锁（那是透视）。走向最后目击点，
+         没有目击记忆就回圈心扫；察觉判定在 updateStealth（5 码内
+         45%/0.5s），被察觉（seenBy 置位）后恢复正常锁定。 */
+      const foeSeen = !foe.stealth || (foe.seenBy && foe.seenBy[unit.id] > this.t);
+      if (!foeSeen) {
+        unit.tgt = null;
+        const mem = unit._lastFoeSeen;
+        const goal = (mem && this.t - mem.t < 4) ? mem : arenaCenter;
+        this.goTo(unit, goal, dt, 1);
+        return;
+      }
+      unit._lastFoeSeen = { x: foe.x, y: foe.y, t: this.t };
       /* 防风筝误判：对手冲锋/闪现把距离瞬间拉近（>20px/帧）时，
          重置 sim 侧贴脸恐慌的帧计数——不然 panicD0 锚点把「被冲脸」
          记成「跑不动」，control 专精（冰法）会被误判进 counter 站桩，
@@ -216,7 +252,7 @@ export function createDuelRules(CLASSES) {
         this.driftBlast(unit, foe);
         return;
       }
-      if (unit.cd <= 0) {
+      if (unit.cd <= 0 && !unit.stealth) {
         if (this.trySurvival(unit, foe, d)) return;
         if (!this.healerKiteOrHeal(unit, dt) && this.castHeal(unit)) return;
       }

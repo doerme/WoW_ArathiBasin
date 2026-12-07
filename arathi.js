@@ -1183,6 +1183,18 @@ var ArathiRules = {
   /* 追人：贴身就直着上，隔着水或者隔着层就老实绕 */
   chase(u, tgt, d, dt) {
     const n = this.nodes[u.task];
+    /* 缰绳阻尼（2026-12-07 用户拍板 B，v2 修正）：拽回后 1.8s 追击冷却。
+       旧版「追 → 撞缰绳拽回 → 下帧又追 → 又拽回」逐帧往返，桥头窄道
+       上表现为一群人原地蹦迪。v2：冷却只在「敌人够不着我」时成立——
+       敌人贴脸（< 射程）还拽人回家，等于把侧背暴露给追兵，冷却一结束
+       继续追拽循环；贴脸时中断冷却就地接战。 */
+    if (n && this.t < (u.leashHoldT || 0)) {
+      if (d < u.range) { u.leashHoldT = 0; }
+      else {
+        this.moveTo(u, n.x, n.y, dt, 1);
+        return;
+      }
+    }
     /* 指挥命令缰绳：受令单位（且已过 2 秒生存反射）不许被风筝拉出任务区，
        追击目标一旦跑离命令目标点太远，直接归队继续执行任务。
        生存反射窗口（orderReflexT 内 orderBusy=false）也算受令：
@@ -1192,6 +1204,7 @@ var ArathiRules = {
       const lim = n.r * (st ? st.leash : 1.9);
       if (dist(tgt.x, tgt.y, n.x, n.y) > lim
           || dist(u.x, u.y, n.x, n.y) > lim * 1.5) {
+        u.leashHoldT = this.t + 1.8;
         this.moveTo(u, n.x, n.y, dt, 1);
         return;
       }
@@ -1200,6 +1213,7 @@ var ArathiRules = {
        出了 n.r*2.4 就松手回旗，把人交给机动部队。 */
     if (n && n.owner === u.side && u.task === n.i && NODE_DEF[n.id]
         && dist(tgt.x, tgt.y, n.x, n.y) > n.r * 2.4) {
+      u.leashHoldT = this.t + 1.8;
       this.moveTo(u, n.x, n.y, dt, 1);
       return;
     }
@@ -1207,11 +1221,18 @@ var ArathiRules = {
     // 追到岛边（桥口/沙滩口）为止，再远就回旗守着。
     if (n && u.task === NODE_BS && n.owner === u.side
         && dist(tgt.x, tgt.y, n.x, n.y) > 230 * ARATHI_SCALE) {
+      u.leashHoldT = this.t + 1.8;
       this.moveTo(u, n.x, n.y, dt, 1);
       return;
     }
-    // 贴身才免导航直冲；只要有一方踩在水里就老实走导航，别跟着人一头扎进湖里
-    const noNav = d < 70 && !ArathiMap.inWater(u.x, u.y) && !ArathiMap.inWater(tgt.x, tgt.y);
+    // 贴身才免导航直冲；只要有一方踩在水里就老实走导航，别跟着人一头扎进湖里。
+    // 滞回（2026-12-07 桥头蹦迪修复）：70px 硬阈值上距离抖动（74↔76↔70）
+    // 会让「直冲/绕行」逐帧交替，nav 路径点南北反向横跳——进入直冲后
+    // 拉开到 95px 才退出，决策方向不再翻转。
+    const noNavHold = this.t < (u.noNavUntil || 0);
+    const noNav = (d < 70 || (noNavHold && d < 95))
+      && !ArathiMap.inWater(u.x, u.y) && !ArathiMap.inWater(tgt.x, tgt.y);
+    if (d < 70) u.noNavUntil = this.t + 3;
     this.moveTo(u, tgt.x, tgt.y, dt, 1, noNav);
   },
 
@@ -1606,6 +1627,28 @@ var ArathiRules = {
       if (d <= 100 && d < dd && !this.isHidden(o, u) && this.canHit(u, o)) { dd = d; duck = o; }
     }
     if (duck) return duck;
+
+    /* 目标粘性提前（2026-12-07 桥头蹦迪修复）：旧版粘性判定在函数尾部
+       且只认 96px——目标距离在阈值上下抖动 / 视野敌人数在 BLOB_SIZE
+       上下抖动时，「视野交战重评分」和「尾部粘性」两套逻辑交替接管，
+       两套答案不同（例如 A 近战 77px vs B 治疗 134px），目标每 0.5s
+       翻转、nav 路径点南北反向横跳=桥头蹦迪。现在：170px 内能打到
+       就死咬现目标，只有嘲讽/开旗手/旗被打/还手这些更高优先级分支
+       才能抢走。盗贼除外（他要逐帧挑后排）。 */
+    {
+      const tc = u.tgt && !u.tgt.dead ? (CLASSES[u.tgt.cls] || {}) : null;
+      const huntBack = !!this.stealthOf(u) && u.tgt && !u.tgt.dead && u.tgt.role === 'melee'
+        && !(tc.skills && tc.skills.heal);
+      if (!huntBack && u.tgt && !u.tgt.dead && this.t >= (u.tgt.feignT || 0)
+          && !(this.t < (u.dropT || 0) && u.dropId === u.tgt.id)
+          && !this.isHidden(u.tgt, u) && this.canHit(u, u.tgt)) {
+        const d = Math.hypot(u.tgt.x - u.x, u.tgt.y - u.y);
+        const n0 = this.nodes[u.task] || this.nodes[NODE_BS];
+        const dn = Math.hypot(u.tgt.x - n0.x, u.tgt.y - n0.y);
+        const shooter = this.t < u.revengeT && u.tgt.id === u.lastHitId;
+        if (d < 170 && dn < (shooter ? 380 : 300)) return u.tgt;
+      }
+    }
 
     /* 修改点（硬安全规则·视野交战）：赶路/守位途中撞见敌人不许擦肩而过。
        先扫视野，再区分两种情况：
@@ -2111,12 +2154,50 @@ var ArathiRules = {
     let gx = tx, gy = ty, dropOK = false;
     if (!noNav) {
       const c = u.nav;
-      if (c && Math.abs(c.tx - tx) < 26 && Math.abs(c.ty - ty) < 26 && this.t - c.t < 0.9) {
+      /* 缓存强化（2026-12-07 桥头蹦迪修复）：追击中目标每帧移动，旧阈值
+         （26px/0.9s）导致高频重算 navTo——引桥分支的 goal 会随「目标跨过
+         湖心中线」翻转（先上岛 vs 本桥上岸），路径点南北反向横跳，桥头
+         一群人蹦迪。放宽到 64px/1.4s：追击小位移不重算，路径点走完这段
+         再换，决策周期内导航方向稳定。
+         v2（坐骑测试回归修复）：放宽只给交战单位——纯任务赶路时缓存
+         挂 1.4s，岸线拐角处拿旧路径点冲过头（e 侧湖岸 30.6s→33.4s
+         超测试预算），赶路恢复旧阈值旧行为。 */
+      const combatNav = u.tgt && !u.tgt.dead;
+      const navTol = combatNav ? 64 : 26;
+      const navTtl = combatNav ? 1.4 : 0.9;
+      if (c && Math.abs(c.tx - tx) < navTol && Math.abs(c.ty - ty) < navTol && this.t - c.t < navTtl) {
         gx = c.gx; gy = c.gy; dropOK = !!c.drop;
       } else {
         const r = this.navTo(u, tx, ty);
         gx = r.x; gy = r.y; dropOK = !!r.drop;
         u.nav = { tx, ty, gx, gy, drop: dropOK, t: this.t };
+      }
+    }
+
+    /* 掉头阻尼（2026-12-07 桥头蹦迪）：任务导航/blob 绕行/据点绕行/
+       岸线目标等多个移动源竞争时，路径目标每 0.5s 换向（实测东北↔
+       西南↔北 8 秒绕圈回原点），单位原地蹦迪。规则：与上一移动方向
+       夹角 >120°（点积 < -0.5×距离）视为大掉头——冻结 0.7s 沿旧方向
+       继续（30px 虚拟点），让掉头有惯性；小调整不受影响；手动不阻尼。
+       v2（2026-12-07 坐骑测试回归修复）：阻尼只对交战/追击中（有活目标）
+       生效——纯任务赶路的岸线大转弯是合法路线，冻结反而拖慢行程
+       （e 侧湖岸绕行 30.6s→33.4s 超出 30s 测试预算）。 */
+    {
+      const ndx = gx - u.x, ndy = gy - u.y;
+      const nlen = Math.hypot(ndx, ndy);
+      const inCombat = u.tgt && !u.tgt.dead;
+      if (!manual && inCombat && nlen > 3) {
+        const frozen = this.t < (u.turnUntil || 0) && u.turnG;
+        if (frozen) {
+          gx = u.turnG.x; gy = u.turnG.y;
+          if (this.t + dt >= u.turnUntil) u.mvDx = undefined;   // 解冻：接受下一次请求
+        } else if (u.mvDx !== undefined && (ndx * u.mvDx + ndy * u.mvDy) < -0.5 * nlen) {
+          u.turnUntil = this.t + 0.7;
+          u.turnG = { x: u.x + u.mvDx * 30, y: u.y + u.mvDy * 30 };
+          gx = u.turnG.x; gy = u.turnG.y;
+        } else {
+          u.mvDx = ndx / nlen; u.mvDy = ndy / nlen;
+        }
       }
     }
 
@@ -2241,20 +2322,23 @@ var ArathiRules = {
       u.face = dx >= 0 ? 1 : -1;
     };
 
-    /* 1) 正后方 54px 内全是同层干地 —— 直接退。绝大部分后撤走这条。 */
-    let clear = true;
-    for (const a of [0, 0.5, -0.5]) {
+    /* 1) 逐角试走（2026-12-07 拍板 v3 几何修正）：敌人被减速/定身（速度差
+       在手）时横向/绕圈优先——纯横跑在直线追击下距离以敌速缩短（实测
+       翻车教训）；无减速时斜后为主、背向兜底。第一个 54px 走通的方向出发。 */
+    const ANGS = u._kiteSlowed ? [1.2, -1.2, 0.6, -0.6, 1.8, -1.8, 0]
+      : [0.6, -0.6, 1.2, -1.2, 0, 1.8, -1.8];
+    for (const a of ANGS) {
       const ca = Math.cos(a), sa = Math.sin(a);
       const vx = ux * ca - uy * sa, vy = ux * sa + uy * ca;
+      let ok = true;
       for (let s = 20; s <= 54; s += 17) {
         const px = u.x + vx * s, py = u.y + vy * s;
-        if (px < 34 || px > this.field.w - 34 || py < 34 || py > this.field.h - 34) { clear = false; break; }
-        if (this.traceGround(u.x, u.y, px, py).block) { clear = false; break; }
-        if (!wet && ArathiMap.inWater(px, py)) { clear = false; break; }
+        if (px < 34 || px > this.field.w - 34 || py < 34 || py > this.field.h - 34) { ok = false; break; }
+        if (this.traceGround(u.x, u.y, px, py).block) { ok = false; break; }
+        if (!wet && ArathiMap.inWater(px, py)) { ok = false; break; }
       }
-      if (!clear) break;
+      if (ok) { go(vx, vy, a); return; }
     }
-    if (clear) { go(ux, uy, 0); return; }
 
     /* 2) 退路被挡 + 快死了 + 敌人贴脸：找一片能踩到的水扑进去。
        这里不套 canDive —— 那是给「跳崖落水」用的，要求血量 55% 以上；
@@ -2303,8 +2387,25 @@ var ArathiRules = {
     }
     if (best) { go(best.vx, best.vy, best.a); return; }
 
-    /* 四面都堵死（缩在崖角里）：朝最宽敞的方向迈一步。
-       24px 内找不到出路就退到 6px —— 走一小步也好过杵着。 */
+    /* 全堵死（桥面被围/崖角，2026-12-07 用户拍板 C，v2 修正）：原地蹭
+       治标不治本——敌人还在脸上，下一帧又堵死，表现为原地蹦迪。
+       v2：导航撤向「离敌人最远的己方旗点」（撤退重整语义）——旧 v2 草稿
+       撤回任务点的方案实测失败：任务点常在敌人旁边，形成「恐慌→回家→
+       被贴→恐慌」新循环，还制造了单人导航抖动（比 291）。没有可撤的
+       己方旗（全在敌人侧）时保留原「找最宽敞方向蹭一步」兜底。 */
+    if (this.nodes) {
+      let retreat = null, bs = -1e9;
+      for (const nd of this.nodes) {
+        if (!nd || nd.owner !== u.side || dist(u.x, u.y, nd.x, nd.y) < 60) continue;
+        const score = dist(nd.x, nd.y, u.x + dx, u.y + dy) - dist(u.x, u.y, nd.x, nd.y) * 0.5;
+        if (score > bs) { bs = score; retreat = nd; }
+      }
+      if (retreat) {
+        u.kiteA = null;
+        this.moveTo(u, retreat.x, retreat.y, dt, 1);
+        return;
+      }
+    }
     const cp = this.clearDirCached(u) || this.clearDir(u, 6);
     if (cp) {
       const cdd = Math.hypot(cp.x - u.x, cp.y - u.y) || 1;

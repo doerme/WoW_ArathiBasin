@@ -51,7 +51,7 @@ test('场地几何：盘内可走、盘外不可走，地面平坦、视野全�
   assert.equal(sight(0, 0, 0, 500, 500, 0), true);
   assert.ok(duelRing < arenaRadius, '判负圈必须在场地盘内');
   assert.equal(duelRing, 240);   // v2 大场：80 码判负圈（给风筝/追击留拉扯空间）
-  assert.equal(ringCountdown, 5);
+  assert.equal(ringCountdown, 20);   // 2026-12-07 拍板：出圈读秒 5→20s
 });
 
 test('出生点对称：双方分居中心两侧、均在圈内', () => {
@@ -68,11 +68,11 @@ test('clampToArena：圈外点夹回盘沿，圈内点原样返回', () => {
   assert.deepEqual(clampToArena(inside), inside);
 });
 
-test('出圈读秒：累计到 5 秒判负，reason=ring', () => {
+test('出圈读秒：累计到 20 秒判负，reason=ring', () => {
   const { sim, p, e } = duel();
   e.rootT = 999;
   let snap = 0;
-  for (let i = 0; i < 200 && !sim.over; i++) {
+  for (let i = 0; i < 600 && !sim.over; i++) {
     e.x = arenaCenter.x + duelRing + 20; e.y = arenaCenter.y;   // 每帧钉在圈外
     sim.step(0.05);
     snap = sim.ringT.e;
@@ -150,9 +150,9 @@ test('以身入局：接管成功、玩家出圈判负、施法命中', () => {
   sim.step(0.05);
   assert.equal(sim.takeControl(p.id, 0), true);
   assert.equal(sim.control?.unit, p);
-  /* 出圈判负：摇杆向右持续走 */
+  /* 出圈判负：摇杆向右持续走（20 秒读秒） */
   sim.setControlInput(0, 1);
-  for (let i = 0; i < 200 && !sim.over; i++) sim.step(0.05);
+  for (let i = 0; i < 600 && !sim.over; i++) sim.step(0.05);
   assert.equal(sim.over, true);
   assert.equal(sim.reason, 'ring');
   assert.equal(sim.winner, 'e');

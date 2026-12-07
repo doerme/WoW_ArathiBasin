@@ -393,6 +393,9 @@ var Simulation = {
       /* ---- 护盾：吸收量 + 到期时刻。持续时间到了还没被打光就一起消失，
              「先铺满再进场」这条路就堵死了 ---- */
       shieldHp: 0, shieldT: 0,
+      /* ---- 冰法 v2：冻结层数（身上 debuff）/ 寒冰指瞬发窗 / 碎裂窗 / 玄冰壁垒充能 ---- */
+      freezeN: 0, freezeT: 0, fofT: 0, vulnT: 0, vulnMul: 0,
+      survCharges: 0, survRechargeT: 0, overcoolT: 0, shieldRefreshT: 0,
       /* ---- 被打回怒：坦克的怒气主来源，节流写在 rageHurtT ---- */
       rageOnHurt: 0, rageHurtGap: 0.6, rageHurtT: 0,
       /* ---- 嘲讽：被谁锁、锁到什么时候（单体强制，不是群体改 targets） ---- */
@@ -484,8 +487,10 @@ var Simulation = {
       else if (p.key === 'formmaster') u.formPerHit = p.val || 0.03;
       else if (p.key === 'ignite') { u.igniteDur = p.dur || 4; u.igniteVal = p.val || 0.35; u.igniteSplash = p.splash || 0.15; u.igniteR = p.r || 50; }
       else if (p.key === 'hotstreak') { u.hotStreakNeed = p.hits || 2; u.hotStreakDur = p.dur || 6; u.hotStreakMul = p.mul || 1.30; }
-      else if (p.key === 'shatter') u.shatterVal = p.val || 0.30;
-      else if (p.key === 'frostfinger') { u.frostEvery = p.every || 3; u.fingerMul = p.mul || 1.60; }
+      /* 冰法 v2 三被动（2026-12-06 重构） */
+      else if (p.key === 'frostshield') { u.shieldPct = p.shield || 0.40; u.shieldRefresh = p.refresh || 10; u.shieldDr = p.dr || 0.05; }
+      else if (p.key === 'coldIntellect') u.coldIntellect = p.val || 0.03;
+      else if (p.key === 'frostfinger') u.fofChance = p.chance || 0.25;
       else if (p.key === 'darkpact') u.darkPactVal = p.val || 0.20;
       else if (p.key === 'seed') { u.seedVal = p.val || 0.50; u.seedR = p.r || 50; }
       /* 邪DK三被动：亡语（尸爆+滚雪球）/ 腐风灵气（移速光环）/ 骸骨壁垒（被击消耗层） */
@@ -547,6 +552,16 @@ var Simulation = {
     }
     this.spawn(u);   // 猎人的战斗宠物随角色入场和复活。
     this.units.push(u);
+    /* 决斗特供（2026-12-07 用户拍板「开局即潜行」）：决斗从第 0 帧就接战，
+       没有「脱战 2.2s」的窗口，潜行体系在决斗图完全是摆设。改为潜行职业
+       （maps 限定的守护德除外——stealthOf 会挡）以潜行状态进场：
+       对手看不见他们，偷袭先手才是真实语义。其它图不受影响。 */
+    if (this.battlefield === 'duel' && cls.stealth
+        && (!cls.stealth.maps || cls.stealth.maps.indexOf(this.battlefield) >= 0)) {
+      u.stealth = true;
+      u.seenBy = {};
+      u.seeAt = 0.5;
+    }
     return u;
   },
 
@@ -641,6 +656,34 @@ var Simulation = {
           z.fired = true; z.until = this.t;
           this.fx.push({ kind: 'stun', x: o.x, y: o.y - 18, ...this.mapPosition(o), t: 0, color: '#8ED6FF' });
           this.pushEvent((CLASSES[o.cls] || {}).name + ' 被冰冻陷阱冻结');
+          continue;
+        }
+        /* 寒渊结界（冰法 v2）：入圈定身 2s（每人每次结界限一次）+ 2 层冻结，
+           圈内持续减速 50%（刷新不叠）。定身走 rootT——锁走位不锁出手。 */
+        if (z.kind === 'frostPrison') {
+          o.slowT = Math.max(o.slowT || 0, this.t + 0.3);
+          o.slowMul = Math.min(o.slowMul || 0.78, (z.slow && z.slow.mul) || 0.50);
+          if (!z.hitIds) z.hitIds = {};
+          if (!z.hitIds[o.id]) {
+            z.hitIds[o.id] = true;
+            o.rootT = Math.max(o.rootT || 0, this.t + (z.root || 2));
+            this.addFreeze(o, z.freezeN || 2, this.unitById(z.by));
+            this.fx.push({ kind: 'stun', x: o.x, y: o.y - 18, ...this.mapPosition(o), t: 0, color: '#8ED6FF' });
+          }
+          continue;
+        }
+        /* 雪暴（冰法 v2，尖刺内嵌）：每 1s 一跳 0.35 + 减速 50%×3s（刷新不叠） */
+        if (z.kind === 'blizzard') {
+          o.slowT = Math.max(o.slowT || 0, this.t + ((z.slow && z.slow.dur) || 3));
+          o.slowMul = Math.min(o.slowMul || 0.78, (z.slow && z.slow.mul) || 0.50);
+          if (this.t >= (z.nextTick || 0)) {
+            z.nextTick = this.t + 1;
+            const src = this.unitById(z.by);
+            if (src && !src.dead && !o.dead) {
+              const dmg = src.atk * (z.dmg || 0.35) * INSTANT_BALANCE * (0.9 + Math.random() * 0.2);
+              this.applySkillHit(src, o, { name: '雪暴', style: 'frost' }, dmg);
+            }
+          }
           continue;
         }
         o.silenceT = Math.max(o.silenceT || 0, this.t + 0.25);
@@ -1129,6 +1172,7 @@ var Simulation = {
     t.penT = this.t + (s.markT || 8);
     t.penBy = u;
     t.penPool = 0;
+    t.penRate = s.penRate || 1;   // 引爆结转率（2026-12-07 拍板 0.5，还高再调）
     this.addDot(t, { name: '神罚', dot: s.markT || 8, dotMul: s.tick || 0.10, style: 'holy', fxSchool: 'holy' }, u);
     this.recordSkillTravel(u, t, s, 'holy', { to: this.skillTravelPoint(t, 2) });
     u.cd = Math.max(u.cd, 0.55);
@@ -1146,7 +1190,7 @@ var Simulation = {
     const victims = (this.units || []).filter(o => o && !o.dead && o.side !== from.side
       && this.distanceBetween(o, t) <= 10 * YARD);
     if (!victims.length) victims.push(t);
-    const share = pool / victims.length;
+    const share = pool * (t.penRate || 1) / victims.length;
     this.fx.push({ kind: 'aoe', school: 'holy', x: t.x, y: t.y, ...this.mapPosition(t), t: 0, r: 10 * YARD, color: '#FFE9A8' });
     for (const v of victims) this.hurt(v, share, from, 'holy');
     if (from !== t && from.cls) this.pushEvent(CLASSES[from.cls].name + '·神罚天降 · 引爆');
@@ -1184,7 +1228,7 @@ var Simulation = {
       this.hurt(h.o, dmg, u, 'holy');
     }
     if (s.cost) u.rage = Math.max(0, u.rage - s.cost);
-    u.cd = Math.max(ROLES[u.role].cd * (0.9 + Math.random() * 0.2), 0.55);
+    u.cd = Math.max(ROLES[u.role].cd * (0.9 + Math.random() * 0.2) * (1 + 0.015 * this.freezeStacks(u)), 0.55);
     u.swing = 1;
     u.lastFightT = this.t;
     this.stat.skills = (this.stat.skills || 0) + 1;
@@ -1240,6 +1284,41 @@ var Simulation = {
     return !!(o && !o.dead && o.dots && o.dots.some(dot => dot.key === '坏死疫病' && dot.until > this.t));
   },
 
+  /* ---- 冰法 v2：冻结层数系统（2026-12-06 用户拍板）----
+     上限 12 层、持续 15s 可刷新。层=大招燃料+冰枪弹药+肢体僵直（攻速/读条 -1.5%/层）。
+     freezeStacks 是唯一读取口：过期即 0（updateUnit 里到期清字段）。 */
+  addFreeze(t, n, from) {
+    if (!t || t.dead || !(n > 0) || this.t < (t.immuneT || 0)) return;
+    t.freezeN = Math.min(12, (this.freezeStacks(t)) + n);
+    t.freezeT = this.t + 15;
+    this.fx.push({ kind: 'skill', x: t.x, y: t.y - 30, ...this.mapPosition(t), t: 0,
+      text: '冻结×' + t.freezeN, color: '#9ADCFF' });
+  },
+  consumeFreeze(t, n) {
+    if (!t || !(n > 0)) return 0;
+    const have = this.freezeStacks(t);
+    const used = Math.min(have, n);
+    t.freezeN = have - used;
+    if (t.freezeN <= 0) t.freezeT = 0;
+    return used;
+  },
+  freezeStacks(t) {
+    return (t && !t.dead && this.t < (t.freezeT || 0)) ? (t.freezeN || 0) : 0;
+  },
+
+  /* 冰霜新星（霜闪联动内嵌）：以 (x,y) 为中心的 15 码新星——0.2 伤 + 定身 3s
+     （rootT 只锁走位不锁出手，与全游戏硬控规范一致）。 */
+  frostNovaAt(u, x, y, nova) {
+    const r = nova.r || 45, dmg = u.atk * (nova.dmg || 0.20) * INSTANT_BALANCE;
+    this.fx.push({ kind: 'aoe', school: 'frost', x, y, ...this.mapPosition({ x, y }), t: 0, r, color: '#BFE8FF' });
+    for (const o of this.units) {
+      if (o.dead || o.side === u.side || this.isHidden(o, u)) continue;
+      if (this.distanceBetween(o, { x, y }) > r) continue;
+      this.applySkillHit(u, o, { name: '冰霜新星', style: 'frost' }, dmg);
+      o.rootT = Math.max(o.rootT || 0, this.t + (nova.root || 3.0));
+    }
+  },
+
   /* 湮疮一击：当场引爆全部疮口（每层 +0.20，无台账无均摊——与神罚的延迟引爆分家），
      引爆后清空重计；汁液飞溅：给引爆目标 15 码内的其他敌人挂坏死疫病
      （0.05/s × 10s，刷新不叠层——主动铺病口（尸爆为亡语二次口），疫病=尸爆火种+军团食腐增伤源）。
@@ -1272,7 +1351,7 @@ var Simulation = {
     this.fx.push({ kind: 'hit', ...skillVisualEvent(u, s), school: 'shadow', x: t.x, y: t.y, ...this.mapPosition(t), t: 0, flip: u.x > t.x });
     this.hurt(t, base + burstDmg, u, 'shadow');
     u.rage = Math.max(0, u.rage - (s.cost || 50));
-    u.cd = Math.max(ROLES[u.role].cd * (0.9 + Math.random() * 0.2), 0.55);
+    u.cd = Math.max(ROLES[u.role].cd * (0.9 + Math.random() * 0.2) * (1 + 0.015 * this.freezeStacks(u)), 0.55);
     u.swing = 1;
     u.lastFightT = this.t;
     this.stat.skills = (this.stat.skills || 0) + 1;
@@ -1444,6 +1523,10 @@ var Simulation = {
     u.springCd = 0;   // 恢复萨：治疗之泉图腾的独立周期
     u.leechT = 0;     // 限时吸血（萨满之怒）：到期清掉 leech
     u.shieldHp = 0; u.shieldT = 0; u.rageHurtT = 0;
+    u.freezeN = 0; u.freezeT = 0; u.fofT = 0; u.vulnT = 0; u.vulnMul = 0;
+    u.overcoolT = 0; u.shieldRefreshT = 0;
+    u.survCharges = ((CLASSES[u.cls].skills || {}).survival || {}).charges || 0;
+    u.survRechargeT = 0;
     u.tauntBy = 0; u.tauntT = 0;
     u.tacCd = 0; u.survCd = 0; u.suppCd = 0; u.mobCd = 0; u.tauntCd = 0;
     u.intCd = 0;
@@ -1612,7 +1695,7 @@ var Simulation = {
           target = skill.allyHeal ? 'either' : 'enemy';
           if (skill.aura || skill.totem || skill.cloneT || skill.groupHot || skill.burstT && !skill.channel || skill.selfHeal || skill.radius || skill.scourge) target = 'self';
         }
-        if (skill.kind === 'typhoon' || skill.kind === 'leap' || skill.cone || skill.coneHeal) target = 'direction';
+        if (skill.kind === 'typhoon' || skill.kind === 'leap' || skill.kind === 'frostblink' || skill.cone || skill.coneHeal) target = 'direction';
         return { id: skill.visualId || (slot === 'attacks' ? slot + ':' + skill.name : slot), slot, skill, target };
       }));
   },
@@ -1685,6 +1768,16 @@ var Simulation = {
   castControlled(u, entry, selected, yaw) {
     const { slot, target } = entry;
     let { skill } = entry;
+    /* 操作记录器：手动按键事件（含同键替换后的真实技能） */
+    if (this.control && this.control.unit === u) {
+      const log = this._opsLog || (this._opsLog = { startedAt: +this.t.toFixed(2), snaps: [], casts: [] });
+      log.casts.push({ t: +this.t.toFixed(2), name: skill.name, slot });
+    }
+    /* 冰法 v2：手动按「寒冰箭」键时冰刺满（spike.cost，拍板 3 层）自动替换为冰川尖刺 */
+    if (slot === 'attacks' && skill.freeze) {
+      const sp = (CLASSES[u.cls].skills || {}).spike;
+      if (sp && u.rage >= (sp.cost || 5) && (u.atkCd[sp.name] || 0) <= this.t) skill = sp;
+    }
     const recipient = target === 'self' || target === 'direction' ? null : selected;
     switch (slot) {
       case 'heal': return this.castHeal(u, { skill, target: recipient, entry });
@@ -1850,6 +1943,32 @@ var Simulation = {
     this.controlledUnit();
     if (this.over) return;
     this.t += dt;
+
+    /* 手动操作记录器（2026-12-07 拍板）：接管期间每 0.1s 快照（走位/资源/
+       读条/目标状态）+ castControlled 记技能事件，供复盘学习玩家打法。
+       导出：index.html 的「导出操作记录」按钮 → JSON 下载。 */
+    if (this.control) {
+      const log = this._opsLog || (this._opsLog = { startedAt: +this.t.toFixed(2), snaps: [], casts: [] });
+      if (this.t - (log._lastSnap ?? -1) >= 0.1) {
+        log._lastSnap = this.t;
+        const u = this.control.unit;
+        const tgt = u.tgt && !u.tgt.dead ? u.tgt : null;
+        let foe = null, fd = 1e9;
+        for (const o of this.units) {
+          if (o.dead || o.side === u.side) continue;
+          const od = Math.hypot(o.x - u.x, o.y - u.y);
+          if (od < fd) { fd = od; foe = o; }
+        }
+        log.snaps.push({ t: +this.t.toFixed(2), x: Math.round(u.x), y: Math.round(u.y),
+          hp: +(u.hp / u.maxHp).toFixed(2), rage: Math.round(u.rage),
+          cast: u.castKind ? (u.castName || u.castKind) : null,
+          tgtD: tgt ? Math.round(Math.hypot(tgt.x - u.x, tgt.y - u.y)) : null,
+          tgtFrz: tgt ? this.freezeStacks(tgt) : null,
+          foeD: foe ? Math.round(fd) : null,
+          foeCls: foe ? foe.cls : null,
+          mv: (this.control.forward || this.control.right) ? [+(this.control.forward || 0).toFixed(2), +(this.control.right || 0).toFixed(2)] : null });
+      }
+    }
 
     /* 复生（平衡德）：战复结算——2s 施法完成后在德鲁伊身边复活。
        德鲁伊中途阵亡/目标已被墓地复活则跳过（充能不消耗）。 */
@@ -3630,6 +3749,23 @@ var Simulation = {
     }
     /* 限时吸血到期（萨满之怒）：清掉，别让 6 秒变永久 */
     if (u.leechT && this.t >= u.leechT) { u.leech = 0; u.leechT = 0; }
+    /* 冰法 v2 周期结算：
+       冻结层到期清零；玄冰壁垒充能回充（上限 charges、每 cd 秒 1 层）；
+       霜寒护盾进战斗后每 10s 重挂（盾存续期间才刷新计时——脱战不空转）。 */
+    if (u.freezeT && this.t >= u.freezeT) { u.freezeN = 0; u.freezeT = 0; }
+    const _sv = ((CLASSES[u.cls] || {}).skills || {}).survival;
+    if (_sv && _sv.kind === 'iceblock' && u.survCharges !== undefined
+        && u.survCharges < (_sv.charges || 1) && this.t >= (u.survRechargeT || 0)) {
+      u.survCharges++;
+      u.survRechargeT = this.t + (_sv.cd || 30);
+    }
+    if (u.shieldPct && !u.dead && u.lastFightT && this.t - u.lastFightT < 3
+        && this.t >= (u.shieldRefreshT || 0) && !(u.shieldHp > 0 && this.t < u.shieldT)) {
+      u.shieldHp = Math.max(u.shieldHp, u.maxHp * u.shieldPct);
+      u.shieldT = this.t + (u.shieldRefresh || 10);
+      u.shieldRefreshT = this.t + (u.shieldRefresh || 10);
+      this.fx.push({ kind: 'absorb', x: u.x, y: u.y - 8, ...this.mapPosition(u), t: 0 });
+    }
     /* 惩戒骑：神罚到期引爆 / 庇佑到期反炸（盾破的即时引爆在 hurt 里）。 */
     if (u.penT && this.t >= u.penT && !u.dead) this.explodePenance(u);
     if (u.blessShield && u.shieldT && this.t >= u.shieldT && !u.dead) this.explodeBlessing(u);
@@ -3975,8 +4111,24 @@ var Simulation = {
          否则 0.80+0.18×kite 公式把 1.1 的倍率吃成 ≈1.0 常速，
          近战同速追击永远贴脸，风筝循环从速度层面转不起来。 */
       if (controlKite) u.controlKiter = true;
-      const backAt = controlKite ? u.range : Math.max(44, u.keep * (0.32 + 0.38 * kite));
-      const runAt = controlKite ? u.range : u.range * (0.55 + 0.30 * kite);
+      /* 学习玩家打法（2026-12-07 决斗复盘：28s 速杀惩戒骑，走位 44% 静止
+         +51% 前压、倒车仅 4%，读条全部站桩且敌距全在 60~90px）：冻结链
+         在手（减速/定身/冻结≥2）时贴身压制——把敌距门从整个射程收缩到
+         90px 舒适圈（挥剑圈外一线），CD 空窗只小步调整，不再无脑拉到
+         220px 外。减速50%+每层僵直-1.5%攻速压着近战，贴脸反而是免伤
+         +读条不被打断损耗最低的位置。 */
+      const rootedFoe = tgt.rootT > this.t;
+      /* 团战护栏：贴身压制只在「半径 110px 内没有其它无减速近战」时成立——
+         freezeHold 只看当前目标的话，团战里会被第二三个近战白打
+         （实测阿拉希阵亡 0.9→2.0/局的元凶）。单挑只有 tgt，不受影响。 */
+      const looseMelee = this.units.some(o => !o.dead && o.side !== u.side && o !== tgt
+        && o.role === 'melee' && !(o.slowT > this.t || o.rootT > this.t)
+        && Math.hypot(o.x - u.x, o.y - u.y) < 110);
+      const freezeHold = controlKite && !looseMelee
+        && (tgt.slowT > this.t || rootedFoe || this.freezeStacks(tgt) >= 2);
+      const standRange = freezeHold ? 90 : u.range;
+      const backAt = controlKite ? standRange : Math.max(44, u.keep * (0.32 + 0.38 * kite));
+      const runAt = controlKite ? standRange : u.range * (0.55 + 0.30 * kite);
       let meleeNear = false;
       for (const o of this.units) {
         if (o.dead || o.side === u.side || o.role !== 'melee') continue;
@@ -3990,14 +4142,13 @@ var Simulation = {
       /* 护栏：正在开旗读条的人不进入 panic 后撤（和读条中 return 同一条规则），
          否则被贴脸时 panic 会抢走 state，自己的开旗条直接被清掉。 */
       const panic = d < backAt && !u.capNode && !((capTgt || castTgt) && d > 34);
-      /* 冰法『control』站桩条件：目标被控（新星定身/寒冰箭减速）或已拉开
-         距离才允许读条。rootT 只锁走位不锁出手 —— 被钉住的近战照样挥剑，
-         所以被控目标也必须在挥剑圈外（>44px）才许站桩：新星钉住 → 先拉开
-         → 再读尖刺，被钉的战士追不上，碎裂窗口才是真白嫖。贴脸站桩 =
-         白挨整套近战（实测近身占有率 63~90% 的元凶）。 */
-      const rootedFoe = tgt.rootT > this.t;
+      /* 冰法『control』站桩条件（2026-12-07 玩家复盘反转）：冻结链在手
+         → 站桩无距离要求（贴脸也硬读寒冰箭），唯一例外=目标被 root 且
+         在挥剑圈内（root 只锁走位不锁挥剑，贴脸 root 仍要先拉开）。
+         无冻结链时维持旧门：被控且在挥剑圈外 / 已拉开距离 / 资源满。 */
       const burstCost = (((CLASSES[u.cls] || {}).skills || {}).burst || {}).cost || 99;
-      const safeStand = !controlKite || (rootedFoe && d > 44) || (tgt.slowT > this.t && d > 60)
+      const safeStand = !controlKite || (freezeHold && !(rootedFoe && d <= 44))
+        || (rootedFoe && d > 44) || (tgt.slowT > this.t && d > 60)
         || d > 75 || (u.rage >= burstCost && d > 55);
 
       /* 第一优先：射程内 + CD 好 + 打得到 → 先出手。
@@ -4015,6 +4166,16 @@ var Simulation = {
            抓紧拉开，抢在被追上之前抢出读条距离。 */
         if (controlKite && tgt.rootT > this.t) {
           u.panicFrames = 0;
+          /* 冰法 v2：新星定身窗优先级——冰刺满 5 就读尖刺（剩余定身 > 实际读条
+             1.0s + 0.2 余量；尖刺命中再挂 4 层冻结，窗内硬读是铺层+爆发双收）；
+             资源不够/读不完才退回旧行为（尾段拉开 / driftBlast 甩冰枪）。 */
+          const spike = ((CLASSES[u.cls].skills || {}).spike) || null;
+          if (spike && tgt.rootT - this.t > (spike.cast || 2) * CAST_PACE + 0.2
+              && u.rage >= (spike.cost || 99)
+              && d <= u.range && !u.castKind && this.canHit(u, tgt)) {
+            this.shoot(u, tgt, { s: spike });
+            return;
+          }
           if (tgt.rootT - this.t < 1.1) this.moveAway(u, dx, dy, dt, Math.max(kite, 1.1));
           else this.driftBlast(u, tgt);
           return;
@@ -4032,6 +4193,8 @@ var Simulation = {
           u.kiting = true; u.kiteMode = 'panic';
           /* 贴脸先钉（新星在 CD 就先跑），再拉开距离 */
           if (controlKite && this.tryTactical(u, tgt, d)) return;
+          /* 减速/定身标记给 rules 层 moveAway：速度差在手时横拉/绕圈才成立 */
+          u._kiteSlowed = tgt.slowT > this.t || tgt.rootT > this.t;
           this.moveAway(u, dx, dy, dt, controlKite ? Math.max(kite, 1.1) : kite);
           this.driftBlast(u, tgt);
         } else {
@@ -4052,6 +4215,7 @@ var Simulation = {
         // 打带跑：趁下一发冷却，退回射程边缘等机会
         u.panicFrames = 0;
         u.kiting = true; u.kiteMode = 'run';
+        u._kiteSlowed = tgt.slowT > this.t || tgt.rootT > this.t;
         this.moveAway(u, dx, dy, dt, controlKite ? Math.max(kite, 1.1) : kite);
         this.driftBlast(u, tgt);
       } else {
@@ -4591,6 +4755,13 @@ var Simulation = {
     if (u.cd > 0 || this.distanceBetween(u, tgt) > u.range || !this.canHit(u, tgt)) return;
     const lance = ((CLASSES[u.cls].skills || {}).attacks || []).find(a => !a.cast);
     if (!lance) return;
+    /* 冰法 v2 层管理：大招就绪时层 <4 不许用冰枪抽水（凝滞饿死的第二根
+       漏水管——panic 漂移甩冰枪不看囤层门，层永远到不了门）；
+       大招 CD 中 ≥2 正常吃。层不够就纯风筝不停车输出空过。 */
+    if (lance.iceLance) {
+      const hold = this.t < (u.burstCd || 0) ? 2 : 5;   // 与凝滞引爆门对齐
+      if (this.freezeStacks(tgt) < hold) return;
+    }
     this.shoot(u, tgt, { s: lance });
   },
 
@@ -4743,6 +4914,11 @@ var Simulation = {
         && (!b.selfHeal || u.hp < u.maxHp * 0.80);
       if (ok && b.hotStreak && !this.quickAttack(u, t, b)) ok = false;
       if (ok && b.kind === 'penance') ok = !!t && !t.dead && this.distanceBetween(u, t) <= 20 * YARD;
+      /* 极寒凝滞（冰法 v2 大招）：目标冻结 ≥4 层才可放——铺层就是大招燃料，
+         大招=结算器。决斗 1v1 铺层循环不受人数限制，无需额外分支。 */
+      /* 2026-12-07 玩家复盘：6 层才引爆（玩家实战样本），多囤一层=多一层
+         伤害系数（0.15/层），AI 门 4→5（≥5 层才引，手动不受限）。 */
+      if (ok && b.kind === 'deepfreeze') ok = !!t && !t.dead && this.freezeStacks(t) >= Math.max(5, b.gate || 4);
       /* 冰川尖刺（碎裂爆发）：2 秒读条要落在定身窗口里才吃碎裂加成，
          没控住就等窗口；残血斩杀线以上不硬读。 */
       if (ok && b.shatter && t && !t.dead) {
@@ -4821,6 +4997,12 @@ var Simulation = {
     }
     const list = sk.attacks || [];
     if (!list.length) return { s: null, burst: false };
+    /* 冰法 v2：冰刺满 5 → 攻击① 寒冰箭替换为冰川尖刺（资源门即触发门，
+       用户拍板的「同键替换」语义；无独立 CD，消耗 5 冰刺自限节奏） */
+    const spike = sk.spike;
+    if (spike && u.rage >= (spike.cost || 5) && (u.atkCd[spike.name] || 0) <= this.t) {
+      return { s: spike, burst: false };
+    }
     /* 中距缠斗（惩戒骑）：目标在贴身圈外但远程键够得着 → 直接放远程键，
        不傻跑贴脸；远程键全在 CD 时落到常规轮转（继续走近）。 */
     if (t && !t.dead) {
@@ -4871,14 +5053,22 @@ var Simulation = {
     /* 凋零缠绕（邪DK）rangeOnly：目标在近战圈内时不进候选——贴脸让位普攻
        （移动纪律：空窗贴脸平砍，不站桩丢暗影弹）。 */
     const d0m = t && !t.dead ? Math.hypot(t.x - u.x, t.y - u.y) : 1e9;
+    /* 冰法 v2 层管理同样约束轮转：冰枪进 ready 的条件=层门槛
+       （大招就绪囤 ≥5——与引爆门对齐，层一到 5 大招先开；
+       CD 中 ≥2 正常吃，攒冰刺节奏）。 */
+    const lanceHold = this.t < (u.burstCd || 0) ? 2 : 5;
     const ready = list.filter(a => u.rage >= costOf(a) && this.t >= (u.atkCd[a.name] || 0)
       && (!a.needsPet || this.canCommandPet(u))
+      && (!a.iceLance || !t || t.dead || this.freezeStacks(t) >= lanceHold)
       && (!a.rangeOnly || d0m > ROLES[u.role].range * 0.9));
     if (!ready.length) return { s: null, burst: false };
     const combo = u.attackCombo;
     const followUp = ready.find(a => this.quickAttack(u, t, a) ||
       (combo?.skill === a.name && combo.target === t && combo.deaths === t.deaths && combo.until > this.t) ||
-      (a.iceLance && this.t < u.fingerT));
+      /* 冰法 v2 AI 层管理：大招就绪时囤层到 ≥4（=凝滞门——chooseSkill 每帧
+         先查大招，层一到 4 大招先开；不囤的话冰枪在 ≥2 就把层吃光，大招饿死）；
+         大招 CD 中正常 ≥2 就吃（攒冰刺节奏）。 */
+      (a.iceLance && this.freezeStacks(t) >= (this.t < (u.burstCd || 0) ? 2 : 4)));
     if (followUp) return { s: followUp, burst: false };
 
     const missingDot = ready.find(a => a.dotPriority && t && !this.hasOwnDot(t, u, a.name)
@@ -5184,11 +5374,8 @@ var Simulation = {
         this.fx.push({ kind: 'cast', school: 'fire', x: u.x, y: u.y - 20, ...this.mapPosition(u), worldY: u.y, t: 0, color: '#FF7A29' });
       }
     }
-    /* 寒冰指：每 N 次寒冰箭命中后，下一发冰枪拿到确定性强化窗口。 */
-    if (s.frostFinger && !t.dead && !immune) {
-      u.frostCount = (u.frostCount || 0) + 1;
-      if (u.frostCount >= (u.frostEvery || 3)) { u.frostCount = 0; u.fingerT = this.t + 6; }
-    }
+    /* 寒冰指：旧「每N次计数器」已废弃（v2 重构）。
+       v2 = 读条技能命中 25% 概率点亮瞬发窗（见 applySkillHit 的 fof 段）。 */
     /* 湮灭印记落在目标身上，由下一发裂解引爆。 */
     if (s.dragonMark && !immune) { t.dragonMarkT = this.t + s.dragonMark; t.dragonMarkBy = u; }
     /* 吞噬魔法：每 3 次混乱打击拆掉目标一个增益并回 20 怒。 */
@@ -5346,8 +5533,45 @@ var Simulation = {
     if (s.pierce) u.pierceNext = true;   // 混乱之箭：这一发无视减伤
     this.hurt(t, dmg, u, school);
     /* 消耗型标记在真正命中后才清，没打中（目标已死）不消耗 */
-    if (s.iceLance) u.fingerT = 0;
     if (s.markBonus && this.t < t.dragonMarkT) { t.dragonMarkT = 0; t.dragonMarkBy = 0; }
+    /* 冰法 v2：冰枪命中结算——吃掉目标冻结层 + 按消耗攒冰刺；
+       寒冰指 v2：读条技能命中 25% 概率点亮瞬发窗（下一个读条技能免读条）。 */
+    if (s.iceLance && u._lanceStacks && !t.dead) {
+      this.consumeFreeze(t, u._lanceStacks);
+      const gain = Math.floor(u._lanceStacks / (s.iciclePer || 2));
+      if (gain && !immune) u.rage = Math.min(u.rageMax, u.rage + gain);
+      u._lanceStacks = 0;
+    }
+    if (u.fofChance && s.cast && !immune && !t.dead && this.t >= (u.fofT || 0)
+        && Math.random() < u.fofChance) {
+      u.fofT = this.t + 12;
+      this.fx.push({ kind: 'skill', x: u.x, y: u.y - 26, ...this.mapPosition(u), t: 0, text: '寒冰指', color: '#9ADCFF' });
+    }
+    /* 冻结层数挂载（寒冰箭 2/40%×4、尖刺必挂 4、结界入圈 2） */
+    if (s.freeze && !t.dead && !immune) {
+      const n = (s.freeze.n || 0) + (s.freeze.chance4 && Math.random() < s.freeze.chance4 ? 2 : 0);
+      this.addFreeze(t, n, u);
+    }
+    /* 冰川尖刺：命中后以目标为圆心放雪暴（zones 周期结算） */
+    if (s.blizzard && !t.dead) {
+      this.zones.push({ ...skillVisualEvent(u, s), kind: 'blizzard', x: t.x, y: t.y, ...this.mapPosition(t),
+        r: s.blizzard.r || 45, until: this.t + (s.blizzard.life || 6), side: u.side,
+        nextTick: this.t + (s.blizzard.tick || 1), dmg: s.blizzard.dmg || 0.35,
+        slow: s.blizzard.slow, by: u.id, nextFx: this.t });
+      this.fx.push({ kind: 'aura', x: t.x, y: t.y, ...this.mapPosition(t), t: 0.6, r: s.blizzard.r || 45, color: '#BFE8FF' });
+    }
+    /* 极寒凝滞引爆：吃光全部冻结层（伤害已在 skillMul 按层数乘出）+ 真眩晕 + 碎裂窗 */
+    if (s.kind === 'deepfreeze' && !t.dead && !immune) {
+      const stacks = this.freezeStacks(t);
+      this.consumeFreeze(t, stacks);
+      this.stun(t, s.stun || 2, u);
+      t.vulnT = this.t + (s.stun || 2); t.vulnMul = s.vuln || 0.30;
+      this.recordSkillTravel(u, t, s, 'frost', { to: this.skillTravelPoint(t, 2) });
+      this.emitSkillEffect(u, s, 'hit', t);
+      this.fx.push({ kind: 'stun', x: t.x, y: t.y - 18, ...this.mapPosition(t), t: 0, color: '#8ED6FF' });
+      this.pushEvent('极寒凝滞·引爆 ' + stacks + ' 层冻结');
+    }
+    if (s.name) this.stat.skills++;
     if (!immune && s.consumeImmolate && this.hasOwnDot(t, u, '献祭')) {
       t.dots = t.dots.filter(dot => dot.from !== u || dot.key !== '献祭');
       u.backdraftT = this.t + (u.backdraftDur || 4);   // 爆燃：下一发烧尽瞬发
@@ -5463,7 +5687,12 @@ var Simulation = {
        在统一入口把读条时长抹成 0，攻击/治疗/带 cast 的战术技能一并覆盖；
        castDmg 的站桩加成随 dur=0 自然消失（和炎爆瞬发同一规则）。 */
     /* paceless：剑刃风暴这类引导形态技，时长是玩法本体（可移动+免控），不吃 CAST_PACE。 */
-    const dur = (this.t < (u.instantT || 0)) ? 0 : (skill.cast || 0) * (skill.paceless ? 1 : CAST_PACE);
+    /* 肢体僵直（冰法 v2 冻结层负面）：施法者自身每层冻结读条耗时 +1.5%（12层=+18%）。
+       寒冰指 v2：瞬发窗亮着 → 本次读条时长抹 0 并消耗窗口（下一个读条技能瞬发）。 */
+    const fof = (skill.cast || 0) > 0 && this.t < (u.fofT || 0);
+    if (fof) u.fofT = 0;
+    const dur = (this.t < (u.instantT || 0) || fof) ? 0 : (skill.cast || 0) * (skill.paceless ? 1 : CAST_PACE)
+      * (1 + 0.015 * this.freezeStacks(u));
     if (skill.channel) kind = 'channel';   // 眼棱这类持续引导，逐跳结算
     if (u.stealth) this.breakStealth(u, 'attack');   // 起手施法即现形
     u.castKind = kind;
@@ -6101,12 +6330,17 @@ var Simulation = {
       m *= 1 + s.dotDmgBonus;
     const rooted = this.t < (t.rootT || 0) || this.t < (t.ccT || 0);
     if (s.hotStreak && s.cast === 0) m *= (u.hotStreakMul || 1.30);
-    if (s.iceLance) {
-      if (this.t < (t.slowT || 0)) m *= 1.60;
-      if (this.t < (u.fingerT || 0)) m *= (u.fingerMul || 1.60);
-      if (rooted) m *= 1 + (u.shatterVal || 0.30);
+    /* 冰法 v2（2026-12-06）：冰枪吃冻结层——每层 +0.25、至多耗 4 层
+       （层的消耗与攒冰刺在命中结算 applySkillHit 里做，这里只算伤害乘数）。
+       冰冷智慧：读条技能（寒冰箭/尖刺）按目标冻结层 +3%/层（cap 12 层 = +36%）。
+       极寒凝滞：伤害 = 基准 0.15 × 消耗层数（skillMul 乘层，引爆本体在 applySkillHit）。 */
+    if (s.iceLance && s.perStack) {
+      const stacks = Math.min(s.freezeConsume || 4, this.freezeStacks(t));
+      u._lanceStacks = stacks;
+      if (stacks > 0) m += (s.perStack || 0.25) * stacks;
     }
-    if (s.shatter && rooted) m *= 1 + (u.shatterVal || 0.30);
+    if (u.coldIntellect && s.cast && !s.iceLance) m *= 1 + u.coldIntellect * this.freezeStacks(t);
+    if (s.kind === 'deepfreeze') m *= Math.max(1, this.freezeStacks(t));
     if (s.immolateBonus && this.hasOwnDot(t, u, '献祭')) m *= 1 + s.immolateBonus;
     if (s.mongoose && this.t < u.mongooseT) m *= 1 + s.mongoose.bonus * u.mongooseStacks;
     if (s.markBonus && this.t < (t.dragonMarkT || 0) && t.dragonMarkBy === u) m *= 1 + (s.markBonus || 0.40);
@@ -6150,6 +6384,29 @@ var Simulation = {
   trySurvival(u, tgt, d, manual = false, yaw) {
     const sv = ((CLASSES[u.cls] || {}).skills || {}).survival;
     if (!sv || this.t < u.survCd) return false;
+    /* 玄冰壁垒（冰法 v2）：无敌自锁 3s；双充能（上限 sv.charges、每 sv.cd 回 1 层）；
+       每次使用后「过冷」sv.overcool 秒不能连开（有存层也不行）。血 <at 才用。
+       充能制自管节奏：survCd 保持 0（不进外层 CD 门），门全在本分支。 */
+    if (sv.kind === 'iceblock') {
+      if (u.survCharges === undefined) u.survCharges = sv.charges || 1;
+      if (u.survCharges <= 0 || this.t < (u.overcoolT || 0)) return false;
+      if (!manual && u.hp / u.maxHp > (sv.at || 0.45)) return false;
+      u.survCharges--;
+      if (u.survRechargeT === undefined || u.survRechargeT <= this.t) u.survRechargeT = this.t + (sv.cd || 30);
+      u.overcoolT = this.t + (sv.overcool || 10);
+      u.survCd = 0;
+      u.drT = this.t + (sv.drT || 3);
+      u.dr = 1;   // 无敌：dr=1 全吸收（与旧寒冰屏障 kind:'dr' immune 同语义）
+      u.dissolveT = this.t + (sv.drT || 3);
+      this.playSpellPose(u, sv, 'frost');
+      u.cd = Math.max(u.cd, 0.55);
+      u.lastFightT = this.t;
+      this.stat.skills = (this.stat.skills || 0) + 1;
+      this.emitSkillEffect(u, sv, 'activate');
+      this.fx.push({ kind: 'skill', x: u.x, y: u.y - 18, ...this.mapPosition(u), t: 0, text: sv.name, color: (CLASSES[u.cls] || {}).color, ...skillVisualEvent(u, sv) });
+      this.pushEvent((CLASSES[u.cls] || {}).name + '·' + sv.name + '（剩 ' + u.survCharges + ' 层充能）');
+      return true;
+    }
     /* 治疗宠物（兽王猎）：宠物血量偏低、且周围相对安全（近处无敌人）才用。
        受击会打断 —— 用「本帧周围有敌人就不施放」近似，不引入新的读条分支。 */
     if (sv.kind === 'healpet') {
@@ -6849,8 +7106,10 @@ var Simulation = {
        而该断的是旁边正在读条的治疗/法师。所以自己在射程内找一个
        正在读条的人，找不到再退回「旗手 / 残血」这两种值得控的情况。 */
     const tc = sk.tactical;
-    // 盗贼接战后再用控制，避免在接近时提前破潜。
-    if (tc && this.t >= u.tacCd && !(tc.stealthHold && u.stealth)) {
+    // 潜行中一律不放战术技（2026-12-07）：castTactical 出手即现形，
+    // 潜行接近时偷放疾奔/台风等于自己拆先手；stealthHold（偷袭）由
+    // 决斗潜行分支在偷袭距离显式直调，不经这里。
+    if (tc && this.t >= u.tacCd && !u.stealth) {
       let tct = null;
       /* 台风：前方锥形，圈里有人就吹（击退能把人推离旗圈/推下坡）。
          锥角约 ±50°，和 channelHit 的锥形判定一致；没人挡在前方就别空放。 */
@@ -7035,14 +7294,34 @@ var Simulation = {
       if (tc.kind === 'root') {
         const R = tc.range || u.range;
         const controlKite = (SPEC_AI[u.cls] || {}).combat === 'control';
+        /* 冰法样板间（2026-12-06）：control 风格贴脸门 26码 → 射程内。
+           旧门 78px vs 射程 105px——近战从 105 走到 78 有 ~0.5s 白挨打
+           空窗，而且贴脸时间随转场稀疏（新星 0~4 次/局，CD14s 浪费大半）。
+           射程内被近战盯上就钉：新星频率上去，定身→尖刺碎裂循环才有燃料。 */
+        const closeAt = controlKite ? u.range : 26 * YARD;
         let pick = null, pd = 1e9;
         for (const o of this.units) {
           if (o.dead || o.side === u.side || this.isHidden(o, u)) continue;
           if (!o.castKind && !this.capNodeOf(o)
-              && (!controlKite || o.role !== 'melee' || o.tgt !== u || this.distanceBetween(u, o) > 26 * YARD)) continue;
+              && (!controlKite || o.role !== 'melee' || o.tgt !== u || this.distanceBetween(u, o) > closeAt)) continue;
           const od = Math.hypot(o.x - u.x, o.y - u.y);
           if (od > R || od >= pd) continue;
           pick = o; pd = od;
+        }
+        if (pick) tct = pick;
+      }
+      /* 寒渊结界（冰法 v2）：丢人堆/丢贴脸者——优先正在打我的近战，
+         其次旗手（capNode）、否则最近敌人；结界吃的是「位置」不是单体。 */
+      if (tc.kind === 'frostPrison') {
+        const R = tc.range || u.range;
+        let pick = null, ps = -1e9;
+        for (const o of this.units) {
+          if (o.dead || o.side === u.side || this.isHidden(o, u)) continue;
+          const od = Math.hypot(o.x - u.x, o.y - u.y);
+          if (od > R) continue;
+          const score = (o.tgt === u && o.role === 'melee' ? 100 : 0)
+            + (this.capNodeOf(o) ? 60 : 0) - od;
+          if (score > ps) { ps = score; pick = o; }
         }
         if (pick) tct = pick;
       }
@@ -7076,8 +7355,10 @@ var Simulation = {
     }
 
     /* 位移：只在真的够不着的时候用，冲上去是为了下一帧就能砍到。
-       旗圈里不乱冲 —— 那是把人从旗下面带走，等于白送进度。 */
-    return this.castMobility(u, tgt, d, sk.mobility);
+       旗圈里不乱冲 —— 那是把人从旗下面带走，等于白送进度。
+       潜行中不放（2026-12-07）：疾奔/冲锋出招即现形，潜行接近攒先手
+       首击的全部意义会被这里抢跑拆掉；偷袭类由决斗潜行分支显式直调。 */
+    return u.stealth ? false : this.castMobility(u, tgt, d, sk.mobility);
   },
 
   castMobility(u, tgt, d, mb, manual = false, yaw) {
@@ -7105,6 +7386,53 @@ var Simulation = {
     }
     /* 闪现 / 疾影冲刺：远离当前目标，顺带给闪避。 */
     if (mb && mb.kind === 'leap' && this.t >= u.mobCd && !u.castKind && (tgt || manual)) {
+      this.castTactical(u, tgt, mb, manual ? yaw : undefined);
+      u.mobCd = this.t + mb.cd;
+      return true;
+    }
+    /* 霜闪（冰法 v2）：位移 + 双新星，委托 castTactical 的 frostblink 分支结算。
+       AI 纪律（2026-12-07 用户拍板）：不是 CD 好了就闪——
+       ① 威胁闪：最近敌方近战 ≤ at（贴脸读不了条）才闪，方向不傻背向——
+          背向/斜侧/穿身五个候选扫描，挑「落点离近战最远」的（穿身闪还能
+          让双端新星两头都砸到追兵），落点出判负圈由规则层 clampDisplace 夹回；
+       ② 追杀闪：目标残血(≤35%)且够不着时朝目标方向闪，缩短击杀距离；
+       手动不受限。 */
+    if (mb && mb.kind === 'frostblink' && this.t >= u.mobCd && !u.castKind && (tgt || manual)) {
+      if (!manual) {
+        const meleeOf = side => this.units.filter(o => !o.dead && o.side !== side && o.role === 'melee');
+        const foes = meleeOf(u.side);
+        const threat = foes.reduce((m, o) => Math.min(m, Math.hypot(o.x - u.x, o.y - u.y)), 1e9);
+        const dTgt = tgt && !tgt.dead ? Math.hypot(tgt.x - u.x, tgt.y - u.y) : 1e9;
+        const killRange = ROLES[u.role].range * 0.9;
+        if (threat > (mb.at || 90) && !(tgt && !tgt.dead && tgt.hp / tgt.maxHp <= 0.35 && dTgt > killRange)) return false;
+        /* 闪现方向（2026-12-07 拍板：不许傻背向）：评分不是「离近战最远」
+           ——那个数学上永远选正背向。高手闪现=重置读条窗口：落点必须
+           挥剑圈外、保持自己射程内（闪完继续打）、横向/斜向优先；穿身闪
+           只在贴得极近时反向拉开才有分。追杀闪=朝目标。 */
+        if (threat <= (mb.at || 90)) {
+          const ax = tgt && !tgt.dead ? u.x - tgt.x : 1, ay = tgt && !tgt.dead ? u.y - tgt.y : 0;
+          const al = Math.hypot(ax, ay) || 1;
+          const SWING = 60, RANGE = (ROLES[u.role].range || 200) * 0.95;
+          const ANG = [1.4, -1.4, 1.9, -1.9, 0.9, -0.9, 2.4, -2.4, 0.4, -0.4, 0, Math.PI];
+          let best = null, bs = -1e9;
+          for (const a of ANG) {
+            const ca = Math.cos(a), sa = Math.sin(a);
+            let px = u.x + (ax / al * ca - ay / al * sa) * mb.leap;
+            let py = u.y + (ax / al * sa + ay / al * ca) * mb.leap;
+            const cp = this.clampDisplace ? this.clampDisplace(px, py, u.floor) : null;
+            if (cp) { px = cp.x; py = cp.y; }
+            const gd = foes.reduce((m, o) => Math.min(m, Math.hypot(o.x - px, o.y - py)), 1e9);
+            let s;
+            if (gd < SWING) s = gd - 1000;                  // 落点进挥剑圈 = 大惩罚
+            else if (gd <= RANGE) s = 500 + Math.abs(a) * 30;  // 射程内横拉最优
+            else s = 500 - (gd - RANGE);                    // 闪出射程 = 丢输出
+            if (s > bs) { bs = s; best = { x: px - u.x, y: py - u.y }; }
+          }
+          if (best) u._blinkDir = best;
+        } else {
+          u._blinkDir = { x: tgt.x - u.x, y: tgt.y - u.y };
+        }
+      }
       this.castTactical(u, tgt, mb, manual ? yaw : undefined);
       u.mobCd = this.t + mb.cd;
       return true;
@@ -7232,6 +7560,10 @@ var Simulation = {
   castTactical(u, tgt, s, yaw) {
     if (s?.name) u['_sk_' + s.name] = (u['_sk_' + s.name] || 0) + 1;   // 样板间审计：施放次数
     if (tgt && !this.canAffect(u, tgt)) return;
+    /* 潜行先手（偷袭/突袭）：从潜行中释放且未被察觉 = 真偷袭 —— 偷袭
+       本身就是第一击，伤害吃 opening 加成（与 melee() 的 opening 同语义，
+       必须在下方 breakStealth 之前判定）。 */
+    const ambush = u.stealth && tgt && !tgt.dead && this.isHidden(u, tgt);
     this.mountCombat(u);
     this.playSkillPose(u, s, tgt);
     const cls = CLASSES[u.cls] || CLASSES.warrior;
@@ -7393,6 +7725,44 @@ var Simulation = {
       u.tgt = null;
     }
     if (s.cleanseSlow) u.slowT = 0;
+    /* 寒渊结界（冰法 v2 战术键）：目标位置布下 5s 冰霜结界（12 码）——
+       入圈定身 2s（每人限一次）+ 2 层冻结 + 圈内减速 50%（updateZones 逐帧结算）。 */
+    if (s.kind === 'frostPrison' && tgt) {
+      const travel = this.recordSkillTravel(u, tgt, s, 'frost', { to: this.skillTravelPoint(tgt, 2) });
+      this.zones.push({ ...skillVisualEvent(u, s), kind: 'frostPrison', x: tgt.x, y: tgt.y, ...this.mapPosition(tgt),
+        r: s.r || 36, until: this.t + (s.life || 5), side: u.side,
+        root: s.root || 2.0, freezeN: (s.freeze && s.freeze.n) || 2, slow: s.slow,
+        by: u.id, hitIds: {}, nextFx: this.t, travel });
+      if (s.dmg && !tgt.dead) {
+        const dmg = u.atk * s.dmg * INSTANT_BALANCE;
+        this.applySkillHit(u, tgt, { name: s.name, style: 'frost' }, dmg);
+      }
+      this.emitSkillEffect(u, s, 'aoe', tgt);
+      this.fx.push({ kind: 'aura', x: tgt.x, y: tgt.y, ...this.mapPosition(tgt), t: 0.6, r: s.r || 36, color: '#8ED6FF' });
+      return;
+    }
+    /* 霜闪（冰法 v2 机动键）：位移 27 码 + 出发地/目的地各一次新星
+       （15 码 0.2 伤 + 定身 3s）——拉扯工具，两端新星顺手钉追兵。 */
+    if (s.kind === 'frostblink' && (tgt || yaw !== undefined)) {
+      const ox = u.x, oy = u.y;
+      /* AI 塞好的 _blinkDir（五向扫描/追杀朝向）优先；手动=远离目标语义 */
+      let dx, dy;
+      if (u._blinkDir) { dx = u._blinkDir.x; dy = u._blinkDir.y; u._blinkDir = null; }
+      else if (tgt) { dx = u.x - tgt.x; dy = u.y - tgt.y; }
+      else { dx = Math.sin(yaw || 0); dy = Math.cos(yaw || 0); }
+      const dd = Math.hypot(dx, dy) || 1;
+      /* 落点先走规则层圈感钩子（决斗判负圈，其他图无钩子不拦），再夹场地盘 */
+      const cp = this.clampDisplace ? this.clampDisplace(u.x + dx / dd * s.leap, u.y + dy / dd * s.leap, u.floor) : null;
+      this.displace(u, clamp(cp ? cp.x : u.x + dx / dd * s.leap, 20, this.field.w - 20),
+        clamp(cp ? cp.y : u.y + dy / dd * s.leap, 20, this.field.h - 20));
+      u.h = this.layerAt(u.x, u.y, u); u.nav = null; u.lastRamp = null;
+      const nv = s.nova || {};
+      this.frostNovaAt(u, ox, oy, nv);
+      this.frostNovaAt(u, u.x, u.y, nv);
+      this.emitSkillEffect(u, s, 'activate');
+      this.fx.push({ kind: 'blink', x: u.x, y: u.y, ...this.mapPosition(u), t: 0, color: '#9ADCFF' });
+      return;
+    }
     /* 逃脱：沿敌人反方向瞬移一段，顺手给追兵挂减速。
        落点按场地边界收紧，避免跳到地图外卡死。 */
     if (s.leap && (tgt || yaw !== undefined)) {
@@ -7486,7 +7856,8 @@ var Simulation = {
       u.face = tgt.x >= u.x ? 1 : -1;
       const wrath = this.t < (u.wrathT || 0) ? (u.wrathMul || 0.3) : 0;
       const dance = this.t < (u.burstT || 0) ? (u.burstMul || 1) : 1;
-      const dmg = u.atk * s.dmg * INSTANT_BALANCE * (1 + wrath) * dance * (0.9 + Math.random() * 0.2);
+      const dmg = u.atk * s.dmg * INSTANT_BALANCE * (1 + wrath) * dance * (0.9 + Math.random() * 0.2)
+        * (ambush ? 1 + (u.openingMul || 0) : 1);
       this.recordSkillTravel(u, tgt, s, s.fxSchool || s.style || 'physical');
       this.applySkillHit(u, tgt, s, dmg);
     } else if (s.kind === 'silence' && tgt && this.t >= (tgt.immuneT || 0) && this.t >= (tgt.scaleT || 0) && !this.ccBlocked(tgt)) {
@@ -8061,6 +8432,18 @@ var Simulation = {
       }
     }
     const hpBefore = t.hp;
+    /* 极寒凝滞碎裂窗（冰法 v2）：眩晕期间受伤 +30%——大招的爆发兑现。 */
+    if (t.vulnMul && this.t < (t.vulnT || 0)) dmg *= 1 + t.vulnMul;
+    /* 霜寒护盾（冰法 v2）：盾存续期间受伤 -5%；近战打盾被反减速 50%×3s（0.5s 节流）。 */
+    if (t.shieldDr && t.shieldHp > 0 && this.t < t.shieldT) {
+      dmg *= (1 - t.shieldDr);
+      if (from && from !== t && !from.dead && from.role === 'melee'
+          && this.t >= (from._fsSlowT || 0)) {
+        from.slowT = Math.max(from.slowT || 0, this.t + 3);
+        from.slowMul = Math.min(from.slowMul || 0.78, 0.50);
+        from._fsSlowT = this.t + 0.5;
+      }
+    }
     /* 护盾先吃这一刀，剩下的才掉血。
        raw 留一份「护盾之前」的伤害：开旗被打断要按真实吃到的伤害算，
        否则坦克顶着盾就能把旗读穿 —— 那样护盾就不只是减伤，而是免打断。 */

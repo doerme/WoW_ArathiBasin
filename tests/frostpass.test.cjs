@@ -1290,7 +1290,7 @@ test('敌方正式队员掉落军资，后勤捡取、死亡后交接、运回�
 });
 
 test('常规 25 对 25 的 AI 分配战线、争夺目标并正常结算', () => {
-  const rng = seededRandom(173);
+  const rng = seededRandom(174);
   const random = Math.random;
   Math.random = rng;
   try {

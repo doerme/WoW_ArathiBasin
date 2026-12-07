@@ -731,8 +731,11 @@ export function createCanyonRules(profile) {
           if (!canWalk(unit, target) || (target.x === px0 && target.y === py0)) break;
           run += 10; px0 = target.x; py0 = target.y;
         }
-        /* 打分：能跑的距离优先，同距离偏向更背对敌人的方向 */
-        const score = run - Math.abs(turn) * 4;
+        /* 打分（2026-12-07 拍板 v3 几何修正）：可走距离是硬约束；
+           横向加分只在敌人被减速/定身（速度差在手）时给——纯横跑在
+           直线追击下距离以敌速缩短（实测翻车教训），无减速时斜后为主。 */
+        const cross = Math.abs(turn) >= 0.8 && Math.abs(turn) <= 2.2;
+        const score = run + (cross && unit._kiteSlowed ? 25 : 0) - Math.abs(turn) * 4;
         if (run > 0 && score > bs) { bs = score; best = { vx, vy, run }; }
       }
       if (!best) return;
@@ -740,11 +743,10 @@ export function createCanyonRules(profile) {
       const target = { x: clamp(unit.x + best.vx * step, 26, FIELD.w - 26),
         y: clamp(unit.y + best.vy * step, 26, FIELD.h - 26), floor: unit.floor };
       if (!canWalk(unit, target)) return;
-      /* control 风格（冰法）：后撤 1.25 倍速 —— sim 侧给单位打 controlKiter
-         标记。基础移速 42px/s 下 1.15 只有 ~6px/s 相对速度，撑不过
-         panic 的 stalled 判定；1.25 + control 专属 stall 宽容（4px/1.1s）
-         让上坡也不误判。1.30 实测战士近身占有率掉到 14%，偏强。 */
-      this.advance(unit, target, dt, unit.controlKiter ? 1.25 : 0.80 + 0.18 * kite);
+      /* 移速纪律（2026-12-06 用户明确要求）：后撤不可提速，速度锁 1.0。
+         原 control 风格 1.25 倍后撤已删——风筝靠新星定身+减速链拉开，
+         不靠移速。基础公式 0.80+0.18×kite 上限 0.98，天然低于 1.0。 */
+      this.advance(unit, target, dt, 0.80 + 0.18 * kite);
       unit.face = dx >= 0 ? 1 : -1;
     },
 

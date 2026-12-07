@@ -994,6 +994,43 @@
 <script src="icons.js"></script>
 <script src="arathi.js"></script>
 <script src="app.js"></script>
+<button id="ops-export" title="导出本局手动操作记录（走位+技能）"
+  style="position:fixed; bottom:12px; right:12px; z-index:99999; padding:6px 10px; font-size:12px;
+    background:rgba(18,25,18,.85); border:1px solid #6b7a63; color:#c9a13b; border-radius:6px; cursor:pointer"
+  onclick="(function(){
+    var s = window.Sim, log = s && s._opsLog;
+    if (!log || !log.snaps.length) { alert('暂无记录：先接管单位打一局'); return; }
+    var out = { snaps: log.snaps, casts: log.casts, startedAt: log.startedAt, duration: s.t, over: s.over, winner: s.winner };
+    var json = JSON.stringify(out);
+    try {
+      var blob = new Blob([json], { type: 'application/json' });
+      var a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'fm-ops-' + new Date().toISOString().replace(/[:.]/g, '-') + '.json';
+      a.click();
+    } catch (e) {}
+    /* 双保险：内嵌浏览器/预览面板常拦截 a.click() 下载——弹文本框让用户直接复制 */
+    var old = document.getElementById('ops-copy-box');
+    if (old) old.remove();
+    var wrap = document.createElement('div');
+    wrap.id = 'ops-copy-box';
+    wrap.style.cssText = 'position:fixed; inset:0; z-index:100000; background:rgba(0,0,0,.6); display:flex; align-items:center; justify-content:center;';
+    var btn = document.createElement('button');
+    btn.textContent = '复制全部并关闭（' + Math.round(json.length / 1024) + ' KB）';
+    btn.style.cssText = 'position:absolute; top:24px; padding:8px 16px; font-size:14px; background:#c9a13b; color:#111; border:none; border-radius:6px; cursor:pointer;';
+    var ta = document.createElement('textarea');
+    ta.value = json;
+    ta.style.cssText = 'width:min(90vw,900px); height:min(70vh,600px); margin-top:40px; font-size:10px; font-family:monospace; color:#111;';
+    btn.onclick = function() {
+      ta.focus(); ta.select();
+      try { document.execCommand('copy'); } catch (e) {}
+      try { navigator.clipboard.writeText(json); } catch (e) {}
+      wrap.remove();
+    };
+    wrap.appendChild(btn); wrap.appendChild(ta);
+    document.body.appendChild(wrap);
+    ta.focus(); ta.select();
+  })()">⬇ 导出操作记录</button>
 <script>
 /* file:// 直开时模块脚本必被浏览器拦掉，先把说明卡亮出来，别让玩家对着黑屏 */
 if (location.protocol === 'file:') {

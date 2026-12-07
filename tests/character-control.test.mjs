@@ -218,24 +218,55 @@ test('火球术接火焰冲击后瞬发炎爆，目标复活后原有炽热连�
   assert.ok(sim.fx.some(fx => fx.kind === 'aoe' && fx.fxSkill === 'burst'));
 });
 
-test('寒冰箭命中获得冰刺，三枚冰刺就能施放冰川尖刺', () => {
+test('冰法 v2 冻结经济：冰枪耗层攒冰刺，满 3 刺同键替换尖刺', () => {
   const { sim, actor, enemy } = setup('frostmage');
   actor.rage = 0;
   actor.rageMax = CLASSES.frostmage.skills.resource.max;
-  use(sim, actor, 'burst', enemy);
-  assert.equal(sim.control.message, '资源不足');
+  const spike = CLASSES.frostmage.skills.spike;
   enemy.hp = enemy.maxHp = 1000;
-  enemy.immuneT = sim.t + 4;
+  // 铺 4 层冻结（模拟寒冰箭命中挂层），冰枪一次吃 4 层 → 攒 2 冰刺
+  sim.addFreeze(enemy, 4, actor);
+  castAndResolve(sim, actor, 'attacks:冰枪术', enemy);
+  assert.equal(sim.freezeStacks(enemy), 0, '冰枪应吃光 4 层冻结');
+  assert.equal(actor.rage, 2, '每耗 2 层冻结 +1 冰刺：4 层 = 2 冰刺');
+  // 手动按寒冰箭键：资源满 3 时应替换为尖刺（同键替换）
+  actor.rage = 3;
+  const before = enemy.hp;
   castAndResolve(sim, actor, 'attacks:寒冰箭', enemy);
-  assert.equal(actor.rage, 0);
+  for (let i = 0; i < 80; i++) sim.updateShots(0.05);   // 尖刺法术弹飞行结算
+  assert.ok(enemy.hp < before, '尖刺应打出伤害');
+  assert.equal(actor.rage, 0, '尖刺应消耗 3 冰刺');
+  assert.ok(spike && spike.freeze.n === 4, '尖刺命中必挂 4 层冻结（配置级）');
+});
+
+test('冻结层肢体僵直：每层读条 +1.5%，凝滞需 ≥4 层且吃光层', () => {
+  const { sim, actor, enemy } = setup('frostmage');
+  enemy.hp = enemy.maxHp = 1000;
+  sim.addFreeze(enemy, 6, actor);
+  assert.equal(sim.freezeStacks(enemy), 6);
+  // 肢体僵直读条端：冻结 6 层的寒冰箭读条 = 基准 1.2s(2s×0.6) × 1.09
+  sim.addFreeze(actor, 6, enemy);
+  actor.cd = 0; actor.castKind = ''; actor.castSkill = null;
+  sim.beginCast(actor, 'attack', CLASSES.frostmage.skills.attacks[0], false, enemy, null, 100, null);
+  assert.ok(Math.abs(actor.castDur / 1.2 - 1.09) < 0.02,
+    '读条耗时 ×(1+0.015×6)，实际 ' + actor.castDur.toFixed(3));
+  actor.castKind = ''; actor.castSkill = null; actor.castTgt = null;   // 清掉僵直测试的读条
+  // 凝滞：层不够时不开（chooseSkill 门）
+  const b = CLASSES.frostmage.skills.burst;
+  sim.consumeFreeze(actor, 6);
+  sim.consumeFreeze(enemy, 99);   // 清掉前面读条/寒冰箭命中残留的冻结层
+  sim.addFreeze(enemy, 3, actor);
+  const pick1 = sim.chooseSkill(actor, enemy);
+  assert.ok(pick1.s?.name !== b.name, '冻结 <4 层时凝滞不可施放');
+  sim.addFreeze(enemy, 5, actor);
+  const pick2 = sim.chooseSkill(actor, enemy);
+  assert.equal(pick2.s?.name, b.name, '冻结 ≥4 层凝滞就绪');
+  actor.burstCd = 0;   // chooseSkill 决策即落 CD（引擎侧效应），手动施放前清掉
+  // 引爆吃光层
   enemy.immuneT = 0;
-  for (let i = 1; i <= 3; i++) {
-    castAndResolve(sim, actor, 'attacks:寒冰箭', enemy);
-    assert.equal(actor.rage, i);
-  }
-  assert.ok(actor.fingerT > sim.t);
   castAndResolve(sim, actor, 'burst', enemy);
-  assert.equal(actor.rage, 0);
+  for (let i = 0; i < 80; i++) sim.updateShots(0.05);
+  assert.equal(sim.freezeStacks(enemy), 0, '凝滞应吃光全部冻结层');
 });
 
 test('持续伤害连招按施法者归属结算', () => {

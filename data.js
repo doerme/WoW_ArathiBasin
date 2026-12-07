@@ -343,8 +343,8 @@ var CLASSES = {
           coneLen: 20 * YARD, coneDot: 0.958, solo: 0.75, markBonus: 0.25,
           desc: '耗 3 圣能（唯一耗能口，无 CD）：宽 12 × 长 20 码直线 1.60/目标；只中 1 人=圣光裁决 +0.75；神罚标记目标 +25%' },
       ],
-      burst: { name: '神罚天降', kind: 'penance', actionPose: 'spell', cd: 45, markT: 8, tick: 0.10, style: 'holy',
-        desc: '单体挂神罚标记 8s：0.10/s，风暴对其 +25%；到期引爆=期内对其全部伤害，10 码内敌人均摊' },
+      burst: { name: '神罚天降', kind: 'penance', actionPose: 'spell', cd: 45, markT: 8, tick: 0.10, style: 'holy', penRate: 0.5,
+        desc: '单体挂神罚标记 8s：0.10/s，风暴对其 +25%；到期引爆=期内对其全部伤害的 50%（2026-12-07 拍板下调，还高再调），10 码内敌人均摊' },
       tactical: { kind: 'fear', fearAll: true, name: '盲目圣光', cd: 30, fear: 2, range: 10 * YARD, aoe: 10 * YARD, style: 'holy',
         desc: '10 码内全部敌人致盲 2s（受击即醒，恐惧族软控）' },
       survival: { kind: 'blessing', name: '神圣庇佑', actionPose: 'spell', cd: 60, dr: 0.30, drT: 6, shield: 0.50, at: 0.45,
@@ -1234,26 +1234,48 @@ var CLASSES = {
       mobility: { kind: 'leap', name: '闪现', actionPose: 'spell', cd: 15, leap: 80 },
     },
   },
-  /* 冰法：寒冰箭挂减速，冰枪打减速/定身目标加成；寒冰指确定性触发。 */
+  /* 冰法 v2（2026-12-06 用户拍板重构）：冻结层数经济。
+     寒冰箭铺层（2层/40%概率4层）→ 冰枪耗层攒冰刺（每耗2层+1刺）→
+     冰刺满5替换尖刺（必挂4层+雪暴）→ 极寒凝滞吃光层引爆+真眩晕。
+     冻结层自带肢体僵直（每层攻速/读条速度 -1.5%，cap12=-18%）。
+     移速纪律：后撤不提速，速度锁 1.0（用户要求）。 */
   frostmage: {
     name: '冰法', color: '#66C2FF', role: 'ranged',
     stat: { hp: 0.95, atk: 1.08, spd: 1.00 },
     passive: [
-      { key: 'shatter', name: '碎裂', val: 0.30, desc: '对定身目标伤害 +30%' },
-      { key: 'frostfinger', name: '寒冰指', every: 3, mul: 1.60, desc: '每 3 次寒冰箭后冰枪瞬发强化' },
-      { key: 'castBonus', name: '奥术智慧', val: 0.10, desc: '读条伤害 +10%' },
+      { key: 'frostshield', name: '霜寒护盾', shield: 0.40, refresh: 10, dr: 0.05,
+        desc: '进战斗立刻40%最大血盾、每10s重挂；盾存续受伤-5%；近战打你被减速50%×3s' },
+      { key: 'coldIntellect', name: '冰冷智慧', val: 0.03,
+        desc: '目标每层冻结，读条技能（寒冰箭/尖刺）对其伤害+3%（12层+36%）' },
+      { key: 'frostfinger', name: '寒冰指', chance: 0.25,
+        desc: '读条技能命中时25%概率：下一个读条技能瞬发' },
     ],
     skills: {
-      resource: { name: '冰刺', max: 5, start: 3, color: '#8fe8ff' },
+      resource: { name: '冰刺', max: 5, start: 0, color: '#8fe8ff' },
       attacks: [
-        { name: '寒冰箭', dmg: 1.05, style: 'frost', cast: 2, slow: 2, slowMul: 0.78, frostFinger: true, hitGain: 1 },
-        { name: '冰枪术', dmg: 0.90, style: 'frost', iceLance: true, hitGain: 1, slow: 1.5, slowMul: 0.75 },
+        { name: '寒冰箭', dmg: 1.05, style: 'frost', cast: 2,
+          freeze: { n: 2, chance4: 0.40 }, slow: { mul: 0.50, dur: 3 },
+          desc: '读条1.2s：挂2层冻结(40%概率4层)+减速50%×3s；冰刺满3时本键替换为冰川尖刺' },
+        { name: '冰枪术', dmg: 0.70, style: 'frost', iceLance: true,
+          freezeConsume: 4, perStack: 0.25, iciclePer: 2, slow: { mul: 0.50, dur: 3 },
+          desc: '瞬发：消耗目标至多4层冻结，每层+0.25伤害，每耗2层攒1冰刺' },
       ],
-      burst: { name: '冰川尖刺', cd: 18, dmg: 2.00, cost: 3, style: 'frost', cast: 2, shatter: true,
-        desc: '消耗 3 枚寒冰箭/冰枪命中积攒的冰刺，对被定身的目标伤害更高' },
-      survival: { kind: 'dr', name: '寒冰屏障', handGlowSchool: 'frost', actionPose: 'spell', cd: 45, immune: true, dissolve: true, drT: 3, at: 0.45 },
-      tactical: { kind: 'root', name: '冰霜新星', cd: 14, dmg: 0.20, aoe: 70, root: 3.0, range: 20 * YARD, style: 'frost' },
-      interrupt: { kind: 'kick', name: '法术反制', cd: 22, dmg: 0.20, range: 20 * YARD, silence: 2.5, style: 'arcane' },
+      spike: { name: '冰川尖刺', visualId: 'attacks:寒冰箭', dmg: 2.00, cost: 3, style: 'frost', cast: 1.67,
+        freeze: { n: 4 },
+        blizzard: { r: 15 * YARD, life: 6, tick: 1, dmg: 0.35, slow: { mul: 0.50, dur: 3 } },
+        desc: '冰刺满3替换寒冰箭：读条1s，2.0伤+必挂4层冻结+以目标为圆心雪暴(15码6s每1s跳0.35+减速)' },
+      burst: { name: '极寒凝滞', cd: 30, kind: 'deepfreeze', dmgPer: 0.15, gate: 4, stun: 2, vuln: 0.30, style: 'frost',
+        desc: '门：目标冻结≥4层。吃光全部冻结层每层0.15伤+真眩晕2s(锁出手)+碎裂窗受伤+30%' },
+      survival: { kind: 'iceblock', name: '玄冰壁垒', handGlowSchool: 'frost', actionPose: 'spell',
+        cd: 30, charges: 2, overcool: 10, immune: true, dissolve: true, drT: 3, at: 0.45,
+        desc: '无敌自锁3s；双充能每30s回充1层；用后过冷10s不能连开；血<45%才用' },
+      tactical: { kind: 'frostPrison', name: '寒渊结界', cd: 16, dmg: 0.20,
+        r: 12 * YARD, life: 5, range: 20 * YARD, root: 2.0, freeze: { n: 2 },
+        slow: { mul: 0.50, dur: 3 }, style: 'frost',
+        desc: '20码内布下5s结界(12码)：入圈定身2s(每人限一次)+2层冻结+圈内减速50%' },
+      mobility: { kind: 'frostblink', name: '霜闪', actionPose: 'spell', cd: 10, leap: 80, at: 90,
+        nova: { dmg: 0.20, r: 15 * YARD, root: 3.0 },
+        desc: '位移27码(CD10s)：双端新星(15码0.2伤+定身3s)；AI 只在最近近战≤30码时闪，落点不出判负圈' },
     },
   },
   /* 奥法：远程法术炮台。奥术冲击读条主伤害 + 奥术飞弹瞬发补刀，
@@ -1493,10 +1515,11 @@ var CLASSES = {
   },
 };
 
-/* 攻击用技能名区分，同一槽的多项技能可调整顺序。普通字段让临时技能副本继承标识。 */
+/* 攻击用技能名区分，同一槽的多项技能可调整顺序。普通字段让临时技能副本继承标识。
+   spike 槽（冰法尖刺）不注入：它是「寒冰箭满刺替换」的内嵌键，特效归属攻击①。 */
 for (const cls of CLASS_ORDER) {
   for (const [slot, value] of Object.entries(CLASSES[cls].skills || {})) {
-    if (slot === 'resource' || slot === 'form') continue;
+    if (slot === 'resource' || slot === 'form' || slot === 'spike') continue;
     if (Array.isArray(value)) {
       for (const skill of value) {
         if (skill.name) skill.visualId = slot + ':' + skill.name;
@@ -1523,7 +1546,7 @@ var SPEC_COMBOS = {
   elsham: '烈焰震击强化熔岩爆裂，积攒漩涡后用闪电链打多个目标。',
   ensham: '风暴打击给目标挂易伤，接熔岩猛击攒漩涡，再放瞬发闪电箭。',
   firemage: '对同一目标打出火球术和火焰冲击，接瞬发炎爆术。',
-  frostmage: '寒冰箭命中攒冰刺并触发寒冰指。冰枪吃减速和寒冰指，五枚冰刺可换冰川尖刺。',
+  frostmage: '寒冰箭铺冻结层（2层/40%概率4层），冰枪吃层攒冰刺，五枚冰刺换尖刺（挂4层+雪暴），凝滞吃光层引爆+真眩晕。',
   affwarlock: '先挂腐蚀术和痛苦无常，再用灵魂燃烧提前结算自己的持续伤害。',
   deswarlock: '先用献祭和烧尽攒灰烬，混乱之箭消耗献祭后触发瞬发烧尽。',
   wwmonk: '同一目标按猛虎掌、幻灭踢、旭日东升踢连打。风火雷电期间分身一起追击。',
@@ -1668,17 +1691,23 @@ var COMP_MODES = [
    hot  —— 版本常青：9.0→12.0 每个版本评级都有席位（天梯占比 ≥3.5%，
            或 9.0/10.x 攻略共识主力）。惩戒骑 5.4%/鸟德 5.6%/神牧 5.4%/
            织雾 4.3%/邪DK 3.3%/痛苦 3.3% 升入；武器战 4.9%/戒律 6.8%/
-           射击猎 4.4%/刺杀 3.9%/敏锐 4.0%/浩劫/恢复德 保持。
+           射击猎 4.4%/刺杀 3.9%/敏锐 4.0%/浩劫 保持。
+           （2026-12-07 用户拍板：恢复德 2.6% 移入 mid——占比低于 hot 线
+           且 11.x 评级席位收缩，跟熊德一起按奶/坦功能位走中档；
+           冰法移入 hot——玩家自发主玩的热门对手，样板间贴身压制代表；
+           恩护移入 hot——天梯 3.6% 本就踩线，用户拍板按热门处理；
+           浩劫移入 mid——用户拍板降档。）
    mid  —— 中坚配置位：奶骑 1.3%（9.0 必带但 11.x 掉档，跨版本中档）、
-           冰DK 1.5%（9.0 前排主力后掉档）、火法 1.7%/冰法 2.1%/恢复萨 2.0%
+           冰DK 1.5%（9.0 前排主力后掉档）、火法 1.7%/恢复萨 2.0%
            （9.0 主力后回落）、狂暴战 2.0%/奥法 1.9%（11.x 回升）、
+           恢复德 2.6%（用户拍板降档）、
            复仇DH（天梯 0.1% 但扛旗位刚需，与熊德并列保底对）等。
    cold —— 天梯长期垫底 ≤1.6%：生存猎 0.8%/恶魔术 0.7%/血DK 0.5%/
            防骑 0.5%/狂徒 0.5%/增强萨 1.6%/增辉 0.4%/防护战 0.3%/酒仙 0.3%。
    抽取入口：ratedLineup / randomLineup；玩家手动配置的阵容不吃权重。 */
 var SPEC_POPULARITY = {
-  hot: ['warrior', 'discpriest', 'retpal', 'markhunter', 'assassin', 'subtlety', 'bdruid', 'hpriest', 'mwmonk', 'udk', 'affwarlock', 'rdruid', 'havoc'],
-  mid: ['hpal', 'firemage', 'frostmage', 'rstsham', 'shadowpriest', 'deswarlock', 'elsham', 'bmhunter', 'fdruid', 'gdruid', 'fdk', 'fwar', 'amage', 'wwmonk', 'devastation', 'preservation', 'vengeance'],
+  hot: ['warrior', 'discpriest', 'retpal', 'markhunter', 'assassin', 'subtlety', 'bdruid', 'hpriest', 'mwmonk', 'udk', 'affwarlock', 'frostmage', 'preservation'],
+  mid: ['hpal', 'firemage', 'rstsham', 'shadowpriest', 'deswarlock', 'elsham', 'bmhunter', 'fdruid', 'gdruid', 'fdk', 'fwar', 'amage', 'wwmonk', 'devastation', 'vengeance', 'rdruid', 'havoc'],
   cold: ['ppal', 'outlaw', 'ensham', 'demwarlock', 'bmonk', 'bdk', 'augvoker', 'pwar', 'survhunter'],
 };
 var POP_WEIGHT = { hot: 5, mid: 2, cold: 1 };

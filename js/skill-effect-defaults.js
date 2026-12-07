@@ -151,10 +151,10 @@ export const skillEffectDefaults = {
   frostmage: {
     'attacks:寒冰箭': { castStart: charge(ice), hit: frostHit },
     'attacks:冰枪术': { hit: pixel('ice/ice-shatter', 0.30, 4, ice) },
-    burst: { castStart: charge(ice), hit: pixel('ice/ice-spikes', 0.53, 2.9, ice) },
+    burst: { hit: pixel('ice/ice-spikes', 0.53, 2.9, ice) },
     survival: { activate: pixel('ice/freeze', 0.59, 2.6, ice) },
     tactical: { aoe: pixel('ice/frost-nova', 0.61, 2.7, ice) },
-    interrupt: { hit: counterspell },
+    mobility: { activate: pixel('arcane/blink-in', 0.50, 2.2, ice) },
   },
   affwarlock: {
     'attacks:腐蚀术': { hit: pixel('shadow/curse', 0.34, 3.4, shadow), aoe: pixel('shadow/dark-explosion', 0.47, 3.6, shadow) },

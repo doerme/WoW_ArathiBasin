@@ -100,7 +100,8 @@ const VISUAL_RULES = (() => {
         (slot === 'support' && !['riptide', 'stormburst'].includes(skill.kind)) ||
         (slot === 'mobility' && !mobilityDamage && skill.kind !== 'rootaoe')) stages.push('activate');
     if ((attack && !skill.soulburn) || tacticalHit || mobilityDamage) {
-      stages.push(skill.aoe && !skill.chain || skill.coneLen || skill.kind === 'penance' ? 'aoe' : 'hit');
+      /* frostPrison（寒渊结界）运行时 emit 'aoe' 地面圈，目录也按 aoe 认 */
+      stages.push(skill.aoe && !skill.chain || skill.coneLen || skill.kind === 'penance' || skill.kind === 'frostPrison' ? 'aoe' : 'hit');
     }
     if (skill.aura || skill.ignite || skill.seed || skill.soulburn || skill.totem?.link ||
         ['moonarmor', 'karma', 'typhoon', 'stormburst', 'rootaoe', 'leapstrike'].includes(skill.kind)) {
@@ -116,8 +117,10 @@ const VISUAL_RULES = (() => {
   function catalog(classOrder, classes) {
     return new Map(classOrder.map(cls => {
       const entries = Object.entries(classes[cls].skills).flatMap(([slot, value]) =>
+        /* spike 槽（冰川尖刺）与寒冰箭共用 visualId='attacks:寒冰箭'，不单独进目录：
+           其特效（castStart/hit）运行时按寒冰箭的 stage 配置走 */
         (Array.isArray(value) ? value : [value])
-          .filter(skill => skill?.visualId)
+          .filter(skill => slot !== 'spike' && skill?.visualId)
           .map(skill => [skill.visualId, { skill, stages: stagesFor(slot, skill) }])
       );
       /* 常驻宠物不在技能表里（猎人战斗宠物/邪DK食尸鬼）：有 summonModel 时注册成可配置外观 */
