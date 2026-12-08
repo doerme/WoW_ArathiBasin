@@ -176,6 +176,9 @@ test('堡垒和哨塔的占地、门宽与通行楼层按各自尺寸生成', ()
   assert.equal(sim.timeLimit, 900);
   const unit = add(sim, 'e');
   place(unit, forts.e.spawn);
+  /* 开局预骑（2026-12-08 拍板）后出生自带坐骑；本测按徒步步速 42 断言 */
+  unit.mounted = unit.mountTravel = false;
+  unit.mountCastUntil = 0;
   assert.ok(unit.y > previousHeight);
   assert.ok(canWalk(unit, forts.e.spawn, sim.fortGates));
   const from = { x: unit.x, y: unit.y };

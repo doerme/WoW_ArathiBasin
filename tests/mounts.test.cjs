@@ -22,7 +22,9 @@ function start(rules) {
 }
 
 function soldier(sim, { x, y }, cls = 'warrior') {
-  return Object.assign(sim.add('p', cls === 'subtlety' ? 'scout' : 'melee', 'steady', null, cls), { x, y });
+  /* 开局预骑（2026-12-08 拍板）后出生自带坐骑；坐骑机制测试要从徒步起步 */
+  return Object.assign(sim.add('p', cls === 'subtlety' ? 'scout' : 'melee', 'steady', null, cls),
+    { x, y, mounted: false, mountTravel: false, mountCastUntil: 0 });
 }
 
 function mount(sim, unit) {
@@ -168,7 +170,8 @@ test('敌人在警戒距离边缘进出时，阿拉希 AI 下马后继续徒步�
   const smith = sim.nodes.find(n => n.id === 'bs');
   const unit = soldier(sim, stable);
   const foe = sim.add('e', 'melee', 'steady', null, 'warrior');
-  Object.assign(unit, { task: smith.i, dropId: foe.id, dropT: 20 });
+  Object.assign(unit, { task: smith.i });
+  sim.markDropped(unit, foe.id, 20);   // 多槽记仇 API（旧字段 dropId/dropT 只是兼容镜像，直接赋值不再生效）
   const update = (time, distance) => {
     sim.t = time;
     Object.assign(foe, { x: unit.x + distance, y: unit.y });
@@ -200,6 +203,7 @@ test('阿拉希两侧湖岸去铁匠铺时沿外岸上桥，只需召唤一次�
     const smith = sim.nodes.find(n => n.id === 'bs');
     const unit = Object.assign(sim.add(side, 'ranged', 'steady', null, 'devastation'), {
       x: x * ARATHI_SCALE, y: y * ARATHI_SCALE, task: smith.i,
+      mounted: false, mountTravel: false, mountCastUntil: 0,   // 开局预骑后先落回徒步
     });
     let summons = 0;
     for (let frame = 0; frame < 30 * 60 && !sim.inFlagRange(unit, smith); frame++) {
@@ -253,9 +257,11 @@ test('潜行、游泳、NPC 与旅行形态采用各自的移动规则', () => {
   assert.equal(sim.movementSpeed(guardian), guardian.speed * 0.5 * 1.4);
   mount(sim, guardian);
   assert.equal(sim.movementSpeed(guardian), 84);   // 坐骑全职业一致
-  Object.assign(guardian, { x: 932 * ARATHI_SCALE, y: 490 * ARATHI_SCALE });
-  assert.equal(inRiver(guardian.x, guardian.y), false);
-  sim.moveTo(guardian, 947 * ARATHI_SCALE, guardian.y, 0.13, 1, true);
+  /* 深浅水口径（2026-12-07 拍板）：浅水不下马，深水才被迫下马——
+     移动入水点改用深水坐标（与 terrain.test 的 world(985,570) 同点） */
+  Object.assign(guardian, { x: 985 * ARATHI_SCALE, y: 570 * ARATHI_SCALE });
+  assert.equal(ArathiMap.deepWaterAt(guardian.x, guardian.y), true);
+  sim.moveTo(guardian, guardian.x + 15 * ARATHI_SCALE, guardian.y, 0.13, 1, true);
   assert.ok(inRiver(guardian.x, guardian.y));
   assert.equal(guardian.mounted, false);
   assert.equal(sim.prepareMount(guardian, 1200), false);
@@ -271,7 +277,8 @@ test('战斗中追击与风筝都使用步行速度', () => {
   const sim = start(createCanyonRules());
   const center = midfield[0];
   const melee = soldier(sim, center);
-  const ranged = Object.assign(sim.add('p', 'ranged', 'steady', null, 'markhunter'), center);
+  const ranged = Object.assign(sim.add('p', 'ranged', 'steady', null, 'markhunter'), center,
+    { mounted: false, mountTravel: false, mountCastUntil: 0 });   // 开局预骑后先落回徒步
   mount(sim, melee);
   mount(sim, ranged);
   const foe = Object.assign(sim.add('e', 'melee', 'steady', null, 'warrior'), { x: center.x + 40, y: center.y });

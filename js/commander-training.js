@@ -8,6 +8,10 @@ const FIRST_ORDER = '2队 防守 马厩';
 export function setupCommanderTraining(sim) {
   for (const cls of TRAINING_SQUADS.flat()) sim.add('p', CLASSES[cls].role, 'steady', null, cls);
   sim.cmdThinkT.p = 0;
+  /* 教学沙盘跳过开局编组（编队先行只在实战生效）：训练脚本的队令步骤
+     按 10 人默认 5/5 编队出题，t=0 使命编组会把队伍重排成使命桶
+     （一队拖住/二队抢点），破坏脚本断言的确定性。 */
+  sim._tacDone = { p: true, e: true };
   sim.step(1 / 60);
 
   const stable = sim.nodes.find(node => node.id === 'st').i;

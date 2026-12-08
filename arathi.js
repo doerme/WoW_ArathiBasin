@@ -18,6 +18,13 @@ var RES_PER_NODE = 5;
 var RESPAWN_WAVE = 10;
 var CRATE_RESPAWN = 24;
 
+/* 盗贼跑图三段式（用户拍板 2026-12-07）：跑图骑马不潜行，离目标点
+   300px 内下马潜行接近；途中敌人 100px 内，半血以上绕开走，
+   半血以下且性格够凶才保持潜行贴上去单杀。 */
+var ROGUE_TRAVEL_R = 300;   // 离目标点超过这个距离 = 跑图段（骑马不潜行）
+var ROGUE_AVOID_R = 100;    // 跑图途中敌人靠近这个距离触发避开/单杀判定
+var ROGUE_KILL_CHASE = 1.0; // 性格 chase ≥ 此值（勇猛/游击/猎手）才允许单杀
+
 function walkingSpeedFactor(unit, dx, dy, layer) {
   const { x, y } = unit;
   if (ArathiMap.inWater(x, y)) {
@@ -310,6 +317,8 @@ var ArathiRules = {
       capStealth: false,
       // 守点人视野里发现敌人时拉响的警报（到期时刻），指挥官据此提前调人回防
       alarm: { p: 0, e: 0 }, alarmN: { p: 0, e: 0 }, alarmAt: { p: 0, e: 0 },
+      // 敌人是否进过 300 码警报圈（2026-12-08 用户拍板）：进过又离开才报平安
+      _foeIn: { p: false, e: false },
     }));
   },
 
@@ -1046,6 +1055,14 @@ var ArathiRules = {
       }
     }
 
+    /* 治疗逃命优先于选敌（2026-12-08 用户抓包「被两人打还想去打对面的人」）：
+       旧逻辑 pickEnemy 每帧先跑——还手/交战分支给治疗锁敌，远程点名场景
+       里 fightUnit 还主动逼近对射；风筝只在攻击 CD 间隙偶尔接管，视觉上
+       治疗全程「挂着敌对目标在打架」。现在：治疗被威胁时在选敌之前短路
+       ——本帧不选目标、不进 fight（生存技能与三角检定都在 kite 内部）。
+       开旗（capture）/读条/被定身 kite 自己会让路。 */
+    if (this.healerKiteOrHeal(u, dt)) return;
+
     // 先判断眼前有没有该打的敌人，再决定要不要开旗。
     // 旧版把开旗排在最前，开旗的人被弓手点着也站着读条。
     const tgt = this.pickEnemy(u);
@@ -1060,6 +1077,11 @@ var ArathiRules = {
       const dr = dist(u.x, u.y, ord.rally.x, ord.rally.y);
       if (dr > 70) {
         u.state = 'move';
+        /* 集合赶路也骑马（2026-12-08 修「受令掉马」）：集合点动辄几百码，
+           旧版只 moveTo 不 prepareMount → 每帧 mountTravel 复位 + 通用
+           掉马规则把人拽下马，整段集合路徒步、扑目标那段才上马。
+           与命令赶路段同款：prepareMount 返回 true（含读条中）本帧结束。 */
+        if (this.prepareMount(u, dr - 70)) return;
         this.moveTo(u, ord.rally.x, ord.rally.y, dt, 1);
         return;
       }
@@ -1069,6 +1091,76 @@ var ArathiRules = {
       return;
     }
     // 守护德铁鬃：交战中怒气够就叠一层，不打断正常战斗/开旗流程
+    /* 盗贼跑图三段式（用户拍板 2026-12-07）：
+       ① 跑图段（离目标点 >300px）：不潜行、骑马赶路——旧版脱战 2.2 秒
+          自动潜行，全程徒步潜行跑图，比大部队慢一截还容易被巡逻撞见。
+          途中敌人靠近 100px：
+          · 敌人半血以上 → 下马潜行，沿「远离敌人 + 朝目标」的合成方向
+            绕行；敌人走远自动恢复骑马赶路；
+          · 敌人半血以下且性格 chase ≥ 1.0（勇猛/游击/猎手）且自己血量
+            过半 → 单杀：保持潜行贴上去（出手自动破潜，先手加成有效），
+            性格稳重的（死忠/稳重/死守）照样绕开，不赌单挑。
+       ② 潜行接近段（≤300px）：下马，潜行压制解除，脱战计时自然恢复
+          潜行摸近目标点。
+       开旗中/rally 集合不进本段（旗和命令优先）；吃喝/读条在 act 之前
+       已 return，不受影响。全程不动速度数值（红线）。 */
+    {
+      const scls = CLASSES[u.cls];
+      const sneaky = scls && scls.stealth
+        && (!scls.stealth.maps || scls.stealth.maps.indexOf(this.battlefield) >= 0);
+      if (sneaky && u.state !== 'capture' && !u.capNode && n && n.flag) {
+        const remain = dist(u.x, u.y, n.flag.x, n.flag.y) - n.r;
+        if (remain > ROGUE_TRAVEL_R) {
+          /* ① 跑图段：0.5 秒心跳持续压制自动潜行；已在潜行的直接解除
+             （不算破潜，不记统计不放特效——跑图解潜是正常赶路动作） */
+          u.sneakTravelUntil = this.t + 0.5;
+          if (u.stealth) { u.stealth = false; u.seenBy = {}; u.spotted = false; }
+          let near = null, nd = 1e9;
+          for (const o of this.units) {
+            if (o.dead || o.side === u.side || o.stealth) continue;
+            const d2 = dist(u.x, u.y, o.x, o.y);
+            if (d2 < ROGUE_AVOID_R && d2 < nd) { nd = d2; near = o; }
+          }
+          if (near) {
+            const canKill = (TRAITS[u.trait].chase || 0) >= ROGUE_KILL_CHASE
+              && u.hp > u.maxHp * 0.55 && near.hp < near.maxHp * 0.5;
+            if (canKill) {
+              /* 单杀：潜行接近起手（骑乘接战会在 fightUnit 里自动下马） */
+              u.tgt = near;
+              return this.fightUnit(u, near, dt, n);
+            }
+            /* 避开：下马潜行绕行。合成向量 = 1.15×远离敌人 + 1×朝目标，
+               既不折返跑也不硬穿敌人；下一帧敌人走远即恢复骑马赶路。
+               避险冷却 1s（2026-12-08 用户抓包「潜行卡在召唤坐骑上」）：
+               敌人悬在避开圈 100 与 mount 警戒圈 ~73 之间的带隙里时，
+               本分支每帧下马、赶路段每帧重开召唤条——死循环。
+               复用 mountThreatUntil 让 prepareMount 冷却 1 秒再试。 */
+            if (u.mounted || u.mountCastUntil) this.dismount(u);
+            u.mountThreatUntil = this.t + 1;
+            u.tgt = null;
+            u.state = 'move';
+            const ax = u.x - near.x, ay = u.y - near.y;
+            const gx = n.flag.x - u.x, gy = n.flag.y - u.y;
+            const av = Math.hypot(ax, ay) + 1e-6, gv = Math.hypot(gx, gy) + 1e-6;
+            const vx = ax / av * 1.15 + gx / gv, vy = ay / av * 1.15 + gy / gv;
+            const vv = Math.hypot(vx, vy) + 1e-6;
+            this.moveTo(u, u.x + vx / vv * 110, u.y + vy / vv * 110, dt, 1, true);
+            return;
+          }
+          /* 无人靠近：落到后面正常赶路（骑乘判定交给 prepareMount） */
+        } else {
+          /* ② 潜行接近段：进 300px 圈就下马；updateStealth 的脱战计时
+             接管（wait ~2 秒后自动潜行），压制标记已过期不续。
+             召唤压制 0.5s 续期（2026-12-08 用户抓包「潜行卡在召唤坐骑
+             上」）：本分支下马后同一帧会落到命令赶路段，prepareMount
+             一算「剩余路程骑马仍划算」又把召唤条开回来——下马/开条
+             每帧互相打架，人原地卡死在「召唤坐骑」。压住后潜行段
+             全程徒步，出圈恢复骑马判定。 */
+          u.mountThreatUntil = this.t + 0.5;
+          if (u.mounted || u.mountCastUntil) this.dismount(u);
+        }
+      }
+    }
     this.tryFur(u);
     /* 站在待开的旗圈里被骚扰时怎么办，由性格决定（TRAITS.cap）：
        hold 顶着开 —— 只有血见底、或近战已经能砍到才放手回击；
@@ -1151,13 +1243,22 @@ var ArathiRules = {
        站在旗圈里无限读条，旗卡在半路没人推；指挥官一看「有人守 + 僵持」
        就把 2v1 占优的人抽去软柿子点 —— 伐木场开不下旗就跑农场是这个死循环。
        濒死（<35%）例外：命都快没了先保命。 */
-    const onFlag = !danger && inCapRing && this.isCapper(u, n)
+    /* 残血豁免（方案 A）：目标快死又收得掉 → 本帧不算「该回去按旗」，
+       放行到下面的 fightUnit 追出去收头；收完目标死亡，下一帧自然回旗。 */
+    const finChase = tgt && this.finishable(u, tgt);
+    const onFlag = !danger && !finChase && inCapRing && this.isCapper(u, n)
       && (u.capNode === n || this.canCapture(u, n));
     const flagFirst = onFlag && u.hp / u.maxHp >= 0.35;
     /* 保命先于读条：治疗职业低血时以前会一直刷自己的圣光闪现，
        生存技能一次都放不出来。这里先给一次机会，不开才去读治疗。 */
     if (u.cd <= 0 && tgt && this.trySurvival(u, tgt, Math.hypot(tgt.x - u.x, tgt.y - u.y))) return;
-    if (u.cd <= 0 && !flagFirst && capFrac < 0.3 && !this.healerKiteOrHeal(u, dt) && this.castHeal(u)) return;
+    if (u.cd <= 0 && !flagFirst && capFrac < 0.3) {
+      /* 风筝接管本帧就 return（用户抓包「治疗被两人打还返回挨揍」）：
+         旧版 kite 成功后只是跳过读条，代码继续落到 fightUnit——把刚
+         逃出去的那一步又拽回敌人面前，每帧「挪一步→拽回来」= 原地挨揍。 */
+      if (this.healerKiteOrHeal(u, dt)) return;
+      if (this.castHeal(u)) return;
+    }
 
     if (onFlag && this.t >= (u.fightHoldT || 0)) {
       this.dismount(u);
@@ -1618,7 +1719,7 @@ var ArathiRules = {
      任何一条不满足就掉回基础移速。速度收益只落在赶路上，团战肉度丝毫不影响。
      判定每帧现算（不写状态字段），天然无复活/切换残留问题。 */
   flagOpenerNear(u) {
-    const R = this.stealthOf(u) ? 260 : 210;
+    const R = VISION_R + (this.stealthOf(u) ? 50 : 0);
     let best = null, bd = 1e9;
     for (const n of this.nodes) {
       if (!n.capBy) continue;
@@ -1637,7 +1738,7 @@ var ArathiRules = {
      于是守军站在圈里眼看敌人读条却不上前。半径与守点视野对齐。 */
   casterNear(u) {
     // 潜行者只顺手打断身边的读条：半径给太大会把它从偷点/绕后路上钓走
-    const R = this.stealthOf(u) ? 150 : 210;
+    const R = this.stealthOf(u) ? 150 : VISION_R;
     const n = this.nodes[u.task] || this.nodes[NODE_BS];
     let best = null, bd = 1e9;
     for (const o of this.units) {
@@ -1651,6 +1752,19 @@ var ArathiRules = {
       best = o;
     }
     return best;
+  },
+
+  /* 残血豁免（2026-12-08 用户拍板方案 A）：圈内 drive/hold 放手前的一道闸——
+     目标血 <20% 且血量 ≤ 我约 3 秒输出量（复用 pickPrey 的 u.atk*2.6 口径，
+     只算平砍不含技能，实际收头只会更快）时，允许追出旗圈把人头收了再回旗。
+     三道兜底：①追击上限 370（离旗圆心，超出立刻放手回旗）
+     ②放手目标 1.6 秒不回接（dropT 既有机制）③补完即回（目标死亡后
+     下一帧 pickEnemy 自然回到开旗）。旗进度损失约 2~3 秒，换对面减员 5 秒。 */
+  finishable(u, o) {
+    if (!o || o.dead) return false;
+    if (o.hp / o.maxHp >= 0.2) return false;
+    if (o.hp > u.atk * 2.6) return false;
+    return !this.isHidden(o, u) && this.canHit(u, o);
   },
 
   /* 找敌人：只打「跟我任务有关」的，路上不随便停下 */
@@ -1720,7 +1834,7 @@ var ArathiRules = {
     // 否则「放弃追击 → 记仇再锁」等于追击上限白设。
     if (this.t < u.revengeT) {
       const av = this.unitById(u.lastHitId);
-      if (av && !av.dead && !(this.t < (u.dropT || 0) && u.dropId === av.id)
+      if (av && !av.dead && !this.droppedRecently(u, av.id)
           && !this.isHidden(av, u) && this.canHit(u, av)) {
         const d = Math.hypot(av.x - u.x, av.y - u.y);
         const dn = Math.hypot(av.x - n.x, av.y - n.y);
@@ -1756,8 +1870,9 @@ var ArathiRules = {
         const dS = Math.hypot(u.tgt.x - u.x, u.tgt.y - u.y);
         const inHit = dS <= u.range + 16;
         const win = this.t < (u.leaveT || 0);
-        if (u.hp < u.maxHp * 0.35 || (!(u.role === 'melee' && inHit) && !win)) {
-          u.dropT = this.t + 4; u.dropId = u.tgt.id;
+        const finTgt = this.finishable(u, u.tgt);   // 残血可收：追出圈收头（方案 A），不秒放
+        if (u.hp < u.maxHp * 0.35 || (!(u.role === 'melee' && inHit) && !win && !finTgt)) {
+          this.markDropped(u, u.tgt.id);
           u.tgt = null;
           return null;
         }
@@ -1776,7 +1891,7 @@ var ArathiRules = {
       const huntBack = !!this.stealthOf(u) && u.tgt && !u.tgt.dead && u.tgt.role === 'melee'
         && !(tc.skills && tc.skills.heal);
       if (!huntBack && u.tgt && !u.tgt.dead && this.t >= (u.tgt.feignT || 0)
-          && !(this.t < (u.dropT || 0) && u.dropId === u.tgt.id)
+          && !this.droppedRecently(u, u.tgt.id)
           && !this.isHidden(u.tgt, u) && this.canHit(u, u.tgt)) {
         const d = Math.hypot(u.tgt.x - u.x, u.tgt.y - u.y);
         const n0 = this.nodes[u.task] || this.nodes[NODE_BS];
@@ -1806,7 +1921,7 @@ var ArathiRules = {
           let near = null, bestScore = Infinity;
           for (const o of vis) {
             const d = dist(o.x, o.y, u.x, u.y);
-            if (d > engageR || this.t < u.dropT && u.dropId === o.id) continue;
+            if (d > engageR || this.droppedRecently(u, o.id)) continue;
             const score = this.targetScore(u, o, d, focus);
             if (score < bestScore) { bestScore = score; near = o; }
           }
@@ -1860,14 +1975,23 @@ var ArathiRules = {
         && !(tc.skills && tc.skills.heal);
     }
     if (!huntBack && u.tgt && !u.tgt.dead && this.t >= (u.tgt.feignT || 0)
-        && !(this.t < (u.dropT || 0) && u.dropId === u.tgt.id)   // 修改点：刚放手的目标不回接
+        && !this.droppedRecently(u, u.tgt.id)   // 修改点：刚放手的目标不回接
         && !this.isHidden(u.tgt, u) && this.canHit(u, u.tgt)) {
       const d = Math.hypot(u.tgt.x - u.x, u.tgt.y - u.y);
       // 别被风筝一路引到地图边上，把岗位丢了；但正在点射我的人要追到
       const dn = Math.hypot(u.tgt.x - n.x, u.tgt.y - n.y);
       const shooter = this.t < u.revengeT && u.tgt.id === u.lastHitId;
-      if (ringR && dn > ringR) return null;      // 目标跑出圈了：放下，回去开旗
-      if (d < Math.max(u.range + 42, 96) && dn < (shooter ? 380 : 300)) return u.tgt;
+      /* 残血豁免：目标快死了且一两刀能收掉 → 追出圈把人头收了再回旗
+         （上限 370，超过就当没看见，回去开旗）。 */
+      const finTgt = ringR && this.finishable(u, u.tgt);
+      /* 记仇 1s（2026-12-08 桥头蹦迪三修）：目标在旗圈边界上抖时，
+         本帧粘性放、下帧扫描按 close 又捡——逐帧 fight↔move。
+         放手进记忆表，给回旗动作留 1 秒窗口。 */
+      if (ringR && dn > ringR && (!finTgt || dn > 370)) {
+        this.markDropped(u, u.tgt.id, 1.0);
+        return null;   // 目标跑出圈了：放下，回去开旗
+      }
+      if ((d < Math.max(u.range + 42, 96) || finTgt) && dn < (shooter ? 380 : (finTgt ? 371 : 300))) return u.tgt;
     }
 
     /* 盗贼的索敌半径比别人大：他要绕开前排去咬后排的治疗/远程，
@@ -1881,19 +2005,31 @@ var ArathiRules = {
     for (const o of this.units) {
       if (o.dead || o.side === u.side) continue;
       if (this.t < (o.feignT || 0)) continue;   // 假死期间没人锁得了他
-      if (this.t < (u.dropT || 0) && o.id === u.dropId) continue;   // 修改点：刚放手的目标不回接
-      if (ringR && Math.hypot(o.x - n.x, o.y - n.y) > ringR) continue;
+      if (this.droppedRecently(u, o.id)) continue;   // 修改点：刚放手的目标不回接
+      const dn = Math.hypot(o.x - n.x, o.y - n.y);
+      /* 残血豁免：圈内性格只认圈内候选，但快死又收得掉的不受圈和
+         300 追距限制（上限 370，兜底见 finishable 注释）。 */
+      const finCand = ringR && dn <= 370 && this.finishable(u, o);
+      if (ringR && dn > ringR && !finCand) continue;
       const d = Math.hypot(o.x - u.x, o.y - u.y);
       const capN = this.capNodeOf(o);       // 正在开旗的人：放宽距离，评分大幅加分
-      if (d > reach + (capN ? 90 : 60)) continue;
+      /* 受令边界与粘性闸同口径（2026-12-08 桥头蹦迪二修）：接战窗口过了
+         或血线跌破止损线，命令圈外(>r+50)的候选直接不捡——否则扫描捡起、
+         下一帧粘性闸秒放，「捡起→秒放→捡另一个→秒放」逐帧踢皮球。
+         近战贴脸例外（粘性闸同款：边走边打），残血可收例外（方案 A）。 */
+      if (this.orderBusy(u) && dn > n.r + 50
+          && !(u.role === 'melee' && d <= u.range + 16) && !finCand) {
+        const win = this.t < (u.leaveT || 0);
+        if (u.hp < u.maxHp * 0.35 || !win) continue;
+      }
+      if (d > reach + (capN ? 90 : 60) && !(finCand && d <= 370)) continue;
 
-      const dn = Math.hypot(o.x - n.x, o.y - n.y);
       const atPost = dn <= n.r + 40;
       const close = d <= chaseR;
 
-      if (dn > 300 && !capN) continue;   // 追出据点太远就没必要了
-      if (!atPost && !close && !capN) continue;
-      if (!atPost && d > reach && !capN) continue;
+      if (dn > 300 && !capN && !finCand) continue;   // 追出据点太远就没必要了
+      if (!atPost && !close && !capN && !finCand) continue;
+      if (!atPost && d > reach && !capN && !finCand) continue;
       if (this.isHidden(o, u) || !this.canHit(u, o)) continue;
 
       const hpR = o.hp / o.maxHp;
@@ -1916,6 +2052,12 @@ var ArathiRules = {
       }
       if (score < bd) { bd = score; best = o; }
     }
+    /* 兜底粘性（2026-12-08 桥头蹦迪三修）：大团 blob 判定、close 阈值等
+       否定路径「这帧没扫到」就返回 null——正咬着的目标被逐帧捡起又
+       逐帧放下。null 只该由显式放手（记仇表/粘性闸/开旗仲裁）产生；
+       只要旧目标还能打、没被记仇，就继续咬。 */
+    if (!best && u.tgt && !u.tgt.dead && !this.droppedRecently(u, u.tgt.id)
+        && !this.isHidden(u.tgt, u) && this.canHit(u, u.tgt)) return u.tgt;
     return best;
   },
 
@@ -2416,8 +2558,14 @@ var ArathiRules = {
       return;
     }
 
-    if (advance(step.x, step.y) || manual) return;
-    if ((step.block === 'wall' || step.block === 'slope') &&
+    /* 手动移动也有滑墙（2026-12-08 用户报告「被挤到角落卡住」）：
+       撞墙首帧 advance 还有一小段贴墙位移会提前返回，贴死之后 manual
+       又直接 return —— 绕障/滑墙/脱困三层全被跳过，接管单位被击退
+       （雷霆风暴 48px/台风 60px）推进墙角后按方向键只会往墙里顶。
+       现在手动同样吃滑墙扇形与脱困方向；AI 的绕障路径点仍不用于手动
+       （goal 每帧刷新 100px，路径点没意义），不污染导航状态。 */
+    if (advance(step.x, step.y)) return;
+    if (!manual && (step.block === 'wall' || step.block === 'slope') &&
         (!route || route.points.length || this.t >= route.retryAt)) {
       const points = arathiObstacleRoute(u, goal);
       u.arathiDetour = { goal, points, retryAt: this.t + 0.8 };
@@ -2801,7 +2949,10 @@ var ArathiRules = {
      真正破潜只有四种：自己出手、被伤害打中（单体或范围）、
      开始吃喝、开始开旗。 */
   updateAlerts() {
-    const VISION = 210;
+    /* 警报圈 300 码（2026-12-08 用户拍板）：回防警告在敌人距据点 300 时发；
+       敌人进过 300 圈又离开 300 圈（持续 3 秒）→ 报平安撤回防。
+       与视野 700 解耦——敌人远远路过不惊动守军，贴近才拉警报。 */
+    const ALARM_R = 300;
     for (const n of this.nodes) {
       if (!n.owner) continue;
       const side = n.owner;
@@ -2810,18 +2961,20 @@ var ArathiRules = {
       let watch = false;
       for (const u of this.units) {
         if (u.dead || u.side !== side || u.task !== n.i) continue;
-        if (dist(u.x, u.y, n.x, n.y) < n.r + VISION * 0.45 * (1 + (u.visionBonus || 0))) { watch = true; break; }
+        if (dist(u.x, u.y, n.x, n.y) < n.r + ALARM_R * (1 + (u.visionBonus || 0))) { watch = true; break; }
       }
       if (!watch) continue;
       let seen = 0;
       for (const u of this.units) {
         if (u.dead || u.side !== foe) continue;
         if (u.stealth && !this.seenBySide(u, side)) continue;   // 没被察觉的潜行者，守军看不见
-        if (dist(u.x, u.y, n.x, n.y) < n.r + VISION * (1 + (u.visionBonus || 0))) seen++;
+        if (dist(u.x, u.y, n.x, n.y) < ALARM_R) seen++;   // 距据点圆心 300 码（用户拍板口径）
       }
       if (seen > 0) {
+        n._foeIn[side] = true;   // 敌人进入 300 警报圈
         n.alarm[side] = this.t + 4.0;
         n.alarmN[side] = Math.max(n.alarmN[side], seen);
+        if (n._clearSince) n._clearSince[side] = 0;
         if (this.t - n.alarmAt[side] > 6) {
           n.alarmAt[side] = this.t;
           this.pushEvent((side === 'p' ? '联盟' : '部落') + '求援 · ' + n.name + '告急');
@@ -2830,6 +2983,25 @@ var ArathiRules = {
         }
       } else {
         n.alarmN[side] = 0;
+        /* 报平安（2026-12-08 用户拍板）：敌人进过 300 警报圈又离开（打退/
+           撤走），守军报平安，指挥官解除该点的 AI 回防令、增援归队——
+           不然增援在打完的点上干站到 20 秒令到期。
+           条件：敌人曾进圈（_foeIn）、还有人守着看得见（watch）、圈里没
+           敌人（eIn，上一帧值够用）、没有敌方正在开旗/反夺（assaultBy、
+           capBy），持续 3 秒才算稳，防止敌人被逐出圈一瞬就撤人。 */
+        if (n._foeIn[side] && watch && n.eIn === 0
+            && (!n.assaultBy || n.assaultBy === side)
+            && (!n.capBy || n.capSide === side)) {
+          if (!n._clearSince) n._clearSince = { p: 0, e: 0 };
+          if (!n._clearSince[side]) n._clearSince[side] = this.t;
+          if (this.t - n._clearSince[side] >= 3) {
+            n._clearSince[side] = this.t;   // 报过重新计时：有令 3 秒一查，无令静默
+            n._foeIn[side] = false;         // 平安闭环：下次敌人再进圈重新走告急→平安
+            this.commanderAllClear(side, n.i);
+          }
+        } else if (n._clearSince) {
+          n._clearSince[side] = 0;
+        }
       }
     }
   },

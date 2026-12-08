@@ -229,6 +229,9 @@ test('双方可沿三条路线往返旗座，空路优先走中路，敌人堵�
 test('峡谷扩张后，AI 和手动操控的平地步行速度仍是原速', () => {
   Sim.reset();
   const unit = add('p'), start = midfield[0], dt = 0.25;
+  /* 开局预骑（2026-12-08 拍板）后出生自带坐骑；本测步行速度，先落回徒步 */
+  unit.mounted = unit.mountTravel = false;
+  unit.mountCastUntil = 0;
   const expected = 42 * dt;
   place(unit, start);
   Sim.advance(unit, { x: start.x + 40, y: start.y }, dt, 1);

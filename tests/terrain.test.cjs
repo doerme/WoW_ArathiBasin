@@ -298,7 +298,8 @@ test('伐木场上下坡、矿洞坡口和深浅水域采用对应的移动代�
   function move(start, dx, dy) {
     Sim.reset();
     const unit = Sim.add('p', 'melee', 'steady', null, 'warrior');
-    Object.assign(unit, start);
+    /* 开局预骑（2026-12-08 拍板）后出生自带坐骑；移动代价按徒步口径测 */
+    Object.assign(unit, start, { mounted: false, mountTravel: false, mountCastUntil: 0 });
     Sim.moveTo(unit, unit.x + dx, unit.y + dy, 0.2, 1, true, undefined, true);
     return Math.hypot(unit.x - start.x, unit.y - start.y);
   }
@@ -313,7 +314,8 @@ test('伐木场上下坡、矿洞坡口和深浅水域采用对应的移动代�
   assert.ok(ArathiMap.deepWaterAt(deep.x, deep.y));
   for (const [distance, cost] of [
     [move(middle(mill), 0, 25), 1.4], [move(middle(mill), 0, -25), 0.8],
-    [move(middle(mine), 0, 25), 1.2], [move(nearShore, -25, 0), 1.5],
+    [move(middle(mine), 0, 25), 1.2],
+    [move(nearShore, -25, 0), 1],      // 浅水不减速（2026-12-07 拍板）
     [move(deep, -25, 0), 1.5],
   ]) {
     assert.ok(Math.abs(distance - flat / cost) < 1e-8, '代价 ' + cost);

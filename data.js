@@ -1427,7 +1427,10 @@ var CLASSES = {
       burst: { name: '恶魔变形', visualForm: 'demon', handGlowSchool: 'fel', actionPose: 'spell', cd: 25, burstT: 10, burstMul: 1.20, maxHp: 0.25 },
       survival: { kind: 'dr', name: '恶魔尖刺', actionPose: 'other', cd: 18, dr: 0.24, drT: 5, at: 0.65,
         desc: '5 秒内降低所受伤害' },
-      mobility: { kind: 'leapstrike', name: '恶魔大跳', cd: 15, leap: 120, aoe: 70, dmg: 0.60, slow: 3, slowMul: 0.50 },
+      /* 大跳（2026-12-08 用户拍板）：不取目标——朝「要去的位置」跳，
+         最多 30 码（leap 90 封顶），落地小额 AOE（dmg 0.35 全额，
+         无直击分层）；跳不出去不浪费 CD。 */
+      mobility: { kind: 'leapstrike', name: '恶魔大跳', cd: 15, leap: 90, aoe: 70, dmg: 0.35, slow: 3, slowMul: 0.50, targetless: true },
     },
   },
   /* 湮灭：精华循环 —— 碧蓝打击攒精华、裂解引导倾泻、蓄力火焰吐息锥形爆发。

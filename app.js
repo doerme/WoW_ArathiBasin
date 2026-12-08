@@ -28,6 +28,8 @@ var PREP_SECONDS = 60;
 var prepDeadline = 0;
 var battleEntry = null;
 var battleSeatUnit = null;   // 备战期占位的玩家席位单位（第 15 人），选完专精后原地接管/换人
+var delegatePref = null;     // 指挥托管开关偏好（2026-12-08 用户拍板：事先关了 AI 指挥官，
+                             // 新一场战斗不重置回开；null=没动过，跟随默认）
 var Engine = { raf: 0, last: 0, speed: 1, uiT: 0 };
 var battleWrap = document.querySelector('.wrap');
 var squadSide = 'p';
@@ -225,6 +227,10 @@ function startBattle() {
   for (const u of makeSquad(null, null, run.foeLineup, size)) Sim.add('e', u.role, u.trait, eBuff, u.cls);
   assignBattleModelGenders(Sim.units, Sim.t);
   Sim.interleave();
+  /* 指挥托管偏好延续（2026-12-08 用户拍板）：上一场关了 AI 指挥官，
+     这一场备战期就保持关——不许 reset 把开关悄悄翻回「开」。
+     直接写 cmdSides/delegate（不走 setDelegate，免得备战期冒战报）。 */
+  if (delegatePref === false) { Sim.cmdSides.p = false; Sim.delegate = false; }
 
   phase = 'prep';
   Engine.speed = 1;
@@ -1336,6 +1342,7 @@ function bindPlayerCommand() {
     const sim = commandInputSimulation();
     if (!sim?.supportsPlayerCommand) return;
     sim.setDelegate(!sim.delegate);
+    delegatePref = sim.delegate;   // 记住偏好：新一场战斗备战期保持这个开关状态
     recordTrainingCommand(sim, { channel: 'delegate' });
     refreshDelegateToggle(sim);
   });

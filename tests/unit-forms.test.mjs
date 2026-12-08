@@ -24,7 +24,10 @@ test('按专精保留四种德鲁伊形态、龙人和法袍', () => {
 test('每局为双方人形阵容抽取体型比例，复活继续使用同一体型', () => {
   const lineup = ['warrior', 'pwar', 'retpal', 'markhunter', 'wwmonk', 'firemage', 'elsham', 'discpriest',
     'assassin', 'fdk', 'devastation', 'gdruid', 'fdruid'];
-  for (const [roll, expected] of [[0, 3], [40, 7]]) {
+  /* 开局预骑（2026-12-08 用户拍板）：出生即骑马，unitForm 对非人形形态
+     返回人形骑手（骑乘渲染既有规则）——开局性别分配的人形池 = 全员
+     13 人/侧。熊/猫/龙人下马接战后才显示本征形态。 */
+  for (const [roll, expected] of [[0, 4], [40, 9]]) {
     Sim.reset();
     for (const side of ['p', 'e']) {
       for (const cls of lineup) Sim.add(side, CLASSES[cls].role, 'steady', null, cls);
@@ -44,7 +47,7 @@ test('每局为双方人形阵容抽取体型比例，复活继续使用同一�
       const roster = Sim.units.filter(unit => unit.side === side && !unit.npc);
       const humans = roster.filter(unit => isHumanForm(unitForm(unit, Sim.t)));
       assert.equal(humans.filter(unit => unit.modelGender === 'female').length, expected);
-      assert.equal(humans.filter(unit => unit.modelGender === 'male').length, 10 - expected);
+      assert.equal(humans.filter(unit => unit.modelGender === 'male').length, 13 - expected);
       assert.ok(roster.every(unit => unit.modelGender === 'female' || unit.modelGender === 'male'));
       for (const unit of roster) {
         const gender = unit.modelGender;
@@ -90,6 +93,11 @@ test('复仇施放时进入恶魔形态，浩劫完成眼棱才变身，变身�
   const tank = Sim.add('p', 'melee', 'steady', null, 'vengeance');
   const havoc = Sim.add('p', 'scout', 'steady', null, 'havoc');
   const target = Sim.add('e', 'melee', 'steady', null, 'warrior');
+  /* 开局预骑（2026-12-08）：实战接战/读条会经 mountBlocked 自动下马，
+     这里先还原未骑乘状态，再测形态系统的本征语义（骑乘时恶魔形态
+     被人形骑手遮蔽是既有渲染规则）。 */
+  Sim.dismount(tank);
+  Sim.dismount(havoc);
   const eyeBeam = CLASSES.havoc.skills.burst;
   Sim.applyCasterSkill(tank, CLASSES.vengeance.skills.burst);
   assert.equal(unitForm(tank, Sim.t), 'demon');
