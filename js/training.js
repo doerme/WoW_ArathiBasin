@@ -146,7 +146,7 @@ export class Training {
     this.heading.textContent = '新手训练';
     this.view.container.inert = true;
     this.commanderButton.textContent = this.completed ? '重练战场指挥' : '练习战场指挥';
-    this.menuStatus.textContent = message || (this.canExit ? '' : '完成战场指挥练习后即可进入战场。');
+    this.menuStatus.textContent = message;
     this.updateNavigation();
     this.heading.focus({ preventScroll: true });
   }
@@ -205,7 +205,10 @@ export class Training {
     this.commandPanels.toggleAttribute('data-text-command', Boolean(step?.prompt));
     if (step?.focus && step.focus !== this.commandFocus) {
       this.commandFocus = step.focus;
-      this.commandPanels.querySelector(step.focus)?.scrollIntoView({ block: 'nearest' });
+      const target = this.commandPanels.querySelector(step.focus);
+      const section = target?.closest('details');
+      if (section) section.open = true;
+      target?.scrollIntoView({ block: 'nearest' });
     }
   }
 }

@@ -8,92 +8,41 @@
 <link rel="stylesheet" href="js/selection.css">
 <style>
   :root{
-    --bg:#0a0d09; --panel:#141813; --panel2:#1a2019;
-    --line:#2c352a; --line2:#43503d;
-    --ink:#e6e4d2; --dim:#8e957f; --gold:#dcbe6a;
+    color-scheme:dark;
+    --bg:#0d100f; --panel:#151a17; --panel2:#1b211d;
+    --line:#303830; --line2:#485349;
+    --ink:#f0f0e6; --dim:#a8b2a6; --gold:#efca79;
     --p:#5b9bd8; --e:#c4553c;
   }
   *{box-sizing:border-box; -webkit-tap-highlight-color:transparent}
   html,body{margin:0; padding:0}
   body{
-    background:
-      radial-gradient(900px 520px at 50% -12%, #1a2418 0%, rgba(12,16,11,0) 70%),
-      radial-gradient(700px 500px at 86% 104%, #151d13 0%, rgba(10,13,9,0) 72%),
-      var(--bg);
+    background:radial-gradient(ellipse at 35% -20%, #202a23, transparent 55%), var(--bg);
     color:var(--ink);
-    font-family:"PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif;
-    min-height:100vh; padding:12px 14px 22px;
+    font-family:Inter,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif;
+    min-height:100vh; padding:var(--battle-top) var(--battle-right) max(16px,var(--battle-bottom)) var(--battle-left);
   }
   button{font-family:inherit; color:inherit}
 
-  .wrap{max-width:1300px; margin:0 auto}
-
-  /* ---------- 顶栏 ---------- */
-  .top{
-    display:flex; align-items:center; gap:7px; flex-wrap:wrap;
-    padding:0 2px 11px; border-bottom:1px solid var(--line); margin-bottom:12px;
-  }
-  .brand{display:flex; align-items:baseline; gap:9px}
-  .brand b{
-    font-size:20px; letter-spacing:.26em; font-weight:800;
-    color:var(--gold); text-shadow:0 0 22px rgba(220,190,106,.26);
-  }
-  .brand span{font-size:9px; letter-spacing:.2em; color:#6f775f}
-  .stat{
-    min-width:56px; padding:4px 9px; background:linear-gradient(180deg,#181e16,#131811);
-    border:1px solid var(--line); display:flex; flex-direction:column; gap:1px;
-  }
-  .stat i{font-style:normal; font-size:9px; letter-spacing:.12em; color:#727a63}
-  .stat b{font-size:15px; font-weight:800; font-variant-numeric:tabular-nums}
-
-  .scorebox{display:flex; align-items:center; gap:9px; margin-left:auto;
-    padding:5px 11px; background:rgba(8,11,7,.72); border:1px solid rgba(220,190,106,.22)}
-  .scorebox b{font:800 15px/1 "Segoe UI",system-ui,sans-serif; font-variant-numeric:tabular-nums;
-    min-width:26px; text-align:right}
-  .scorebox .sp{color:#8ec4ef}
-  .scorebox .se{color:#e39a80; text-align:left}
-  .obar{position:relative; width:clamp(46px, 4.2vw, 104px); height:7px; background:rgba(255,255,255,.09);
-    box-shadow:inset 0 0 0 1px rgba(0,0,0,.6)}
-  .obar i{position:absolute; left:0; top:0; bottom:0; width:0; transition:width .16s linear}
-  .obar #bar-p{background:linear-gradient(90deg,#2f6b9e,#93c7ef)}
-  .obar #bar-e{background:linear-gradient(90deg,#8f3626,#e6a68e)}
-  .tgt{font:700 9.5px ui-monospace,monospace; color:#6f775f; letter-spacing:.04em}
-
-  #btn-restart, #btn-fair, #btn-lineup, #btn-mode, #btn-music, #battlefield, #duel-foe{
-    background:transparent; border:1px solid var(--line2); color:#9aa287;
-    padding:6px 12px; font-size:11px; letter-spacing:.08em; cursor:pointer; transition:.15s;
-  }
-  #btn-restart:hover, #btn-fair:hover, #btn-lineup:hover, #btn-mode:hover, #btn-music:hover:not(:disabled){border-color:#6d7a5c; color:var(--gold)}
-  #battlefield{color:var(--gold); background:var(--panel); font-family:inherit; max-width:100%}
-  #duel-foe{color:#e0a68e; background:var(--panel); font-family:inherit; max-width:100%}
-  #battlefield:focus-visible, #btn-music:focus-visible{outline:1px solid var(--gold); outline-offset:2px}
-  #btn-fair.on{color:#9fd4a8; border-color:#4d6a4a; background:rgba(110,170,120,.10)}
-  #btn-fair i, #btn-mode i, #btn-music i{font-style:normal; opacity:.6; font-size:9.5px; letter-spacing:0; margin-left:4px}
-  #btn-mode.on{color:#d8b878; border-color:#6a5c3a; background:rgba(220,190,106,.10)}
-  #btn-restart.arm{border-color:var(--e); color:#f0a08e; background:rgba(196,85,60,.12)}
-  #btn-music{white-space:nowrap}
-  #btn-music[aria-pressed="true"]{color:#d8b878; border-color:#6a5c3a; background:rgba(220,190,106,.10)}
-  #btn-music:disabled{opacity:.55; cursor:default}
+  .wrap{max-width:1440px; margin:0 auto}
 
   /* ---------- 主体 ---------- */
   .main{
-    display:grid; grid-template-columns:minmax(0,1fr) 250px;
-    gap:8px 12px; align-items:start;
+    display:grid; grid-template-columns:minmax(0,1fr) clamp(278px,24vw,330px);
+    gap:12px; align-items:start;
   }
-  .battle-view{min-width:0; display:grid; gap:8px}
+  .battle-view{min-width:0; display:grid; gap:10px}
   .stagewrap{
     position:relative; width:100%; min-width:0; overflow:hidden;
-    border:1px solid var(--line2); background:#080b07;
-    box-shadow:0 18px 46px rgba(0,0,0,.6), inset 0 0 0 1px rgba(220,190,106,.05);
+    border:1px solid var(--line2); border-radius:12px; background:#080b07;
+    box-shadow:0 14px 32px #0004;
   }
   #cv{display:block; width:100%; aspect-ratio:1520/1140}
-  /* 3D 舞台：宽度定高会超出屏幕，限制为「不超过视口减去顶栏/底栏的高度」，
-     窗口矮的时候按高度收缩，保证整局画面一屏看得全 */
   #stage3d{
     position:relative; width:100%;
     aspect-ratio:1520/1140;
-    max-height:calc(100vh - 160px);
-    min-height:min(420px, max(0px, calc(100vh - 160px)));
+    max-height:max(260px,calc(100dvh - 158px));
+    min-height:min(380px, max(260px,calc(100dvh - 158px)));
     cursor:grab;
     touch-action:none;
   }
@@ -137,17 +86,17 @@
   .character-keys{color:#a9b69e; font-size:10px}
 
   /* ---------- AI 指挥官：意图横幅 + 结构化战报 ---------- */
-  .cmdbar{position:absolute; left:50%; top:8px; transform:translateX(-50%);
-    display:flex; align-items:center; gap:9px; max-width:94%; z-index:7;
-    padding:5px 11px; background:rgba(9,13,8,.86);
-    border:1px solid rgba(220,190,106,.30); border-radius:2px;
-    font-size:10px; pointer-events:none; box-shadow:0 3px 16px rgba(0,0,0,.6)}
+  .cmdbar{position:absolute; left:50%; top:10px; transform:translateX(-50%);
+    display:flex; align-items:center; gap:8px; max-width:calc(100% - 20px); z-index:2;
+    padding:6px 10px; background:#111712e8;
+    border:1px solid #d4b97548; border-radius:7px;
+    font-size:11px; pointer-events:none; box-shadow:0 3px 12px #0005}
   .cmdbar.hidden{display:none}
-  .cmdbar .cmd-tag{color:var(--gold); letter-spacing:.16em; font-size:9px; white-space:nowrap}
+  .cmdbar .cmd-tag{color:var(--gold); font-size:10px; white-space:nowrap}
   .cmdbar b{color:#e8e2c8; font-weight:600; white-space:nowrap;
     overflow:hidden; text-overflow:ellipsis}
   .cmd-feed{display:flex; flex-direction:column; gap:4px; max-height:150px;
-    overflow:hidden; font-size:9.5px; line-height:1.45}
+    overflow:auto; font-size:11px; line-height:1.5}
   .cmd-feed div{color:#8e957f; border-left:2px solid var(--line2); padding-left:6px}
   .cmd-feed div.intent{color:#e0d8b8; border-color:var(--gold)}
   .cmd-feed div.result{color:#8fd2b0; border-color:#4f8f6e}
@@ -156,13 +105,13 @@
   .ss.order{color:var(--gold)}
   /* ---------- 玩家指挥：纯文字指令，不做鼠标框选 / 点地图 ---------- */
   .pc-row{display:flex; gap:6px}
-  .pc-row input{flex:1; min-width:0; background:var(--panel); border:1px solid var(--line2);
-    color:#e8e2c8; font-size:10px; padding:5px 7px; outline:none; border-radius:2px}
+  .pc-row input{flex:1; min-width:0; min-height:38px; background:#101511; border:1px solid var(--line2);
+    color:var(--ink); font:inherit; font-size:13px; padding:7px 9px; border-radius:7px}
   .pc-row input:focus{border-color:var(--gold)}
-  .pc-row button, .pc-quick button, .pc-pad button{background:transparent; border:1px solid var(--line2);
-    color:#cfd0bd; font-size:9.5px; padding:5px 8px; cursor:pointer; white-space:nowrap;
-    border-radius:2px}
-  .pc-row button:hover, .pc-quick button:hover, .pc-pad button:hover{border-color:var(--gold); color:var(--gold)}
+  .pc-quick button, .pc-pad button{background:transparent; border:1px solid var(--line2);
+    color:var(--ink); font-size:11px; padding:5px 8px; cursor:pointer; white-space:nowrap;
+    border-radius:5px}
+  .pc-quick button:hover, .pc-pad button:hover{border-color:var(--gold); color:var(--gold)}
   .pc-quick{display:flex; flex-wrap:wrap; gap:4px; margin-top:6px}
   /* 三段式按键拼指令：选人 → 动作 → 据点，点满动作+据点自动下达 */
   .pc-pad{margin-top:6px; display:flex; flex-direction:column; gap:3px}
@@ -170,14 +119,14 @@
   .pc-pad .lbl{font-size:9px; color:#6f775f; width:28px; flex:none; text-align:right}
   .pc-pad button.sel{border-color:var(--gold); color:var(--gold); background:rgba(201,161,59,.12)}
   .pc-feed{display:flex; flex-direction:column; gap:3px; margin-top:7px; max-height:96px;
-    overflow:hidden; font-size:9.5px; line-height:1.45}
+    overflow:auto; font-size:11px; line-height:1.5}
+  .pc-feed:empty{display:none}
   .pc-feed div{color:#a6c4dd; border-left:2px solid #4a7fa8; padding-left:6px}
   .pc-feed div.bad{color:#e39a80; border-color:#a04b3c}
   .pc-feed div.ack{color:#8fd2b0; border-color:#4f8f6e}
-  .pc-tip{margin-top:6px; font-size:9px; color:#6f775f; line-height:1.5}
   /* ---------- 团队框架：8 小队 · 拖放编队 · 右键下令 ---------- */
-  .raid-toggle{background:transparent; border:1px solid var(--line2); color:var(--gold);
-    font-size:9px; padding:2px 6px; cursor:pointer; border-radius:2px}
+  .raid-toggle{background:#18201a; border:1px solid var(--line2); color:var(--dim);
+    font-size:11px; padding:4px 7px; cursor:pointer; border-radius:6px}
   .raid-grid{display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:5px}
   .raid-grp{border:1px solid var(--line2); border-radius:2px; padding:3px;
     background:rgba(255,255,255,.02); min-height:44px}
@@ -206,14 +155,12 @@
     color:#ffd166; text-shadow:0 1px 2px #000}
   #raid-menu button.cancel{color:#e39a80; border-top:1px dashed var(--line2); margin-top:2px}
   #raid-menu button.cancel:hover{background:#3a221d; border-color:#a04b3c; color:#ffb59a}
-  .raid-callouts{display:flex; flex-wrap:wrap; gap:3px; margin-bottom:6px;
-    padding-bottom:6px; border-bottom:1px dashed var(--line2)}
-  .raid-callouts .cl-title{width:100%; font-size:9px; color:#8f987e; margin-bottom:1px}
-  .raid-callouts button{flex:1 1 auto; font-size:9px; padding:3px 4px; line-height:1.3;
-    white-space:nowrap; border:1px solid #4a6b82; background:rgba(74,107,130,.14);
-    color:#a6c4dd; cursor:pointer}
-  .raid-callouts button:hover{border-color:var(--gold); color:var(--gold);
-    background:rgba(201,161,59,.12)}
+  .raid-callouts{display:flex; flex-wrap:wrap; gap:5px; padding-bottom:6px}
+  .raid-callouts button{flex:1 1 auto; font-size:11px; padding:6px; line-height:1.3;
+    border:1px solid #4a6b82; border-radius:5px; background:#4a6b8224;
+    color:#b8d7ef; cursor:pointer}
+  .raid-callouts button:not(:disabled):hover{border-color:var(--gold); color:var(--gold)}
+  .raid-callouts button:disabled{opacity:.55; cursor:default}
   .raid-tip{margin-top:5px; font-size:9px; color:#6f775f; line-height:1.5}
   #raid-panel.disabled #raid-body{opacity:.35; pointer-events:none}
   .raid-slot.drag{opacity:.4}
@@ -247,48 +194,11 @@
   .fh-card ol{margin:8px 0 0 18px; padding:0; font-size:12px; line-height:1.95; color:#c4cab2}
   .fh-card b{color:#f0e6c8}
   .fh-note{margin-top:12px; font-size:11px; line-height:1.6; color:#77806a}
-  #viewhint{
-    position:absolute; right:8px; bottom:8px; font-size:9px; letter-spacing:.08em;
-    color:#efe9d7; pointer-events:none; text-shadow:0 1px 2px #000;
-    max-width:38%; text-align:right; padding:3px 5px; background:#101711cc;
-  }
-  .camera-controls{position:absolute; z-index:3; left:9px; bottom:8px; display:flex; align-items:end; gap:6px}
-  #battle-minimap{
-    max-width:148px; max-height:140px; border-radius:3px;
-    background:#1b2419; box-shadow:0 0 0 1px #8b7b54, 0 2px 9px #000a; cursor:crosshair; touch-action:none;
-  }
-  #battle-minimap:focus-visible{outline:2px solid var(--gold); outline-offset:2px}
-  .wrap[data-chase] #battle-minimap{display:none}
-  .camera-pan:not([hidden]){
-    display:grid; grid-template-columns:repeat(3,44px); grid-template-areas:". forward ." "left backward right";
-    gap:3px; touch-action:none;
-  }
-  .camera-pan [data-camera-pan="forward"]{grid-area:forward}
-  .camera-pan [data-camera-pan="backward"]{grid-area:backward}
-  .camera-pan [data-camera-pan="left"]{grid-area:left}
-  .camera-pan [data-camera-pan="right"]{grid-area:right}
-  .camera-actions{display:grid; justify-items:start; gap:4px}
-  .camera-controls button, .squad-sides button{
-    border:1px solid #697261; background:#161f1bee; color:#e5e8d8;
-    border-radius:3px; padding:5px 8px; font:inherit; font-size:11px; cursor:pointer;
-  }
-  .camera-controls button:hover, .squad-sides button:hover{border-color:var(--gold); color:var(--gold)}
-  .camera-actions button[aria-pressed="true"]{border-color:var(--gold); color:var(--gold); background:#353021}
-  .camera-pan button{min-width:44px; min-height:44px; padding:0 3px; white-space:nowrap}
-  .camera-pan button:active{border-color:var(--gold); color:var(--gold); background:#353021}
   .touch-viewhint{display:none}
-  @media (pointer:coarse){
-    .touch-viewhint{display:inline}
-    .mouse-viewhint{display:none}
+  .squad-sides button{
+    border:1px solid var(--line2); background:#161f1b; color:var(--ink);
+    border-radius:5px; padding:4px 7px; font-size:11px; cursor:pointer;
   }
-  .ov{
-    position:absolute; top:9px; display:flex; align-items:center; gap:5px;
-    font:800 12px/1 ui-monospace,monospace; letter-spacing:.04em;
-    padding:5px 9px; pointer-events:none; background:rgba(8,11,7,.66);
-  }
-  .ov-l{left:9px; color:#a6d0f2; border:1px solid rgba(91,155,216,.34)}
-  .ov-r{right:9px; color:#efb09c; border:1px solid rgba(196,85,60,.36)}
-  .ov::before{content:''; width:6px; height:6px; border-radius:50%; background:currentColor}
   #chase-hud:not([hidden]){
     position:absolute; z-index:4; inset:9px 9px auto; display:flex; justify-content:space-between; gap:8px;
     pointer-events:none;
@@ -308,14 +218,12 @@
   .chase-health meter::-moz-meter-bar{background:var(--health-color)}
 
   .side{display:flex; flex-direction:column; gap:10px}
-  .panel{background:linear-gradient(180deg,var(--panel2),var(--panel)); border:1px solid var(--line); padding:8px 9px 9px}
+  .panel{background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:11px 12px}
   .ph{
-    display:flex; align-items:center; gap:6px; font-size:10.5px; letter-spacing:.16em;
-    color:var(--gold); font-weight:700; padding-bottom:6px; margin-bottom:7px;
-    border-bottom:1px dashed rgba(220,190,106,.18);
+    display:flex; align-items:center; justify-content:space-between; gap:6px; font-size:13px;
+    color:var(--ink); font-weight:650; margin-bottom:8px;
   }
-  .ph::before{content:""; width:3px; height:10px; background:var(--gold); opacity:.8}
-  .ph .sub{font-size:9px; letter-spacing:0; color:#7c8469; font-weight:400; margin-left:auto}
+  .ph .sub{font-size:10px; color:var(--dim); font-weight:400; margin-left:auto}
 
   /* 据点行 */
   .nrow{display:flex; align-items:center; gap:7px; padding:4px 2px; border-bottom:1px solid rgba(255,255,255,.035)}
@@ -407,41 +315,39 @@
   .meta b{color:#a9ae96; font-weight:600}
 
   /* ---------- 底部 ---------- */
-  #bottom{border:1px solid var(--line); background:linear-gradient(180deg,#161c15,#11160f); padding:10px 12px 12px}
-  .fightbar{display:flex; align-items:center; gap:14px}
+  #bottom{border:1px solid var(--line); border-radius:10px; background:var(--panel); padding:8px 12px}
+  .fightbar{display:flex; align-items:center; gap:8px 14px}
   .fstat{display:flex; flex-direction:column; gap:2px}
-  .fstat span{font-size:11.5px; letter-spacing:.2em; color:var(--gold); font-weight:700}
-  .fstat em{font-style:normal; font:600 10px ui-monospace,monospace; color:#8e957f}
+  .fstat span{font-size:13px; color:var(--ink); font-weight:700}
+  .fstat em{font-style:normal; font-size:11px; color:var(--dim)}
   .feed{display:flex; gap:8px; flex-wrap:wrap; font-size:10px; color:#8e957f; flex:1 1 auto; min-width:0}
   .feed span{padding:2px 7px; background:rgba(255,255,255,.04); border:1px solid rgba(255,255,255,.06);
     white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:170px}
   .feed span:first-child{color:#e0d8b8; border-color:rgba(220,190,106,.24)}
-  .spd{display:flex; gap:3px; margin-left:auto; flex:0 0 auto}
+  .spd{display:flex; gap:2px; margin-left:auto; flex:0 0 auto; border:1px solid var(--line); border-radius:7px; padding:2px; background:#101511}
   .spd button{
-    background:transparent; border:1px solid #3a4535; color:#8e957f;
-    font:700 10.5px ui-monospace,monospace; padding:5px 8px; cursor:pointer;
+    background:transparent; border:1px solid transparent; border-radius:5px; color:var(--dim);
+    font:700 12px ui-monospace,monospace; min-width:32px; min-height:29px; padding:3px 4px; cursor:pointer;
   }
-  .spd button.on{background:rgba(220,190,106,.16); color:var(--gold); border-color:#7d6a3c}
+  .spd button:hover, .spd button[aria-pressed="true"]{background:#3c3524; color:var(--gold)}
 
   /* ---------- 备战 ---------- */
   #prep:not([hidden]){
-    display:grid; gap:8px; min-width:0; padding:10px;
-    background:linear-gradient(145deg,#262e21,#131911);
-    border:1px solid #746746; border-top:2px solid var(--gold); border-radius:5px;
-    box-shadow:0 5px 18px #0006;
+    display:grid; gap:10px; min-width:0; padding:12px;
+    background:linear-gradient(145deg,#26281e,var(--panel));
+    border:1px solid #584d34; border-radius:10px;
   }
   .prep-heading{display:flex; align-items:baseline; justify-content:space-between; flex-wrap:wrap; gap:4px 12px}
-  #prep-title{margin:0; font-size:21px; color:var(--gold)}
-  #prep-countdown{color:#d6c992; font-size:12px; white-space:nowrap}
-  #prep-clock{font-size:28px; font-variant-numeric:tabular-nums}
+  #prep-title{margin:0; font-size:17px; color:var(--ink)}
+  #prep-countdown{color:#e0cfaa; font-size:12px; white-space:nowrap}
+  #prep-clock{font-size:18px; color:var(--gold); font-variant-numeric:tabular-nums}
   #prep-clock.urgent{color:#ffb28b}
-  #prep-description{margin:6px 0 0; color:#c2c6b5; font-size:13px; line-height:1.55}
+  #prep-description{margin:4px 0 0; color:var(--dim); font-size:12px; line-height:1.5}
   .prep-actions button{
-    min-height:44px; padding:8px 12px; color:var(--ink); font:inherit; font-size:14px;
-    border:1px solid var(--line2); border-radius:3px; background:#10160f; cursor:pointer;
+    min-height:44px; padding:6px 10px; color:var(--ink); font:inherit; font-size:13px;
+    border:1px solid var(--line2); border-radius:7px; background:#1b231d; cursor:pointer;
   }
   .prep-actions{display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px}
-  #prep-watch{background:#3b3924; color:#f3e4ac; border-color:#807042; font-weight:700}
   #prep button:hover{border-color:var(--gold)}
   #prep button:focus-visible{outline:2px solid var(--gold); outline-offset:2px}
   @media (min-width:861px){
@@ -534,22 +440,10 @@
   .lu-foot button:hover{border-color:var(--gold); color:var(--gold)}
 
   @media (max-width:860px){
-    body{padding:9px 8px 16px}
     .main{grid-template-columns:minmax(0,1fr)}
-    .camera-controls{bottom:30px}
-    #viewhint{max-width:calc(100% - 16px)}
-    .top{gap:7px; padding-bottom:9px; margin-bottom:9px}
-    .stat{min-width:46px; padding:3px 7px}
-    .stat b{font-size:13px}
-    .scorebox{margin-left:0; order:3; flex:1 1 100%; justify-content:center}
-    #btn-restart{order:2; margin-left:auto; padding:5px 9px; font-size:10px}
-    .ov{font-size:10px; padding:3px 6px}
-    .brand b{font-size:16px; letter-spacing:.2em}
-    .brand span{display:none}
     .lu-grid{grid-template-columns:repeat(2,1fr)}
-    .feed{display:none}
+    .feed:not(.ctf-feed){display:none}
     .fightbar:has(.ctf-feed){flex-wrap:wrap}
-    .scorebox .obar{width:60px}
   }
   @media (min-width:861px){
     .wrap[data-battlefield="frostpass"] #stage3d{aspect-ratio:5/6}
@@ -562,11 +456,7 @@
   @media (max-width:540px){
     .rd-cols{grid-template-columns:minmax(0,1fr)}
     .rd-scroll{max-height:144px}
-    #battle-minimap{position:absolute; bottom:calc(100% + 5px); left:0; max-width:92px; max-height:84px}
-    .wrap:not([data-chase]) .camera-actions{grid-template-columns:repeat(2,max-content)}
   }
-  .visual-editor-link { white-space: nowrap; color: #efe2a4; font-size: 13px; text-decoration: none; padding: 6px 8px; border: 1px solid #766b43; border-radius: 4px; }
-  .visual-editor-link:hover { background: #28251a; }
   #visual-config-status { position: absolute; left: 12px; bottom: 12px; z-index: 4; color: #f9dfa7; background: #242015; padding: 5px 8px; border-radius: 4px; font-size: 12px; pointer-events: none; }
 
   /* 背后视角：场景占满视口，原有面板作为 HUD 叠加。 */
@@ -580,25 +470,6 @@
     --chase-side-width:clamp(142px,38vw,240px);
     --chase-panel-bg:rgba(13,19,15,.89);
   }
-  .wrap[data-chase] .top{
-    position:absolute; z-index:6; top:var(--chase-gap); left:50%; transform:translateX(-50%);
-    width:max-content; max-width:calc(100% - 2 * var(--chase-gap)); margin:0; padding:3px 7px;
-    flex-wrap:nowrap; gap:7px; height:32px; white-space:nowrap;
-    border:1px solid var(--line2); border-radius:4px; background:var(--chase-panel-bg); pointer-events:none;
-  }
-  .wrap[data-chase] .top > :not(#battle-name,.scorebox,.battle-clock,#btn-music){display:none}
-  .wrap[data-chase] #battle-name{display:block; font-size:12px; color:var(--gold)}
-  .wrap[data-chase] .scorebox{
-    flex:none; order:0; margin:0; padding:0; gap:5px; border:0; background:none;
-  }
-  .wrap[data-chase] .scorebox b{font-size:13px; min-width:0}
-  .wrap[data-chase] .scorebox .obar{width:clamp(12px,4vw,62px)}
-  .wrap[data-chase] .battle-clock{
-    flex-direction:row; align-items:baseline; gap:4px; padding:0 0 0 7px; min-width:0;
-    border:0; border-left:1px solid var(--line2); background:none;
-  }
-  .wrap[data-chase] .battle-clock b{font-size:12px}
-  .wrap[data-chase] #btn-music{order:1; min-height:24px; padding:3px 5px; letter-spacing:0; pointer-events:auto}
   .wrap[data-chase] .main{
     position:absolute; inset:0; padding:var(--chase-side-top) var(--chase-gap) var(--chase-gap);
     grid-template-columns:var(--chase-side-width) minmax(0,1fr);
@@ -610,18 +481,16 @@
     position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); z-index:7;
     width:min(320px,calc(100% - 2 * var(--chase-gap))); pointer-events:auto;
   }
-  .wrap[data-chase] .stagewrap{position:absolute; inset:0; border:0; box-shadow:none}
+  .wrap[data-chase] .stagewrap{position:absolute; inset:0; border:0; border-radius:0; box-shadow:none}
   .wrap[data-chase] .stagewrap #stage3d{
     height:100%; min-height:0; max-height:none; aspect-ratio:auto; pointer-events:auto;
   }
-  .wrap[data-chase] :is(.ov,.cmdbar,.hq-controls,.frost-build-view,#bottom,
+  .wrap[data-chase] :is(.cmdbar,.hq-controls,.frost-build-view,#bottom,
     #player-command-panel,#objective-panel,#squad-sides,#squad-panel .meta){display:none}
   .wrap[data-chase] #chase-hud{inset:var(--chase-health-top) var(--chase-gap) auto}
   .wrap[data-chase] .camera-controls{
     top:var(--chase-side-top); right:var(--chase-gap); bottom:auto; left:auto; pointer-events:auto;
   }
-  .wrap[data-chase] .camera-actions{justify-items:end}
-  .wrap[data-chase] #viewhint{right:var(--chase-gap); bottom:var(--chase-gap)}
   .wrap[data-chase] .side{
     grid-column:1; grid-row:1/-1; z-index:4; min-height:0;
     display:grid; grid-template-rows:minmax(0,1fr) auto; gap:7px;
@@ -635,7 +504,7 @@
   }
   .wrap[data-chase] #squad-panel .ph{flex:none}
   .wrap[data-chase] #squad{min-height:0; max-height:none; overscroll-behavior:contain}
-  .wrap[data-chase] #commander-panel{grid-row:2; overflow:hidden}
+  .wrap[data-chase] #commander-panel{grid-row:2; overflow:hidden; pointer-events:auto}
   .wrap[data-chase] #commander-panel .ph{white-space:nowrap; letter-spacing:0; gap:4px}
   .wrap[data-chase] #cmd-feed{max-height:min(110px,15dvh)}
   .wrap[data-chase] #character-panel:not([hidden]){
@@ -658,8 +527,6 @@
     .wrap[data-chase] #character-panel:not([hidden]){grid-column:1/-1; justify-self:stretch}
   }
   @media (max-width:520px){
-    .wrap[data-chase] #btn-music{font-size:0}
-    .wrap[data-chase] #btn-music::before{content:"♫"; font-size:13px}
     .wrap[data-chase] .srow{grid-template-columns:13px minmax(0,1fr) minmax(0,.85fr); gap:4px}
     .wrap[data-chase] .srow .st{display:none}
     .wrap[data-chase] .srow .sn{overflow:hidden; text-overflow:ellipsis}
@@ -672,6 +539,9 @@
       max-width:calc(100vw - var(--chase-side-width) - 3 * var(--chase-gap));
     }
   }
+  @media (prefers-reduced-motion:reduce){
+    .rbox{animation:none}
+  }
 </style>
 <link rel="stylesheet" href="js/battle-interface.css">
 </head>
@@ -682,33 +552,52 @@
 </div>
 <div class="wrap" inert>
 
-  <div class="top">
-    <div class="brand"><b>战场模拟</b><span id="battle-subtitle">15 对 15 · 开旗战</span></div>
-    <strong id="battle-name">阿拉希盆地</strong>
-    <select id="battlefield" aria-label="战场" disabled>
-      <option value="arathi">阿拉希盆地</option>
-      <option value="canyon">战歌峡谷</option>
-      <option value="frostpass">霜狼山谷</option>
-      <option value="duel">插旗决斗</option>
-    </select>
-    <div class="stat"><i>战 次</i><b id="wave">1</b></div>
-    <div class="scorebox">
-      <b class="sp" id="sc-p">0</b>
-      <span class="obar"><i id="bar-p"></i></span>
-      <span class="tgt" id="score-target">2000</span>
-      <span class="obar"><i id="bar-e"></i></span>
-      <b class="se" id="sc-e">0</b>
+  <header class="top">
+    <div class="brand"><span class="brand-mark" aria-hidden="true"></span><b>战场模拟</b></div>
+    <div class="map-picker">
+      <select id="battlefield" aria-label="战场" disabled>
+        <option value="arathi">阿拉希盆地</option>
+        <option value="canyon">战歌峡谷</option>
+        <option value="frostpass">霜狼山谷</option>
+        <option value="duel">插旗决斗</option>
+      </select>
+      <small id="battle-subtitle">15 对 15 · 开旗战</small>
     </div>
-    <div class="stat battle-clock"><i id="clock-label">用时</i><b id="clock">0</b></div>
-    <a class="visual-editor-link" id="visual-editor-link" href="visual-editor.html">外观配置</a>
-    <button id="btn-lineup">配置职业</button>
-    <button id="btn-mode">阵容模式<i>评级</i></button>
-    <select id="duel-foe" aria-label="对手职业" hidden></select>
-    <button id="btn-fair">公平模式<i>开</i></button>
-    <button type="button" id="btn-music" aria-label="背景音乐" aria-pressed="false" title="背景音乐" disabled>背景音乐<i aria-hidden="true">待播放</i></button>
-    <button type="button" id="btn-training" hidden>新手训练</button>
-    <button id="btn-restart">重开一局</button>
-  </div>
+    <strong id="battle-name">阿拉希盆地</strong>
+    <div class="battle-status">
+      <div class="scorebox" role="group" aria-label="比分">
+        <div class="score-side sp">
+          <span id="score-name-p">联盟</span><b id="sc-p">0</b>
+          <span class="obar" aria-hidden="true"><i id="bar-p"></i></span>
+        </div>
+        <span class="tgt" id="score-target">2000</span>
+        <div class="score-side se">
+          <span id="score-name-e">部落</span><b id="sc-e">0</b>
+          <span class="obar" aria-hidden="true"><i id="bar-e"></i></span>
+        </div>
+      </div>
+      <div class="battle-clock"><span id="clock-label">剩余</span><b id="clock">0</b></div>
+      <div class="battle-round"><span>战次</span><b id="wave">1</b></div>
+    </div>
+    <details class="disclosure game-menu" id="game-menu">
+      <summary class="menu-trigger"><span class="more-mark" aria-hidden="true">···</span>更多</summary>
+      <div class="menu-panel">
+        <div role="group" aria-label="对局设置">
+          <button type="button" id="btn-lineup" data-close-menu>配置职业</button>
+          <button type="button" id="btn-mode" data-close-menu>阵容模式<i>评级</i></button>
+          <select id="duel-foe" aria-label="对手职业" hidden></select>
+          <button type="button" id="btn-fair" aria-pressed="true">公平模式<i aria-hidden="true">开</i></button>
+        </div>
+        <div role="group" aria-label="游戏工具">
+          <button type="button" id="btn-music" aria-label="背景音乐" aria-pressed="false" disabled>背景音乐<i aria-hidden="true">待播放</i></button>
+          <button type="button" id="btn-training" data-close-menu hidden>新手训练</button>
+          <a id="visual-editor-link" href="visual-editor.html">外观配置</a>
+          <button type="button" id="ops-export" data-close-menu>导出操作记录</button>
+          <button type="button" id="btn-restart">重开一局</button>
+        </div>
+      </div>
+    </details>
+  </header>
 
   <div class="main">
     <section id="prep" aria-labelledby="prep-title" aria-describedby="prep-description" tabindex="-1" hidden>
@@ -717,11 +606,11 @@
           <h2 id="prep-title">备战</h2>
           <span id="prep-countdown" role="timer"><b id="prep-clock">60</b> 秒后开战</span>
         </div>
-        <p id="prep-description">可配置我方职业，或立即开始观战。</p>
+        <p id="prep-description">可调整我方阵容，倒计时结束后自动开战。</p>
       </div>
       <div class="prep-actions">
-        <button type="button" id="prep-watch">开始观战</button>
-        <button type="button" id="prep-training">新手训练</button>
+        <button type="button" class="primary-button" id="prep-watch">开始观战</button>
+        <button type="button" id="prep-lineup">配置职业</button>
       </div>
     </section>
     <div class="battle-view">
@@ -735,7 +624,7 @@
           </div>
         </div>
         <div id="cmdbar" class="cmdbar hidden">
-          <span class="cmd-tag">指 挥 意 图</span>
+          <span class="cmd-tag">指挥意图</span>
           <b id="cmd-intent">—</b>
         </div>
         <div id="file-hint">
@@ -751,8 +640,6 @@
             <div class="fh-note">页面本身不需要联网；部署到 GitHub Pages 等静态托管时同样正常。</div>
           </div>
         </div>
-        <div class="ov ov-l" id="hud-p">15</div>
-        <div class="ov ov-r" id="hud-e">15</div>
         <div id="chase-hud" hidden>
           <div class="chase-health" id="chase-self">
             <div class="chase-health-label"><strong></strong><small id="chase-flag-status" hidden>持有敌旗</small><span></span></div>
@@ -765,35 +652,40 @@
         </div>
         <div class="camera-controls" role="group" aria-label="镜头">
           <canvas id="battle-minimap" tabindex="0" title="点按或拖动小地图定位" aria-label="战场小地图，点按或拖动定位，也可用方向键移动镜头" hidden></canvas>
-          <div class="camera-pan" id="camera-pan" role="group" aria-label="按当前视角平移" hidden>
-            <button type="button" data-camera-pan="forward" aria-label="向前平移">↑ 前</button>
-            <button type="button" data-camera-pan="left" aria-label="向左平移">← 左</button>
-            <button type="button" data-camera-pan="backward" aria-label="向后平移">↓ 后</button>
-            <button type="button" data-camera-pan="right" aria-label="向右平移">→ 右</button>
-          </div>
           <div class="camera-actions">
             <button type="button" id="camera-overview">全图</button>
-            <button type="button" id="camera-home">己方出生点</button>
-            <div id="camera-rotate" role="group" aria-label="旋转镜头" hidden>
-              <button type="button" data-camera-rotate="-1" aria-label="向左旋转镜头 15 度">左转</button>
-              <button type="button" data-camera-rotate="1" aria-label="向右旋转镜头 15 度">右转</button>
-            </div>
-            <button type="button" id="camera-perspective" aria-pressed="false" hidden>背后视角</button>
-            <button type="button" id="camera-release" hidden>解除跟随</button>
-            <button type="button" id="character-control" aria-pressed="false" hidden>控制角色</button>
             <button type="button" id="battle-info-open" aria-haspopup="dialog" aria-controls="battle-info" aria-expanded="false">战况</button>
+            <button type="button" id="character-control" aria-pressed="false" hidden>控制角色</button>
+            <details class="disclosure camera-menu" id="camera-menu">
+              <summary class="menu-trigger">镜头</summary>
+              <div class="menu-panel">
+                <button type="button" id="camera-home" data-close-menu>己方出生点</button>
+                <button type="button" id="camera-perspective" aria-pressed="false" data-close-menu hidden>背后视角</button>
+                <button type="button" id="camera-release" data-close-menu hidden>解除跟随</button>
+                <div id="camera-rotate" role="group" aria-label="旋转镜头" hidden>
+                  <button type="button" data-camera-rotate="-1" aria-label="向左旋转镜头 15 度">左转</button>
+                  <button type="button" data-camera-rotate="1" aria-label="向右旋转镜头 15 度">右转</button>
+                </div>
+                <div class="camera-pan" id="camera-pan" role="group" aria-label="按当前视角平移" hidden>
+                  <button type="button" data-camera-pan="forward" aria-label="向前平移">↑</button>
+                  <button type="button" data-camera-pan="left" aria-label="向左平移">←</button>
+                  <button type="button" data-camera-pan="backward" aria-label="向后平移">↓</button>
+                  <button type="button" data-camera-pan="right" aria-label="向右平移">→</button>
+                </div>
+                <div id="viewhint">
+                  <span id="camera-auto-status" role="status" hidden>自动跟随中，手动移动镜头可解除跟随。</span>
+                  <span id="orbit-viewhint">
+                    <span class="mouse-viewhint">WASD、方向键或拖动右键平移。拖动左键旋转，滚轮缩放。<span id="order-line-hint">H 切换去向虚线。</span></span>
+                    <span class="touch-viewhint">单指平移，捏合缩放。长按左转或右转并横拖可连续旋转。</span>
+                  </span>
+                  <span id="chase-viewhint" hidden>
+                    <span class="mouse-viewhint">点击选人，Tab 切换附近敌人，Esc 解除跟随。</span>
+                    <span class="touch-viewhint">点画面中的角色选择目标。</span>
+                  </span>
+                </div>
+              </div>
+            </details>
           </div>
-        </div>
-        <div id="viewhint">
-          <span id="camera-auto-status" role="status" hidden>自动跟随 · 镜头海拔保持不变，可手动调整 · </span>
-          <span id="orbit-viewhint">
-            <span class="mouse-viewhint">边缘／WASD／方向键／右键或中键拖动平移 · 左键拖动旋转 · 滚轮缩放 · 镜头过高或过低时，可上下拖动左键或缩放调整海拔 · <span id="order-line-hint">H 去向虚线</span></span>
-            <span class="touch-viewhint">单指平移 · 捏合缩放 · 按住左右键横拖转向</span>
-          </span>
-          <span id="chase-viewhint" hidden>
-            <span class="mouse-viewhint">背后视角 · 点击选人 · Tab 切换附近敌人 · Esc 解除跟随</span>
-            <span class="touch-viewhint">点画面中的角色选择目标</span>
-          </span>
         </div>
       </div>
       <div class="character-touch" id="character-touch" hidden>
@@ -832,29 +724,35 @@
 
     <div class="side" id="battle-sidebar">
       <div class="panel" id="player-command-panel" hidden>
-        <div class="ph">玩 家 指 挥</div>
-        <div class="pc-row" id="pc-delegate-row" style="display:flex; align-items:center; gap:8px; margin-bottom:6px;">
-          <button id="pc-delegate" type="button" style="flex:none; border-color:var(--gold); color:var(--gold);">指挥托管：开</button>
-          <span style="font-size:10px; color:#8a927a; line-height:1.4;">托管开启时，AI 调度未受令的部队。文字和团队框架指令优先，关闭托管后可点常用话术。</span>
+        <div class="ph">
+          <span>玩家指挥</span>
+          <button class="raid-toggle" id="pc-delegate" type="button" aria-label="指挥托管" aria-pressed="true">托管开启</button>
         </div>
         <div class="pc-row">
           <input id="pc-input" type="text" autocomplete="off" spellcheck="false" aria-label="文字指令"
-            placeholder="例：治疗 防守 铁匠铺 / 潜行 偷点 农场 / 5人 突击矿洞">
-          <button id="pc-send" type="button">下达</button>
+            placeholder="例如：2队 防守 马厩">
+          <button id="pc-send" class="primary-button" type="button">下达</button>
         </div>
-        <div id="raid-callouts" class="raid-callouts">
-          <span class="cl-title">常用话术 · 一点即下达整句</span>
-          <button type="button" data-callout="1铁2木3矿，4队猎人守家">1铁2木3矿·4队守家</button>
-          <button type="button" data-callout="盗贼去偷农场">盗贼偷农场</button>
-          <button type="button" data-callout="盗贼去偷矿洞">盗贼偷矿洞</button>
-          <button type="button" data-callout="铁被开了，全员回防铁匠铺">全员回防铁</button>
-          <button type="button" data-callout="全队来矿">全队来矿</button>
-        </div>
-        <div class="pc-tip">按职业 · 性格 · 人数选人（团队框架做不到的场景）｜ 一队~八队读真实编队 ｜ 打「help」看全部别名</div>
         <div id="pc-feed" class="pc-feed"></div>
+        <details class="pc-disclosure" id="pc-callouts">
+          <summary>常用话术</summary>
+          <p id="pc-callouts-hint">关闭托管后可一键下达话术。</p>
+          <div id="raid-callouts" class="raid-callouts">
+            <button type="button" data-callout="1铁2木3矿，4队猎人守家">1铁2木3矿·4队守家</button>
+            <button type="button" data-callout="盗贼去偷农场">盗贼偷农场</button>
+            <button type="button" data-callout="盗贼去偷矿洞">盗贼偷矿洞</button>
+            <button type="button" data-callout="铁被开了，全员回防铁匠铺">全员回防铁</button>
+            <button type="button" data-callout="全队来矿">全队来矿</button>
+          </div>
+        </details>
+        <details class="pc-disclosure">
+          <summary>指令帮助</summary>
+          <p>可按小队、职业、性格或人数选人。输入「help」查看别名。</p>
+          <p>托管开启时，AI 调度未受令的部队。文字和团队框架指令优先。</p>
+        </details>
       </div>
       <div class="panel" id="raid-panel">
-        <div class="ph">团 队 框 架<span class="sub"><button type="button" id="raid-toggle" class="raid-toggle">收起</button></span></div>
+        <div class="ph">团队框架<span class="sub"><button type="button" id="raid-toggle" class="raid-toggle" aria-controls="raid-body" aria-expanded="true">收起</button></span></div>
         <div id="raid-body">
           <div id="raid-grid" class="raid-grid"></div>
           <div class="raid-tip">
@@ -864,10 +762,10 @@
           </div>
         </div>
       </div>
-      <div class="panel" id="commander-panel">
-        <div class="ph">指 挥 官 战 报<span class="sub">AI · 老兵</span></div>
+      <details class="panel" id="commander-panel">
+        <summary class="ph">指挥官战报</summary>
         <div id="cmd-feed" class="cmd-feed"></div>
-      </div>
+      </details>
       <div class="panel" id="objective-panel">
         <div class="ph"><span id="objective-label">据 点</span><span class="sub" id="objective-hint">我方·敌方</span></div>
         <div id="node-list"></div>
@@ -892,34 +790,55 @@
   </div>
   <section id="training" aria-labelledby="training-heading" hidden>
     <header class="training-bar">
-      <h2 id="training-heading" tabindex="-1">新手训练</h2>
+      <div class="brand"><span class="brand-mark" aria-hidden="true"></span><h2 id="training-heading" tabindex="-1">新手训练</h2></div>
       <div class="training-nav">
         <button type="button" id="training-lessons" hidden>返回教程</button>
         <button type="button" id="training-skip" hidden>跳过教程</button>
         <button type="button" id="training-exit">返回战场</button>
       </div>
     </header>
-    <section id="training-menu" aria-labelledby="training-victory-heading" hidden>
-      <h3 id="training-victory-heading">胜利指引</h3>
-      <div class="training-guides">
-        <article>
-          <h4>阿拉希盆地</h4>
-          <p>先积满 <strong>2000 资源</strong>的一方获胜。200 秒到时，资源领先的一方获胜，同分平局。</p>
-          <p>派队员到旗圈开旗，守满 12 秒确认占领。稳定控制的据点越多，资源积累越快。优先守住三个据点，再派人支援被抢的旗点。</p>
-        </article>
-        <article>
-          <h4>战歌峡谷</h4>
-          <p>先交回 <strong>3 面敌旗</strong>的一方获胜。5 分钟到时，交旗更多的一方获胜，同分平局。</p>
-          <p>派队员夺旗，护送旗手回到己方旗台。己旗在位才能交旗得分。己旗被夺时，击倒敌方旗手，再让队员接触掉落的己旗使其归位。</p>
-        </article>
-        <article>
-          <h4>霜狼山谷</h4>
-          <p><strong>击败敌方指挥官</strong>或<strong>耗尽敌方援军</strong>即可获胜。15 分钟到时，剩余援军多的一方获胜，援军相同则平局。</p>
-          <p>焚毁首座敌方攻坚塔可打开敌堡，每焚毁一座敌塔可扣对方 50 援军。占领前线墓地可缩短复活后的行军距离，控制矿场或护送矿车可补充援军。</p>
-        </article>
+    <section id="training-menu" aria-labelledby="training-lesson-heading" hidden>
+      <div class="training-hero">
+        <h3 id="training-lesson-heading">战场指挥</h3>
+        <p>练习下达文字指令，调动整支小队或单名队员。</p>
+        <button type="button" class="primary-button" id="training-commander">练习战场指挥</button>
+        <p id="training-menu-status" role="status"></p>
       </div>
-      <button type="button" id="training-commander">练习战场指挥</button>
-      <p id="training-menu-status" role="status"></p>
+      <section aria-labelledby="training-victory-heading">
+        <h3 id="training-victory-heading">胜利指引</h3>
+        <div class="training-guides">
+          <details name="victory-guide">
+            <summary>
+              <img src="assets/battlefields/arathi.webp" alt="" decoding="async">
+              <span><strong>阿拉希盆地</strong><small>控制据点，积满 2000 资源</small></span>
+            </summary>
+            <div class="guide-copy">
+              <p>先积满 <strong>2000 资源</strong>的一方获胜。200 秒到时，资源领先的一方获胜，同分平局。</p>
+              <p>派队员到旗圈开旗，守满 12 秒确认占领。稳定控制的据点越多，资源积累越快。优先守住三个据点，再派人支援被抢的旗点。</p>
+            </div>
+          </details>
+          <details name="victory-guide">
+            <summary>
+              <img src="assets/battlefields/canyon.webp" alt="" decoding="async">
+              <span><strong>战歌峡谷</strong><small>夺旗并交回 3 面敌旗</small></span>
+            </summary>
+            <div class="guide-copy">
+              <p>先交回 <strong>3 面敌旗</strong>的一方获胜。5 分钟到时，交旗更多的一方获胜，同分平局。</p>
+              <p>派队员夺旗，护送旗手回到己方旗台。己旗在位才能交旗得分。己旗被夺时，击倒敌方旗手，再让队员接触掉落的己旗使其归位。</p>
+            </div>
+          </details>
+          <details name="victory-guide">
+            <summary>
+              <img src="assets/battlefields/frostpass.webp" alt="" decoding="async">
+              <span><strong>霜狼山谷</strong><small>击败指挥官或耗尽援军</small></span>
+            </summary>
+            <div class="guide-copy">
+              <p><strong>击败敌方指挥官</strong>或<strong>耗尽敌方援军</strong>即可获胜。15 分钟到时，剩余援军多的一方获胜，援军相同则平局。</p>
+              <p>焚毁首座敌方攻坚塔可打开敌堡，每焚毁一座敌塔可扣对方 50 援军。占领前线墓地可缩短复活后的行军距离，控制矿场或护送矿车可补充援军。</p>
+            </div>
+          </details>
+        </div>
+      </section>
     </section>
     <div id="training-goal" hidden>
       <div id="training-progress" role="status"></div>
@@ -945,12 +864,26 @@
 
 <div id="raid-menu"></div>
 
+<dialog id="ops-dialog" aria-labelledby="ops-heading">
+  <header>
+    <h2 id="ops-heading">操作记录</h2>
+    <form method="dialog"><button type="submit" autofocus>关闭</button></form>
+  </header>
+  <p id="ops-status" role="status"></p>
+  <textarea id="ops-json" aria-label="操作记录 JSON" readonly hidden></textarea>
+  <div id="ops-actions" hidden>
+    <button type="button" id="ops-download" class="primary-button">下载 JSON</button>
+    <button type="button" id="ops-copy">复制 JSON</button>
+  </div>
+</dialog>
+
 <div id="result" class="hidden">
   <div class="rbox">
     <div class="rtitle" id="r-title">—</div>
     <div id="r-stats"></div>
     <div id="r-detail"></div>
     <div id="r-note"></div>
+    <button type="button" class="result-export" id="result-ops-export" hidden>导出操作记录</button>
     <button id="r-btn" data-act="next">继 续</button>
   </div>
 </div>
@@ -986,43 +919,6 @@
 <script src="icons.js"></script>
 <script src="arathi.js"></script>
 <script src="app.js"></script>
-<button id="ops-export" title="导出本局手动操作记录（走位+技能）"
-  style="position:fixed; bottom:12px; right:12px; z-index:99999; padding:6px 10px; font-size:12px;
-    background:rgba(18,25,18,.85); border:1px solid #6b7a63; color:#c9a13b; border-radius:6px; cursor:pointer"
-  onclick="(function(){
-    var s = window.Sim, log = s && s._opsLog;
-    if (!log || !log.snaps.length) { alert('暂无记录：先接管单位打一局'); return; }
-    var out = { snaps: log.snaps, casts: log.casts, startedAt: log.startedAt, duration: s.t, over: s.over, winner: s.winner };
-    var json = JSON.stringify(out);
-    try {
-      var blob = new Blob([json], { type: 'application/json' });
-      var a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = 'fm-ops-' + new Date().toISOString().replace(/[:.]/g, '-') + '.json';
-      a.click();
-    } catch (e) {}
-    /* 双保险：内嵌浏览器/预览面板常拦截 a.click() 下载——弹文本框让用户直接复制 */
-    var old = document.getElementById('ops-copy-box');
-    if (old) old.remove();
-    var wrap = document.createElement('div');
-    wrap.id = 'ops-copy-box';
-    wrap.style.cssText = 'position:fixed; inset:0; z-index:100000; background:rgba(0,0,0,.6); display:flex; align-items:center; justify-content:center;';
-    var btn = document.createElement('button');
-    btn.textContent = '复制全部并关闭（' + Math.round(json.length / 1024) + ' KB）';
-    btn.style.cssText = 'position:absolute; top:24px; padding:8px 16px; font-size:14px; background:#c9a13b; color:#111; border:none; border-radius:6px; cursor:pointer;';
-    var ta = document.createElement('textarea');
-    ta.value = json;
-    ta.style.cssText = 'width:min(90vw,900px); height:min(70vh,600px); margin-top:40px; font-size:10px; font-family:monospace; color:#111;';
-    btn.onclick = function() {
-      ta.focus(); ta.select();
-      try { document.execCommand('copy'); } catch (e) {}
-      try { navigator.clipboard.writeText(json); } catch (e) {}
-      wrap.remove();
-    };
-    wrap.appendChild(btn); wrap.appendChild(ta);
-    document.body.appendChild(wrap);
-    ta.focus(); ta.select();
-  })()">⬇ 导出操作记录</button>
 <script>
 /* file:// 直开时模块脚本必被浏览器拦掉，先把说明卡亮出来，别让玩家对着黑屏 */
 if (location.protocol === 'file:') {

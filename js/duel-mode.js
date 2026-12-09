@@ -19,6 +19,7 @@ export const duelMode = {
   id: 'duel',
   name: '插旗决斗',
   subtitle: '1 对 1 · 出圈判负',
+  teamNames: TEAM,
   size: 1,
   saveKey: BATTLEFIELD_SAVE_KEYS.duel,
   ratedCounts: [1],          // 单席位：抽 1 人，且吃热度权重

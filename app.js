@@ -67,6 +67,7 @@ var RAID_CLASS_COLORS = {
 var characterControls;
 var training;
 var trainingReturn;
+var lineupInvoker;
 
 function $(id) { return document.getElementById(id); }
 function teamNames() { return mode.teamNames || DEFAULT_TEAM_NAMES; }
@@ -141,6 +142,9 @@ async function selectBattlefield(key) {
   battleWrap.dataset.battlefield = battlefield;
   $('battle-name').textContent = mode.name;
   $('battle-subtitle').textContent = mode.subtitle;
+  const names = teamNames();
+  $('score-name-p').textContent = names.p;
+  $('score-name-e').textContent = names.e;
   document.title = mode.name + ' · 战场模拟';
   $('objective-label').textContent = mode.objectiveLabel;
   $('objective-hint').textContent = mode.objectiveHint;
@@ -186,6 +190,7 @@ function newRun(fromSave) {
 /* ---------------- 开战 ---------------- */
 function startBattle() {
   if (!canEnterBattle() || training?.active) return;
+  $('game-menu').open = $('camera-menu').open = false;
   closeBattleInfo();
   characterControls?.release();
   $('result').classList.add('hidden');
@@ -256,7 +261,8 @@ function openTraining(event) {
   closeRaidMenu();
   trainingReturn = {
     openedAt: performance.now(), prepVisible: !$('prep').hidden,
-    invoker: event.currentTarget, orderLineMode: V3.orderLineMode,
+    invoker: event.currentTarget.closest('.disclosure')?.querySelector('summary') ?? event.currentTarget,
+    orderLineMode: V3.orderLineMode,
   };
   characterControls.clearInput();
   V3.battleCamera.clearInput();
@@ -421,6 +427,7 @@ Engine.start = function () {
 /* ---------------- 结算 ---------------- */
 function onEnd() {
   closeBattleInfo();
+  $('game-menu').open = $('camera-menu').open = false;
   phase = 'over';
   characterControls?.release();
   const win = Sim.winner === 'p';
@@ -460,6 +467,7 @@ function showResult(win, draw) {
   const b = $('r-btn');
   b.textContent = win ? '继续 · 第 ' + run.wave + ' 战' : '重 新 开 始';
   b.dataset.act = win ? 'next' : 'restart';
+  $('result-ops-export').hidden = !Sim._opsLog?.snaps.length;
   window.V3?.battleCamera.clearInput();
   $('result').classList.remove('hidden');
 }
@@ -507,18 +515,15 @@ function refreshTop() {
   $('sc-e').textContent = se;
   $('bar-p').style.width = Math.min(100, sp / target * 100) + '%';
   $('bar-e').style.width = Math.min(100, se / target * 100) + '%';
-  $('score-target').textContent = mode.scoreLabel || target;
+  $('score-target').textContent = mode.scoreLabel || (mode.id === 'duel' ? '对决' : '目标 ' + target);
   $('score-target').title = mode.scoreLabel ? '满额 ' + target : '';
   const unlimited = !Number.isFinite(Sim.timeLimit);
   const seconds = unlimited ? Math.floor(Sim.t) : Math.max(0, Math.ceil(Sim.timeLimit - Sim.t));
   $('clock-label').textContent = unlimited ? '用时' : '剩余';
-  $('clock').textContent = mode.clock(seconds);
-
-  const roster = rosterUnits();
-  const left = roster.filter(u => u.side === 'p' && !u.dead).length;
-  const right = roster.filter(u => u.side === 'e' && !u.dead).length;
-  $('hud-p').textContent = left;
-  $('hud-e').textContent = right;
+  const clock = mode.clock(seconds);
+  $('clock').textContent = typeof clock === 'number'
+    ? Math.floor(clock / 60) + ':' + String(clock % 60).padStart(2, '0')
+    : clock;
 }
 
 /* ---------------- 渲染：侧栏据点 ---------------- */
@@ -688,10 +693,16 @@ function showTrainingCommands(visible) {
   closeRaidMenu();
   const panels = [$('player-command-panel'), $('raid-panel'), $('commander-panel')];
   const input = $('pc-input'), raidBody = $('raid-body'), toggle = $('raid-toggle');
+  const callouts = $('pc-callouts'), reports = $('commander-panel');
   if (visible) {
-    trainingCommandState = { draft: input.value, collapsed: raidBody.hidden, selected: raidSelected };
+    trainingCommandState = {
+      draft: input.value, collapsed: raidBody.hidden, selected: raidSelected,
+      calloutsOpen: callouts.open, reportsOpen: reports.open,
+    };
     input.value = training.commanderExercise.step?.prompt ?? '';
     raidBody.hidden = false;
+    callouts.open = false;
+    reports.open = true;
     raidSelected = new Set();
     const host = $('training-command-panels');
     host.append(panels[2], panels[0], panels[1]);
@@ -702,10 +713,13 @@ function showTrainingCommands(visible) {
     $('battle-sidebar').prepend(...panels);
     input.value = state.draft;
     raidBody.hidden = state.collapsed;
+    callouts.open = state.calloutsOpen;
+    reports.open = state.reportsOpen;
     raidSelected = state.selected;
     trainingCommandState = null;
   }
   toggle.textContent = raidBody.hidden ? '展开' : '收起';
+  toggle.setAttribute('aria-expanded', String(!raidBody.hidden));
   const sim = visible ? commandSimulation() : Sim;
   refreshPlayerCommandPanel(sim);
   refreshCommander(sim);
@@ -839,6 +853,7 @@ function bindRaidCommands() {
   if (toggle) toggle.addEventListener('click', () => {
     const hidden = body.hidden = !body.hidden;
     toggle.textContent = hidden ? '展开' : '收起';
+    toggle.setAttribute('aria-expanded', String(!hidden));
   });
   /* 常用话术按钮：一点即下达整句口语（拆分条逐条走命令总线）。
      托管开启时按钮置灰（refreshDelegateToggle），这里只兜非按钮点击。 */
@@ -985,24 +1000,25 @@ function renderBottom() {
     if (el.dataset.mode !== 'fight') {
       el.dataset.mode = 'fight';
       el.innerHTML =
-        '<div class="fstat"><span>交 战 中</span><em id="fstat-n"></em></div>' +
+        '<div class="fstat"><span id="fight-status">交战中</span><em id="fstat-n"></em></div>' +
         '<div class="feed" id="feed"></div>' +
-        '<div class="spd" id="spd">' +
-        '<button data-s="0">❚❚</button><button data-s="1">1×</button>' +
-        '<button data-s="2">2×</button><button data-s="3">3×</button></div>';
+        '<div class="spd" id="spd" role="group" aria-label="播放速度">' +
+        '<button type="button" data-s="0" aria-label="暂停">Ⅱ</button><button type="button" data-s="1" aria-label="原速播放">1×</button>' +
+        '<button type="button" data-s="2" aria-label="两倍速">2×</button><button type="button" data-s="3" aria-label="三倍速">3×</button></div>';
     }
     $('fstat-n').textContent = countText;
     $('feed').classList.toggle('ctf-feed', mode.compactFeed);
     $('feed').innerHTML = feedHtml;
     const cur = Engine.speed;
+    $('fight-status').textContent = cur ? '交战中' : '已暂停';
     for (const b of el.querySelectorAll('#spd button')) {
-      b.className = (+b.dataset.s === cur) ? 'on' : '';
+      b.setAttribute('aria-pressed', String(+b.dataset.s === cur));
     }
   } else if (phase === 'prep') {
     if (el.dataset.mode !== 'prep') {
       el.dataset.mode = 'prep';
       el.className = 'fightbar';
-      el.innerHTML = '<div class="fstat"><span>备 战 中</span><em id="fstat-n"></em></div>';
+      el.innerHTML = '<div class="fstat"><span>备战中</span><em id="fstat-n"></em></div>';
     }
     const roster = rosterUnits();
     const allies = roster.filter(u => u.side === 'p' && !u.dead).length;
@@ -1013,7 +1029,7 @@ function renderBottom() {
     if (el.dataset.mode !== phase) {
       el.dataset.mode = phase;
       el.className = 'fightbar';
-      el.innerHTML = '<div class="fstat"><span>' + (phase === 'prep' ? '开 局 准 备' : '战 斗 结 束') + '</span></div>';
+      el.innerHTML = '<div class="fstat"><span>战斗结束</span></div>';
     }
   }
 }
@@ -1034,12 +1050,11 @@ function renderAll() {
   $('mine-buff').textContent = buffText();
   const fb = $('btn-fair');
   if (fb) {
-    fb.classList.toggle('on', !!run.fair);
+    fb.setAttribute('aria-pressed', String(run.fair));
     fb.querySelector('i').textContent = run.fair ? '开' : '关';
   }
   const mb = $('btn-mode');
   if (mb) {
-    mb.classList.toggle('on', run.mode === 'random');
     mb.querySelector('i').textContent = run.mode === 'random' ? '随机' : '评级';
     const hint = mode.lineupHint(run.mode);
     mb.title = '对手阵容：' + hint + '（点一下重开这一战）';
@@ -1113,11 +1128,13 @@ function buildLineupUI() {
   }).join('');
 }
 
-function openLineup() {
+function openLineup(event) {
   characterControls?.clearInput();
   buildLineupUI();
   window.V3?.battleCamera.clearInput();
+  lineupInvoker = event.currentTarget.closest('.disclosure')?.querySelector('summary') ?? event.currentTarget;
   $('lineup-modal').classList.remove('hidden');
+  $('lu-cancel').focus({ preventScroll: true });
 }
 
 function syncLuIcon(sel) {
@@ -1136,6 +1153,8 @@ function fillLineup(list) {
 
 function closeLineup() {
   $('lineup-modal').classList.add('hidden');
+  lineupInvoker?.focus({ preventScroll: true });
+  lineupInvoker = null;
 }
 
 function applyLineup() {
@@ -1154,6 +1173,85 @@ function resetRestartButton() {
   button.dataset.arm = '0';
   button.textContent = '重开一局';
   button.classList.remove('arm');
+}
+
+function bindDisclosures() {
+  const menus = [$('game-menu'), $('camera-menu')];
+  for (const menu of menus) {
+    const trigger = menu.querySelector('summary');
+    menu.addEventListener('click', event => {
+      if (trigger.contains(event.target)) {
+        for (const other of menus) if (other !== menu) other.open = false;
+      } else if (event.target.closest('[data-close-menu]')) {
+        menu.open = false;
+        if (menu.contains(document.activeElement) || document.activeElement === document.body) {
+          trigger.focus({ preventScroll: true });
+        }
+      }
+    });
+  }
+  $('game-menu').addEventListener('toggle', () => {
+    if (!$('game-menu').open) resetRestartButton();
+  });
+  document.addEventListener('pointerdown', event => {
+    for (const menu of menus) if (menu.open && !menu.contains(event.target)) menu.open = false;
+  });
+  document.addEventListener('focusin', event => {
+    for (const menu of menus) if (menu.open && !menu.contains(event.target)) menu.open = false;
+  });
+  document.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || event.defaultPrevented) return;
+    const menu = menus.find(item => item.open);
+    if (!menu) return;
+    event.preventDefault();
+    menu.open = false;
+    menu.querySelector('summary').focus({ preventScroll: true });
+  }, { capture: true });
+}
+
+function bindOpsExport() {
+  const dialog = $('ops-dialog'), output = $('ops-json'), status = $('ops-status');
+  const show = () => {
+    if (dialog.open) return;
+    characterControls.clearInput();
+    V3.battleCamera.clearInput();
+    const log = Sim?._opsLog;
+    const hasRecords = Boolean(log?.snaps.length);
+    output.value = hasRecords ? JSON.stringify({
+      snaps: log.snaps, casts: log.casts, startedAt: log.startedAt,
+      duration: Sim.t, over: Sim.over, winner: Sim.winner,
+    }) : '';
+    output.hidden = $('ops-actions').hidden = !hasRecords;
+    status.textContent = hasRecords ? '' : '本局暂无手动操作记录。';
+    dialog.showModal();
+  };
+  $('ops-export').addEventListener('click', show);
+  $('result-ops-export').addEventListener('click', show);
+  $('ops-download').addEventListener('click', () => {
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(new Blob([output.value], { type: 'application/json' }));
+    link.download = 'fm-ops-' + new Date().toISOString().replace(/[:.]/g, '-') + '.json';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  });
+  $('ops-copy').addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(output.value);
+      status.textContent = '已复制。';
+    } catch {
+      if (!dialog.open) return;
+      output.focus();
+      output.select();
+      status.textContent = document.execCommand('copy') ? '已复制。' : '已选中记录，可手动复制。';
+    }
+  });
+  dialog.addEventListener('close', () => {
+    if (dialog.open) return;
+    const target = $('result').classList.contains('hidden')
+      ? $('game-menu').querySelector('summary')
+      : $('result-ops-export');
+    target.focus({ preventScroll: true });
+  });
 }
 
 function renderCommandReports(feed, reports, classFor) {
@@ -1250,17 +1348,15 @@ function refreshDelegateToggle(sim = commandSimulation()) {
   const finished = training?.commanderExercise?.sim === sim && !training.canOperate;
   const btn = $('pc-delegate'), pad = $('pc-pad');
   if (!btn) return;
-  btn.textContent = '指挥托管：' + (on ? '开' : '关');
+  btn.textContent = on ? '托管开启' : '托管关闭';
   btn.setAttribute('aria-pressed', String(on));
-  btn.style.borderColor = on ? 'var(--gold)' : 'var(--line2)';
-  btn.style.color = on ? 'var(--gold)' : '';
   btn.disabled = $('pc-input').disabled = $('pc-send').disabled = finished;
   $('raid-grid').inert = finished;
   if (pad) { pad.style.opacity = on ? '0.35' : '1'; pad.style.pointerEvents = on ? 'none' : ''; }
   /* 托管开启：只置灰常用话术按钮；输入框和团队框架保持可用 */
   const co = $('raid-callouts');
   if (co) {
-    co.style.opacity = on ? '0.4' : '1';
+    $('pc-callouts-hint').hidden = !on;
     for (const b of co.querySelectorAll('button[data-callout]')) b.disabled = on || finished;
   }
   buildRaidFrame(false, sim);
@@ -1303,7 +1399,7 @@ function bindPlayerCmdPad(send) {
 /* H 键：去向虚线三档 —— 关 / 仅赶路（默认）/ 全部 */
 function bindLineMode() {
   document.addEventListener('keydown', (e) => {
-    if (training?.active || $('battle-info').open) return;
+    if (training?.active || $('battle-info').open || $('ops-dialog').open) return;
     if (e.key !== 'h' && e.key !== 'H') return;
     const tag = (e.target && e.target.tagName || '').toLowerCase();
     if (tag === 'input' || tag === 'textarea' || (e.target && e.target.isContentEditable)) return;
@@ -1358,6 +1454,7 @@ function bindNativeGestures() {
   document.addEventListener('pointerdown', event => { lastPointerType = event.pointerType; }, { capture: true });
   document.addEventListener('keydown', clearPointerType, { capture: true });
   const suppressNativeGesture = event => {
+    if (event.target === $('ops-json')) return;
     const touch = event.pointerType === 'touch' || lastPointerType === 'touch';
     if (!touch && event.target.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return;
     if (!touch && event.type === 'dragstart' && event.target.closest?.('.raid-slot[data-id]')) return;
@@ -1378,7 +1475,9 @@ function bindNativeGestures() {
 
 function bind() {
   $('prep-watch').addEventListener('click', finishPrep);
-  $('prep-training').addEventListener('click', openTraining);
+  $('prep-lineup').addEventListener('click', openLineup);
+  bindDisclosures();
+  bindOpsExport();
   bindLineMode();
   bindPlayerCommand();
   bindRaidCommands();
@@ -1461,6 +1560,12 @@ function bind() {
   $('lu-gen').addEventListener('click', () => fillLineup(generateLineup(run.mode)));
   $('lu-cancel').addEventListener('click', closeLineup);
   $('lu-apply').addEventListener('click', applyLineup);
+  $('lineup-modal').addEventListener('keydown', event => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      closeLineup();
+    }
+  });
 
   $('r-btn').addEventListener('click', () => {
     $('result').classList.add('hidden');
@@ -1497,10 +1602,10 @@ function bind() {
 
   window.addEventListener('keydown', (e) => {
     if (e.code !== 'Space' && e.key !== ' ') return;
-    if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || $('battle-info').open || !$('lineup-modal').classList.contains('hidden')) return;
+    if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || $('battle-info').open || $('ops-dialog').open || !$('lineup-modal').classList.contains('hidden')) return;
     if (characterControls?.handleSpace(e)) return;
     if (training?.active || !Sim) return;
-    if (e.target.closest?.('button, select, input, textarea, [contenteditable]') || phase === 'over') return;
+    if (e.target.closest?.('button, select, summary, input, textarea, [contenteditable]') || phase === 'over') return;
     e.preventDefault();
     if (e.repeat) return;
     if (phase === 'prep') finishPrep();
@@ -1607,10 +1712,7 @@ window.addEventListener('DOMContentLoaded', async () => {
       dismissMenu: () => closeRaidMenu(true),
     });
     touchPlay = V3.battleCamera.touchPlay;
-    touchPlay.addEventListener('change', event => {
-      if (!event.matches) closeBattleInfo();
-      refreshFollowState();
-    });
+    touchPlay.addEventListener('change', refreshFollowState);
     bindBattleMusic($('btn-music'));
     bind();
     if (canEnterBattle()) await startInitialGame();
