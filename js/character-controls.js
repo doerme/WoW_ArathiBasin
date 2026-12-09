@@ -22,9 +22,10 @@ function releasePointer(element, id) {
 }
 
 export class CharacterControls {
-  constructor(view, state) {
+  constructor(view, state, { allowControl = true } = {}) {
     this.view = view;
     this.state = state;
+    this.allowControl = allowControl;
     this.stage = view.container;
     this.canvas = view.renderer.domElement;
     this.doc = this.stage.ownerDocument;
@@ -297,7 +298,7 @@ export class CharacterControls {
   }
 
   eligibleUnit({ sim, playing }) {
-    if (!playing || !sim || !this.view.isChaseView || this.view.sim !== sim) return null;
+    if (!this.allowControl || !playing || !sim || !this.view.isChaseView || this.view.sim !== sim) return null;
     const unit = sim.unitById(this.view.followedUnitId);
     return unit && !unit.dead && unit.side === 'p' && !unit.npc ? unit : null;
   }

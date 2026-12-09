@@ -5,7 +5,7 @@
   --battle-left:max(8px, calc(env(safe-area-inset-left) + 6px));
 }
 
-#btn-training, #training :is(.training-nav,#training-choices,#training-goal) > button,
+#btn-training, #training :is(.training-nav,#training-menu,#training-goal) > button,
 #battle-info header button, .battle-info-tabs button{
   border:1px solid #746746;
   border-radius:4px;
@@ -20,7 +20,7 @@
   outline:2px solid var(--gold);
   outline-offset:2px;
 }
-#training :is(.training-nav,#training-choices,#training-goal) > button:hover:not(:disabled){border-color:var(--gold)}
+#training :is(.training-nav,#training-menu,#training-goal) > button:hover{border-color:var(--gold)}
 
 #game-loading:not([hidden]){
   position:fixed;
@@ -73,7 +73,7 @@
 }
 
 #character-touch, #character-quick-target, #character-more, #character-jump,
-#character-more-panel, #battle-info-open, #training-hint-toggle{display:none}
+#character-more-panel, #battle-info-open{display:none}
 #battle-info{
   position:fixed;
   inset:auto var(--battle-right) var(--battle-bottom) var(--battle-left);
@@ -110,25 +110,25 @@ body:has(>.wrap[data-training]){overflow:hidden}
 .wrap[data-training] .battle-view{display:contents}
 .wrap[data-training] .stagewrap{position:absolute; inset:0; border:0; box-shadow:none}
 .wrap[data-training] .stagewrap #stage3d{height:100%; max-height:none; min-height:0; aspect-ratio:auto; pointer-events:auto}
-.wrap[data-training] #chase-hud{top:calc(var(--battle-top) + 54px); left:var(--battle-left); right:var(--battle-right)}
-.wrap[data-training] #character-panel{z-index:5}
-
 #training{position:absolute; z-index:10; inset:0; pointer-events:none}
 #training[data-screen="menu"]{background:#090d09e8; pointer-events:auto; overflow:auto; overscroll-behavior:contain}
 .training-bar{
-  position:absolute;
-  inset:var(--battle-top) var(--battle-right) auto var(--battle-left);
   display:flex;
   justify-content:space-between;
   align-items:center;
   gap:6px;
 }
+#training[data-screen="menu"] .training-bar{
+  position:sticky; top:0; z-index:1;
+  padding:var(--battle-top) var(--battle-right) 8px var(--battle-left);
+  background:#090d09;
+}
 .training-bar h2{margin:0; color:#f0d899; font-size:clamp(15px, 3.8vw, 20px); text-shadow:0 2px 5px #000}
 .training-nav{display:flex; gap:5px; pointer-events:auto}
-#training :is(.training-nav,#training-choices,#training-goal) > button{min-height:44px; touch-action:manipulation}
+#training :is(.training-nav,#training-menu,#training-goal) > button{min-height:44px; touch-action:manipulation}
 #training-menu{
-  width:min(620px, calc(100% - var(--battle-left) - var(--battle-right)));
-  margin:calc(var(--battle-top) + clamp(58px, 15dvh, 130px)) auto var(--battle-bottom);
+  width:min(920px, calc(100% - var(--battle-left) - var(--battle-right)));
+  margin:clamp(12px, 6dvh, 56px) auto var(--battle-bottom);
   padding:clamp(12px, 4vw, 24px);
   border:1px solid #5b624c;
   border-top-color:var(--gold);
@@ -136,22 +136,19 @@ body:has(>.wrap[data-training]){overflow:hidden}
   background:linear-gradient(145deg, #21291d, #10160f);
   box-shadow:0 12px 38px #0009;
 }
-#training-menu-status{margin:0 0 12px; color:#d6d5c0; font-size:14px; line-height:1.5}
-#training-choices{display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:8px}
-#training-choices button{
-  min-height:76px;
-  display:grid;
-  align-content:center;
-  gap:5px;
-  padding:9px 11px;
-  text-align:left;
+#training-victory-heading{margin:0 0 12px; color:#f0d899; font-size:20px}
+.training-guides{display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:10px; margin-bottom:14px}
+.training-guides article{
+  padding:12px;
+  border:1px solid #576349;
+  border-radius:4px;
   background:#151e15;
-  border-color:#576349;
-  color:#efdfad;
 }
-#training-choices button[disabled]{opacity:.58; cursor:default}
-#training-choices strong{font-size:14px}
-#training-choices small{font-size:11px; color:#c0c9ad}
+.training-guides h4{margin:0; color:#efdfad; font-size:16px}
+.training-guides p{margin:8px 0 0; color:#d6d5c0; font-size:14px; line-height:1.55}
+.training-guides strong{color:#ffe2a2}
+#training-menu-status{margin:8px 0 0; color:#d6d5c0; font-size:14px; line-height:1.5}
+#training-menu-status:empty{margin:0}
 #training-goal{
   position:absolute;
   top:calc(var(--battle-top) + 53px);
@@ -170,24 +167,6 @@ body:has(>.wrap[data-training]){overflow:hidden}
 #training-copy{font-size:12px; line-height:1.45; margin:0; grid-column:1}
 #training-timer{font:700 12px/1.4 ui-monospace,monospace; color:#ffda7e; grid-column:1}
 #training-retry{grid-column:2; grid-row:1 / span 3; pointer-events:auto}
-#training-waypoint{
-  position:absolute;
-  z-index:5;
-  transform:translate(-50%, -100%);
-  padding:3px 6px;
-  max-width:45%;
-  border:1px solid #e4bf68;
-  border-radius:3px;
-  background:#151a12ee;
-  color:#ffdf9a;
-  font-size:11px;
-  white-space:nowrap;
-  text-overflow:ellipsis;
-  overflow:hidden;
-  pointer-events:none;
-}
-#training-waypoint[data-edge="true"]{color:#17170e; background:#edcd82}
-
 .raid-gh{width:100%; border:0; background:none; cursor:pointer; text-align:left}
 #raid-grid :is(.raid-gh,.raid-slot[data-id]):focus-visible{outline:2px solid var(--gold); outline-offset:1px}
 .raid-tip-touch{display:none}
@@ -285,7 +264,7 @@ body:has(>.wrap[data-training]){overflow:hidden}
 }
 
 @media (max-width:650px){
-  .wrap[data-training] #chase-hud{top:calc(var(--battle-top) + 153px)}
+  .training-guides{grid-template-columns:1fr}
 }
 
 @media (pointer:coarse), (any-pointer:coarse) and (max-width:860px){
@@ -445,29 +424,7 @@ body:has(>.wrap[data-training]){overflow:hidden}
   #character-more-panel :is(.touch-targets,#character-extra-actions){display:grid; grid-template-columns:repeat(3, minmax(0,1fr)); gap:4px}
   .wrap[data-chase] #character-more-panel button:not([hidden]){touch-action:pan-y}
 
-  .wrap[data-training] #chase-hud{top:calc(var(--battle-top) + 111px)}
-  #training[data-screen="exercise"] #training-goal:not([hidden]){
-    top:calc(var(--battle-top) + 49px);
-    grid-template-columns:minmax(0,1fr) auto auto;
-    gap:0 4px;
-    padding:3px 5px 3px 8px;
-  }
-  #training[data-screen="exercise"] #training-hint-toggle{
-    display:block;
-    grid-area:1 / 2 / span 3;
-    min-width:44px;
-    padding-inline:4px;
-    pointer-events:auto;
-  }
-  #training[data-screen="exercise"] #training-retry{grid-column:3; padding-inline:5px}
-  #training[data-screen="exercise"] #training-goal:not([data-hint-expanded]) #training-copy{
-    overflow:hidden;
-    white-space:nowrap;
-    text-overflow:ellipsis;
-  }
   @media (max-height:460px) and (orientation:landscape){
     .wrap[data-chase] .character-actions{--touch-key:46px}
-    .wrap[data-training] #training-goal{left:var(--battle-left); transform:none; width:min(50vw, 360px)}
-    .wrap[data-training] #chase-hud{top:calc(var(--battle-top) + 52px); left:auto; width:min(38vw, 330px)}
   }
 }

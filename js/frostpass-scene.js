@@ -2480,14 +2480,6 @@ function observeBuildings(view, buildings) {
       }
       leaveCave();
       if (view.isChaseView) {
-        const tower = buildings.get(sim.trainingTowerId);
-        if (tower) {
-          const { id, bounds, bevel } = tower.layout;
-          if (unit.floor === id || unit.ramp === id || containsBeveled(bounds, bevel, location)) {
-            show(tower, unit.floor === id && !unit.ramp ? 2 : 1, true);
-            return;
-          }
-        }
         show(null, 0);
         return;
       }

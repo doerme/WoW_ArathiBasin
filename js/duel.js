@@ -28,7 +28,7 @@ export function createDuelRules(CLASSES) {
   return {
     battlefield: 'duel',
     field: duelField,
-    /* 1v1 无指挥词表；以身入局走 takeControl，不靠命令总线 */
+    /* 1v1 无指挥词表 */
     supportsPlayerCommand: false,
     defaultTarget: 1,
     defaultTime: 300,

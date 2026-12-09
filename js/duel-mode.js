@@ -1,8 +1,7 @@
 /* 插旗决斗 · 战场模式声明。
-   WoW 决斗规则：圆形场地中央插旗，1v1 单挑；出「决斗大圈」读秒 5 秒判负，
+   WoW 决斗规则：圆形场地中央插旗，1v1 单挑；出「决斗大圈」读秒判负，
    回圈清零；击杀或读秒归零即终局，超时按剩余血量比例裁决。
-   对手专精按三档热度权重现抽（PVP 热门常遇、冷门偶见）；
-   玩家席位=唯一单位，备战选专精后以身入局（takeControl 链路原样生效）。 */
+   对手专精按三档热度权重现抽（PVP 热门常遇、冷门偶见）。 */
 
 import { createDuelRules } from './duel.js';
 import { mountDuelScene } from './duel-scene.js';
@@ -35,7 +34,7 @@ export const duelMode = {
   clock: remaining => remaining,
   lineupHint: kind => (kind === 'random'
     ? '对手按 PVP 热度加权现抽：热门常遇、冷门偶见'
-    : '单席位 · 开战后以身入局接管'),
+    : '1 对 1 · 可在「配置职业」调整我方专精'),
   feed: sim => sim.events,
 
   result(sim, win, draw) {

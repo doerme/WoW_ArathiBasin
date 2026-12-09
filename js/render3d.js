@@ -104,7 +104,6 @@ var V3 = {
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     container.appendChild(this.renderer.domElement);
     this.castHud = new CastHud(container);
-    this.entryMarker = container.querySelector('#entry-marker');
     this.feedback = container.querySelector('#character-feedback');
     this.feedbackText = this.feedback.querySelector('#character-feedback-text');
     this.castTime = this.feedback.querySelector('#character-cast-time');
@@ -228,22 +227,6 @@ var V3 = {
     }
     this.map.reset?.(sim);
     this.showStartingView();
-  },
-
-  assignUnitEquipment(unit) {
-    this.outfits.set(unit, assignEquipment([unit]).get(unit));
-  },
-
-  setEntryMarker(point) {
-    this.entryPoint = point;
-    if (!point) this.entryMarker.hidden = true;
-  },
-
-  updateEntryMarker(camera) {
-    const point = this.entryPoint;
-    if (!point) return;
-    const ground = this.sim.elevationAt(point.x, point.y, point);
-    this.positionStageLabel(this.entryMarker, point.x, ground + 24, point.y, camera);
   },
 
   positionStageLabel(label, x, height, z, camera) {
@@ -765,7 +748,6 @@ var V3 = {
       visible: !this.isChaseView && !window.FXDEMO && !this.battleWrap?.hasAttribute('data-training'),
       sim, mode, camera, target, units, canSee,
     });
-    this.updateEntryMarker(camera);
     this.updateCharacterFeedback(control, chasePose, camera);
     const castLabelsVisible = showCastLabels && !chaseUnit && distance <= (mode.castLabelDistance ?? Infinity);
     if (castLabelsVisible) this.castHud.render(sim, camera, now, sim.elevationAt, entity => this.canSee(entity));
