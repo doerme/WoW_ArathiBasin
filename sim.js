@@ -39,7 +39,7 @@ var CMD_INTENT_MIN = 8;    // 意图最短存活 8 秒：8 秒内只补兵，不
 var CMD_LIFE = 30;         // 任务单默认寿命，到期自动交还调度器
 var CMD_DELAY_MIN = 2.0;   // 通信延迟（模拟「下达后由 AI 自行执行」）
 var CMD_DELAY_VAR = 2.0;
-var PC_LIFE = 18;          // 玩家任务单寿命：短命令，绝不把人全时锁死（B1 的教训）
+var PC_LIFE = 36;          // 玩家任务单寿命（2026-12-09 用户拍板 18→36 + 上限 120→240）：长命令撑得到完成，锁死风险靠「到期交还」兜底
 
 /* ---------- 玩家文字指令表（只表达意图，不做鼠标微操） ----------
    玩家写「谁 + 干什么 + 去哪」，解析成一条 source='player' 的普通任务单，
@@ -64,6 +64,25 @@ var PC_VERB_OF = ['steal', 'retreat', 'defend', 'support', 'regroup', 'assault']
 var PC_TRAIT_ALIAS = [['勇猛', 'brave'], ['稳重', 'steady'], ['死忠', 'loyal'],
   ['游击', 'roam'], ['死守', 'turtle'], ['猎手', 'hunter']];
 var PC_CN_NUM = { '一': 1, '二': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9, '十': 10 };
+/* 职业家族别名：玩家说「盗贼」，阵容里只有「敏锐贼/刺杀贼/狂徒」这类
+   专精名，裸名匹配必落空。泛称按家族放宽到同族专精——否则池子悄悄
+   变空，回退「就近机动部队」把治疗/武器战派去偷点，玩家看到的
+   「盗贼卡在铁匠铺出不来」其实是治疗在替贼出差（2026-12-09 用户抓包）。 */
+var PC_CLASS_FAMILY = {
+  '盗贼': ['rogue', 'assassin', 'subtlety', 'outlaw'],
+  '战士': ['warrior', 'pwar', 'fwar'],
+  '圣骑士': ['paladin', 'hpal', 'retpal', 'ppal'],
+  '猎人': ['hunter', 'markhunter', 'survhunter', 'bmhunter'],
+  '牧师': ['priest', 'discpriest', 'shadowpriest', 'hpriest'],
+  '萨满': ['shaman', 'rstsham', 'elsham', 'ensham'],
+  '法师': ['mage', 'firemage', 'frostmage', 'amage'],
+  '术士': ['warlock', 'affwarlock', 'deswarlock', 'demwarlock'],
+  '武僧': ['monk', 'wwmonk', 'mwmonk', 'bmonk'],
+  '德鲁伊': ['druid', 'gdruid', 'fdruid', 'rdruid', 'bdruid'],
+  '死亡骑士': ['dk', 'fdk', 'bdk', 'udk'],
+  '恶魔猎手': ['dh', 'havoc', 'vengeance'],
+  '唤魔师': ['evoker', 'devastation', 'preservation', 'augvoker'],
+};
 
 /* 法术派系表：烙印加成按伤害派系分流 —— 法术系吃魔法烙印，
    其余（物理/无标注的平砍、宠物咬）吃物理烙印。 */
@@ -81,7 +100,15 @@ var WING_GLIDE = { havoc: 1, vengeance: 1, devastation: 1, preservation: 1, bdru
 
 /* ---------- AI 硬安全规则（修改点：优先级高于性格权重，性格只能打分、不能推翻）----------
    修三类智障行为：大路中间喝水 / 看见敌人路过不打 / 无脑追击被风筝拉扯。 */
-var VISION_R = 700;      // 通用视野半径（2026-12-08 用户拍板 210→700）：进视野的敌人必须触发交战判定
+/* 三层视野（2026-12-09 用户拍板，口径全按码，×YARD 换算坐标单位）：
+   · SPOT_R 观察视野 700 码：配合战争迷雾/指挥官情报——只「发现」敌人、
+     观察动态，不触发战斗、不触发告警；
+   · ALARM 告警范围 300~350 码（arathi.js 守点告警圈取 325）：守点人发现
+     圈内敌情 → 拉警报求援；
+   · ENGAGE_R 接战视野 150 码：治疗和 DPS 主动靠近攻击/加血的最底层触发，
+     指令与性格在其上覆盖（偷点令不接战、chase 决定追击深度等照旧）。 */
+var SPOT_R = 700 * YARD;     // 观察视野 700 码
+var ENGAGE_R = 150 * YARD;   // 接战视野 150 码
 var BLOB_SIZE = 3;       // 视野内敌人聚到这个数量算「敌方大团」
 var BLOB_R = 170;        // 大团判定：以任一敌人为圆心数邻居的聚拢半径
 var CHASE_MAX_BASE = 300;// 追击距离上限基数：chase 权重只决定「愿不愿意追」，上限由硬规则钉死
@@ -1146,11 +1173,20 @@ var Simulation = {
     } else {
       t.dots.push({ key, until: this.t + s.dot, dps, from, seed: !!s.seed,
         school: s.fxSchool || s.style || 'spell',   // 烙印分流：DoT 也按派系算
+        /* 持续特效的外观配置身份（如光明之火）：dot 有专属 dotScene 时优先，
+           否则沿用技能的 visualScene；带场景键的 dot 才会被场景层查覆盖 */
+        visual: (s.dotScene || s.visualScene)
+          ? { fxClass: from?.cls, fxSkill: s.visualId, fxScene: s.dotScene || s.visualScene }
+          : undefined,
         /* 分跳 DoT（月火术）：每 2 秒一跳，每跳 10% 回 5 能量。
            连续伤害仍走 dps 字段兜底，分跳技能才读 tick/perTick。 */
         tick: s.dotTick || 0, nextTick: s.dotTick ? this.t + s.dotTick : 0,
         perTick: s.dotTick ? dps * s.dotTick : 0,
         energyChance: s.dotEnergyChance || 0, energyGain: s.dotEnergyGain || 0 });
+    }
+    if (d?.until && d.visual === undefined && (s.dotScene || s.visualScene)) {
+      /* 刷新已有 dot 时补挂身份（先施放没配置、后来加了 visualScene 的场景） */
+      d.visual = { fxClass: from?.cls, fxSkill: s.visualId, fxScene: s.dotScene || s.visualScene };
     }
     if (s.seed) { t.seedT = this.t + s.dot; t.seedBy = from; t.seedVisual = skillVisualEvent(from, s); }
   },
@@ -1194,7 +1230,9 @@ var Simulation = {
     this.mountCombat(u);
     this.playSpellPose(u, s, 'holy');
     t.penT = this.t + (s.markT || 8);
+    t.penStart = this.t;          // 审判起点：渲染层据此算悬锤下压进度
     t.penBy = u;
+    t.penVisual = skillVisualEvent(u, s);   // 外观配置身份：渲染层据此查「场景外观」覆盖
     t.penPool = 0;
     t.penRate = s.penRate || 1;   // 引爆结转率（2026-12-07 拍板 0.5，还高再调）
     this.addDot(t, { name: '神罚', dot: s.markT || 8, dotMul: s.tick || 0.10, style: 'holy', fxSchool: 'holy' }, u);
@@ -1215,7 +1253,11 @@ var Simulation = {
       && this.distanceBetween(o, t) <= 10 * YARD);
     if (!victims.length) victims.push(t);
     const share = pool * (t.penRate || 1) / victims.length;
-    this.fx.push({ kind: 'aoe', school: 'holy', x: t.x, y: t.y, ...this.mapPosition(t), t: 0, r: 10 * YARD, color: '#FFE9A8' });
+    /* penBoom：引爆专属表现（区别于施放圈）；power=积累量相对目标生命上限，
+       渲染层据此调节砸落冲击的亮度/碎片量——炸得狠不狠，肉眼可见。 */
+    this.fx.push({ kind: 'aoe', school: 'holy', x: t.x, y: t.y, ...this.mapPosition(t), t: 0, r: 10 * YARD, color: '#FFE9A8',
+      penBoom: true, pool,
+      power: Math.min(1.5, Math.max(0.3, pool / Math.max(1, t.maxHp * 0.45))) });
     for (const v of victims) this.hurt(v, share, from, 'holy');
     if (from !== t && from.cls) this.pushEvent(CLASSES[from.cls].name + '·神罚天降 · 引爆');
   },
@@ -1229,7 +1271,10 @@ var Simulation = {
     const dx = dx0 / dl, dy = dy0 / dl;
     this.mountCombat(u);
     this.playSkillPose(u, s, t, 'weapon');
-    this.recordSkillTravel(u, t, s, 'holy', { to: this.skillTravelPoint(t, 2) });
+    /* 神圣风暴表现：金色旋风沿 12×20 码弹道从施法者推进到弹道末端（渲染层接管） */
+    this.fx.push({ kind: 'holystorm', ...skillVisualEvent(u, s), x: u.x, y: u.y,
+      x2: u.x + dx * s.coneLen, y2: u.y + dy * s.coneLen,
+      from: { unit: u, x: u.x, y: u.y }, to: { unit: t, x: t.x, y: t.y }, ...this.mapPosition(u), t: 0 });
     const hits = [];
     for (const o of this.units) {
       if (o.dead || o.side === u.side || !this.canAffect(u, o)) continue;
@@ -1256,9 +1301,6 @@ var Simulation = {
     u.swing = 1;
     u.lastFightT = this.t;
     this.stat.skills = (this.stat.skills || 0) + 1;
-    this.fx.push({ kind: 'aoe', ...skillVisualEvent(u, s), school: 'holy', x: u.x + dx * s.coneLen * 0.5, y: u.y + dy * s.coneLen * 0.5,
-      ...this.mapPosition(u), t: 0, r: 30, color: cls.color });
-    if (hits.length) this.fx.push({ kind: 'slash', x: (u.x + t.x) / 2, y: (u.y + t.y) / 2 - 8, ...this.mapPosition(u), t: 0, ang: Math.atan2(t.y - u.y, t.x - u.x) });
   },
 
   /* ---------------- 邪DK：疮口 / 引爆 / 汁液 / 消散自爆 ---------------- */
@@ -2404,7 +2446,22 @@ var Simulation = {
           }
           if (clsHit) {
             pool = pool.filter(u => (CLASSES[u.cls] || {}).name === clsHit);
-            matched = clsHit;
+            if (pool.length) {
+              matched = clsHit;
+            } else {
+              /* 裸名匹配落空：阵容里只有敏锐贼/刺杀贼，没有叫「盗贼」的
+                 专精。按家族别名放宽到同族专精；回执里写清实际受令人，
+                 别让玩家的指令静悄悄变成「就近机动部队」。
+                 注意要从原始花名册（mine）放宽——此时 pool 已被裸名过滤清空。 */
+              const fam = PC_CLASS_FAMILY[clsHit];
+              const sub = fam ? mine.filter(u => fam.indexOf(u.cls) >= 0) : [];
+              if (sub.length) {
+                pool = sub;
+                matched = clsHit + '（' + sub.map(u => (CLASSES[u.cls] || {}).name).join('/') + '）';
+              } else {
+                matched = clsHit;
+              }
+            }
           } else {
             const kwList = [['治疗', 'heal'], ['奶', 'heal'], ['坦克', 'tank'],
               ['法系', 'ranged'], ['远程', 'ranged'], ['近战', 'melee'],
@@ -2517,7 +2574,7 @@ var Simulation = {
     const o = this.enqueueOrder({
       source: 'player', side, verb: p.verb, node: p.node, units: p.units,
       delay: opts.delay != null ? opts.delay : 0.8,
-      life: opts.life != null ? opts.life : Math.min(120, PC_LIFE + travel),
+      life: opts.life != null ? opts.life : Math.min(240, PC_LIFE + travel),
       reason: p.reason, text: p.text, stagger: true,
     });
     if (!o) {
@@ -3173,7 +3230,8 @@ var Simulation = {
   },
 
   /* ---------- 半上帝视角（战争迷雾）· 指挥官情报层 ----------
-     指挥官只能看到「己方单位 VISION_R 圆的并集」里的敌情，魔兽争霸式。
+     指挥官只能看到「己方单位 SPOT_R（观察视野 700 码）圆的并集」里的敌情，
+     魔兽争霸式。观察层只发现、只看动态——不触发战斗、不触发告警。
      只过滤指挥官的决策输入：单位自身索敌/战斗走 visionFoes（本来就视野受限），
      守军求援警报（updateAlerts）不经过这里、原样保留。
      潜行仍走察觉判定；分层地图（矿洞地下层）按层隔离。
@@ -3187,7 +3245,7 @@ var Simulation = {
     }
     for (const f of alive) {
       const key = f.side === 'p' ? '_seenByP' : '_seenByE';
-      const r = VISION_R + (f.visionBonus || 0);
+      const r = SPOT_R + (f.visionBonus || 0);
       for (const u of alive) {
         if (u.side === f.side || u[key]) continue;
         if (dist(f.x, f.y, u.x, u.y) >= r) continue;
@@ -3213,7 +3271,7 @@ var Simulation = {
     let watched = false;
     for (const u of this.units) {
       if (u.dead || u.side !== side) continue;
-      if (dist(u.x, u.y, n.x, n.y) < VISION_R + n.r
+      if (dist(u.x, u.y, n.x, n.y) < SPOT_R + n.r
         && this.layerAt(u.x, u.y, u) === layer) { watched = true; break; }
     }
     return { foeIn, capping, watched };
@@ -3236,7 +3294,7 @@ var Simulation = {
         /* 用数组下标而非 n.i：部分战场（训练图）的 nodes 没有 i 字段 */
         this.nodes.forEach((n, ni) => {
           if (n.owner !== side) return;
-          if (dist(u.x, u.y, n.x, n.y) < VISION_R + 60) clusters[ni].push(u);
+          if (dist(u.x, u.y, n.x, n.y) < SPOT_R + 60) clusters[ni].push(u);
         });
       }
       this.nodes.forEach((n, ni) => {
@@ -4989,8 +5047,7 @@ var Simulation = {
 
   /* 地面坐骑由长途调动分支发起，战斗和目标交互随时可以打断。 */
   dismount(u) {
-    u.mounted = false;
-    u.mountCastUntil = 0;
+    u.mounted = false;    u.mountCastUntil = 0;
     u.mountTravel = false;
   },
 
@@ -5091,11 +5148,11 @@ var Simulation = {
   },
 
   /* 视野内正在开旗的敌人。
-     普通职业按通用视野 VISION_R 算「看得见」（2026-12-08 拍板 700）；
+     普通职业按接战视野 ENGAGE_R 算「主动去打断」（2026-12-09 三层视野）；
      潜行职业额外 +50。开旗手站在旗圈里不隐身（开旗当场现形），所以只要
      过滤掉「还没被自己察觉的潜行者」即可。 */
   flagOpenerNear(u) {
-    const R = VISION_R + (this.stealthOf(u) ? 50 : 0);
+    const R = ENGAGE_R + (this.stealthOf(u) ? 50 : 0);
     let best = null, bd = 1e9;
     for (const n of this.nodes) {
       if (!n.capBy) continue;
@@ -5114,7 +5171,7 @@ var Simulation = {
      于是守军站在圈里眼看敌人读条却不上前。半径与守点视野对齐。 */
   casterNear(u) {
     // 潜行者只顺手打断身边的读条：半径给太大会把它从偷点/绕后路上钓走
-    const R = this.stealthOf(u) ? 150 : VISION_R;
+    const R = this.stealthOf(u) ? 150 : ENGAGE_R;
     const n = this.nodes[u.task] || this.nodes[NODE_BS];
     let best = null, bd = 1e9;
     for (const o of this.units) {
@@ -5230,13 +5287,13 @@ var Simulation = {
        也不现身交战，保持原路线。正在开旗圈里（ringR）的也不走这条，
        那里有圈内的既定规则。 */
     if (!ringR && !this.stealthOf(u)) {
-      const vis = this.visionFoes(u, VISION_R);
+      const vis = this.visionFoes(u, ENGAGE_R);
       if (vis.length) {
         const blob = this.enemyBlob(vis, BLOB_SIZE, BLOB_R);
         if (blob) {
           u.blob = { x: blob.x, y: blob.y, t: this.t + 2 };   // 移动/喝水层共用
         } else {
-          const engageR = Math.max(u.range + 60, 110 + 70 * tr.chase);
+          const engageR = Math.max(ENGAGE_R, u.range + 60);   // 底层接战视野 150 码内必接战；性格 chase 只影响追击深度（CHASE_MAX），不再决定接敌意愿（2026-12-09 三层视野）
           let near = null, nd = 1e9;
           for (const o of vis) {
             const d = dist(o.x, o.y, u.x, u.y);
@@ -6220,6 +6277,9 @@ var Simulation = {
           if (s.dot && this.t >= (o.immuneT || 0)) this.addDot(o, s, u);
           if (s.multiCleave) u._multiHits = (u._multiHits || 0) + 1;   // 弹幕审计
           this.hurt(o, dmg * 0.6, u, school);
+          /* 光明利刃溅射表现：主目标迸出小光刃弹射到副目标（渲染层接管） */
+          if (s.bladeSplash) this.fx.push({ kind: 'bladeSplash', x: t.x, y: t.y, x2: o.x, y2: o.y,
+            ...this.mapPosition(t), t: 0 });
       }
       if (!chainPts) this.fx.push({ kind: 'aoe', ...skillVisualEvent(u, s), school, x: t.x, y: t.y, ...this.mapPosition(t), t: 0, r: s.aoe, color: cls.color });
       /* 即使旁边没有第二个人，也要画「施法者 → 主目标」这一节电弧。
@@ -6399,6 +6459,12 @@ var Simulation = {
     u.castKind = kind;
     u.castDur = dur;
     u.castT = this.t + dur;
+    /* 读条期间压住召唤坐骑（2026-12-09 用户抓包「原地反复上马下马」）：
+       站桩治疗/施法与赶路段的 prepareMount 交替时——治疗条一完下一帧
+       就开召唤条，再下一帧新治疗条又把它拆掉——观感即读条反复打断。
+       缓冲 1.0s 盖住连续治疗的间隙（HoT/闪现 ~0.9s 一条），读条节奏
+       保持干净；停手 1s 后恢复骑乘判定。 */
+    u.mountThreatUntil = Math.max(u.mountThreatUntil || 0, u.castT + 1.0);
     u.castName = skill.name;
     u.castStyle = skill.style || (kind === 'heal' ? 'holy' : 'arcane');
     u.castColor = cls.color;
@@ -6780,10 +6846,19 @@ var Simulation = {
         const needAlly = top.hp / top.maxHp < 0.75
           || !(u.beaconTgt && this.t < (u.beaconUntil || 0));
         if (needAlly) {
-          this.dismount(u);
+          /* 道标 6s、震击 cd 7s —— 赶路途中没伤员时这条分支每 ~7s 就会
+             「为续道标」无条件下马，观感就是奶骑一路走一路反复上下马。
+             纯道标维护（范围内没有伤员）改为骑乘施放：不下马、不压召唤，
+             只有真的在奶伤员（friends.length > 0）才下马。 */
+          const upkeepOnly = !friends.length;
+          if (!upkeepOnly) this.dismount(u);
+          else if (u.mounted) u.mountTravel = true;   // 施法帧维持赶路标记：updateUnit 每帧先复位 mountTravel，治疗分支提前 return 就没人置回 true，帧尾兜底检查会当帧拆马
           this.playSpellPose(u, shock, shock.style);
           u.burstCd = this.t + shock.cd;
           u.cd = ROLES[u.role].cd;
+          /* 瞬发治疗也压住召唤（与 beginCast 同款）：瞬发链每 ~1s 一发，
+             间隙里赶路段重开召唤条、下一发又拆掉 = 读条反复打断 */
+          if (!upkeepOnly) u.mountThreatUntil = Math.max(u.mountThreatUntil || 0, this.t + u.cd + 0.3);
           this.healWithAttack(u, top, shock);
           this.stat.heals++;
           return true;
@@ -6816,6 +6891,8 @@ var Simulation = {
       for (const cfg of h.hots) this.addHot(t, cfg, u, h);
       this.emitSkillEffect(u, h, 'heal', t);
       u.cd = Math.max(ROLES[u.role].cd * (0.9 + Math.random() * 0.2), h.cd || 0);
+      /* HoT 链同款压召唤：铺 HoT 是瞬发，间隙里别闪召唤条 */
+      u.mountThreatUntil = Math.max(u.mountThreatUntil || 0, this.t + u.cd + 0.3);
       this.stat.heals++;
       this.fx.push({ kind: 'skill', x: u.x, y: u.y - 18, ...this.mapPosition(u), t: 0, text: h.name, color: cls.color });
       return true;
@@ -6970,7 +7047,21 @@ var Simulation = {
   healerKiteOrHeal(u, dt) {
     const cls = CLASSES[u.cls] || {};
     if (!(cls.skills && cls.skills.heal)) return false;   // 不是治疗
-    if (this.t < (u.rootT || 0) || u.castKind || u.state === 'capture') return false;
+    if (this.t < (u.rootT || 0) || u.state === 'capture') return false;
+    /* 移动读条的风筝续跑：机动奶（恩护·活化烈焰）被贴脸时边跑边甩——
+       读条帧不能因为 castKind 提前退出（退出后 act 接管会追着敌人
+       往回跑，读条跑位全毁），继续沿逃逸方向跑完，读条照常推进。 */
+    if (u.castKind && u.castKind === 'attack' && u.castSkill && u.castSkill.moveCast
+        && this.t < (u._kiteHoldT || 0)) {
+      const kd = u._kiteDir;
+      if (kd) {
+        const kiteRun = u.kite == null ? 0.5 : u.kite;
+        u.tgt = null; u.state = 'move';
+        this.moveAway(u, -kd.x, -kd.y, dt, Math.max(kiteRun, 0.55));
+        return true;
+      }
+    }
+    if (u.castKind) return false;
     // 三角检定：有濒死队友在治疗范围内 → 优先抬人，不风筝
     const h = cls.skills.heal;
     const range = h.range || HEAL_RANGE;
@@ -7063,6 +7154,20 @@ var Simulation = {
     u.tgt = null;
     u.state = 'move';
     this.moveAway(u, -ax, -ay, dt, Math.max(kite, 0.55));
+    /* 机动奶反打（恩护·活化烈焰）：移动读条 = 边跑边甩。近战贴脸时朝
+       追兵起手，命中结算走 allyHeal——25 码内自己血最低就奶自己，
+       跑位攒精华两不误；不再「被撵一路一滴奶都不掉」。
+       远程集火场景不反打（射程够不着）。 */
+    if (meleeN > 0 && near && !near.dead && !u.castKind) {
+      const atk = (cls.skills.attacks || [])[0];
+      if (atk && atk.moveCast && atk.cast) {
+        const taxK = (cls.hybrid || cls.skills.heal) ? HYBRID_DMG_TAX : 1;
+        const dmgK = u.atk * taxK * this.passiveMul(u, near)
+          * this.skillMul(u, near, atk) * this.rollProc(u) * (0.88 + Math.random() * 0.24);
+        this.beginCast(u, 'attack', atk, false, near, null, dmgK, null);
+        u._kiteDir = { x: ax, y: ay };
+      }
+    }
     return true;
   },
 
@@ -8166,7 +8271,10 @@ var Simulation = {
         if (tgt && (CLASSES[tgt.cls] || {}).skills?.heal) u._pullHealer = (u._pullHealer || 0) + 1;   // 拽的是治疗
         this.markEngagement(u, tgt, 'pull');   // 接战标记：拽进人堆 = 集火发令枪
         this.playSkillPose(u, mb, tgt);
-        this.recordSkillTravel(u, tgt, mb, mb.fxSchool || mb.style || (u.cls === 'survhunter' ? 'physical' : 'shadow'), { to });
+        /* 暗影锁链表现：链身甩向旧落点、钩住回拽；to 必须是拉拽前的位置 */
+        this.fx.push({ kind: 'grip', x: u.x, y: u.y, ...this.mapPosition(u), t: 0,
+          school: mb.fxSchool || mb.style || (u.cls === 'survhunter' ? 'physical' : 'shadow'),
+          from: this.skillTravelPoint(u, 20), to });
         if (mb.dmg && !tgt.dead) {
           const dmg = u.atk * mb.dmg * INSTANT_BALANCE * (0.9 + Math.random() * 0.2);
           this.applySkillHit(u, tgt, mb, dmg);
@@ -8753,6 +8861,7 @@ var Simulation = {
     const step = Math.min(maxD || 120, Math.max(0, d - u.range * 0.8));
     if (step < 16) return 0;
     const x = tgt.x, y = tgt.y;
+    tgt.dragFrom = { x0: x, y0: y, start: this.t + 0.15, until: this.t + 0.39 };   // 纯表现提示：锁链飞抵(0.15s)后渲染层 0.24s 回插值，不参与判定
     this.displace(tgt, clamp(tgt.x + dx / d * step, 20, this.field.w - 20),
       clamp(tgt.y + dy / d * step, 20, this.field.h - 20));
     tgt.h = this.layerAt(tgt.x, tgt.y, tgt);
@@ -8896,8 +9005,20 @@ var Simulation = {
       this.commandPet(u, t, pick.s, dmg);
       return;
     }
-    this.recordAttackTravel(u, t, pick.s);
-    this.applySkillHit(u, t, pick.s, dmg);
+    if (pick.s?.projFx) {
+      /* 特型弹道（审判圣锤 / 光明利刃巨刃 / 星涌星弹）：近战单位放远程特型技能
+         也走真弹道——伤害延迟到 updateShots 命中时结算（弹道命中时会自己
+         recordAttackTravel + applySkillHit），渲染层按 projFx 演出。 */
+      this.shots.push({
+        x: u.x, y: u.y - 6, tgt: t, dmg,
+        originX: u.x, originY: u.y, origin: this.mapPosition(u), originHeight: this.elevationAt(u.x, u.y, u) + 12,
+        side: u.side, sp: 420, kind: 'arrow', from: u,
+        skill: pick.s, school: pick.s?.fxSchool, style: pick.s?.style || 'arrow',
+      });
+    } else {
+      this.recordAttackTravel(u, t, pick.s);
+      this.applySkillHit(u, t, pick.s, dmg);
+    }
     /* 乘胜追击（武器战）：命中斩杀线内（≤35%）目标 → 返还 20 怒；
        若这一击击杀目标 → 冲锋 CD 清零 + 回复 20% 血量。
        残局追击加速器 —— 敌人血量健康时这个分支根本不会进。 */
@@ -8924,7 +9045,8 @@ var Simulation = {
       }
     }
     if (!u.dead && this.t < u.cloneT && !t.dead && dmg > 0) this.mirrorMonkStrike(u, t, dmg);
-    this.fx.push({ kind: 'slash', x: (u.x + t.x) / 2, y: (u.y + t.y) / 2 - 8, ...this.mapPosition(u), t: 0, ang: Math.atan2(t.y - u.y, t.x - u.x) });
+    /* 特型弹道技能（审判/光明利刃）没有近身挥击：斩击白光由弹道命中的 hit 特效代替 */
+    if (!pick.s?.projFx) this.fx.push({ kind: 'slash', x: (u.x + t.x) / 2, y: (u.y + t.y) / 2 - 8, ...this.mapPosition(u), t: 0, ang: Math.atan2(t.y - u.y, t.x - u.x) });
     // 每次出手都是技能：无 CD 的小字淡显，大招醒目，别让人看着像在普攻
     if (pick.s) this.fx.push({ kind: 'skill', soft: !pick.burst, x: u.x, y: u.y - 18, ...this.mapPosition(u), t: 0, text: pick.s.name, color: cls.color });
   },
@@ -9643,6 +9765,9 @@ var Simulation = {
         if (s.skill && s.from) {
           const impact = this.skillTravelPoint(t);
           const landed = this.applySkillHit(s.from, t, s.skill, s.dmg, { x: s.originX, y: s.originY, ...s.origin }, s);
+          /* 星涌术命中：冷光星星砸到目标身上迸出小星星溅射（纯表现事件） */
+          if (landed && s.skill?.projFx === 'star')
+            this.fx.push({ kind: 'starsplash', x: t.x, y: t.y, ...this.mapPosition(t), t: 0 });
           if (landed) this.recordAttackTravel(s.from, t, s.skill, s, impact);
         } else {
           if (!s.source) this.hitTotems(t, s.dmg, s.from || null);

@@ -94,7 +94,8 @@ test('所有指定他人目标的主动技能都有实际出手轨迹', () => {
       }
       if (skill.petBite || skill.kind === 'intimidate') sim.updatePets(1 / 60);
       sim.updateShots(1);
-      const direct = sim.fx.filter(fx => fx.kind === 'skillTravel' && (fx.from.unit === actor || fx.from.unit === actor.pet));
+      const direct = sim.fx.filter(fx => (fx.kind === 'skillTravel' || fx.kind === 'grip' || fx.kind === 'holystorm')
+        && (fx.from?.unit === actor || fx.from?.unit === actor.pet));
       const links = sim.fx.filter(fx => fx.travelPoints?.[0].unit === actor);
       const recipients = [...direct.map(fx => fx.to.unit), ...links.flatMap(fx => fx.travelPoints.slice(1).map(point => point.unit))];
       assert.ok(recipients.includes(recipient), cls + ' ' + skill.name);

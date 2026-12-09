@@ -1074,7 +1074,16 @@ var ArathiRules = {
     // 旧版把开旗排在最前，开旗的人被弓手点着也站着读条。
     const tgt = this.pickEnemy(u);
     u.tgt = tgt;
-    if (tgt) this.dismount(u);
+    if (tgt) {
+      this.dismount(u);
+      /* 视野锁敌时压住召唤读条 0.4s（2026-12-09 用户抓包「开场被树堵住
+         原地反复上马下马」）：下一行赶路段的 prepareMount 会照常开条并
+         提前 return（读条帧不动），下一帧这里的 dismount 又把条拆掉
+         ——「拆条→开条→return」每帧死循环，单位钉死原地。压住后
+         prepareMount 直接返回 false，赶路段徒步 moveTo 走起来；
+         敌人离开视野 0.4s 后恢复骑乘判定。 */
+      u.mountThreatUntil = Math.max(u.mountThreatUntil || 0, this.t + 0.4);
+    }
     /* 集合再进攻（用户拍板）：背多人进攻令的人先去坡口集合点等大部队，
        人齐（命令侧全员到位或 12s 超时转 phase='go'）才扑向目标。
        路上遇敌照打（tgt 已选），打完继续集合；到位后站桩待命。
@@ -1118,8 +1127,12 @@ var ArathiRules = {
       if (sneaky && u.state !== 'capture' && !u.capNode && n && n.flag) {
         const remain = dist(u.x, u.y, n.flag.x, n.flag.y) - n.r;
         if (remain > ROGUE_TRAVEL_R) {
-          /* ① 跑图段：0.5 秒心跳持续压制自动潜行；已在潜行的直接解除
-             （不算破潜，不记统计不放特效——跑图解潜是正常赶路动作） */
+          /* 偷点令在路上时不单杀（2026-12-09 用户拍板「命令大于一切」）：
+             路上只允许绕行，不允许停下单挑——单杀一旦被支援就是无限拖。 */
+          const sod = u.order;
+          const stealTravel = sod && sod.verb === 'steal' && sod.status === 'active'
+            && this.t < (sod.until || 0)
+            && !(this.nodes[sod.node] && dist(u.x, u.y, this.nodes[sod.node].x, this.nodes[sod.node].y) <= this.nodes[sod.node].r + 12);
           u.sneakTravelUntil = this.t + 0.5;
           if (u.stealth) { u.stealth = false; u.seenBy = {}; u.spotted = false; }
           let near = null, nd = 1e9;
@@ -1129,7 +1142,7 @@ var ArathiRules = {
             if (d2 < ROGUE_AVOID_R && d2 < nd) { nd = d2; near = o; }
           }
           if (near) {
-            const canKill = (TRAITS[u.trait].chase || 0) >= ROGUE_KILL_CHASE
+            const canKill = !stealTravel && (TRAITS[u.trait].chase || 0) >= ROGUE_KILL_CHASE
               && u.hp > u.maxHp * 0.55 && near.hp < near.maxHp * 0.5;
             if (canKill) {
               /* 单杀：潜行接近起手（骑乘接战会在 fightUnit 里自动下马） */
@@ -1141,7 +1154,13 @@ var ArathiRules = {
                避险冷却 1s（2026-12-08 用户抓包「潜行卡在召唤坐骑上」）：
                敌人悬在避开圈 100 与 mount 警戒圈 ~73 之间的带隙里时，
                本分支每帧下马、赶路段每帧重开召唤条——死循环。
-               复用 mountThreatUntil 让 prepareMount 冷却 1 秒再试。 */
+               复用 mountThreatUntil 让 prepareMount 冷却 1 秒再试。
+               v2（2026-12-09 盗贼偷点农场卡铁匠铺第四根因）：敌人正挡在
+               去路上时（远离方向与目标方向点积 < -0.45），两个向量反向
+               抵消成小向量抖动——本地极小值。守桥卫兵站桩不走，盗贼在
+               桥口永久打转（实测 5 秒+净位移≈0）。改为切线绕行：沿目标
+               方向的垂线、偏向「远离敌人」那一侧绕过去，绕过身位后
+               （点积回正）自动恢复原合成。不动速度数值（红线）。 */
             if (u.mounted || u.mountCastUntil) this.dismount(u);
             u.mountThreatUntil = this.t + 1;
             u.tgt = null;
@@ -1149,7 +1168,15 @@ var ArathiRules = {
             const ax = u.x - near.x, ay = u.y - near.y;
             const gx = n.flag.x - u.x, gy = n.flag.y - u.y;
             const av = Math.hypot(ax, ay) + 1e-6, gv = Math.hypot(gx, gy) + 1e-6;
-            const vx = ax / av * 1.15 + gx / gv, vy = ay / av * 1.15 + gy / gv;
+            const aux = ax / av, auy = ay / av, gux = gx / gv, guy = gy / gv;
+            let vx, vy;
+            if (aux * gux + auy * guy < -0.45) {
+              const s = (aux * -guy + auy * gux) >= 0 ? 1 : -1;
+              vx = -guy * s * 1.15 + gux * 0.35;
+              vy = gux * s * 1.15 + guy * 0.35;
+            } else {
+              vx = aux * 1.15 + gux; vy = auy * 1.15 + guy;
+            }
             const vv = Math.hypot(vx, vy) + 1e-6;
             this.moveTo(u, u.x + vx / vv * 110, u.y + vy / vv * 110, dt, 1, true);
             return;
@@ -1378,6 +1405,21 @@ var ArathiRules = {
         return;
       }    }
 
+    /* 接战视野寻伤员（2026-12-09 用户拍板三层视野·最底层逻辑）：
+       治疗职业 150 码内有「看得见却够不着」的伤员 → 主动靠近加血。
+       它是兜底，不覆盖指令与性格：风筝/保命/开旗/捡箱/脱困/吃喝等
+       更高优先级分支都在它之前接管；受令单位（orderBusy）跟令走。 */
+    if (!tgt && !onFlag && !danger && !u.capNode && !u.crate
+        && !this.orderBusy(u) && (CLASSES[u.cls] || {}).skills?.heal) {
+      const seek = this.woundedInEngage(u);
+      if (seek) {
+        u.state = 'move';
+        if (this.prepareMount(u, dist(u.x, u.y, seek.x, seek.y) - HEAL_RANGE)) return;
+        this.moveTo(u, seek.x, seek.y, dt, 0.9);
+        return;
+      }
+    }
+
     const st = this.playerStyle(u);
     if (ground) {
       u.state = this.groundOrderReached(u, ground) ? 'hold' : 'move';
@@ -1582,6 +1624,24 @@ var ArathiRules = {
     return out;
   },
 
+  /* 接战视野内最重伤的友军（2026-12-09 用户拍板三层视野·底层寻伤员用）：
+     hp < 75%、在 ENGAGE_R（150 码）内、但已经够得着治疗范围的不算
+     （castHeal 自己会奶）——只有「看得见却够不着」的伤员才需要靠近。
+     潜行且未现形的队友看不见；按血量比例取最重伤者，平手取更近的。 */
+  woundedInEngage(u) {
+    let best = null, bs = 2, bd = 1e9;
+    for (const o of this.units) {
+      if (o.dead || o.side !== u.side || o.id === u.id) continue;
+      const frac = o.hp / o.maxHp;
+      if (frac >= 0.75) continue;
+      const d = dist(u.x, u.y, o.x, o.y);
+      if (d > ENGAGE_R || d <= HEAL_RANGE) continue;
+      if (this.isHidden(o, u)) continue;
+      if (frac < bs || (frac === bs && d < bd)) { bs = frac; bd = d; best = o; }
+    }
+    return best;
+  },
+
   /* 大团判定：视野名单里找最大的聚团 —— 以任一敌人为圆心数邻居，
      凑够 BLOB_SIZE 个就算大团，返回团心坐标和人数，没有就返回 null。 */
   enemyBlob(list, minN, clusterR) {
@@ -1673,10 +1733,16 @@ var ArathiRules = {
       const dx = tx - u.x, dy = ty - u.y;
       const L = Math.hypot(dx, dy) || 1;
       const ux = dx / L, uy = dy / L;
-      const t = clamp((n.x - u.x) * ux + (n.y - u.y) * uy, 0, L);
+      const along = (n.x - u.x) * ux + (n.y - u.y) * uy;
+      const t = clamp(along, 0, L);
       const px = u.x + ux * t, py = u.y + uy * t;
       const gap = Math.hypot(n.x - px, n.y - py);
       const sticky = u.detN === n.i && this.t < (u.detUntil || 0);
+      /* 据点在行进方向的后侧方（垂足被 clamp 到起点）：路径只会离它更远，
+         不构成「挡路」，不绕 —— 旧逻辑只看「单位在保护圈内」，人从铁匠铺
+         圈边路过去农场时被切线点拽向反方向，和导航层的桥路线 2 秒一换向，
+         在圈边 shuttle（2026-12-09 盗贼偷点农场卡铁匠铺第三根因）。 */
+      if (along <= 0 && !sticky) continue;
       /* 据点在身后（垂足参数 < -r）说明已经绕过去了 */
       /* 释放条件收紧：不只是「已甩在身后 / 远离 2 倍圈」，
          还要「直线路径不再穿过保护圈」—— 否则绕完直行、再次进圈、
@@ -1733,7 +1799,7 @@ var ArathiRules = {
      任何一条不满足就掉回基础移速。速度收益只落在赶路上，团战肉度丝毫不影响。
      判定每帧现算（不写状态字段），天然无复活/切换残留问题。 */
   flagOpenerNear(u) {
-    const R = VISION_R + (this.stealthOf(u) ? 50 : 0);
+    const R = ENGAGE_R + (this.stealthOf(u) ? 50 : 0);
     let best = null, bd = 1e9;
     for (const n of this.nodes) {
       if (!n.capBy) continue;
@@ -1752,7 +1818,7 @@ var ArathiRules = {
      于是守军站在圈里眼看敌人读条却不上前。半径与守点视野对齐。 */
   casterNear(u) {
     // 潜行者只顺手打断身边的读条：半径给太大会把它从偷点/绕后路上钓走
-    const R = this.stealthOf(u) ? 150 : VISION_R;
+    const R = this.stealthOf(u) ? 150 : ENGAGE_R;
     const n = this.nodes[u.task] || this.nodes[NODE_BS];
     let best = null, bd = 1e9;
     for (const o of this.units) {
@@ -1783,6 +1849,23 @@ var ArathiRules = {
 
   /* 找敌人：只打「跟我任务有关」的，路上不随便停下 */
   pickEnemy(u) {
+    /* 偷点命令大于一切（2026-12-09 用户拍板）：偷点令在路上时六亲不认——
+       不接战、不还手、不被嘲讽/开旗/读条钓走，一门心思赶到目标旗上。
+       旧版「受令接战闸」给挡路敌/残血敌开 3.5~5s 交战窗口，实测两个贼
+       骑马穿铁匠铺时被岛上大团反复吸进吸出（战=1 抖动到命令过期都没
+       走到农场）。现在偷点令期间 pickEnemy 直接空手，act 里 u.tgt = null
+       每帧清空；到场（进目标旗圈 r+12，与 arrived 台账同口径）后恢复
+       全部战斗规则——开旗本来就要先清场。 */
+    const sod = u.order;
+    if (sod && sod.verb === 'steal' && sod.status === 'active' && this.t < (sod.until || 0)) {
+      const sn = this.nodes[sod.node];
+      /* 偷点令在路上六亲不认（2026-12-09 用户拍板「命令大于一切」）：
+         不接战、不还手、不被嘲讽/读条钓走。
+         注：曾试过「残血+挨打解锁还手」的生存底线，实测残血还手=站桩
+         挨打到死（seed2 途中接战 101s、全员拖死），不如纯赶路让大团
+         去解围——一线希望是偷点单位本来就是潜行跑图，多数根本不会挨打。 */
+      if (sn && dist(u.x, u.y, sn.x, sn.y) > sn.r + 12) return null;
+    }
     const role = ROLES[u.role];
     const ground = this.moveOrderPoint(u);
     const n = ground || this.nodes[u.task] || this.nodes[NODE_BS];
@@ -1924,13 +2007,13 @@ var ArathiRules = {
        也不现身交战，保持原路线。正在开旗圈里（ringR）的也不走这条，
        那里有圈内的既定规则。 */
     if (!ringR && !this.stealthOf(u)) {
-      const vis = this.visionFoes(u, VISION_R);
+      const vis = this.visionFoes(u, ENGAGE_R);
       if (vis.length) {
         const blob = this.enemyBlob(vis, BLOB_SIZE, BLOB_R);
         if (blob) {
           u.blob = { x: blob.x, y: blob.y, t: this.t + 2 };   // 移动/喝水层共用
         } else {
-          const engageR = Math.max(u.range + 60, 110 + 70 * tr.chase);
+          const engageR = Math.max(ENGAGE_R, u.range + 60);   // 底层接战视野 150 码内必接战；性格 chase 只影响追击深度（CHASE_MAX），不再决定接敌意愿（2026-12-09 三层视野）
           let near = null, bestScore = Infinity;
           for (const o of vis) {
             const d = dist(o.x, o.y, u.x, u.y);
@@ -2170,7 +2253,19 @@ var ArathiRules = {
       || (bsNode.assaultBy && bsNode.assaultBy !== u.side)
       || (bsNode.capSide && bsNode.capSide !== u.side)
       || (bsNode.alarmN[foeSide] >= 3 && this.t < bsNode.alarmAt[foeSide] + 6));
-    const stayOnBank = hostileIsland && ArathiMap.crossesLakeOrBridge(u.x, u.y, tx, ty);
+    /* 偷点赶路绕开铁匠铺岛（2026-12-09 用户拍板）：偷点令在路上时不穿岛
+       ——岛上是大团绞肉机，穿岛必被吸住。按「岛是敌方」同一套沿岸机制
+       走 shoreTrail 小路（西岸→南岸→农场），岛上无人也一样绕。 */
+    let stealDetourIsland = false;
+    {
+      const od = u.order;
+      if (od && od.verb === 'steal' && od.status === 'active' && this.t < (od.until || 0)
+          && !fromIsland && !toIsland) {
+        const sn = this.nodes?.[od.node];
+        if (sn && dist(u.x, u.y, sn.x, sn.y) > sn.r + 12) stealDetourIsland = true;
+      }
+    }
+    const stayOnBank = (hostileIsland || stealDetourIsland) && ArathiMap.crossesLakeOrBridge(u.x, u.y, tx, ty);
     const crossesWater = ArathiMap.inWater(tx, ty) || ArathiMap.crossesWater(u.x, u.y, tx, ty);
     if (!stayOnBank && !crossesIsland && !crossesWater) return { ...target, water: false };
 
@@ -2185,6 +2280,19 @@ var ArathiRules = {
       return { ...target, water: true };
     }
     if (shorePath.length) return { ...shorePath[0], water: false };
+
+    /* 偷点赶路：沿岸路点链连不上目标（农场渠道西侧口袋等地）时，
+       绝不回落「穿岛桥」——那是大团绞肉机。改跳水绕岛：目标在岛南
+       就绕南水道、岛北绕北水道；绕过岛轴后重新规划即可直游或上岸。
+       落水无伤（下落进水不算跳崖），偷点单位本就不该恋战。 */
+    if (stealDetourIsland) {
+      const south = ty > ArathiMap.water.cy;
+      return {
+        x: ArathiMap.water.cx,
+        y: ArathiMap.water.cy + (south ? 1 : -1) * ArathiMap.water.ob * 1.12,
+        water: true,
+      };
+    }
 
     if (!r) {
       // 沿岸找得到的桥头，比较实际的绕行距离。
@@ -2529,11 +2637,24 @@ var ArathiRules = {
     const route = manual ? null : u.arathiDetour;
     let followingDetour = false;
     if (route && dist(route.goal.x, route.goal.y, gx, gy) < 18) {
-      while (route.points.length && dist(u.x, u.y, route.points[0].x, route.points[0].y) < 0.6) route.points.shift();
-      if (route.points.length) {
-        ({ x: gx, y: gy } = route.points[0]);
-        dropOK = false;
-        followingDetour = true;
+      /* 无进展看门狗（2026-12-09 盗贼偷点农场卡铁匠铺修复）：绕障路径点的
+         连通性用的是 clearSegment（只查墙和水），不管坡道层约束——路径点
+         落在坡道侧后方时，单位每帧朝它撞、每帧被判挡。旧逻辑只要
+         points.length 真值就每帧重算同一条走不通的路线并提前 return，
+         滑墙扇形/脱困三层全部跳过，人原地冻死（实测盗贼冻 9 秒直到命令到期）。
+         1.2 秒净位移 < 8px 判定死锁：丢弃 detour 并清导航缓存，回落正常寻路。 */
+      if (route.sx === undefined) { route.sx = u.x; route.sy = u.y; route.st = this.t; }
+      else if (this.t - route.st > 1.2) {
+        if (dist(u.x, u.y, route.sx, route.sy) < 8) { u.arathiDetour = null; u.nav = null; }
+        else { route.sx = u.x; route.sy = u.y; route.st = this.t; }
+      }
+      if (u.arathiDetour) {
+        while (route.points.length && dist(u.x, u.y, route.points[0].x, route.points[0].y) < 0.6) route.points.shift();
+        if (route.points.length) {
+          ({ x: gx, y: gy } = route.points[0]);
+          dropOK = false;
+          followingDetour = true;
+        }
       }
     } else if (!manual) {
       u.arathiDetour = null;
@@ -2543,7 +2664,6 @@ var ArathiRules = {
     const d = Math.hypot(dx, dy);
     if (d < 0.6 || dt <= 0) return;
     u.tryMove = true;
-
     const h0 = ArathiMap.layerAt(u.x, u.y);
     if (h0 === 'r') {
       const ramp = ArathiMap.rampAtHeightCell(u.x, u.y);
@@ -2601,6 +2721,13 @@ var ArathiRules = {
       u.arathiDetour = null;
     } else if (!manual && (step.block === 'wall' || step.block === 'slope') &&
         (!route || route.points.length || this.t >= route.retryAt)) {
+      /* 合并定版（2026-12-09 远程条件为基准）：points 有货就持续重算
+         arathiObstacleRoute，靠多次重规划换出一条过得去的路；配合前面
+         followingDetour 短路，任务赶路撞墙先丢 detour 再规划。
+         旧 v2 条件（点耗尽才重算）与看门狗叠用会死循环：看门狗 1.2s
+         清 detour+nav → 重算又建同一条走不通的 → 再清，原地振荡（实测
+         bs→st 卡 1520,496 三层全跳过）。看门狗保留但只在「无路可给」
+         时兜底，正常碰撞失败交给远程的持续重算 + 滑墙。 */
       const points = arathiObstacleRoute(u, goal);
       u.arathiDetour = { goal, points, retryAt: this.t + 0.8 };
       if (points.length) return;
@@ -2983,10 +3110,11 @@ var ArathiRules = {
      真正破潜只有四种：自己出手、被伤害打中（单体或范围）、
      开始吃喝、开始开旗。 */
   updateAlerts() {
-    /* 警报圈 300 码（2026-12-08 用户拍板）：回防警告在敌人距据点 300 时发；
-       敌人进过 300 圈又离开 300 圈（持续 3 秒）→ 报平安撤回防。
-       与视野 700 解耦——敌人远远路过不惊动守军，贴近才拉警报。 */
-    const ALARM_R = 300;
+    /* 警报圈 325 码（2026-12-09 用户拍板 300~350 码口径）：守点人发现
+       圈内敌情就拉警报求援；敌人进过圈又离开（持续 3 秒）→ 报平安撤回防。
+       三层视野解耦——观察层 700 码只看动态不报警，贴近 325 码才拉警报，
+       接战层 150 码才主动动手。 */
+    const ALARM_R = 325 * YARD;
     for (const n of this.nodes) {
       if (!n.owner) continue;
       const side = n.owner;

@@ -20,9 +20,12 @@ import { animateGatePortal, animatePetModel, companionLunge, createGatePortal, c
 import { CastHud } from './cast-hud.js';
 import { createPixelSprite } from './pixel-animation.js';
 import { pixelEffectFor, projectileColors, sceneEffectFor, spellSchool } from './combat-fx.js';
-import { FREEZE_ZONE, SceneSpellEffects, TYPHOON_DURATION } from './scene-spell-fx.js';
+import { BLIZZARD, createBladeArc, createStarsurgeBolt, createStarsurgeSplash, createThrownHammer, FREEZE_ZONE, HOLY_FIRE, HOLY_STORM, HOLY_STORM_DURATION, PENANCE_HAMMER, SceneSpellEffects, TYPHOON_DURATION, WHIRLWIND } from './scene-spell-fx.js';
 import { SkillTrails, skillLegVisible, skillPointVisible, skillTrailLeg } from './skill-trails.js';
 import { mountBattlefieldServices } from './battlefield-services.js';
+
+/* 特型弹丸 projFx → 外观配置场景键（与 visual-rules.sceneModels / scene-spell-fx.builders 一致） */
+const PROJ_SCENE_FX = { hammer: 'model/judge-hammer', blade: 'model/blade-arc', star: 'model/starsurge' };
 
 function disposeObjects(root, retainedGeometry) {
   const resources = new Set();
@@ -41,6 +44,7 @@ function disposeObjects(root, retainedGeometry) {
 const MAX_PIXEL_EFFECTS = 40;
 const PIXEL_PAINT_BUDGET_MS = 6;
 const PROJECTILE_UP = new THREE.Vector3(0, 1, 0);
+const HAMMER_SPIN_AXIS = new THREE.Vector3();    // 审判锤翻滚轴临时量：弹道×竖直=水平横轴
 /* 去向虚线配色：命令类型着色，玩家一眼分得出「突击 / 防守 / 偷点」 */
 const ORDER_COLORS = {
   assault: 0xe0664a, defend: 0x6fa8dc, steal: 0xc9a6ff,
@@ -158,6 +162,7 @@ var V3 = {
     this.fxSeed = 0;
     this.spellLinks = [];
     this.projectiles = new Map();
+    this.projectileCasts = new Map();   // 外观配置换装后的弹丸：交给场景特效层跟飞
     this.projectileGeometry = new THREE.OctahedronGeometry(1);
     this.chaseClip = new THREE.Matrix4();
     this.chaseFrustum = new THREE.Frustum();
@@ -195,6 +200,10 @@ var V3 = {
     this.charges = [];
     this.wingsFx = [];
     this.breaths = [];                // 蓄力吐息：60° 锥形洪流（恩护/湮灭）
+    this.grips = [];                  // 缚魂之爪/死亡之握：暗影锁链甩出→钩住→回拽
+    this.bladeSplashes = [];          // 光明利刃溅射光刃：主目标→副目标小弧光弹射
+    this.starSplashes = [];           // 星涌术命中溅射：小星星四散抛洒
+    this.penanceBooms = [];           // 神罚天降引爆：巨锤砸落→冲击波→圣光碎片
     this.orderLines = new Map();      // 我方去向虚线：unitId → { line, geo, mat }
     this.orderLineMode = 1;           // 0 关 / 1 仅赶路（默认）/ 2 全部（H 键切换）
   },
@@ -607,10 +616,32 @@ var V3 = {
       if (ownShot && Math.hypot(shot.tgt.x - shot.originX, shot.tgt.y - shot.originY) < shot.sp * 0.08) continue;
       shots.add(shot);
       const school = spellSchool(shot);
+      /* 外观配置：特型弹丸被用户换过素材时，改由场景特效层跟飞（builders 适配器） */
+      const projFx = shot.skill?.projFx;
+      if (projFx && shot.from && shot.skill.visualId) {
+        const projEffect = sceneEffectFor({ fxClass: shot.from.cls, fxSkill: shot.skill.visualId,
+          fxScene: PROJ_SCENE_FX[projFx] });
+        if (projEffect && !projEffect.original) {
+          shot._fxDir = new THREE.Vector3(shot.tgt.x - shot.x, 0, shot.tgt.y - shot.y).normalize();
+          this.projectileCasts.set(shot, { effect: projEffect });
+          continue;
+        }
+      }
       let marker = this.projectiles.get(shot);
       if (!marker) {
-        const material = new THREE.MeshBasicMaterial({ color: projectileColors[school] ?? projectileColors.physical });
-        marker = new THREE.Mesh(this.projectileGeometry, material);
+        if (shot.skill?.projFx === 'hammer') {
+          /* 审判：中号金色圣锤本体代替通用弹丸 */
+          marker = createThrownHammer();
+        } else if (shot.skill?.projFx === 'blade') {
+          /* 光明利刃：横斩弧光代替通用弹丸 */
+          marker = createBladeArc();
+        } else if (shot.skill?.projFx === 'star') {
+          /* 星涌术：冷荧光星星+尾焰代替通用弹丸 */
+          marker = createStarsurgeBolt();
+        } else {
+          const material = new THREE.MeshBasicMaterial({ color: projectileColors[school] ?? projectileColors.physical });
+          marker = new THREE.Mesh(this.projectileGeometry, material);
+        }
         marker.name = 'combat-projectile';
         this.dynamicRoot.add(marker);
         this.projectiles.set(shot, marker);
@@ -625,16 +656,41 @@ var V3 = {
       const direction = new THREE.Vector3(shot.tgt.x - shot.x, targetY - marker.position.y, shot.tgt.y - z);
       if (!chaseUnit || this.chaseFrustum.containsPoint(marker.position)) this.seenProjectiles.add(shot);
       direction.normalize();
-      if (direction.lengthSq() > 0) marker.quaternion.setFromUnitVectors(PROJECTILE_UP, direction);
-      const tail = ownShot || shot.source ? Math.min(20, traveled) / 2 : 0;
-      const width = ownShot || shot.source ? 2.6 : 1.7;
-      marker.position.addScaledVector(direction, -tail);
-      marker.scale.set(width, (school === 'physical' ? 6 : 5) + tail, width);
+      const proj = marker.userData?.proj;
+      if (proj) {
+        /* 特型弹丸（审判锤/光明利刃弧光）：+Y 对齐弹道，不吃通用弹丸的拖尾拉伸
+           （scale 会把造型拉长变形） */
+        if (direction.lengthSq() > 0) marker.quaternion.setFromUnitVectors(PROJECTILE_UP, direction);
+        if (proj === 'hammer') {
+          /* 审判投掷锤：绕「弹道×竖直」的世界系水平横轴竖面翻滚 ~2.2 圈/s——
+             翻滚面垂直于地面，支点=整体长度中点（构建器已配平） */
+          HAMMER_SPIN_AXIS.crossVectors(direction, PROJECTILE_UP);
+          if (HAMMER_SPIN_AXIS.lengthSq() > 1e-6) {
+            marker.rotateOnWorldAxis(HAMMER_SPIN_AXIS.normalize(), (performance.now() * 0.001 * 14) % (Math.PI * 2));
+          }
+        }
+        /* 光明利刃弧光：新月面保持水平（横斩姿态），开口朝前，不额外自旋 */
+        if (proj === 'star') {
+          /* 星涌术：整组绕弹道轴自旋（星面+尾焰螺旋转动），~1.6 圈/s */
+          marker.rotateY((performance.now() * 0.001 * 10) % (Math.PI * 2));
+        }
+      } else {
+        if (direction.lengthSq() > 0) marker.quaternion.setFromUnitVectors(PROJECTILE_UP, direction);
+        const tail = ownShot || shot.source ? Math.min(20, traveled) / 2 : 0;
+        const width = ownShot || shot.source ? 2.6 : 1.7;
+        marker.position.addScaledVector(direction, -tail);
+        marker.scale.set(width, (school === 'physical' ? 6 : 5) + tail, width);
+      }
     }
     for (const [shot, marker] of this.projectiles) {
       if (shots.has(shot)) continue;
       this.dynamicRoot.remove(marker);
-      marker.material.dispose();
+      if (marker.userData?.proj) {
+        /* 特型弹丸是带子件的 Group：逐件释放材质与几何体 */
+        marker.traverse(o => { if (o.material) { o.material.dispose(); o.geometry?.dispose?.(); } });
+      } else {
+        marker.material.dispose();
+      }
       this.projectiles.delete(shot);
     }
   },
@@ -714,8 +770,11 @@ var V3 = {
 
     this.updateCharges();
     this.updateBreaths();
+    this.updateGrips();
     this.updateWingsFx();
-
+    this.updatePenanceBooms();
+    this.updateBladeSplashes();
+    this.updateStarsplashes();
     const visibleTravel = visibleLeg || (({ from, to }) => canSee(from) && canSee(to));
     this.dispatchFx(visibleLeg, visibleTravel);
     this.skillTrails.update(dt, visibleTravel);
@@ -769,6 +828,10 @@ var V3 = {
         }
         continue;
       }
+      if (event.kind === 'grip') {           // 缚魂之爪/死亡之握/鱼叉：锁链回拽
+        if (this.canSee(event.from) || this.canSee(event.to)) this.spawnGripFx(event);
+        continue;
+      }
       if (visibleLeg && event.travelPoints) {
         this.spawnSpellLink(event, visibleLeg);
         continue;
@@ -786,8 +849,19 @@ var V3 = {
         });
       } else if (event.kind === 'charge') {
         this.spawnChargeFx(event);
+      } else if (event.kind === 'bladeSplash') {  // 光明利刃：主目标迸出小光刃弹射副目标
+        this.spawnBladeSplashFx(event);
+      } else if (event.kind === 'starsplash') {   // 星涌术：冷光小星星四散溅射
+        this.spawnStarsplashFx(event);
       } else if (event.kind === 'wings') {
         this.spawnWingsFx(event);
+      } else if (event.kind === 'holystorm') {   // 神圣风暴：金色旋风沿弹道推进
+        this.sceneCasts.push({
+          key: event, point: event, effect: sceneEffectFor(event) ?? HOLY_STORM, r: 30,
+          start: this.sim.t, until: this.sim.t + HOLY_STORM_DURATION, short: true,
+        });
+      } else if (event.penBoom) {           // 神罚天降引爆：巨锤砸落+冲击波（不走通用 aoe 表现）
+        this.spawnPenanceBoomFx(event);
       } else {
         this.spawnPixelFx(event);
       }
@@ -816,6 +890,122 @@ var V3 = {
     this.breaths.push({ cone, t0: this.sim.t, dur: 0.6, heal, base: heal ? 0.30 : 0.42 });
   },
 
+  /* --- 缚魂之爪/死亡之握/鱼叉：锁链从施法者手心甩向目标旧位置，钩住回拽 ---
+     三段：甩链 0.3 → 钩住 0.12（魔爪收拢+落点暗影迸发）→ 回拽 0.28（链身收向施法者，
+     目标本体由 unit.dragFrom 在渲染层同步回插值）。 */
+  spawnGripFx(event) {
+    const from = new THREE.Vector3(event.from.x, event.from.height ?? 12, event.from.y);
+    const to = new THREE.Vector3(event.to.x, event.to.height ?? 12, event.to.y);
+    const mid = from.clone().lerp(to, 0.5);
+    mid.y = Math.min(from.y, to.y) - 10;
+    const flat = new THREE.Vector3(to.z - from.z, 0, -(to.x - from.x));
+    if (flat.lengthSq() > 0.001) mid.add(flat.normalize().multiplyScalar(7));
+    const curve = new THREE.CatmullRomCurve3([from, mid, to]);
+    const grp = new THREE.Group();
+    /* 连续暗影能量索：内核亮索 + 外层光晕管，飞出时 drawRange 沿管身逐渐点亮 */
+    const TUBE_SEG = 40, TUBE_RAD = 8;
+    const tubeCore = new THREE.Mesh(
+      new THREE.TubeGeometry(curve, TUBE_SEG, 0.85, TUBE_RAD, false),
+      new THREE.MeshBasicMaterial({ color: 0xead2ff, transparent: true, opacity: 0.95, depthWrite: false,
+        blending: THREE.AdditiveBlending }));
+    const tubeGlow = new THREE.Mesh(
+      new THREE.TubeGeometry(curve, TUBE_SEG, 2.4, TUBE_RAD, false),
+      new THREE.MeshBasicMaterial({ color: 0x8a3fd8, transparent: true, opacity: 0.30, depthWrite: false,
+        blending: THREE.AdditiveBlending }));
+    tubeCore.renderOrder = 17; tubeGlow.renderOrder = 16;
+    tubeCore.geometry.setDrawRange(0, 0);
+    tubeGlow.geometry.setDrawRange(0, 0);
+    grp.add(tubeGlow, tubeCore);
+    /* 五指鬼爪：掌心 + 5 根三节指骨弯钩手指 + 幽灵核心珠，飞行自旋、钩住时五指收拢咬合 */
+    const claw = new THREE.Group();
+    const fingers = [];
+    const boneMat = new THREE.MeshBasicMaterial({ color: 0xc98aff, transparent: true, opacity: 0.95, depthWrite: false });
+    const palmMat = new THREE.MeshBasicMaterial({ color: 0x7a3cc8, transparent: true, opacity: 0.9, depthWrite: false });
+    const palm = new THREE.Mesh(new THREE.SphereGeometry(2.6, 10, 8), palmMat);
+    palm.scale.set(1.25, 0.8, 1.25);
+    claw.add(palm);
+    const FING_LEN = [7.5, 6.0, 4.5], FING_RAD = [1.15, 0.85, 0.55];
+    for (let i = 0; i < 5; i++) {
+      const root = new THREE.Group();
+      root.position.y = 1.0;
+      root.rotation.y = i * Math.PI * 2 / 5;                    // 五指放射展开
+      root.rotation.z = 0.22;                                   // 根节外撇
+      const joints = [];
+      let parent = root;
+      for (let s = 0; s < 3; s++) {
+        const joint = new THREE.Group();
+        if (s > 0) joint.position.y = FING_LEN[s - 1];
+        const seg = new THREE.Mesh(new THREE.ConeGeometry(FING_RAD[s], FING_LEN[s], 6), boneMat);
+        seg.position.y = FING_LEN[s] / 2;
+        joint.add(seg);
+        parent.add(joint);
+        joints.push(joint);
+        parent = joint;
+      }
+      const tip = new THREE.Mesh(new THREE.ConeGeometry(0.45, 3.4, 5), boneMat);
+      tip.position.y = FING_LEN[2] + 1.7;                       // 指尖尖爪
+      parent.add(tip);
+      claw.add(root);
+      fingers.push({ joints });
+    }
+    const orb = new THREE.Mesh(new THREE.SphereGeometry(2.0, 10, 8),
+      new THREE.MeshBasicMaterial({ color: 0xf0ddff, transparent: true, opacity: 1, depthWrite: false,
+        blending: THREE.AdditiveBlending }));
+    claw.add(orb);
+    claw.renderOrder = 18;
+    grp.add(claw);
+    const burst = new THREE.Mesh(new THREE.RingGeometry(2, 4.4, 24),
+      new THREE.MeshBasicMaterial({ color: 0xb869e3, transparent: true, opacity: 0, depthWrite: false,
+        side: THREE.DoubleSide, blending: THREE.AdditiveBlending }));
+    burst.rotation.x = -Math.PI / 2;
+    burst.position.set(to.x, this.sim.elevationAt(to.x, to.y, event.to) + 1.2, to.y);
+    burst.renderOrder = 16;
+    grp.add(burst);
+    this.dynamicRoot.add(grp);
+    this.grips.push({ grp, tubeCore, tubeGlow, claw, fingers, burst, curve, t0: this.sim.t, dur: 0.5 });
+  },
+
+  updateGrips() {
+    const tmp = new THREE.Vector3();
+    const TUBE_IDX = 40 * 8 * 6;                                // TubeGeometry 总索引数（tubular×radial×6）
+    for (let i = this.grips.length - 1; i >= 0; i--) {
+      const g = this.grips[i];
+      const p = (this.sim.t - g.t0) / g.dur;
+      if (!(p >= 0) || p >= 1) {
+        g.grp.removeFromParent();
+        g.grp.traverse(o => o.geometry?.dispose?.());
+        this.grips.splice(i, 1);
+        continue;
+      }
+      /* 飞出 0~0.30（索随爪延伸）→ 钩住 0.30~0.42（爪收拢+迸发）→ 回拽 0.42~1（爪拽着索一起收回） */
+      const reach = p < 0.30 ? p / 0.30 : 1;
+      const retract = p < 0.42 ? 1 : Math.max(0, 1 - (p - 0.42) / 0.58);
+      const shown = Math.min(reach, retract);
+      const idxCount = Math.max(0, Math.round(TUBE_IDX * shown));
+      g.tubeCore.geometry.setDrawRange(0, idxCount);
+      g.tubeGlow.geometry.setDrawRange(0, idxCount);
+      g.tubeCore.material.opacity = 0.95 * (0.55 + 0.45 * shown);
+      g.tubeGlow.material.opacity = 0.30 * (0.55 + 0.45 * shown);
+      /* 爪头：飞出时在索的伸达端，回拽时抓着目标端一起缩回施法者手心 */
+      const clawP = p < 0.42 ? reach : retract;
+      g.curve.getPoint(clawP, tmp);
+      g.claw.position.copy(tmp);
+      g.curve.getTangent(clawP, tmp);
+      if (tmp.lengthSq() > 0.0001) g.claw.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), tmp.clone().normalize());
+      g.claw.rotateY(this.sim.t * 7);                           // 鬼爪自旋
+      const close = p >= 0.30 && p < 0.42 ? Math.min(1, (p - 0.30) / 0.08) : (p >= 0.42 ? 1 : 0);
+      for (const f of g.fingers) {                              // 五指收拢咬合（各节递增内卷）
+        f.joints.forEach((joint, s) => { joint.rotation.x = -(0.15 + close * (0.55 + s * 0.25)); });
+      }
+      const clawScale = 1.25 * (p < 0.42 ? 0.55 + 0.45 * reach : Math.max(0.25, retract));
+      g.claw.scale.setScalar(clawScale);
+      g.claw.visible = retract > 0.02;
+      const flash = p < 0.42 ? 0 : (p - 0.42) / 0.58;           // 钩住迸发：环扩+淡出（钩住前不显示）
+      g.burst.material.opacity = p < 0.42 ? 0 : 0.55 * (1 - flash);
+      g.burst.scale.setScalar(1 + 4.5 * flash);
+    }
+  },
+
   updateBreaths() {
     for (let i = this.breaths.length - 1; i >= 0; i--) {
       const b = this.breaths[i];
@@ -838,7 +1028,8 @@ var V3 = {
     const sources = [...this.sceneCasts];
     for (const zone of sim.zones) {
       if (sim.t >= zone.until || this.skillTrails.has(zone.travel)) continue;
-      const effect = zone.kind === 'freeze' ? FREEZE_ZONE : sceneEffectFor(zone);
+      const effect = zone.kind === 'freeze' ? FREEZE_ZONE
+        : zone.kind === 'blizzard' ? BLIZZARD : sceneEffectFor(zone);
       if (effect) sources.push({
         key: zone, point: zone, effect, r: zone.r, until: zone.until, dx: zone.dx, dy: zone.dy,
       });
@@ -850,6 +1041,40 @@ var V3 = {
         key: unit.auraVisual, point: unit, effect, r: unit.auraR || 90, until: unit.auraT,
         dx: unit.face || 1, dy: 0,
       });
+    }
+    /* 剑刃风暴：引导中即挂旋风特效，castT 到点或引导被打断（castKind 清空）自动收 */
+    for (const unit of sim.units) {
+      if (unit.dead || unit.castKind !== 'channel' || !unit.castSkill?.storm) continue;
+      sources.push({ key: `storm-${unit.id}`, point: unit, effect: WHIRLWIND, r: 46, until: unit.castT });
+    }
+    /* 神罚天降：审判巨锤悬顶下压（8s 倒计时），引爆瞬间 penBoom 接管砸落 */
+    for (const unit of sim.units) {
+      if (unit.dead || !(unit.penT > sim.t) || !unit.penBy) continue;
+      /* 外观配置：单位带 penVisual（施法者×神罚天降）时查「场景外观」覆盖 */
+      sources.push({ key: `penance-${unit.id}`, point: unit,
+        effect: unit.penVisual ? sceneEffectFor(unit.penVisual) ?? PENANCE_HAMMER : PENANCE_HAMMER,
+        r: 10 * 3, until: unit.penT, start: unit.penStart });   // r=10 码均摊圈（1码=3px）
+    }
+    /* 光明之火（光明利刃 dot）：身上 dot 活着就挂金色火纹，到期自动渐熄 */
+    for (const unit of sim.units) {
+      if (unit.dead) continue;
+      let fireUntil = 0, fireVisual = null;
+      for (const d of unit.dots || []) {
+        if (d.key === '光明利刃' && d.until > sim.t && d.until > fireUntil) { fireUntil = d.until; fireVisual = d.visual; }
+      }
+      if (fireUntil) sources.push({ key: `holyfire-${unit.id}`, point: unit,
+        effect: fireVisual ? sceneEffectFor(fireVisual) ?? HOLY_FIRE : HOLY_FIRE, r: 12, until: fireUntil });
+    }
+    /* 弹丸换装（外观配置）：用户替换过素材的特型弹丸改由场景特效层跟飞 */
+    for (const [shot, cast] of this.projectileCasts) {
+      if (shot.done) { this.projectileCasts.delete(shot); continue; }
+      const targetY = sim.elevationAt(shot.tgt.x, shot.tgt.y, shot.tgt) + 12;
+      const z = shot.y + 6;
+      const traveled = Math.hypot(shot.x - shot.originX, z - shot.originY);
+      const left = Math.hypot(shot.tgt.x - shot.x, shot.tgt.y - z);
+      const progress = traveled / Math.max(1, traveled + left);
+      sources.push({ key: shot, point: shot, effect: cast.effect, r: 14,
+        until: sim.t + 0.12, height: THREE.MathUtils.lerp(shot.originHeight, targetY, progress) });
     }
     this.sceneSpells.sync(sim.t, sources);
   },
@@ -945,6 +1170,188 @@ var V3 = {
       w.grp.position.y = this.sim.elevationAt(w.grp.position.x, w.grp.position.z, w.point) + 20 + lift;
       w.grp.rotation.x = -(1 - spread) * 0.5;
       w.mat.opacity = 0.62 * spread;
+    }
+  },
+
+  /* --- 神罚天降·引爆：锤 8s 匀速落定后原地炸 → 金色冲击波扫满 10 码均摊圈 ---
+     落地瞬间双环起扫（亮度/碎片量随 power=引爆池积累浮动）+ 圣光碎片喷泉，
+     巨锤在地面没入闪光（0.85s 总时长）。 */
+  spawnPenanceBoomFx(event) {
+    const gold = 0xffdf8a, bright = 0xfff6d8, core = 0xffc84d;
+    const gy = this.sim.elevationAt(event.x, event.y, event);
+    const power = event.power ?? 1;
+    const grp = new THREE.Group();
+    /* 巨锤（与审判期同款倒置造型：锤头朝下砸向地面，纯一次性） */
+    const headMat = new THREE.MeshBasicMaterial({ color: gold, transparent: true, opacity: 0.9,
+      depthWrite: false, blending: THREE.AdditiveBlending });
+    const head = new THREE.Mesh(new THREE.BoxGeometry(17, 11, 10), headMat);
+    const capMat = new THREE.MeshBasicMaterial({ color: bright, transparent: true, opacity: 0.95,
+      depthWrite: false, blending: THREE.AdditiveBlending });
+    const cap = new THREE.Mesh(new THREE.BoxGeometry(17.6, 4.2, 10.6), capMat);
+    cap.position.y = -2.8;
+    const handleMat = new THREE.MeshBasicMaterial({ color: bright, transparent: true, opacity: 0.8,
+      depthWrite: false, blending: THREE.AdditiveBlending });
+    const handle = new THREE.Mesh(new THREE.CylinderGeometry(1.9, 1.4, 30, 8), handleMat);
+    handle.position.y = 20;
+    const hammer = new THREE.Group();
+    hammer.add(head, cap, handle);
+    hammer.renderOrder = 17;
+    hammer.rotation.y = Math.PI * 0.25;
+    grp.add(hammer);
+    /* 冲击双环：外金内白，都扩到判定圈半径（10 码=30px）为止 */
+    const ringOuter = new THREE.Mesh(new THREE.RingGeometry(0.82, 1, 48),
+      new THREE.MeshBasicMaterial({ color: gold, transparent: true, opacity: 0,
+        depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending }));
+    ringOuter.rotation.x = -Math.PI / 2;
+    ringOuter.renderOrder = 16;
+    const ringInner = new THREE.Mesh(new THREE.RingGeometry(0.86, 1, 40),
+      new THREE.MeshBasicMaterial({ color: bright, transparent: true, opacity: 0,
+        depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending }));
+    ringInner.rotation.x = -Math.PI / 2;
+    ringInner.renderOrder = 16;
+    grp.add(ringOuter, ringInner);
+    /* 触地圣光闪柱 + 地面灼光 */
+    const flash = new THREE.Mesh(new THREE.CylinderGeometry(9, 13, 46, 18, 1, true),
+      new THREE.MeshBasicMaterial({ color: bright, transparent: true, opacity: 0,
+        depthWrite: false, blending: THREE.AdditiveBlending }));
+    flash.renderOrder = 17;
+    const scorch = new THREE.Mesh(new THREE.CircleGeometry(30, 40),
+      new THREE.MeshBasicMaterial({ color: core, transparent: true, opacity: 0,
+        depthWrite: false, blending: THREE.AdditiveBlending }));
+    scorch.rotation.x = -Math.PI / 2;
+    scorch.renderOrder = 15;
+    grp.add(flash, scorch);
+    /* 圣光碎片喷泉：impact 后向上外抛、受重力回落 */
+    const N = Math.round(20 + 22 * Math.min(1, power));
+    const fAng = [], fSpd = [], fUp = [];
+    const init = new Float32Array(N * 3);
+    for (let i = 0; i < N; i++) {
+      fAng.push(Math.random() * Math.PI * 2);
+      fSpd.push(16 + Math.random() * 26 * power);
+      fUp.push(52 + Math.random() * 60 * power);
+    }
+    const fragGeo = new THREE.BufferGeometry();
+    fragGeo.setAttribute('position', new THREE.BufferAttribute(init, 3).setUsage(THREE.DynamicDrawUsage));
+    const frags = new THREE.Points(fragGeo, new THREE.PointsMaterial({
+      color: bright, size: 2.6, transparent: true, opacity: 0,
+      depthWrite: false, blending: THREE.AdditiveBlending, sizeAttenuation: true }));
+    frags.renderOrder = 17;
+    frags.frustumCulled = false;
+    grp.add(frags);
+    grp.position.set(event.x, gy, event.y);
+    this.dynamicRoot.add(grp);
+    this.penanceBooms.push({ grp, hammer, headMat, capMat, handleMat, ringOuter, ringInner, flash, scorch,
+      frags, fragGeo, fAng, fSpd, fUp, gy, r: event.r || 30, power, t0: this.sim.t, dur: 0.85 });
+  },
+
+  updatePenanceBooms() {
+    for (let i = this.penanceBooms.length - 1; i >= 0; i--) {
+      const b = this.penanceBooms[i];
+      const p = (this.sim.t - b.t0) / b.dur;
+      if (!(p >= 0) || p >= 1) {
+        this.dynamicRoot.remove(b.grp);
+        b.grp.traverse(o => { o.geometry?.dispose?.(); o.material?.dispose?.(); });
+        this.penanceBooms.splice(i, 1);
+        continue;
+      }
+      b.grp.visible = b.ringOuter.visible = true;
+      const k = p;                                 // 锤已随 8s 审判期落定：纯冲击段
+      b.hammer.visible = k < 0.2;                  // 落地即没入闪光
+      b.hammer.position.y = 4 * (1 - k);
+      /* 冲击双环：外环扩到判定圈半径，内环快半拍 */
+      const rOut = Math.min(1, k / 0.55);
+      b.ringOuter.scale.setScalar(2 + (b.r - 2) * rOut * (0.9 + 0.1 * b.power));
+      b.ringOuter.material.opacity = 0.85 * (1 - rOut);
+      const rIn = Math.min(1, k / 0.38);
+      b.ringInner.scale.setScalar(2 + (b.r * 0.72 - 2) * rIn);
+      b.ringInner.material.opacity = 0.6 * (1 - rIn);
+      /* 圣光闪柱 + 灼光：冲击瞬间最亮，快速衰减 */
+      const flashK = Math.max(0, 1 - k / 0.42);
+      b.flash.position.y = 23;
+      b.flash.material.opacity = (0.35 + 0.2 * Math.min(1, b.power)) * flashK;
+      b.scorch.material.opacity = 0.5 * flashK;
+      /* 碎片喷泉：抛物线回落 */
+      b.frags.visible = k > 0 && k < 0.85;
+      b.frags.material.opacity = 0.9 * Math.max(0, 1 - k / 0.85);
+      const ft = Math.max(0, k - 0.02) * 0.85 * 1.4;
+      for (let j = 0; j < b.fAng.length; j++) {
+        const dr = b.fSpd[j] * ft;
+        const dy = b.fUp[j] * ft - 110 * ft * ft;
+        b.fragGeo.attributes.position.setXYZ(j,
+          Math.cos(b.fAng[j]) * dr, Math.max(0.5, dy), Math.sin(b.fAng[j]) * dr);
+      }
+      b.fragGeo.attributes.position.needsUpdate = true;
+    }
+  },
+
+  /* --- 光明利刃溅射：主目标迸出小光刃弹射到副目标（0.18s 弧线飞行） --- */
+  spawnBladeSplashFx(event) {
+    const grp = createBladeArc(0.55);
+    grp.traverse(o => { if (o.material) o.userData.baseOp = o.material.opacity; });
+    this.dynamicRoot.add(grp);
+    this.bladeSplashes.push({
+      grp, x0: event.x, z0: event.y, x1: event.x2, z1: event.y2,
+      y0: this.sim.elevationAt(event.x, event.y, event) + 10,
+      y1: this.sim.elevationAt(event.x2, event.y2, event) + 10,
+      t0: this.sim.t, dur: 0.18,
+    });
+  },
+
+  updateBladeSplashes() {
+    for (let i = this.bladeSplashes.length - 1; i >= 0; i--) {
+      const s = this.bladeSplashes[i];
+      const p = (this.sim.t - s.t0) / s.dur;
+      if (!(p >= 0) || p >= 1) {
+        this.dynamicRoot.remove(s.grp);
+        s.grp.traverse(o => { o.geometry?.dispose?.(); o.material?.dispose?.(); });
+        this.bladeSplashes.splice(i, 1);
+        continue;
+      }
+      const lift = Math.sin(Math.PI * p) * 8;    // 弧线弹射：中段抬升
+      s.grp.position.set(
+        s.x0 + (s.x1 - s.x0) * p,
+        s.y0 + (s.y1 - s.y0) * p + lift,
+        s.z0 + (s.z1 - s.z0) * p);
+      const dir = new THREE.Vector3(s.x1 - s.x0, 0, s.z1 - s.z0);
+      if (dir.lengthSq() > 0) {
+        dir.normalize();
+        s.grp.quaternion.setFromUnitVectors(PROJECTILE_UP, dir);   // 开口朝弹射方向
+      }
+      s.grp.visible = this.canSee(s.grp.position);
+      const fade = Math.min(1, p / 0.2) * Math.min(1, (1 - p) / 0.35);
+      s.grp.traverse(o => { if (o.material) o.material.opacity = (o.userData.baseOp ?? 0.9) * fade; });
+    }
+  },
+
+  /* --- 星涌术命中溅射：小星星四散抛洒（0.5s 抛物线回落+自旋渐隐） --- */
+  spawnStarsplashFx(event) {
+    const grp = createStarsurgeSplash();
+    grp.position.set(event.x, this.sim.elevationAt(event.x, event.y, event) + 10, event.y);
+    this.dynamicRoot.add(grp);
+    this.starSplashes.push({ grp, t0: this.sim.t, dur: 0.5 });
+  },
+
+  updateStarsplashes() {
+    for (let i = this.starSplashes.length - 1; i >= 0; i--) {
+      const s = this.starSplashes[i];
+      const t = this.sim.t - s.t0;
+      if (!(t >= 0) || t >= s.dur) {
+        this.dynamicRoot.remove(s.grp);
+        s.grp.traverse(o => { o.geometry?.dispose?.(); o.material?.dispose?.(); });
+        this.starSplashes.splice(i, 1);
+        continue;
+      }
+      const { vel, spin, baseOp } = s.grp.userData;
+      const fade = Math.min(1, t / 0.08) * Math.min(1, (1 - t / s.dur) / 0.45);
+      s.grp.children.forEach((m, j) => {
+        const v = vel[j];
+        /* 抛物线：初速上抛+水平四散，重力 120 */
+        m.position.set(v.x * t, Math.max(0.5, v.y * t - 120 * t * t * 0.5), v.z * t);
+        m.rotation.y = t * spin[j];
+        m.rotation.x = t * spin[j] * 0.6;
+        m.material.opacity = (baseOp[j] ?? 0.95) * fade;
+      });
+      s.grp.visible = this.canSee(s.grp.position);
     }
   },
 

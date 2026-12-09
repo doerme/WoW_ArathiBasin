@@ -687,13 +687,26 @@ export class UnitFigures {
     this.shade = unit.dead ? 1 - fall * 0.52 : 1;
     const immersion = unit.dead || mounted ? 0 : Math.min(waterDepth * 0.82, formHeight(form, appearance) * 0.43);
     const lift = jump?.lift ?? 0;
-    this.root.position.set(unit.x, floor + lift + fall * 3.6 - immersion + swim * stroke * 0.75, unit.y);
+    /* 缚魂之爪/血魔之握回拽：sim 已瞬移到新位置，渲染层 0.24s 缓出回插值，
+       本体带小弧线被拖回来（纯表现，不影响判定坐标 unit.x/unit.y） */
+    const drag = !unit.dead && unit.dragFrom && time >= (unit.dragFrom.start ?? 0) && time < unit.dragFrom.until ? unit.dragFrom : null;
+    const dragP = drag ? THREE.MathUtils.clamp(1 - (drag.until - time) / 0.24, 0, 1) : 0;
+    const dragE = drag ? 1 - Math.pow(1 - dragP, 3) : 0;
+    const dragLift = drag ? Math.sin(dragP * Math.PI) * 5 : 0;
+    this.root.position.set(
+      drag ? drag.x0 + (unit.x - drag.x0) * dragE : unit.x,
+      floor + lift + dragLift + fall * 3.6 - immersion + swim * stroke * 0.75,
+      drag ? drag.y0 + (unit.y - drag.y0) * dragE : unit.y);
     const yaw = unit.manualYaw ?? (motion.force > 0 ? strike.yaw : state.yaw);
     state.renderedYaw = yaw;
     const quadruped = form === 'bear' || form === 'cat' || form === 'wolf';
     const swimLean = quadruped ? 0 : swim * (0.12 + 0.53 * state.gait);
     const runLean = casting || release || motion.force > 0 ? 0 : run * (quadruped ? 0.05 : 0.15);
-    this.root.rotation.set(swimLean + runLean - fall * Math.PI / 2, yaw, -0.15 * motion.sweep, 'YXZ');
+    /* 剑刃风暴：引导期间本体绕轴高速自转（武器随身体抡圆）。
+       只加在渲染旋转上，renderedYaw 仍报真实朝向，不转动追随镜头/选敌逻辑。 */
+    const stormSpin = !unit.dead && !mounted && unit.castKind === 'channel' && unit.castSkill?.storm
+      ? time * 9.5 : 0;
+    this.root.rotation.set(swimLean + runLean - fall * Math.PI / 2, yaw + stormSpin, -0.15 * motion.sweep, 'YXZ');
     if (eating) {
       /* 重心下坐 + 轻微呼吸起伏；人形坐得深（腿折向前），异形浅坐趴歇 */
       const breathe = Math.sin(time * 2.1 + unit.id * 1.7) * 0.45;

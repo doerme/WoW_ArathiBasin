@@ -22,6 +22,9 @@ const VISUAL_RULES = (() => {
   ];
   const sceneModels = {
     'model/starfall': '落星', 'model/solar-beam': '日光柱', 'model/typhoon': '风锥',
+    'model/holy-storm': '神圣风暴', 'model/penance-hammer': '神罚审判锤',
+    'model/holy-fire': '光明之火', 'model/judge-hammer': '审判投锤',
+    'model/blade-arc': '光明利刃', 'model/starsurge': '星涌星弹',
   };
   const forms = ['humanoid', 'robe', 'dracthyr', 'bear', 'cat', 'moonkin', 'tree'];
   const grips = ['fists', 'staff', 'bow', 'dual', 'twoHanded', 'shield'];

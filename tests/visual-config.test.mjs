@@ -226,10 +226,11 @@ test('召唤和变身配置按专精和模型校验，预览与战场模型使�
   assert.equal(formAppearance(unit, unitForm(unit, 10, base), base, forms), base);
 });
 
-test('三个平衡德技能都能使用任一场景素材，材质和像素参数分别校验', () => {
+test('四个平衡德技能都能使用任一场景素材，材质和像素参数分别校验', () => {
   const balance = catalog.get('bdruid');
-  assert.deepEqual([...balance].filter(([, data]) => data.stages.includes('scene')).map(([id]) => id), ['burst', 'tactical', 'interrupt']);
-  for (const id of ['burst', 'tactical', 'interrupt']) {
+  assert.deepEqual([...balance].filter(([, data]) => data.stages.includes('scene')).map(([id]) => id),
+    ['attacks:星涌术', 'burst', 'tactical', 'interrupt']);
+  for (const id of ['attacks:星涌术', 'burst', 'tactical', 'interrupt']) {
     for (const effect of Object.keys(rules.sceneModels)) {
       const config = { bdruid: { [id]: { scene: { effect, color: '#aabbcc', scale: 1.25, speed: 1.5 } } } };
       assert.equal(rules.validate('skill-effects', config, catalog), config);
@@ -312,14 +313,14 @@ test('持续场景替换跟随锚点、按楼层贴地并到期回收', () => {
   const point = { x: 10, y: 20, floor: 'upper' };
   const source = { key: {}, point, effect: { effect: 'model/solar-beam', scale: 1.25, color: '#ffbb00' }, r: 60, until: 5 };
   scene.sync(0, [source]);
-  const [disk, rim, beam] = root.children[0].children;
-  assert.equal(disk.geometry.parameters.radius, 60);
-  assert.equal(disk.geometry.attributes.position.getY(0), Math.fround(80.7));
-  assert.equal(beam.geometry.parameters.height, 137.5);
+  const [rim, core, rays, beam] = root.children[0].children;
+  assert.equal(rim.geometry.parameters.outerRadius, 60);
+  assert.equal(rim.geometry.attributes.position.getY(0), Math.fround(80.7));
+  assert.equal(beam.geometry.parameters.height, 130);
   assert.equal(beam.material.color.getHexString(), 'ffbb00');
   Object.assign(point, { x: 30, y: 40, floor: null });
   scene.sync(2, [source]);
-  assert.deepEqual(beam.position.toArray(), [30, 68.75, 40]);
+  assert.deepEqual(beam.position.toArray(), [30, 65, 40]);
   assert.equal(rim.geometry.attributes.position.getY(0), Math.fround(0.7));
   let disposed = 0;
   beam.material.addEventListener('dispose', () => disposed++);

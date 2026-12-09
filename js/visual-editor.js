@@ -309,7 +309,7 @@ function previewEvent(kind = stage) {
   if (kind === 'aoe' && skill.kind === 'leapstrike' && !school) school = 'earth';
   if (kind === 'heal' && skill.totem?.effect === 'heal') school = 'water';
   return { kind, fxClass: cls, fxSkill: skillId, fxScene: skill.visualScene, school,
-    r: skill.aoe || skill.r || (skill.visualScene ? skill.range : undefined) };
+    r: skill.aoe || skill.r || (skill.visualScene ? (skill.range || 60) : undefined) };
 }
 
 function renderSkillModelFields() {
@@ -622,7 +622,7 @@ function updateSpellPreview(invalid) {
   }
   const { skill, stages } = entry();
   const short = skill.kind === 'typhoon';
-  const duration = short ? TYPHOON_DURATION : skill.aura || skill.dur;
+  const duration = short ? TYPHOON_DURATION : skill.aura || skill.dur || skill.markT || skill.visualDur || (skill.projFx ? 1.2 : undefined);
   const legacy = effect.original && stages.includes('aoe') ? pixelEffectFor(previewEvent('aoe'), draft) : undefined;
   spellPreview.play(effect, { r: event.r, knock: skill.knock, short, duration }, legacy);
 }
