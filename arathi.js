@@ -231,6 +231,11 @@ var ArathiRules = {
   traceGround(x, y, tx, ty) {
     return ArathiMap.traceGround(x, y, tx, ty, this.startGatesClosed && this.t === 0);
   },
+  canWalkToGround(from, to) {
+    // traceGround 对零长度线段直接放行，检查落点时用一小步探测地形和营门。
+    const x = from === to ? to.x + 0.001 : to.x;
+    return !this.traceGround(from.x, from.y, x, to.y).block;
+  },
   shouldDisengage(unit, distance) { return distance > this.chaseLimit(unit); },
   interruptObjective(unit, hit) { if (unit.capNode) this.cancelUnitCap(unit, hit); },
   controlObjective(unit) {
@@ -435,7 +440,7 @@ var ArathiRules = {
     }
 
     const quota = this.nodes.map(() => 0);
-    for (const u of locked) quota[u.task] += 1;
+    for (const u of locked) if (this.nodes[u.task]) quota[u.task] += 1;
 
     /* ---- 守点表：每个点只留固定人数，其余全部是机动部队 ----
        铁匠铺 1–2 人（中枢，治疗/控场优先）、伐木场/金矿/农场各 1 人、
@@ -637,7 +642,7 @@ var ArathiRules = {
 
     // 6) 排岗：所有「人 × 岗位」按意愿排序，一个个落位
     const assigned = quota.map(() => 0);
-    for (const u of locked) assigned[u.task] += 1;
+    for (const u of locked) if (this.nodes[u.task]) assigned[u.task] += 1;
 
     const hasHome = st.some(s => s.own === side);
     const taken = {};
@@ -1032,7 +1037,8 @@ var ArathiRules = {
     }
 
     const role = ROLES[u.role];
-    const n = this.nodes[u.task] || this.nodes[NODE_BS];
+    const ground = this.moveOrderPoint(u);
+    const n = ground || this.nodes[u.task] || this.nodes[NODE_BS];
     const dc = dist(u.x, u.y, n.x, n.y);
 
     /* 铁匠铺不再「站在岛上就一律钉 18 秒」：刚打下来那一下会同时钉住
@@ -1042,7 +1048,8 @@ var ArathiRules = {
     // 在水里泡了半天却几乎没挪窝：顶着崖壁、或者被人挤在浅水里打转，先爬上岸
     // 阈值放宽一点：在水里原地打架、或贴着崖壁磨的人也要赶上岸，
     // 但「正在朝沙滩游」的人净位移一直在涨，不会被误伤
-    if (u.wetT > 2.6 && u.wetNet < 34 && u.state !== 'capture') {
+    if (u.wetT > 2.6 && u.wetNet < 34 && u.state !== 'capture'
+        && !(ground && this.groundOrderReached(u, ground))) {
       this.dismount(u);
       const sh = this.shoreGoal(u);
       if (sh) {
@@ -1168,7 +1175,7 @@ var ArathiRules = {
        chase 追杀 —— 谁动手就追出去弄死他。
        以前所有人都是「有敌人就先打完」，于是混战里旗永远开不动。 */
     const capStyle = (TRAITS[u.trait] || TRAITS.steady).cap || 'drive';
-    const needCap = this.shouldOpenFlag(u, n);
+    const needCap = !ground && this.shouldOpenFlag(u, n);
     const inCapRing = needCap && this.inFlagRange(u, n);
     if (needCap && n.assaultBy) u.crate = null;
     if (!inCapRing && this.t - (u.capBreakT || 0) > 12) u.capBreak = 0;  // 离开旗圈一阵就把账清了
@@ -1372,6 +1379,13 @@ var ArathiRules = {
       }    }
 
     const st = this.playerStyle(u);
+    if (ground) {
+      u.state = this.groundOrderReached(u, ground) ? 'hold' : 'move';
+      if (u.state === 'move' && !this.prepareMount(u, dc)) {
+        this.moveTo(u, ground.x, ground.y, dt, st ? st.moveMul : 1);
+      }
+      return;
+    }
     const goal = this.flagDestination(u, n, needCap);
     const arrived = goal === n.flag ? this.inFlagRange(u, n) : dc <= n.r * 0.6;
     if (!arrived) {
@@ -1390,7 +1404,7 @@ var ArathiRules = {
 
   /* 追人：贴身就直着上，隔着水或者隔着层就老实绕 */
   chase(u, tgt, d, dt) {
-    const n = this.nodes[u.task];
+    const n = this.moveOrderPoint(u) || this.nodes[u.task];
     /* 缰绳阻尼（2026-12-07 用户拍板 B，v2 修正）：拽回后 1.8s 追击冷却。
        旧版「追 → 撞缰绳拽回 → 下帧又追 → 又拽回」逐帧往返，桥头窄道
        上表现为一群人原地蹦迪。v2：冷却只在「敌人够不着我」时成立——
@@ -1770,7 +1784,8 @@ var ArathiRules = {
   /* 找敌人：只打「跟我任务有关」的，路上不随便停下 */
   pickEnemy(u) {
     const role = ROLES[u.role];
-    const n = this.nodes[u.task] || this.nodes[NODE_BS];
+    const ground = this.moveOrderPoint(u);
+    const n = ground || this.nodes[u.task] || this.nodes[NODE_BS];
     const tr = TRAITS[u.trait];
     /* 集火目标：8 秒内冲锋/拉拽接战标记按击杀顺序表选出的那个 */
     const focus = this.focusTargetOf(u.side);
@@ -1787,7 +1802,7 @@ var ArathiRules = {
        圈里的人赶出去（或顶着挨）就回去接着开，绝不追出圈外。
        追杀型不受这个限制 —— 谁动手就追谁。 */
     let ringR = 0;
-    if ((tr.cap || 'drive') !== 'chase' && this.canCapture(u, n)) {
+    if (!ground && (tr.cap || 'drive') !== 'chase' && this.canCapture(u, n)) {
       ringR = n.r + 14;
     }
 
@@ -1864,9 +1879,8 @@ var ArathiRules = {
        就边走边打（移动层朝命令点走、手上照打），走出射程同样放下。
        dropT 缓冲防「放下 → 记仇回接」把窗口绕穿。 */
     if (this.orderBusy(u) && u.tgt && !u.tgt.dead) {
-      const nS = this.nodes[u.task] || this.nodes[NODE_BS];
-      const dnS = Math.hypot(u.tgt.x - nS.x, u.tgt.y - nS.y);
-      if (dnS > nS.r + 50) {
+      const dnS = Math.hypot(u.tgt.x - n.x, u.tgt.y - n.y);
+      if (dnS > n.r + 50) {
         const dS = Math.hypot(u.tgt.x - u.x, u.tgt.y - u.y);
         const inHit = dS <= u.range + 16;
         const win = this.t < (u.leaveT || 0);
@@ -1894,8 +1908,7 @@ var ArathiRules = {
           && !this.droppedRecently(u, u.tgt.id)
           && !this.isHidden(u.tgt, u) && this.canHit(u, u.tgt)) {
         const d = Math.hypot(u.tgt.x - u.x, u.tgt.y - u.y);
-        const n0 = this.nodes[u.task] || this.nodes[NODE_BS];
-        const dn = Math.hypot(u.tgt.x - n0.x, u.tgt.y - n0.y);
+        const dn = Math.hypot(u.tgt.x - n.x, u.tgt.y - n.y);
         const shooter = this.t < u.revengeT && u.tgt.id === u.lastHitId;
         if (d < 170 && dn < (shooter ? 380 : 300)) return u.tgt;
       }
@@ -1936,7 +1949,7 @@ var ArathiRules = {
                止损线就放下目标归队；近战贴身目标例外——边走边打。 */
             const od = u.order;
             const on = od && od.status === 'active' && this.t < (od.until || 0)
-              ? this.nodes[od.node] : null;
+              ? ground || this.nodes[od.node] : null;
             if (!on) return near;
             const duO = dist(u.x, u.y, on.x, on.y);
             if (duO <= on.r + 40) return near;              // 已到支援圈：交战即执行命令
@@ -2062,7 +2075,7 @@ var ArathiRules = {
   },
 
   battlefieldAllowsAlternateTarget(unit, primary, target) {
-    const goal = this.nodes[unit.task];
+    const goal = this.moveOrderPoint(unit) || this.nodes[unit.task];
     if (!goal) return true;
     const atPost = Math.hypot(unit.x - goal.x, unit.y - goal.y) <= goal.r + 75;
     if (!atPost) return !this.orderActive(unit);
@@ -2261,6 +2274,22 @@ var ArathiRules = {
   navTo(u, tx, ty) {
     const h0 = ArathiMap.layerAt(u.x, u.y);
     const h1 = ArathiMap.layerAt(tx, ty);
+    const ground = this.moveOrderPoint(u);
+    if (h1 === 'r' && ground?.x === tx && ground.y === ty) {
+      const ramp = ArathiMap.rampAtHeightCell(tx, ty);
+      if (ramp && (ArathiMap.rampAtHeightCell(u.x, u.y) === ramp || ArathiMap.clearSegment(u, ground))) {
+        return ground;
+      }
+      if (ramp) {
+        // 先走到坡道外的地面，再从入口沿坡道上行。
+        const { x1, y1, x2, y2 } = ramp;
+        const scale = 20 * ARATHI_SCALE / Math.hypot(x2 - x1, y2 - y1);
+        const a = { x: x1 - (x2 - x1) * scale, y: y1 - (y2 - y1) * scale };
+        const b = { x: x2 + (x2 - x1) * scale, y: y2 + (y2 - y1) * scale };
+        const entry = dist(u.x, u.y, a.x, a.y) < dist(u.x, u.y, b.x, b.y) ? a : b;
+        return this.navTo(u, entry.x, entry.y);
+      }
+    }
     const targetOnMainland = !ArathiMap.inIsland(tx, ty) && !ArathiMap.inWater(tx, ty);
 
     /* 站在坡道上时不能直接奔目标：
@@ -2498,11 +2527,13 @@ var ArathiRules = {
 
     const goal = { x: gx, y: gy };
     const route = manual ? null : u.arathiDetour;
+    let followingDetour = false;
     if (route && dist(route.goal.x, route.goal.y, gx, gy) < 18) {
       while (route.points.length && dist(u.x, u.y, route.points[0].x, route.points[0].y) < 0.6) route.points.shift();
       if (route.points.length) {
         ({ x: gx, y: gy } = route.points[0]);
         dropOK = false;
+        followingDetour = true;
       }
     } else if (!manual) {
       u.arathiDetour = null;
@@ -2565,7 +2596,10 @@ var ArathiRules = {
        现在手动同样吃滑墙扇形与脱困方向；AI 的绕障路径点仍不用于手动
        （goal 每帧刷新 100px，路径点没意义），不污染导航状态。 */
     if (advance(step.x, step.y)) return;
-    if (!manual && (step.block === 'wall' || step.block === 'slope') &&
+    if (followingDetour && this.moveOrderPoint(u)) {
+      // 短步碰撞失败先脱离障碍，再重新规划，避免每帧返回同一条走不通的路。
+      u.arathiDetour = null;
+    } else if (!manual && (step.block === 'wall' || step.block === 'slope') &&
         (!route || route.points.length || this.t >= route.retryAt)) {
       const points = arathiObstacleRoute(u, goal);
       u.arathiDetour = { goal, points, retryAt: this.t + 0.8 };

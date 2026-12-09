@@ -2104,7 +2104,7 @@ var Simulation = {
 
   verbText(v) {
     return { assault: '突击', defend: '防守', steal: '偷点',
-      regroup: '集结', retreat: '撤退', support: '支援' }[v] || '前往';
+      regroup: '集结', retreat: '撤退', support: '支援', move: '前往' }[v] || '前往';
   },
 
   /* ---------------- 命令目标点抽象 ----------------
@@ -2116,9 +2116,30 @@ var Simulation = {
       const n = this.nodes && this.nodes[node];
       return n ? { ...n, r: n.r ?? n.radius ?? 24 } : null;
     }
+    if (node && typeof node === 'object') {
+      const { x, y } = node;
+      // 与 clampBounds 的单位活动边界一致。
+      if (!Number.isFinite(x) || !Number.isFinite(y)
+          || x < 26 || x > this.field.w - 26 || y < 26 || y > this.field.h - 26) return null;
+      const point = { x, y, floor: null, name: '地图落点', r: 8 };
+      return this.canWalkToGround(point, point) ? point : null;
+    }
     const t = (this.commandTargets ? this.commandTargets() : [])
       .find(t => t.id === node);
-    return t ? { x: t.x, y: t.y, r: t.r || 26, name: t.name } : null;
+    return t ? { x: t.x, y: t.y, r: t.r || 26, name: t.name,
+      ...(t.floor !== undefined && { floor: t.floor }) } : null;
+  },
+
+  canWalkToGround(from, to) {
+    return this.canStandAt(to.x, to.y);
+  },
+
+  groundOrderReached(u, point) {
+    return dist(u.x, u.y, point.x, point.y) <= point.r && this.canWalkToGround(u, point);
+  },
+
+  moveOrderPoint(u) {
+    return u.order?.verb === 'move' && this.orderActive(u) ? u.order.node : null;
   },
 
   /* 命令达成判定：阿拉希=占点语义（拿下/突袭）。defend 永不自动达成，守到期满。 */
@@ -2430,7 +2451,7 @@ var Simulation = {
       count: units.length, reason: '玩家指令：' + raw };
   },
 
-  /* 玩家唯一入口：UI 输入框、快捷按钮、headless 脚本都调它。 */
+  /* 文字指令入口：UI 输入框、快捷按钮和 headless 脚本。 */
   playerCommand(text, opts) {
     if (!this.supportsPlayerCommand) return { ok: false, message: '当前战场暂未开放玩家指挥' };
     opts = opts || {};
@@ -2444,7 +2465,38 @@ var Simulation = {
     return this.issuePlayerOrder(p, side, opts);
   },
 
-  /* 玩家命令落地的唯一出口：文字输入、团队框架编队/单人命令都走这里，
+  /* 地图指挥：小队旗挂队伍命令，职业旗征调当前存活的同职业成员。 */
+  playerMapOrder(selection, destination) {
+    if (!this.supportsPlayerCommand) return { ok: false, message: '当前战场暂未开放玩家指挥' };
+    const { kind, id } = selection || {};
+    if (kind !== 'squad' && kind !== 'class') return { ok: false, message: '指挥旗无效' };
+    const target = this.commandTargetOf(destination);
+    if (!target) return { ok: false, message: '目标无效或无法通行' };
+    const side = 'p';
+    const verb = typeof destination === 'object' ? 'move' : this.defaultCommandVerb(destination, side);
+    if (kind === 'squad') {
+      if (!Number.isInteger(id)) return { ok: false, message: '小队编号无效' };
+      return this.raidSquadOrder(side, id, verb, destination);
+    }
+    if (typeof id !== 'string' || !Object.values(CLASS_FAMILY).includes(id)) {
+      return { ok: false, message: '职业旗无效' };
+    }
+    const units = this.playerRoster(side)
+      .filter(u => !u.npc && (CLASS_FAMILY[u.cls] ?? CLASS_FAMILY[LEGACY_CLASS[u.cls]]) === id)
+      .map(u => u.id);
+    if (!units.length) return { ok: false, message: id + '没有可下令的人' };
+    const text = id + ' ' + this.verbText(verb) + ' ' + target.name;
+    const res = this.issuePlayerOrder({ ok: true, units, verb, node: destination,
+      matched: id, text, reason: '地图指挥：' + text }, side);
+    const unitOrders = this.raidUnitOrders?.[side];
+    if (res.ok && unitOrders) {
+      // 职业令由多个成员共享，个人令的取消和归队流程只处理原有个人令。
+      for (const unitId of res.order.units) delete unitOrders[unitId];
+    }
+    return res;
+  },
+
+  /* 玩家命令落地的唯一出口：文字、地图、团队框架命令都走这里，
      命令总线、行军寿命补偿、回执战报只维护这一份。 */
   issuePlayerOrder(p, side, opts) {
     opts = opts || {};
@@ -2487,9 +2539,9 @@ var Simulation = {
     const msg = '已下达：' + p.matched + ' ' + this.verbText(p.verb)
       + ((this.commandTargetOf(p.node) || {}).name || '') + '（' + o.units.length + ' 人 · 优先级 100 · 覆盖 AI 命令）';
     this.pushReport('player', msg + (ack ? ' ｜ 回执 ' + ack : ''),
-      { source: 'player', ok: true, node: p.node, verb: p.verb, units: o.units.length,
+      { source: 'player', ok: true, node: o.node, verb: p.verb, units: o.units.length,
         orderId: o.id, ack, input: p.text, squad: p.squad });
-    return Object.assign({}, p, { order: o, message: msg, ack });
+    return Object.assign({}, p, { node: o.node, order: o, message: msg, ack });
   },
 
   /* ---------------- 团队框架：8 小队 · 拖放编队 · 编队命令 ---------------- */
@@ -2570,10 +2622,10 @@ var Simulation = {
     side = side || 'p';
     g = Number(g);
     const st = this.raidFor(side);
-    if (g < 0 || g >= 8) return { ok: false, message: '小队编号无效' };
+    if (!Number.isInteger(g) || g < 0 || g >= st.squads.length) return { ok: false, message: '小队编号无效' };
     const ids = st.squads[g].filter(id => {
       const u = this.unitById(id);
-      return u && !u.dead;
+      return u && !u.dead && !u.npc && u.side === side;
     });
     if (!ids.length) return { ok: false, message: (g + 1) + '队没有可下令的人' };
     const name = ((this.commandTargetOf(node) || {}).name || '目标');
@@ -2581,11 +2633,11 @@ var Simulation = {
       matched: (g + 1) + '队', text: (g + 1) + '队 ' + this.verbText(verb) + ' ' + name,
       reason: '团队框架：' + (g + 1) + '队 ' + this.verbText(verb) + ' ' + name, squad: g }, side);
     if (res.ok) {
-      this.raidOrders[side][g] = { verb, node, until: res.order.until, orderId: res.order.id,
-        units: ids.slice() };
+      this.raidOrders[side][g] = { verb, node: res.order.node, until: res.order.until, orderId: res.order.id,
+        units: res.order.units.slice() };
       /* 队伍令覆盖全队：该队原有的个人覆盖全部作废，
          否则取消队伍令时人会被挂回一条早已失效的个人令。 */
-      for (const id of ids) delete this.raidUnitOrders[side][id];
+      for (const id of res.order.units) delete this.raidUnitOrders[side][id];
     }
     return res;
   },
@@ -2606,7 +2658,7 @@ var Simulation = {
       squad: u.squad }, side);
     if (res.ok) {
       this.raidUnitOrders[side][u.id] = { orderId: res.order.id, squad: u.squad,
-        verb, node, until: res.order.until };
+        verb, node: res.order.node, until: res.order.until };
     }
     return res;
   },
@@ -2690,7 +2742,11 @@ var Simulation = {
   /* 写命令：同单位身上优先级更低/相等的命令被覆盖；高优先级（玩家）不动。
      玩家接管那天只改 source，执行链一行都不用动。 */
   enqueueOrder(spec) {
-    if (!spec || spec.node == null || !this.commandTargetOf(spec.node)) return null;
+    if (!spec || spec.node == null) return null;
+    const ground = typeof spec.node === 'object';
+    if (ground !== (spec.verb === 'move')) return null;
+    const target = this.commandTargetOf(spec.node);
+    if (!target) return null;
     const units = (spec.units || []).slice();
     if (!units.length) return null;
     const o = {
@@ -2700,7 +2756,7 @@ var Simulation = {
         : (CMD_PRIORITY[spec.source] || CMD_PRIORITY.ai_commander),
       side: spec.side || 'p',
       verb: spec.verb || 'assault',
-      node: spec.node,
+      node: ground ? target : spec.node,
       units,
       issuedAt: this.t,
       startAt: this.t + (spec.delay != null ? spec.delay
@@ -2955,19 +3011,27 @@ var Simulation = {
         u.orderAt = this.t;
         this.applyOrderTask(u, o.node);
       }
-      const n = this.commandTargetOf(o.node);
+      const move = o.verb === 'move';
+      const n = move ? o.node : this.commandTargetOf(o.node);
       if (n) {
         for (const id of o.units) {
           if (o.arrived[id]) continue;
           const u = this.unitById(id);
-          if (u && !u.dead && dist(u.x, u.y, n.x, n.y) <= n.r + 12) {
+          if (!u || u.dead) continue;
+          const reached = move ? u.order === o && this.groundOrderReached(u, n)
+            : dist(u.x, u.y, n.x, n.y) <= n.r + 12;
+          if (reached) {
             o.arrived[id] = this.t;
             this.cmdStat.arrived++;
             if (this.t - o.startAt <= 12) this.cmdStat.fastArrive++;
           }
         }
-        const verdict = this.orderAchieved(o, n);
-        if (verdict && !o.achieved && o.verb !== 'defend') {
+      }
+      const settled = o.units.every(id => o.arrived[id] || !this.unitById(id) || this.unitById(id).dead);
+      if (n && !o.achieved && o.verb !== 'defend') {
+        const verdict = move ? settled && o.units.some(id => o.arrived[id]) && ('抵达 ' + n.name)
+          : this.orderAchieved(o, n);
+        if (verdict) {
           o.achieved = true;
           this.cmdStat.achieved++;
           if (o.source === 'player') this.cmdStat.playerAchieved++;
@@ -2980,8 +3044,6 @@ var Simulation = {
          半路上的人全部脱岗、被调度器 2 秒内改派别处 ——
          这就是「命令下了人半天不来」的主根：不是走得慢，是走一半命令蒸发了。
          玩家命令钉到「全员到场 / 阵亡 / 寿命到期」为止。 */
-      const settled = o.units.every(id => o.arrived[id]
-        || !this.unitById(id) || this.unitById(id).dead);
       if (this.t >= o.until
           || (o.achieved && o.releaseOnAchievement !== false && (o.verb === 'assault' || o.verb === 'steal')
               && (o.source !== 'player' || settled))) {
@@ -3768,7 +3830,7 @@ var Simulation = {
         return { x: o.rally.x, y: o.rally.y, r: 40, node: o.node,
           verb: o.verb, ordered: true, flashAt: o.startAt, rally: true };
       const t = this.commandTargetOf(o.node);
-      if (t) return { x: t.x, y: t.y, r: t.r, node: o.node,
+      if (t) return { x: t.x, y: t.y, r: t.r, ...(t.floor !== undefined && { floor: t.floor }), node: o.node,
         verb: o.verb, ordered: true, flashAt: o.startAt };
     }
     const n = this.nodes && this.nodes[u.task];

@@ -434,6 +434,31 @@ test('左右键轻点各转 15 度，键盘也可激活并保持地图焦点和�
   assert.equal(rig.fitOnResize, false);
 });
 
+test('地图按钮缩放保留焦点和角度，解除自动跟随并遵守距离限制', () => {
+  const { rig, camera, controls, frame } = setupIdleFollow();
+  controls.enableZoom = true;
+  controls.maxDistance = 600;
+  frame(0);
+  frame(6000);
+  assert.equal(rig.viewMode, 'auto-follow');
+  const target = controls.target.clone();
+  const offset = camera.position.clone().sub(target);
+
+  rig.zoomTactical(0.8);
+  assert.equal(rig.viewMode, 'free');
+  assert.equal(rig.fitOnResize, false);
+  assert.ok(camera.position.clone().sub(target).distanceTo(offset.clone().multiplyScalar(0.8)) < 1e-9);
+
+  rig.zoomTactical(1.25);
+  assert.ok(camera.position.clone().sub(target).distanceTo(offset) < 1e-9);
+  rig.zoomTactical(1.25);
+  assert.ok(Math.abs(camera.position.distanceTo(target) - controls.maxDistance) < 1e-9);
+
+  for (let tap = 0; tap < 4; tap++) rig.zoomTactical(0.8);
+  assert.ok(Math.abs(camera.position.distanceTo(target) - controls.minDistance) < 1e-9);
+  assert.deepEqual(controls.target.toArray(), target.toArray());
+});
+
 test('任一旋转键都能横拖转向，扣除起拖距离并捕获滑出按钮的手指', () => {
   const view = setup();
   const { rig, camera, controls } = view;
@@ -531,7 +556,7 @@ test('己方出生点从我方后方看向出发路线，小地图定位沿用�
   rig.centerOn(sim, 340, 680, { elevation: 55, startingView: true, startingYaw: Math.PI / 2 });
   const offset = camera.position.clone().sub(controls.target);
   assert.deepEqual(controls.target.toArray(), [376, 55, 680]);
-  assert.ok(Math.abs(offset.length() - 340) < 1e-9);
+  assert.ok(Math.abs(offset.length() - 420) < 1e-9);
   assert.ok(Math.abs(Math.atan2(offset.y, -offset.x) * 180 / Math.PI - 44) < 1e-9);
   assert.ok(camera.position.x < 340);
   rig.centerOn(sim, 600, 900);

@@ -4,6 +4,7 @@ const TERRAIN_SIZE = 128;
 const DRAW_SIZE = 320;
 const FRAME_MS = 1000 / 30;
 const SIDE_COLORS = { p: '#81c6ff', e: '#ff826d' };
+const terrain = new Map();
 const FRUSTUM_EDGES = [
   [0, 1], [1, 2], [2, 3], [3, 0], [4, 5], [5, 6], [6, 7], [7, 4],
   [0, 4], [1, 5], [2, 6], [3, 7],
@@ -40,9 +41,9 @@ function sizeCanvas(canvas, { w, h }, longestSide) {
   canvas.height = Math.max(1, Math.round(h * scale));
 }
 
-function terrainImage(doc, sim, snowy) {
+function terrainImage(doc, sim, snowy, resolution) {
   const canvas = doc.createElement('canvas');
-  sizeCanvas(canvas, sim.field, TERRAIN_SIZE);
+  sizeCanvas(canvas, sim.field, resolution);
   const { width, height } = canvas;
   const context = canvas.getContext('2d');
   const image = context.createImageData(width, height);
@@ -83,12 +84,15 @@ function terrainImage(doc, sim, snowy) {
 }
 
 export class BattleMinimap {
-  constructor(canvas, canNavigate, navigate) {
+  constructor(canvas, canNavigate, navigate, drawSize = DRAW_SIZE, terrainSize = TERRAIN_SIZE) {
     this.canvas = canvas;
     this.context = canvas.getContext('2d');
-    this.terrain = new Map();
+    this.drawSize = drawSize;
+    this.terrainSize = terrainSize;
     this.pointer = null;
     this.lastDraw = -Infinity;
+    this.canNavigate = canNavigate;
+    if (!navigate) return;
     const doc = canvas.ownerDocument;
     const move = event => {
       const point = minimapPoint(canvas.getBoundingClientRect(), this.field, event.clientX, event.clientY);
@@ -113,7 +117,6 @@ export class BattleMinimap {
     }
     doc.defaultView.addEventListener('blur', () => this.cancelDrag());
     doc.addEventListener('visibilitychange', () => this.cancelDrag());
-    this.canNavigate = canNavigate;
   }
 
   cancelDrag() {
@@ -122,7 +125,7 @@ export class BattleMinimap {
     if (pointer !== null && this.canvas.hasPointerCapture(pointer)) this.canvas.releasePointerCapture(pointer);
   }
 
-  render(now, { visible, sim, mode, camera, target, units, canSee }) {
+  render(now, { visible, sim, mode, camera, target, units, canSee, overlay, showObjectives = true, unitRadius = 3.1 }) {
     const { canvas, context } = this;
     canvas.hidden = !visible || !context;
     if (this.pointer !== null && (canvas.hidden || !this.canNavigate())) this.cancelDrag();
@@ -132,7 +135,7 @@ export class BattleMinimap {
       this.sim = sim;
       this.field = sim.field;
       this.lastDraw = -Infinity;
-      sizeCanvas(canvas, sim.field, DRAW_SIZE);
+      sizeCanvas(canvas, sim.field, this.drawSize);
     }
     if (now - this.lastDraw < FRAME_MS) return;
     this.lastDraw = now;
@@ -140,13 +143,13 @@ export class BattleMinimap {
     const { width, height } = canvas;
     const { w, h } = sim.field;
     const xScale = width / w, zScale = height / h;
-    const key = `${mode.id}:${w}:${h}`;
-    if (!this.terrain.has(key)) {
-      this.terrain.set(key, terrainImage(canvas.ownerDocument, sim, mode.id === 'frostpass'));
+    const key = `${mode.id}:${w}:${h}:${this.terrainSize}`;
+    if (!terrain.has(key)) {
+      terrain.set(key, terrainImage(canvas.ownerDocument, sim, mode.id === 'frostpass', this.terrainSize));
     }
-    context.drawImage(this.terrain.get(key), 0, 0, width, height);
+    context.drawImage(terrain.get(key), 0, 0, width, height);
 
-    const footprint = cameraFootprint(camera, target.y);
+    const footprint = camera ? cameraFootprint(camera, target.y) : [];
     if (footprint.length) {
       context.beginPath();
       footprint.forEach((point, index) => {
@@ -161,13 +164,15 @@ export class BattleMinimap {
       context.stroke();
     }
 
+    overlay?.(context, xScale, zScale);
     for (const unit of units) {
       if (unit.dead) continue;
       context.beginPath();
-      context.arc(unit.x * xScale, unit.y * zScale, 3.1, 0, Math.PI * 2);
+      context.arc(unit.x * xScale, unit.y * zScale, unitRadius, 0, Math.PI * 2);
       context.fillStyle = SIDE_COLORS[unit.side];
       context.fill();
     }
+    if (!showObjectives) return;
     for (const node of sim.nodes) {
       const point = node.flag ?? node;
       if (!canSee(point)) continue;

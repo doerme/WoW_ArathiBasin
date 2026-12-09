@@ -60,6 +60,35 @@ test('战场指挥持续跟随部队时保持镜头海拔，不重新缩放取�
   }
 });
 
+test('触屏训练用队伍旗和职业旗接令后完成', t => {
+  globalThis.CLASSES = CLASSES;
+  t.after(() => { delete globalThis.CLASSES; });
+  const exercise = createCommanderExercise({ createSimulation: () => createSimulation(ArathiRules) }, true);
+  const { sim, commander } = exercise;
+  const destination = id => sim.nodes.find(node => node.id === id).i;
+  function giveOrder(kind, id, node) {
+    const selection = { kind, id };
+    const result = sim.playerMapOrder(selection, destination(node));
+    assert.equal(result.ok, true);
+    const step = exercise.stepIndex;
+    commander.record(exercise, { channel: `map-${kind}`, selection, result });
+    assert.equal(exercise.stepIndex, step);
+    for (let i = 0; i < 360; i++) {
+      if (commander.update(exercise, dt, (current, seconds) => current.step(seconds))) {
+        assert.equal(exercise.stepIndex, step + 1);
+        return result.order;
+      }
+    }
+    assert.fail(`未完成步骤「${exercise.step.title}」`);
+  }
+
+  const squadOrder = giveOrder('squad', 1, 'st');
+  assert.deepEqual(squadOrder.units, sim.raidFor('p').squads[1]);
+  const classOrder = giveOrder('class', '盗贼', 'farm');
+  assert.deepEqual(classOrder.units.map(id => sim.unitById(id).cls), ['assassin']);
+  assert.equal(exercise.step, undefined);
+});
+
 test('战场指挥接令后继续行军，阅读提示期间可保留待撤销指令', t => {
   globalThis.CLASSES = CLASSES;
   t.after(() => { delete globalThis.CLASSES; });

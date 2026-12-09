@@ -22,7 +22,7 @@ const IDLE_FOLLOW_DELAY = 6000;
 const FOLLOW_SEARCH_INTERVAL = 250;
 const TACTICAL_DISTANCE = 780;
 const TACTICAL_PITCH = MathUtils.degToRad(55);
-const STARTING_DISTANCE = 340;
+const STARTING_DISTANCE = 420;
 const STARTING_LOOK_AHEAD = 36;
 const FOLLOW_PITCH = MathUtils.degToRad(44);
 const FOLLOW_CLEARANCE_PITCHES = [55, 65, 75].map(MathUtils.degToRad);
@@ -36,7 +36,7 @@ const CLEARANCE_FRACTIONS = [1, 0.65, 0.3, 0];
 const TACTICAL_CLEARANCE_PITCHES = [55, 65, 75, 85].map(MathUtils.degToRad);
 const UP = new Vector3(0, 1, 0);
 const EDITABLE = 'input, select, textarea, [contenteditable]:not([contenteditable="false"])';
-const DIALOG = '#lineup-modal:not(.hidden), #result:not(.hidden), #battle-info[open], #ops-dialog[open], #game-menu[open], #training[data-screen="menu"]:not([hidden])';
+const DIALOG = '#lineup-modal:not(.hidden), #result:not(.hidden), #map-command-dialog[open], #battle-info[open], #ops-dialog[open], #game-menu[open], #training:is([data-screen="menu"],[data-map-command]):not([hidden])';
 
 function rearOffset(vector, yaw, pitch, distance) {
   const horizontal = Math.cos(pitch) * distance;
@@ -427,6 +427,18 @@ export class BattleCamera {
     // Leave explicit view jumps to setView so the rendered orbit is swept for obstacles.
     this.camera.position.sub(target).applyAxisAngle(UP, angle).add(target);
     this.camera.lookAt(target);
+    this.rememberPose();
+  }
+
+  zoomTactical(factor) {
+    const { controls, camera } = this;
+    if (!controls.enableZoom || this.isChaseView || !this.inputAvailable()) return;
+    this.cancelRespawnView();
+    this.noteManualInput();
+    this.fitOnResize = false;
+    const offset = this.delta.copy(camera.position).sub(controls.target);
+    const distance = MathUtils.clamp(offset.length() * factor, controls.minDistance, controls.maxDistance);
+    camera.position.copy(controls.target).add(offset.setLength(distance));
     this.rememberPose();
   }
 

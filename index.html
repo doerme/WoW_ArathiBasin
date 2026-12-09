@@ -605,6 +605,10 @@
             <details class="disclosure camera-menu" id="camera-menu">
               <summary class="menu-trigger">镜头</summary>
               <div class="menu-panel">
+                <div id="camera-zoom" role="group" aria-label="地图缩放" hidden>
+                  <button type="button" id="camera-zoom-in">放大地图</button>
+                  <button type="button" id="camera-zoom-out">缩小地图</button>
+                </div>
                 <button type="button" id="camera-home" data-close-menu>己方出生点</button>
                 <button type="button" id="camera-perspective" aria-pressed="false" data-close-menu hidden>背后视角</button>
                 <button type="button" id="camera-release" data-close-menu hidden>解除跟随</button>
@@ -765,7 +769,7 @@
     <section id="training-menu" aria-labelledby="training-lesson-heading" hidden>
       <div class="training-hero">
         <h3 id="training-lesson-heading">战场指挥</h3>
-        <p>练习下达文字指令，调动整支小队或单名队员。</p>
+        <p><span class="mouse-viewhint">练习下达文字指令，调动整支小队或单名队员。</span><span class="touch-viewhint">练习拖动队伍旗和职业旗，在地图上调动队员。</span></p>
         <button type="button" class="primary-button" id="training-commander">练习战场指挥</button>
         <p id="training-menu-status" role="status"></p>
       </div>
@@ -814,6 +818,46 @@
     <section id="training-command-panels" aria-label="指挥面板与战报" hidden></section>
   </section>
 </div>
+
+<dialog id="map-command-dialog" aria-labelledby="map-command-heading">
+  <header class="map-command-header">
+    <h2 id="map-command-heading">战场指挥</h2>
+    <button type="button" id="map-command-close" autofocus>收起</button>
+  </header>
+  <section id="map-command-interface" aria-label="地图指挥" hidden>
+    <div class="map-command-controls">
+      <div class="map-command-control-panels">
+        <div class="map-command-toolbar">
+          <div class="map-command-tools">
+            <h3 id="map-command-squad-flags-heading">队伍旗</h3>
+            <button type="button" id="map-command-delegate" class="raid-toggle" aria-label="指挥托管" aria-pressed="true">托管开启</button>
+          </div>
+          <div class="map-command-flags" id="map-command-squad-flags" role="group" aria-labelledby="map-command-squad-flags-heading"></div>
+          <h3 id="map-command-class-flags-heading">职业旗</h3>
+          <div class="map-command-flags" id="map-command-class-flags" role="group" aria-labelledby="map-command-class-flags-heading"></div>
+        </div>
+        <aside class="map-command-formation" aria-labelledby="map-command-roster-heading">
+          <div class="map-command-formation-heading">
+            <h3 id="map-command-roster-heading">团队架构</h3>
+            <span>拖动头像调整队伍</span>
+          </div>
+          <div id="map-command-roster"></div>
+        </aside>
+      </div>
+      <div class="map-command-feedback">
+        <p class="map-command-hint"><span class="map-command-hint-horizontal">把队伍旗或职业旗拖到左侧地图下令</span><span class="map-command-hint-vertical">把队伍旗或职业旗拖到地图下令</span></p>
+        <p id="map-command-status" role="status"></p>
+      </div>
+    </div>
+    <div class="map-command-viewport">
+      <div id="map-command-drop">
+        <canvas id="map-command-map" aria-label="战场地图，可放置指挥旗" role="img"></canvas>
+        <div id="map-command-objectives"></div>
+      </div>
+    </div>
+    <div id="map-command-drag-flag" aria-hidden="true" hidden></div>
+  </section>
+</dialog>
 
 <dialog id="battle-info" aria-labelledby="battle-info-heading">
   <header>

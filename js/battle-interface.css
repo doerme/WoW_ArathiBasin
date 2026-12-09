@@ -122,10 +122,11 @@ details[open] > summary::after{transform:translateY(2px) rotate(225deg)}
 .camera-pan [data-camera-pan="backward"]{grid-area:backward}
 .camera-pan [data-camera-pan="left"]{grid-area:left}
 .camera-pan [data-camera-pan="right"]{grid-area:right}
-.camera-menu :is(#camera-pan,#camera-rotate) button{
+.camera-menu :is(#camera-pan,#camera-rotate,#camera-zoom) button{
   justify-content:center; background:#232c24; border-color:var(--line2);
 }
-#camera-rotate:not([hidden]){display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:4px}
+:is(#camera-rotate,#camera-zoom):not([hidden]){display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:4px}
+#camera-zoom button{white-space:nowrap; touch-action:manipulation}
 #viewhint{padding:6px 5px 3px; color:#c0c9bb; font-size:11px; line-height:1.55; border-top:1px solid var(--line)}
 #camera-auto-status{display:block; color:var(--gold); margin-bottom:4px}
 .wrap[data-chase] #battle-minimap, .wrap[data-chase] .battle-round{display:none}
@@ -299,11 +300,27 @@ details[open] > summary::after{transform:translateY(2px) rotate(225deg)}
 .side #pc-input{min-height:44px; font-size:16px}
 .wrap:not([data-training],[data-chase]) .side :is(#pc-delegate,#pc-send,#raid-toggle,.pc-disclosure summary,#commander-panel > summary){min-height:44px}
 
-@media (width < 620px){
-  .wrap:not([data-training],[data-chase]){
-    --battle-header-height:96px;
-    --battle-minimap-height:88px;
+@media (pointer:coarse), (any-pointer:coarse) and (max-width:860px){
+  .wrap:not([data-training],[data-chase]) .top{
+    right:max(var(--battle-right), 30%);
   }
+  .wrap:not([data-training],[data-chase]) .game-menu > .menu-panel{
+    width:min(194px, calc(70vw - var(--battle-left) - 8px));
+  }
+  .wrap:not([data-training],[data-chase]) :is(.battle-clock,.battle-round) span{line-height:1.15}
+  @media (width >= 800px){
+    .wrap:not([data-training],[data-chase]) .top .brand b{display:none}
+    .wrap:not([data-training],[data-chase]) .score-side.sp{grid-template-columns:minmax(0,1fr) auto}
+  }
+  @media (orientation:landscape){
+    .wrap:not([data-training],[data-chase]) .camera-controls{
+      left:max(54px, calc(var(--battle-left) + 8px));
+    }
+  }
+}
+
+@media (width < 620px), (any-pointer:coarse) and (width < 800px){
+  .wrap:not([data-training],[data-chase]){--battle-header-height:96px}
   .wrap:not([data-training],[data-chase]) .top{
     grid-template-columns:auto minmax(0,1fr) auto; grid-template-rows:44px 34px;
   }
@@ -311,6 +328,10 @@ details[open] > summary::after{transform:translateY(2px) rotate(225deg)}
     grid-column:1/-1; grid-row:2; justify-content:space-between;
   }
   .wrap:not([data-training],[data-chase]) .scorebox{width:100%; gap:6px}
+}
+
+@media (width < 620px){
+  .wrap:not([data-training],[data-chase]){--battle-minimap-height:88px}
   .wrap:not([data-training],[data-chase]) .hq-controls{grid-auto-flow:row}
   .wrap:not([data-training],[data-chase]) .side{--battle-drawer-height:64dvh}
   .wrap[data-command-open]:not([data-training],[data-chase]) .battle-dock,
@@ -330,6 +351,19 @@ details[open] > summary::after{transform:translateY(2px) rotate(225deg)}
   .score-side span:first-child{font-size:10px}
   .tgt{font-size:9px}
   .battle-clock,.battle-round{min-width:30px; padding-left:4px}
+}
+
+@media (any-pointer:coarse) and (max-width:440px){
+  .wrap:not([data-training],[data-chase]){--battle-header-height:104px}
+  .wrap:not([data-training],[data-chase]) .top{grid-template-rows:44px 42px}
+  .wrap:not([data-training],[data-chase]) .top .brand b{display:none}
+  .wrap:not([data-training],[data-chase]) .battle-status{padding-inline:4px; gap:4px}
+  .wrap:not([data-training],[data-chase]) .scorebox{gap:3px}
+  .wrap:not([data-training],[data-chase]) .score-side{
+    grid-template: auto auto 3px / minmax(0,1fr); gap:2px; text-align:center;
+  }
+  .wrap:not([data-training],[data-chase]) .score-side span:first-child,
+  .wrap:not([data-training],[data-chase]) .score-side b{grid-area:auto; text-align:center}
 }
 
 @media (pointer:coarse), (any-pointer:coarse) and (max-width:860px){
@@ -411,6 +445,203 @@ details[open] > summary::after{transform:translateY(2px) rotate(225deg)}
 .battle-info-tabs{display:flex; gap:6px; margin:8px 0}
 .battle-info-tabs button[aria-pressed="true"]{border-color:#867046; color:var(--gold); background:#30291c}
 #battle-info .service-items, #battle-info #squad{max-height:none; overflow:visible}
+#map-command-dialog{
+  position:fixed; inset:var(--battle-top) var(--battle-right) var(--battle-bottom) var(--battle-left);
+  width:min(940px,calc(100% - var(--battle-left) - var(--battle-right)));
+  height:min(900px,calc(100dvh - var(--battle-top) - var(--battle-bottom)));
+  max-width:none; max-height:none; margin:auto; padding:10px; overflow:hidden;
+  color:var(--ink); background:#111913; border:1px solid #696449; border-radius:12px;
+  box-shadow:0 10px 40px #000b;
+}
+#map-command-dialog[open]{display:grid; grid-template-rows:auto minmax(0,1fr); gap:8px}
+#map-command-dialog::backdrop{background:#070a08cd}
+.map-command-header,.map-command-tools,.map-command-formation-heading{display:flex; align-items:center; justify-content:space-between; gap:6px}
+.map-command-header{padding:0 2px; border-bottom:1px solid var(--line)}
+.map-command-header h2{margin:0; font-size:17px; color:var(--gold)}
+#map-command-close{min-height:44px; min-width:50px; border:0; border-radius:6px; background:transparent; cursor:pointer}
+#map-command-interface:not([hidden]){
+  display:grid; grid-template-columns:minmax(0,1fr) minmax(90px,27%);
+  grid-template-areas:"flags flags" "map roster" "status status"; grid-template-rows:auto minmax(0,1fr) auto;
+  gap:8px; min-height:0; min-width:0;
+  user-select:none; -webkit-user-select:none; pointer-events:auto;
+}
+.map-command-controls,.map-command-control-panels{display:contents}
+#map-command-interface h3{margin:0; color:#e5d6ad; font-size:12px; font-weight:700}
+.map-command-toolbar{grid-area:flags; display:grid; gap:4px}
+#map-command-delegate{min-height:36px; padding:3px 8px; touch-action:manipulation}
+#map-command-delegate[aria-pressed="true"]{color:#b3dfc0; border-color:#497057; background:#1b2e23}
+.map-command-flags{
+  display:grid; grid-template-columns:repeat(auto-fill, minmax(70px, 1fr)); gap:4px;
+}
+.map-command-flag{
+  display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:center; gap:3px;
+  min-width:0; min-height:44px; padding:3px 4px; border:1px solid var(--line2); border-radius:6px;
+  background:#1c271f; color:var(--ink); font-size:11px; font-weight:650; line-height:1.15;
+  cursor:grab; touch-action:none;
+}
+.map-command-flag:active{cursor:grabbing}
+.map-command-flag[aria-pressed="true"]{border-color:var(--gold); background:#3b3321}
+.map-command-flag:disabled{opacity:.46; cursor:default}
+.map-command-flag > span:not(.map-command-banner){white-space:nowrap}
+.map-command-flag small{color:#c5cdbf; font:600 10px ui-monospace,monospace}
+.map-command-banner{
+  display:grid; place-items:center; width:17px; height:22px; padding-bottom:3px;
+  background:var(--flag-color); color:#181810; font-size:12px; font-weight:800;
+  clip-path:polygon(0 0,100% 0,100% 100%,50% 81%,0 100%); pointer-events:none;
+}
+.map-command-banner img{width:14px; height:14px}
+.map-command-formation{
+  grid-area:roster;
+  display:grid; grid-template-rows:auto minmax(0,1fr); gap:6px; min-width:0; min-height:0;
+  padding:6px; border:1px solid var(--line); border-radius:8px; background:#0b120e;
+}
+.map-command-formation-heading{flex-wrap:wrap; gap:4px 6px}
+.map-command-formation-heading span{color:var(--dim); font-size:10px}
+.map-command-viewport{
+  grid-area:map; display:grid; place-items:start center; min-height:0; min-width:0;
+  container-type:size; background:#0b120e; border-radius:8px;
+}
+#map-command-drop{
+  position:relative; width:min(100cqw,calc(100cqh * var(--map-aspect,1)));
+  aspect-ratio:var(--map-aspect,1); background:#1b2419; border-radius:inherit; outline:1px solid #8d8063;
+  outline-offset:-1px;
+  touch-action:none; cursor:crosshair;
+}
+#map-command-drop[data-armed]{outline-color:#b99b65}
+#map-command-drop[data-drop-hover]{outline:2px solid var(--gold)}
+#map-command-map,#map-command-objectives{position:absolute; inset:0; width:100%; height:100%}
+#map-command-map{display:block; pointer-events:none; border-radius:inherit}
+.map-command-objective{
+  position:absolute; display:grid; justify-items:center; width:32px; height:32px; place-content:center;
+  transform:translate(-50%,-50%); z-index:1; padding:0; border:0; border-radius:50%;
+  color:#fff3d6; background:transparent; cursor:inherit; --objective-color:#e5cf93;
+}
+.map-command-objective[data-side="p"]{--objective-color:#81c6ff}
+.map-command-objective[data-side="e"]{--objective-color:#ff826d}
+.map-command-objective i{
+  width:9px; height:9px; rotate:45deg; border:1px solid #141a16;
+  background:var(--objective-color); box-shadow:0 0 0 1px #111a;
+}
+.map-command-objective span{
+  position:absolute; left:50%; top:calc(50% + 6px); transform:translateX(-50%);
+  min-width:max-content; padding:1px 3px; border-radius:3px; background:#101712ea;
+  font-size:10px; line-height:1.2; pointer-events:none;
+}
+.map-command-objective[data-align="left"] span{left:0; transform:none}
+.map-command-objective[data-align="right"] span{left:auto; right:0; transform:none}
+.map-command-objective:is(:focus-visible,:hover,[data-drop-hover]){z-index:2}
+.map-command-objective:is(:focus-visible,:hover,[data-drop-hover]) i{box-shadow:0 0 0 2px #ffdf93}
+#map-command-objectives[data-dense] .map-command-objective:not(:focus-visible,:hover,[data-drop-hover]) span{display:none}
+#map-command-roster{display:grid; align-content:start; gap:5px; overflow:auto; overscroll-behavior:contain}
+.map-command-group{display:grid; gap:4px; padding:4px; border:1px solid var(--line); border-radius:5px; background:#18211b}
+.map-command-group[data-empty]{min-height:32px; border-style:dashed}
+.map-command-group[data-empty] .map-command-members{display:none}
+.map-command-group[data-drop-hover]{border-color:var(--gold); background:#383120}
+.map-command-group-title{display:flex; justify-content:space-between; align-items:center; gap:3px; color:var(--flag-color); font-size:11px}
+.map-command-group-title span{color:var(--dim); font-size:10px; white-space:nowrap}
+.map-command-members{display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:2px}
+.map-command-member{
+  position:relative; display:grid; place-items:center; min-width:0; max-width:36px; aspect-ratio:1;
+  border:1px solid color-mix(in srgb,var(--flag-color),#111913 34%); border-radius:3px;
+  background:color-mix(in srgb,var(--flag-color),#435043 28%);
+  cursor:grab; touch-action:none;
+}
+.map-command-member[data-dragging]{opacity:.45; cursor:grabbing}
+.map-command-member img{width:85%; height:85%; pointer-events:none}
+.map-command-member i{position:absolute; bottom:0; left:0; height:2px; background:#aeffb3; box-shadow:0 0 1px #000}
+.map-command-member[data-dead]{filter:grayscale(1); opacity:.42}
+.map-command-member[data-recipient]{outline:1px solid #ffdf93; z-index:1}
+.map-command-feedback{grid-area:status; display:grid; gap:4px; font-size:12px; line-height:1.3}
+.map-command-feedback p{margin:0}
+.map-command-hint{color:var(--gold)}
+.map-command-hint-vertical{display:none}
+#map-command-status{color:#ded2b6}
+#map-command-status:empty{display:none}
+#map-command-status[data-error]{color:#ffac93}
+#map-command-drag-flag{
+  position:fixed; z-index:2; transform:translate(-50%, calc(-100% - 12px)); pointer-events:none;
+  display:flex; align-items:center; gap:4px;
+  padding:5px 8px; border:1px solid var(--flag-color); border-radius:4px;
+  background:#131b15; color:var(--flag-color); font-size:12px; font-weight:700;
+  box-shadow:0 3px 8px #0009; white-space:nowrap;
+}
+#map-command-drag-flag > img{width:18px; height:18px; padding:2px; border-radius:3px; background:var(--flag-color)}
+@media (orientation:portrait) and (max-width:460px){
+  #map-command-dialog{padding:7px}
+  #map-command-dialog[open],#map-command-interface:not([hidden]){gap:6px}
+  #map-command-interface:not(.map-command-tall,[hidden]){
+    grid-template-columns:minmax(0,1fr); grid-template-areas:"flags" "map" "roster" "status";
+    grid-template-rows:auto minmax(0,1fr) auto auto;
+  }
+  #map-command-interface:not(.map-command-tall) .map-command-hint-horizontal{display:none}
+  #map-command-interface:not(.map-command-tall) .map-command-hint-vertical{display:inline}
+  .map-command-viewport{place-items:center}
+  #map-command-interface:not(.map-command-tall) .map-command-formation{max-height:clamp(65px,17dvh,133px)}
+  .map-command-formation{padding:5px; gap:4px}
+  #map-command-interface:not(.map-command-tall) #map-command-roster{grid-template-columns:repeat(auto-fit,minmax(116px,1fr))}
+  .map-command-member{max-width:25px}
+  .map-command-flags{grid-template-columns:repeat(auto-fill,minmax(50px,1fr))}
+  .map-command-flag{grid-template-columns:1fr 1fr; gap:1px; min-height:40px; padding:2px}
+  .map-command-flag .map-command-banner{width:15px; height:19px; justify-self:end}
+  .map-command-flag > span:not(.map-command-banner){grid-column:1/-1; grid-row:2}
+  .map-command-flag small{justify-self:start; padding-left:3px}
+  #map-command-delegate{min-height:32px}
+}
+@media (orientation:landscape){
+  :is(#map-command-dialog,#training[data-map-command]){
+    --map-command-map-width:calc(100dvh * var(--map-aspect,1.333));
+    --map-command-available-width:calc(100vw - env(safe-area-inset-left,0px) - env(safe-area-inset-right,0px));
+    --map-command-sidebar-min:min(136px,24vw);
+    --map-command-sidebar:clamp(var(--map-command-sidebar-min),min(34vw,calc(var(--map-command-available-width) - var(--map-command-map-width))),360px);
+  }
+  :is(#map-command-dialog,#training[data-map-command]):has(.map-command-tall){
+    --map-command-sidebar:clamp(180px,42vw,420px);
+  }
+  #training[data-map-command]{--map-command-sidebar-min:min(184px,32vw)}
+  #map-command-dialog{
+    inset:0; width:100%; height:100dvh; margin:0; padding:0;
+    border:0; border-radius:0; box-shadow:none; background:#0b120e;
+  }
+  #map-command-dialog[open]{display:block}
+  #map-command-dialog .map-command-header{
+    position:absolute; z-index:3; inset:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) auto auto;
+    width:var(--map-command-sidebar); height:44px; padding-inline:10px;
+  }
+  #map-command-interface:not([hidden]){
+    height:100%; padding-inline:env(safe-area-inset-left,0px) env(safe-area-inset-right,0px);
+    grid-template-columns:minmax(0,1fr) var(--map-command-sidebar); grid-template-rows:minmax(0,1fr);
+    grid-template-areas:"map controls"; gap:0;
+  }
+  .map-command-viewport{place-items:center; border-radius:0}
+  /* 横屏高度固定。较窄的横屏可压缩地图宽度，给右侧留出操作空间。 */
+  #map-command-drop{height:100cqh; aspect-ratio:auto}
+  .map-command-controls{
+    grid-area:controls; display:grid; grid-template-rows:minmax(0,1fr) auto; gap:8px; min-height:0; min-width:0;
+    position:relative; z-index:2; padding:8px 9px max(8px,env(safe-area-inset-bottom,0px));
+    border-left:1px solid var(--line); background:#111913;
+  }
+  #map-command-dialog .map-command-controls{padding-top:calc(52px + env(safe-area-inset-top,0px))}
+  .map-command-control-panels{
+    display:grid; align-content:start; gap:8px; min-height:0; padding-right:8px;
+    overflow:auto; overscroll-behavior:contain; scrollbar-width:thin;
+  }
+  .map-command-toolbar,.map-command-formation,.map-command-feedback{grid-area:auto}
+  .map-command-formation{grid-template-rows:auto auto}
+  #map-command-roster{overflow:visible}
+  .map-command-tall #map-command-roster{grid-template-columns:repeat(auto-fit,minmax(130px,1fr))}
+  .map-command-flags{grid-template-columns:repeat(auto-fill,minmax(65px,1fr))}
+  #map-command-squad-flags{grid-template-columns:repeat(auto-fill,minmax(51px,1fr))}
+  .map-command-flag{padding-inline:3px; min-height:38px}
+  .map-command-flag .map-command-banner{width:14px; height:20px}
+  #map-command-squad-flags .map-command-flag{font-size:10px; gap:2px}
+  #map-command-class-flags .map-command-flag{display:flex; flex-wrap:wrap; justify-content:center; gap:1px 3px}
+  #map-command-delegate{min-height:30px}
+  #map-command-dialog .map-command-controls{container-type:inline-size}
+  @container (max-width:160px){
+    #map-command-class-flags{grid-template-columns:repeat(2,minmax(0,1fr))}
+    #map-command-class-flags .map-command-flag{font-size:10px}
+  }
+}
 #ops-status{color:var(--dim); font-size:13px; margin:12px 0 0}
 #ops-status:empty{display:none}
 #ops-json{
@@ -599,6 +830,40 @@ details[open] > summary::after{transform:translateY(2px) rotate(225deg)}
   }
   #training[data-screen="commander"] #training-goal{grid-column:1; grid-row:3}
   #training-command-panels:not([hidden]){grid-column:1; grid-row:4}
+}
+
+#training[data-map-command][data-screen="commander"]{
+  grid-template-columns:minmax(0,1fr); grid-template-rows:44px auto minmax(0,1fr);
+  background:#111913;
+}
+#training[data-map-command][data-screen="commander"] #training-goal{grid-column:1; grid-row:2}
+#training[data-map-command] #training-command-panels:not([hidden]){
+  grid-column:1; grid-row:3; display:grid; grid-template-rows:minmax(0,1fr); overflow:visible;
+}
+#training[data-map-command] .map-command-flag[data-lesson-flag]{outline:2px solid var(--gold); outline-offset:-1px}
+
+@media (orientation:landscape){
+  #training[data-map-command][data-screen="commander"]{
+    grid-template-columns:minmax(0,1fr) var(--map-command-sidebar);
+    grid-template-rows:auto auto minmax(0,1fr) auto; gap:0; overflow:hidden;
+    padding:0 env(safe-area-inset-right,0px) 0 env(safe-area-inset-left,0px);
+  }
+  #training[data-map-command] :is(#training-command-panels,#map-command-interface):not([hidden]),
+  #training[data-map-command] .map-command-controls{display:contents}
+  #training[data-map-command] .map-command-viewport{grid-column:1; grid-row:1/-1}
+  #training[data-map-command] :is(.training-bar,#training-goal,.map-command-control-panels,.map-command-feedback){
+    grid-column:2;
+  }
+  #training[data-map-command] .training-bar{
+    grid-row:1; min-height:48px; padding:env(safe-area-inset-top,0px) 6px 0; justify-content:flex-end;
+  }
+  #training[data-map-command] .training-bar .brand{position:absolute; top:0; right:100%; width:1px; height:1px; overflow:hidden; clip-path:inset(50%)}
+  #training[data-map-command] #training-goal{
+    grid-row:2; margin:0 6px 6px; padding:5px 6px; gap:3px 4px; box-shadow:none;
+  }
+  #training[data-map-command] .map-command-control-panels{grid-row:3; margin-left:6px; position:relative; z-index:2}
+  #training[data-map-command] .map-command-feedback{grid-row:4; margin:6px 8px max(6px,env(safe-area-inset-bottom,0px))}
+  #training[data-map-command] #training-copy{font-size:11px; line-height:1.3}
 }
 
 @media (pointer:coarse), (any-pointer:coarse) and (max-width:860px){

@@ -41,6 +41,7 @@ var raidSelected = new Set();
 var raidMenuState = null;
 var trainingCommandState;
 var touchPlay;
+var mapCommand;
 var RAID_VERBS = [
   { v: 'assault', label: '突击' }, { v: 'defend', label: '防守' },
   { v: 'steal', label: '偷点' }, { v: 'support', label: '支援' },
@@ -402,10 +403,14 @@ Engine.start = function () {
 
     if (training?.active) {
       training.render(ts, raw, stepSimulation);
+      mapCommand.render(ts);
       characterControls?.refresh();
       if (refreshUi && training.commanderExercise) {
-        refreshDelegateToggle();
-        refreshCommander();
+        if (training.commanderExercise.useMap) mapCommand.refresh();
+        else {
+          refreshDelegateToggle();
+          refreshCommander();
+        }
       }
       return;
     }
@@ -421,8 +426,9 @@ Engine.start = function () {
     if (window.V3) V3.render(ts, raw, Sim, mode, {
       allowIdleFollow: phase === 'fight' && this.speed > 0 && $('prep').hidden,
     });
+    mapCommand.render(ts);
     characterControls?.refresh();
-    if (refreshUi) { refreshTop(); refreshSide(); }
+    if (refreshUi) { refreshTop(); refreshSide(); mapCommand.refresh(); }
   };
   this.raf = requestAnimationFrame(tick);
 };
@@ -642,9 +648,9 @@ function refreshFollowState() {
   const restoreFocus = id === null && (document.activeElement === release || document.activeElement === perspective);
   release.hidden = perspective.hidden = id === null;
   perspective.setAttribute('aria-pressed', String(isChaseView));
-  const hideCameraPan = !window.V3 || Boolean(window.FXDEMO) || isChaseView;
-  $('camera-pan').hidden = hideCameraPan;
-  $('camera-rotate').hidden = hideCameraPan || !touchPlay?.matches;
+  const hideOrbitControls = !window.V3 || Boolean(window.FXDEMO) || isChaseView;
+  $('camera-pan').hidden = $('camera-zoom').hidden = hideOrbitControls;
+  $('camera-rotate').hidden = hideOrbitControls || !touchPlay?.matches;
   $('camera-auto-status').hidden = !window.V3?.battleCamera.isAutoFollowView;
   $('orbit-viewhint').hidden = isChaseView;
   $('chase-viewhint').hidden = !isChaseView;
@@ -699,6 +705,16 @@ function recordTrainingCommand(sim, action) {
 
 function showTrainingCommands(visible) {
   closeRaidMenu();
+  if (visible && training.commanderExercise.useMap) {
+    const { sim, mode } = training.commanderExercise;
+    mapCommand.show($('training-command-panels'), sim, mode);
+    return;
+  }
+  if (!visible && mapCommand.root.parentElement === $('training-command-panels')) {
+    mapCommand.hide();
+    $('map-command-dialog').append(mapCommand.root);
+    return;
+  }
   const panels = [$('player-command-panel'), $('raid-panel'), $('commander-panel')];
   const input = $('pc-input'), raidBody = $('raid-body'), toggle = $('raid-toggle');
   const callouts = $('pc-callouts'), reports = $('commander-panel');
@@ -772,7 +788,7 @@ function buildRaidFrame(force, sim = commandSimulation()) {
   const host = $('raid-grid');
   if (!host || !sim?.raidFor) return;
   const st = sim.raidFor('p');
-  const orderSig = sim.raidOrders.p.map(o => o && sim.t < o.until ? o.verb + '@' + o.node : '').join('|');
+  const orderSig = sim.raidOrders.p.map(o => o && sim.t < o.until ? o.orderId : '').join('|');
   const soloSig = Object.keys(sim.raidUnitOrders.p).map(id =>
     id + ':' + sim.raidUnitOrders.p[id].orderId).join(',');
   const sig = JSON.stringify(st.squads) + '|' + orderSig + '|' + soloSig;
@@ -1317,18 +1333,21 @@ function bindPlayerCommand() {
     send(b.dataset.cmd);
   });
   bindPlayerCmdPad(send);
-  $('pc-delegate').addEventListener('click', () => {
-    const sim = commandInputSimulation();
-    if (!sim?.supportsPlayerCommand) return;
-    sim.setDelegate(!sim.delegate);
-    delegatePref = sim.delegate;   // 记住偏好：新一场战斗备战期保持这个开关状态
-    recordTrainingCommand(sim, { channel: 'delegate' });
-    refreshDelegateToggle(sim);
-  });
+  $('pc-delegate').addEventListener('click', () => togglePlayerDelegate(commandInputSimulation()));
+}
+
+function togglePlayerDelegate(sim) {
+  if (!sim?.supportsPlayerCommand) return;
+  sim.setDelegate(!sim.delegate);
+  delegatePref = sim.delegate;
+  recordTrainingCommand(sim, { channel: 'delegate' });
+  if (mapCommand.sim) mapCommand.refresh();
+  else refreshDelegateToggle(sim);
 }
 
 function refreshPlayerCommandPanel(sim = commandSimulation()) {
   $('player-command-panel').hidden = !sim?.supportsPlayerCommand;
+  if (!training?.active) refreshBattleCommandTrigger();
   if (!sim?.supportsPlayerCommand) return;
   refreshDelegateToggle(sim);
   refreshPlayerCmd(sim);
@@ -1440,6 +1459,13 @@ function closeBattleInfo() {
 }
 
 function closeBattleCommands(restoreFocus = false) {
+  const dialog = $('map-command-dialog');
+  if (dialog.open) {
+    mapCommand.hide();
+    dialog.close();
+    $('battle-command-open').setAttribute('aria-expanded', 'false');
+    if (restoreFocus) $('battle-command-open').focus({ preventScroll: true });
+  }
   if (!battleWrap.hasAttribute('data-command-open')) return;
   closeRaidMenu();
   battleWrap.removeAttribute('data-command-open');
@@ -1450,10 +1476,20 @@ function closeBattleCommands(restoreFocus = false) {
   if (restoreFocus) trigger.focus({ preventScroll: true });
 }
 
+function refreshBattleCommandTrigger() {
+  const trigger = $('battle-command-open');
+  const touch = touchPlay.matches;
+  trigger.hidden = touch && !Sim?.supportsPlayerCommand;
+  trigger.setAttribute('aria-controls', touch ? 'map-command-dialog' : 'battle-sidebar');
+  if (touch) trigger.setAttribute('aria-haspopup', 'dialog');
+  else trigger.removeAttribute('aria-haspopup');
+}
+
 function bindBattleCommands() {
   const trigger = $('battle-command-open');
   const close = $('battle-command-close');
   const sidebar = $('battle-sidebar');
+  const dialog = $('map-command-dialog');
   const viewport = window.visualViewport;
   const alignDrawer = () => {
     if (!viewport || !battleWrap.hasAttribute('data-command-open')) return;
@@ -1463,7 +1499,15 @@ function bindBattleCommands() {
   };
   trigger.addEventListener('click', () => {
     V3.battleCamera.clearInput();
+    characterControls.clearInput();
     $('speed-menu').open = false;
+    if (touchPlay.matches) {
+      if (!Sim?.supportsPlayerCommand || dialog.open) return;
+      dialog.showModal();
+      mapCommand.show(dialog, Sim, mode);
+      trigger.setAttribute('aria-expanded', 'true');
+      return;
+    }
     battleWrap.setAttribute('data-command-open', '');
     trigger.setAttribute('aria-expanded', 'true');
     alignDrawer();
@@ -1471,6 +1515,15 @@ function bindBattleCommands() {
     close.focus({ preventScroll: true });
   });
   close.addEventListener('click', () => closeBattleCommands(true));
+  $('map-command-close').addEventListener('click', () => closeBattleCommands(true));
+  dialog.addEventListener('cancel', event => {
+    event.preventDefault();
+    if (!mapCommand.cancel()) closeBattleCommands(true);
+  });
+  touchPlay.addEventListener('change', () => {
+    closeBattleCommands(true);
+    refreshBattleCommandTrigger();
+  });
   viewport?.addEventListener('scroll', alignDrawer);
   viewport?.addEventListener('resize', () => {
     alignDrawer();
@@ -1545,6 +1598,8 @@ function bind() {
   });
   $('camera-overview').addEventListener('click', () => window.V3?.overview());
   $('camera-home').addEventListener('click', () => window.V3?.showStartingView());
+  $('camera-zoom-in').addEventListener('click', () => V3.battleCamera.zoomTactical(0.8));
+  $('camera-zoom-out').addEventListener('click', () => V3.battleCamera.zoomTactical(1.25));
   V3.battleCamera.bindRotationPad($('camera-rotate'));
   $('camera-perspective').addEventListener('click', () => window.V3?.toggleChaseView());
   $('camera-release').addEventListener('click', () => window.V3?.followUnit(null));
@@ -1641,7 +1696,7 @@ function bind() {
 
   window.addEventListener('keydown', (e) => {
     if (e.code !== 'Space' && e.key !== ' ') return;
-    if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || $('battle-info').open || $('ops-dialog').open || !$('lineup-modal').classList.contains('hidden')) return;
+    if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || $('map-command-dialog').open || $('battle-info').open || $('ops-dialog').open || !$('lineup-modal').classList.contains('hidden')) return;
     if (characterControls?.handleSpace(e)) return;
     if (training?.active || !Sim) return;
     if (e.target.closest?.('button, select, summary, input, textarea, [contenteditable]') || phase === 'over') return;
@@ -1740,15 +1795,19 @@ window.addEventListener('DOMContentLoaded', async () => {
     ({ assignBattleModelGenders } = await import('./js/unit-forms.js'));
     const { CharacterControls } = await import('./js/character-controls.js');
     const { Training } = await import('./js/training.js');
+    const { MapCommand } = await import('./js/map-command.js');
     const { bindBattleMusic } = await import('./js/battle-music.js');
     V3.init($('stage3d'), $('camera-pan'), $('battle-minimap'));
     window.V3 = V3;
     characterControls = new CharacterControls(V3, () => training?.active
       ? { sim: training.commanderExercise?.sim, blocked: true }
-      : { sim: Sim, playing: phase === 'fight' && !window.FXDEMO, paused: Engine.speed === 0 }, { allowControl: false });
+      : { sim: Sim, playing: phase === 'fight' && !window.FXDEMO, paused: Engine.speed === 0, blocked: $('map-command-dialog').open }, { allowControl: false });
+    mapCommand = new MapCommand($('map-command-interface'), () => Boolean(commandInputSimulation()?.supportsPlayerCommand),
+      (sim, selection, result) => recordTrainingCommand(sim, { channel: `map-${selection.kind}`, selection, result }),
+      togglePlayerDelegate, cls => RAID_CLASS_COLORS[cls] || CLASSES[cls].color);
     training = new Training($('training'), V3, arathiMode, closeTraining, {
       show: showTrainingCommands,
-      dismissMenu: () => closeRaidMenu(true),
+      dismissMenu: () => mapCommand.cancel() || closeRaidMenu(true),
     });
     touchPlay = V3.battleCamera.touchPlay;
     touchPlay.addEventListener('change', refreshFollowState);

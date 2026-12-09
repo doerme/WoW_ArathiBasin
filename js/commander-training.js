@@ -5,7 +5,7 @@ const TRAINING_SQUADS = [
 const RECEIVE_SECONDS = 6;
 const FIRST_ORDER = '2队 防守 马厩';
 
-export function setupCommanderTraining(sim) {
+export function setupCommanderTraining(sim, useMap = false) {
   for (const cls of TRAINING_SQUADS.flat()) sim.add('p', CLASSES[cls].role, 'steady', null, cls);
   sim.cmdThinkT.p = 0;
   /* 教学沙盘跳过开局编组（编队先行只在实战生效）：训练脚本的队令步骤
@@ -20,7 +20,14 @@ export function setupCommanderTraining(sim) {
   const isOrder = (order, verb, node) => order?.verb === verb && order.node === node;
   let squadOrder, personalOrder, memberId, pending;
   let running = false;
-  const steps = [
+  const steps = useMap ? [
+    { title: '拖动队伍旗', channel: 'map-squad', focus: '[data-kind="squad"][data-key="1"]',
+      hint: '把「2队」的旗拖到地图上的「马厩」。',
+      accepts: (action, order) => action.selection.id === 1 && order?.node === stable },
+    { title: '拖动职业旗', channel: 'map-class', focus: '[data-kind="class"][data-key="盗贼"]',
+      hint: '把「盗贼」的旗拖到「农场」。职业旗会调动团队中该职业的所有存活队员。',
+      accepts: (action, order) => action.selection.id === '盗贼' && order?.node === farm },
+  ] : [
     { title: '托管开启时下令', focus: '#pc-send', channel: 'text', prompt: FIRST_ORDER,
       hint: `保持托管开启，点「下达」发送「${FIRST_ORDER}」。AI 继续调度其余部队。`,
       accepts: (_action, order) => {
@@ -36,21 +43,17 @@ export function setupCommanderTraining(sim) {
       accepts: (_action, order) => isOrder(order, 'steal', farm) },
     { title: '给整队下令', focus: '.raid-grp[data-g="0"]', channel: 'squad',
       keyboard: '右键 1 队标题，选择「突击」和「铁匠铺」。',
-      touch: '点 1 队标题，选择「突击」和「铁匠铺」。',
       accepts: (action, order) => action.squad === 0 && isOrder(order, 'assault', smithy),
       received: ({ order }) => { squadOrder = order; } },
     { title: '用个人令覆盖队伍令', channel: 'unit',
       keyboard: '查看 1 队的指令标签。右键其中一位队员的头像，选择「防守」和「马厩」。',
-      touch: '查看 1 队的指令标签。点其中一位队员的头像，选择「防守」和「马厩」。',
       accepts: (action, order) => sim.raidFor('p').where[action.unitId] === 0 && isOrder(order, 'defend', stable),
       received: ({ action, order }) => { memberId = action.unitId; personalOrder = order; } },
     { title: '撤销个人令', channel: 'cancel-unit',
       keyboard: '右键带「单」标记的队员，选择「取消个人指令」，让他回到原队伍令。',
-      touch: '点带「单」标记的队员，选择「取消个人指令」，让他回到原队伍令。',
       accepts: action => action.unitId === memberId && action.result.follow && sim.unitById(memberId)?.order === squadOrder },
     { title: '撤销整队令', channel: 'cancel-squad',
       keyboard: '查看已跟随原队伍令的回执。右键 1 队标题，选择「取消队伍指令」。',
-      touch: '查看已跟随原队伍令的回执。点 1 队标题，选择「取消队伍指令」。',
       accepts: action => action.squad === 0 && !sim.raidOrderOf('p', 0) && squadOrder?.status === 'done' },
   ];
   const squadStep = steps.findIndex(step => step.channel === 'squad');
@@ -62,7 +65,7 @@ export function setupCommanderTraining(sim) {
     record(exercise, action) {
       if (!exercise.step) return;
       if (action.result?.ok === false) {
-        if (!pending) this.message = '请查看「玩家指挥」中的回执，再按提示重试。';
+        if (!pending) this.message = useMap ? '请查看地图下方的回执，再按提示重试。' : '请查看「玩家指挥」中的回执，再按提示重试。';
         return;
       }
       if (action.result?.order || action.result?.calls?.some(call => call.order)) running = true;
@@ -70,7 +73,7 @@ export function setupCommanderTraining(sim) {
         ? action.result.calls.find(call => call.ok && isOrder(call.order, 'steal', farm))?.order
         : action.result?.order;
       if (action.channel !== exercise.step.channel || !exercise.step.accepts(action, order)) {
-        if (!pending) this.message = exercise.stepIndex === 0 && !sim.delegate
+        if (!pending) this.message = useMap ? '请按当前步骤拖动对应的旗。' : exercise.stepIndex === 0 && !sim.delegate
           ? '请开启指挥托管，再按提示下达文字指令。' : '请按当前步骤操作，实际回执见「玩家指挥」。';
         return;
       }
@@ -107,7 +110,7 @@ export function setupCommanderTraining(sim) {
         }
       }
 
-      if (exercise.stepIndex > squadStep && (squadOrder?.status !== 'active'
+      if (squadStep >= 0 && exercise.stepIndex > squadStep && (squadOrder?.status !== 'active'
           || sim.raidOrderOf('p', 0)?.orderId !== squadOrder.id)) {
         exercise.stepIndex = squadStep;
         pending = null;

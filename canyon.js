@@ -33,7 +33,7 @@ const Canyon = {
   teamNames: { p: '联盟', e: '部落' },
   orderNames: {
     guard: '守旗', intercept: '中场拦截', attack: '进攻夺旗', escort: '护送旗手',
-    pursue: '追击旗手', recover: '回收己旗', return: '扛旗回营', wait: '持旗待交',
+    pursue: '追击旗手', recover: '回收己旗', return: '扛旗回营', wait: '持旗待交', move: '前往',
   },
   bases: { p: headquarters.p.flag, e: headquarters.e.flag },
   spawns: { p: headquarters.p.grave, e: headquarters.e.grave },
@@ -339,6 +339,8 @@ const Canyon = {
   commandOverride(sim, unit) {
     if (!sim.orderActive || !sim.orderActive(unit)) return null;
     if (enemyFlagOf(sim, unit)) return null;
+    const ground = sim.moveOrderPoint(unit);
+    if (ground) return { kind: 'move', point: ground };
     const side = unit.side;
     const ef = sim.flags[this.other(side)], hf = sim.flags[side];
     const base = this.bases[side];
@@ -599,6 +601,7 @@ export function createCanyonRules(profile) {
       return unit.canyonOrder !== 'guard' || !goal || (onSameFloor(goal, target) && distance(goal, target) <= guardRadius);
     },
     canMountAt,
+    canWalkToGround(from, to) { return onSameFloor(from, to) && canWalk(from, to); },
     allocate() { Canyon.allocate(this); },
     objectiveTaskText(unit) { return Canyon.orderNames[unit.canyonOrder] || '就位'; },
 
@@ -651,8 +654,10 @@ export function createCanyonRules(profile) {
         }
       }
       if (target) return this.fightUnit(unit, target, dt);
-      if (onSameFloor(unit, order.point) && distance(unit, order.point) < 0.65) {
+      const atGround = order.kind === 'move' && this.groundOrderReached(unit, order.point);
+      if (atGround || (onSameFloor(unit, order.point) && distance(unit, order.point) < 0.65)) {
         unit.state = 'hold';
+        if (atGround) return;
         /* 待命支援：岗位没敌人时不空站发呆 —— 治疗走向受伤队友，
            其余职业增援 520 码内的友军交火（到场即由接战逻辑接管）。 */
         const assist = Canyon.supportPoint(this, unit, order);
@@ -849,10 +854,10 @@ export function createCanyonRules(profile) {
       const mid = midfield[0];
       const base = Canyon.bases.p;
       return [
-        { id: 'ef', name: '敌旗', x: ef.x, y: ef.y, r: 30 },
-        { id: 'hf', name: '己旗', x: hf.x, y: hf.y, r: 30 },
-        { id: 'mid', name: '中场', x: mid.x, y: mid.y, r: 60 },
-        { id: 'base', name: '旗座', x: base.x, y: base.y, r: 44 },
+        { id: 'ef', name: '敌旗', x: ef.x, y: ef.y, floor: ef.floor, r: 30 },
+        { id: 'hf', name: '己旗', x: hf.x, y: hf.y, floor: hf.floor, r: 30 },
+        { id: 'mid', name: '中场', x: mid.x, y: mid.y, floor: mid.floor, r: 60 },
+        { id: 'base', name: '旗座', x: base.x, y: base.y, floor: base.floor, r: 44 },
       ];
     },
 

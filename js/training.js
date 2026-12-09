@@ -11,12 +11,12 @@ function readProgress(win) {
   }
 }
 
-export function createCommanderExercise(mode) {
+export function createCommanderExercise(mode, useMap = false) {
   const sim = mode.createSimulation();
   sim.reset({ time: Infinity, commanderMode: 1, target: Infinity, lineMode: 1 });
   sim.openStartGates?.();
   return {
-    mode, sim, ...setupCommanderTraining(sim), stepIndex: 0,
+    mode, sim, useMap, ...setupCommanderTraining(sim, useMap), stepIndex: 0,
     get step() { return this.steps[this.stepIndex]; },
   };
 }
@@ -61,7 +61,9 @@ export class Training {
       this.save();
       this.exit();
     });
-    this.touch.addEventListener('change', () => this.updateGoal());
+    this.touch.addEventListener('change', () => {
+      if (this.active && this.commanderExercise) this.showMenu();
+    });
     win.visualViewport?.addEventListener('resize', () => {
       if (!this.commanderExercise) return;
       this.sizeCommandScreen();
@@ -127,6 +129,7 @@ export class Training {
   close() {
     this.commanderExercise = null;
     this.showCommandPanels(false);
+    this.root.removeAttribute('data-map-command');
     this.root.hidden = true;
     this.view.container.inert = false;
   }
@@ -139,6 +142,7 @@ export class Training {
   showMenu(message = '') {
     this.commanderExercise = null;
     this.showCommandPanels(false);
+    this.root.removeAttribute('data-map-command');
     this.root.dataset.screen = 'menu';
     this.root.scrollTop = 0;
     this.menu.hidden = false;
@@ -153,17 +157,20 @@ export class Training {
 
   start() {
     try {
-      const exercise = createCommanderExercise(this.mode);
+      const exercise = createCommanderExercise(this.mode, this.touch.matches);
       this.showCommandPanels(false);
       this.commanderExercise = exercise;
       this.root.dataset.screen = 'commander';
+      this.root.toggleAttribute('data-map-command', exercise.useMap);
       this.root.scrollTop = 0;
       this.menu.hidden = true;
       this.goal.hidden = this.lessonsButton.hidden = false;
       this.heading.textContent = '战场指挥';
-      this.view.container.inert = false;
-      this.view.showBattle(this.mode, exercise.sim);
-      this.view.focusFriendlyFormation();
+      this.view.container.inert = exercise.useMap;
+      if (!exercise.useMap) {
+        this.view.showBattle(this.mode, exercise.sim);
+        this.view.focusFriendlyFormation();
+      }
       this.showCommandPanels(true);
       this.heading.focus({ preventScroll: true });
       this.updateGoal();
@@ -179,7 +186,7 @@ export class Training {
     const { sim, mode, commander } = exercise;
     const before = sim.t;
     const advanced = commander.update(exercise, dt, stepSimulation);
-    if (sim.t !== before) this.view.trackFriendlyFormation(commander.cameraUnitIds, dt);
+    if (!exercise.useMap && sim.t !== before) this.view.trackFriendlyFormation(commander.cameraUnitIds, dt);
     if (advanced) {
       if (!exercise.step) {
         this.completed = true;
@@ -188,7 +195,7 @@ export class Training {
       }
       this.updateGoal();
     }
-    this.view.render(now, dt, sim, mode, { showCastLabels: false, allowOccludedFreeView: true, avoidObstacles: false });
+    if (!exercise.useMap) this.view.render(now, dt, sim, mode, { showCastLabels: false, allowOccludedFreeView: true, avoidObstacles: false });
     if (this.timer.textContent !== commander.message) this.timer.textContent = commander.message;
     this.timer.hidden = !commander.message;
   }
@@ -199,10 +206,15 @@ export class Training {
     const { step, stepIndex, steps } = exercise;
     this.progress.textContent = step ? `${stepIndex + 1} / ${steps.length} · ${step.title}` : '本项训练完成';
     this.hint.textContent = step
-      ? `${step.hint || (this.touch.matches ? step.touch : step.keyboard)} 镜头海拔保持不变，过高或过低时可手动调整。`
+      ? exercise.useMap ? step.hint : `${step.hint || step.keyboard} 镜头海拔保持不变，过高或过低时可手动调整。`
       : `可返回教程查看胜利指引，也可${this.exitButton.textContent}。`;
     this.retry.textContent = step ? '重试本项' : '重练本项';
     this.commandPanels.toggleAttribute('data-text-command', Boolean(step?.prompt));
+    if (exercise.useMap) {
+      this.commandPanels.querySelector('[data-lesson-flag]')?.removeAttribute('data-lesson-flag');
+      if (step?.focus) this.commandPanels.querySelector(step.focus)?.setAttribute('data-lesson-flag', '');
+      return;
+    }
     if (step?.focus && step.focus !== this.commandFocus) {
       this.commandFocus = step.focus;
       const target = this.commandPanels.querySelector(step.focus);

@@ -375,6 +375,7 @@ function updateSalvage(sim) {
 
   if (sim.armory?.open) return;
   for (const unit of sim.units) {
+    if (sim.moveOrderPoint(unit)) continue;
     let cargo = unit.frostOrder?.salvage;
     const mine = sim.isClassic ? unit.frostOrder?.mine : null;
     const source = cargo || mine;
@@ -825,6 +826,7 @@ export function createFrostpassRules(profile = 'standard') {
     },
 
     canMountAt(unit) { return !unit.floor && !unit.ramp; },
+    canWalkToGround(from, to) { return canWalk(from, to, this.fortGates); },
     sight(x, y, height, tx, ty, targetHeight) { return sight(x, y, height, tx, ty, targetHeight, this.fortGates); },
     canAffect(a, b) {
       return sameLevel(a, b) && combatSight(a, b, elevationAt(a.x, a.y, a) + 12,
@@ -904,8 +906,8 @@ export function createFrostpassRules(profile = 'standard') {
        pickOrderUnits 侧排除，不会被征调，无需此处处理。 */
     commandTask(unit) {
       if (!this.orderActive || !this.orderActive(unit)) { unit.frostCmd = null; return null; }
-      if (unit.salvageCargo) return null;
       const o = unit.order;
+      if (unit.salvageCargo || o.verb === 'move') return null;
       unit.frostCmd = o.id;
       const foe = other(unit.side);
       if (o.node === 'fort') {
@@ -925,7 +927,7 @@ export function createFrostpassRules(profile = 'standard') {
     /* 目标词表：全部据点（塔/墓地/矿场/军械站）+ 敌堡。destroyed 塔实时剔除。 */
     commandTargets() {
       const list = this.nodes.filter(n => !n.destroyed)
-        .map(n => ({ id: n.id, name: n.name, x: n.x, y: n.y, r: n.kind === 'tower' ? 30 : 44 }));
+        .map(n => ({ id: n.id, name: n.name, x: n.x, y: n.y, floor: n.floor, r: n.kind === 'tower' ? 30 : 44 }));
       const foe = forts[other('p')];
       list.push({ id: 'fort', name: '敌堡', x: foe.rally.x, y: foe.rally.y, r: 42 });
       return list;
@@ -1068,8 +1070,10 @@ export function createFrostpassRules(profile = 'standard') {
         return;
       }
 
-      const job = unit.salvageCargo ? order('回运 · 军资', forts[unit.side].supply) : unit.frostOrder;
-      const goal = job?.point || this.home(unit.side);
+      const ground = !unit.salvageCargo && this.moveOrderPoint(unit);
+      if (ground) unit.frostCmd = unit.order.id;
+      const job = unit.salvageCargo ? order('回运 · 军资', forts[unit.side].supply) : ground ? null : unit.frostOrder;
+      const goal = ground || job?.point || this.home(unit.side);
       const gap = distance(unit, goal);
       const assaultHall = job?.siegeFort?.hall;
       const entering = (assaultHall && !contains(assaultHall, unit, 2))
@@ -1096,7 +1100,11 @@ export function createFrostpassRules(profile = 'standard') {
         if (this.castHeal(unit)) return;
       }
       if (target) return this.fightUnit(unit, target, dt);
-      const spot = formation(goal, unit.frostSlot || 0);
+      if (ground && this.groundOrderReached(unit, ground)) {
+        unit.state = 'hold';
+        return;
+      }
+      const spot = ground || formation(goal, unit.frostSlot || 0);
       const destination = goal.floor && !canWalk(goal, spot, this.fortGates) ? goal : spot;
       const remaining = distance(unit, destination);
       unit.state = sameLevel(unit, destination) && remaining <= 1 ? 'hold' : 'move';
