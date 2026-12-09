@@ -17,34 +17,19 @@
   *{box-sizing:border-box; -webkit-tap-highlight-color:transparent}
   html,body{margin:0; padding:0}
   body{
-    background:radial-gradient(ellipse at 35% -20%, #202a23, transparent 55%), var(--bg);
-    color:var(--ink);
+    background:var(--bg); color:var(--ink); overflow:hidden; overscroll-behavior:none;
     font-family:Inter,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif;
-    min-height:100vh; padding:var(--battle-top) var(--battle-right) max(16px,var(--battle-bottom)) var(--battle-left);
   }
   button{font-family:inherit; color:inherit}
 
-  .wrap{max-width:1440px; margin:0 auto}
-
-  /* ---------- 主体 ---------- */
-  .main{
-    display:grid; grid-template-columns:minmax(0,1fr) clamp(278px,24vw,330px);
-    gap:12px; align-items:start;
-  }
-  .battle-view{min-width:0; display:grid; gap:10px}
-  .stagewrap{
-    position:relative; width:100%; min-width:0; overflow:hidden;
-    border:1px solid var(--line2); border-radius:12px; background:#080b07;
-    box-shadow:0 14px 32px #0004;
-  }
-  #cv{display:block; width:100%; aspect-ratio:1520/1140}
+  .wrap{position:fixed; inset:0; isolation:isolate; background:#080b07}
+  .main,.stagewrap{position:absolute; inset:0}
+  .main{pointer-events:none}
+  .battle-view{display:contents}
+  .stagewrap{overflow:hidden}
   #stage3d{
-    position:relative; width:100%;
-    aspect-ratio:1520/1140;
-    max-height:max(260px,calc(100dvh - 158px));
-    min-height:min(380px, max(260px,calc(100dvh - 158px)));
-    cursor:grab;
-    touch-action:none;
+    position:relative; width:100%; height:100%;
+    cursor:grab; touch-action:none; pointer-events:auto;
   }
   #battlefield-status{padding:7px 10px;color:#ffd589;background:#2a2118}
   #stage3d > canvas{position:absolute; inset:0; display:block; width:100%; height:100%}
@@ -217,7 +202,6 @@
   .chase-health meter::-webkit-meter-optimum-value{background:var(--health-color); border-radius:1px}
   .chase-health meter::-moz-meter-bar{background:var(--health-color)}
 
-  .side{display:flex; flex-direction:column; gap:10px}
   .panel{background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:11px 12px}
   .ph{
     display:flex; align-items:center; justify-content:space-between; gap:6px; font-size:13px;
@@ -315,21 +299,9 @@
   .meta b{color:#a9ae96; font-weight:600}
 
   /* ---------- 底部 ---------- */
-  #bottom{border:1px solid var(--line); border-radius:10px; background:var(--panel); padding:8px 12px}
-  .fightbar{display:flex; align-items:center; gap:8px 14px}
   .fstat{display:flex; flex-direction:column; gap:2px}
   .fstat span{font-size:13px; color:var(--ink); font-weight:700}
   .fstat em{font-style:normal; font-size:11px; color:var(--dim)}
-  .feed{display:flex; gap:8px; flex-wrap:wrap; font-size:10px; color:#8e957f; flex:1 1 auto; min-width:0}
-  .feed span{padding:2px 7px; background:rgba(255,255,255,.04); border:1px solid rgba(255,255,255,.06);
-    white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:170px}
-  .feed span:first-child{color:#e0d8b8; border-color:rgba(220,190,106,.24)}
-  .spd{display:flex; gap:2px; margin-left:auto; flex:0 0 auto; border:1px solid var(--line); border-radius:7px; padding:2px; background:#101511}
-  .spd button{
-    background:transparent; border:1px solid transparent; border-radius:5px; color:var(--dim);
-    font:700 12px ui-monospace,monospace; min-width:32px; min-height:29px; padding:3px 4px; cursor:pointer;
-  }
-  .spd button:hover, .spd button[aria-pressed="true"]{background:#3c3524; color:var(--gold)}
 
   /* ---------- 备战 ---------- */
   #prep:not([hidden]){
@@ -350,12 +322,6 @@
   .prep-actions{display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px}
   #prep button:hover{border-color:var(--gold)}
   #prep button:focus-visible{outline:2px solid var(--gold); outline-offset:2px}
-  @media (min-width:861px){
-    .wrap:not([data-chase]) .main:has(>#prep:not([hidden])){grid-template-rows:auto 1fr}
-    .wrap:not([data-chase]) .main:has(>#prep:not([hidden]))>.battle-view{grid-column:1; grid-row:1 / span 2}
-    .wrap:not([data-chase]) .main:has(>#prep:not([hidden]))>.side{grid-column:2; grid-row:2}
-    #prep:not([hidden]){grid-column:2; grid-row:1}
-  }
   /* ---------- 结算 ---------- */  #result{
     position:fixed; inset:0; z-index:60; display:flex; align-items:center; justify-content:center;
     background:rgba(4,6,4,.78); backdrop-filter:blur(3px); padding:20px;
@@ -440,13 +406,7 @@
   .lu-foot button:hover{border-color:var(--gold); color:var(--gold)}
 
   @media (max-width:860px){
-    .main{grid-template-columns:minmax(0,1fr)}
     .lu-grid{grid-template-columns:repeat(2,1fr)}
-    .feed:not(.ctf-feed){display:none}
-    .fightbar:has(.ctf-feed){flex-wrap:wrap}
-  }
-  @media (min-width:861px){
-    .wrap[data-battlefield="frostpass"] #stage3d{aspect-ratio:5/6}
   }
   @media (max-width:540px){
     .rd-cols{grid-template-columns:minmax(0,1fr)}
@@ -455,10 +415,7 @@
   #visual-config-status { position: absolute; left: 12px; bottom: 12px; z-index: 4; color: #f9dfa7; background: #242015; padding: 5px 8px; border-radius: 4px; font-size: 12px; pointer-events: none; }
 
   /* 背后视角：场景占满视口，原有面板作为 HUD 叠加。 */
-  #battle-name{display:none}
-  body:has(>.wrap[data-chase]){overflow:hidden}
   .wrap[data-chase]{
-    position:fixed; inset:0; max-width:none; margin:0; isolation:isolate; background:#080b07;
     --chase-gap:clamp(7px,1vw,14px);
     --chase-health-top:calc(var(--chase-gap) + 36px);
     --chase-side-top:calc(var(--chase-health-top) + 48px);
@@ -466,22 +423,17 @@
     --chase-panel-bg:rgba(13,19,15,.89);
   }
   .wrap[data-chase] .main{
-    position:absolute; inset:0; padding:var(--chase-side-top) var(--chase-gap) var(--chase-gap);
+    display:grid; padding:var(--chase-side-top) var(--chase-gap) var(--chase-gap);
     grid-template-columns:var(--chase-side-width) minmax(0,1fr);
     grid-template-rows:minmax(0,1fr) auto auto;
-    align-items:stretch; gap:0 var(--chase-gap); pointer-events:none;
+    gap:0 var(--chase-gap);
   }
-  .wrap[data-chase] .battle-view{display:contents}
   .wrap[data-chase] #prep:not([hidden]){
     position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); z-index:7;
     width:min(320px,calc(100% - 2 * var(--chase-gap))); pointer-events:auto;
   }
-  .wrap[data-chase] .stagewrap{position:absolute; inset:0; border:0; border-radius:0; box-shadow:none}
-  .wrap[data-chase] .stagewrap #stage3d{
-    height:100%; min-height:0; max-height:none; aspect-ratio:auto; pointer-events:auto;
-  }
-  .wrap[data-chase] :is(.cmdbar,.hq-controls,.frost-build-view,#bottom,
-    #player-command-panel,#objective-panel,#squad-sides,#squad-panel .meta){display:none}
+  .wrap[data-chase] :is(.cmdbar,.hq-controls,.frost-build-view,#player-command-panel,#raid-panel){display:none}
+  .wrap[data-chase] .side :is(#squad-sides,#squad-panel .meta){display:none}
   .wrap[data-chase] #chase-hud{inset:var(--chase-health-top) var(--chase-gap) auto}
   .wrap[data-chase] .camera-controls{
     top:var(--chase-side-top); right:var(--chase-gap); bottom:auto; left:auto; pointer-events:auto;
@@ -550,13 +502,12 @@
   <header class="top">
     <div class="brand"><span class="brand-mark" aria-hidden="true"></span><b>战场模拟</b></div>
     <div class="map-picker">
-      <select id="battlefield" aria-label="战场" disabled>
+      <select id="battlefield" aria-label="战场" title="15 对 15 · 开旗战" disabled>
         <option value="arathi">阿拉希盆地</option>
         <option value="canyon">战歌峡谷</option>
         <option value="frostpass">霜狼山谷</option>
         <option value="duel">插旗决斗</option>
       </select>
-      <small id="battle-subtitle">15 对 15 · 开旗战</small>
     </div>
     <strong id="battle-name">阿拉希盆地</strong>
     <div class="battle-status">
@@ -575,7 +526,7 @@
       <div class="battle-round"><span>战次</span><b id="wave">1</b></div>
     </div>
     <details class="disclosure game-menu" id="game-menu">
-      <summary class="menu-trigger"><span class="more-mark" aria-hidden="true">···</span>更多</summary>
+      <summary class="menu-trigger">更多</summary>
       <div class="menu-panel">
         <div role="group" aria-label="对局设置">
           <button type="button" id="btn-lineup" data-close-menu>配置职业</button>
@@ -715,7 +666,19 @@
         <div class="character-keys">WASD 移动 · 空格跳跃 · 右拖转向 · 左键选人 · 1–6 施放技能 · Tab 附近敌人 · Q 友方 · F 自身 · Esc 交还 AI</div>
       </div>
       <div class="battle-dock">
-        <div id="bottom"></div>
+        <div id="bottom">
+          <span id="feed" hidden></span>
+          <div class="fstat"><span id="fight-status"></span><em id="fstat-n"></em></div>
+          <details class="disclosure" id="speed-menu" hidden>
+            <summary class="menu-trigger" aria-controls="spd" aria-label="播放速度，1 倍速">1×</summary>
+            <div class="menu-panel" id="spd" role="group" aria-label="播放速度">
+              <button type="button" data-s="0" data-close-menu>暂停</button>
+              <button type="button" data-s="1" data-close-menu>1×</button>
+              <button type="button" data-s="2" data-close-menu>2×</button>
+              <button type="button" data-s="3" data-close-menu>3×</button>
+            </div>
+          </details>
+        </div>
         <button type="button" class="primary-button" id="battle-command-open" aria-controls="battle-sidebar" aria-expanded="false">指挥</button>
       </div>
     </div>

@@ -141,7 +141,7 @@ async function selectBattlefield(key) {
   $('battlefield').value = battlefield;
   battleWrap.dataset.battlefield = battlefield;
   $('battle-name').textContent = mode.name;
-  $('battle-subtitle').textContent = mode.subtitle;
+  $('battlefield').title = mode.subtitle;
   const names = teamNames();
   $('score-name-p').textContent = names.p;
   $('score-name-e').textContent = names.e;
@@ -190,7 +190,7 @@ function newRun(fromSave) {
 /* ---------------- 开战 ---------------- */
 function startBattle() {
   if (!canEnterBattle() || training?.active) return;
-  $('game-menu').open = $('camera-menu').open = false;
+  $('game-menu').open = $('camera-menu').open = $('speed-menu').open = false;
   closeBattleInfo();
   closeBattleCommands();
   characterControls?.release();
@@ -260,6 +260,7 @@ function openTraining(event) {
   $('battlefield').value = battlefield;
   closeBattleInfo();
   closeBattleCommands();
+  $('speed-menu').open = false;
   closeRaidMenu();
   trainingReturn = {
     openedAt: performance.now(), prepVisible: !$('prep').hidden,
@@ -343,8 +344,8 @@ function fxDemoStart() {
   buildSquadList();
   raidFrameSig = '';
   buildRaidFrame(true);
-  renderAll();
   Engine.speed = 2;
+  renderAll();
   Engine.start();
 }
 function fxDemoTick() {
@@ -628,7 +629,10 @@ function refreshFollowState() {
   const id = window.V3?.followedUnitId ?? null;
   const isChaseView = window.V3?.isChaseView ?? false;
   battleWrap.toggleAttribute('data-chase', isChaseView);
-  if (isChaseView) closeBattleCommands();
+  if (isChaseView) {
+    closeBattleCommands();
+    $('speed-menu').open = false;
+  }
   if (training?.active) return;
   $('squad-heading').textContent = isChaseView && !$('battle-info').open ? '我方部队' : '部队名单';
   if (renderedSquadSide !== visibleSquadSide()) buildSquadList();
@@ -984,57 +988,40 @@ function bindRaidCommands() {
   });
 }
 
-/* ---------------- 渲染：底部 ----------------
-   以前每 110ms 整个 innerHTML 重建一次：鼠标按下的按钮经常在抬起前
-   被换掉，click 事件就丢在了旧节点上 —— 加速按钮「点了没反应」的元凶。
-   现在只在 phase 切换时重建骨架，之后只更新文字/选中态，按钮不动。 */
+/* ---------------- 渲染：底部 ---------------- */
 function renderBottom() {
-  const el = $('bottom');
-  if (phase === 'fight') {
-    el.className = 'fightbar';
-    const feed = mode.feed(Sim).slice(-3).reverse();
-    const feedHtml = feed.map(e =>
-      e.color ? '<span style="color:' + e.color + '">' + e.text + '</span>'
-              : '<span>' + e.text + '</span>').join('');
+  const fighting = phase === 'fight';
+  const speed = Engine.speed;
+  const menu = $('speed-menu');
+  menu.hidden = !fighting;
+  if (!fighting) menu.open = false;
+
+  const event = fighting && mode.compactFeed ? mode.feed(Sim).at(-1) : null;
+  const feed = $('feed');
+  feed.hidden = !event;
+  feed.textContent = event?.text ?? '';
+  feed.style.color = event?.color ?? '';
+  $('fight-status').textContent = fighting ? (speed ? '交战中' : '已暂停') : phase === 'prep' ? '备战中' : '战斗结束';
+
+  const count = $('fstat-n');
+  count.hidden = phase === 'over';
+  if (!count.hidden) {
     const roster = rosterUnits();
     const allies = roster.filter(u => u.side === 'p' && !u.dead).length;
     const foes = roster.filter(u => u.side === 'e' && !u.dead).length;
     const names = teamNames();
-    const countText = names.p + ' ' + allies + ' · ' + names.e + ' ' + foes;
-    if (el.dataset.mode !== 'fight') {
-      el.dataset.mode = 'fight';
-      el.innerHTML =
-        '<div class="fstat"><span id="fight-status">交战中</span><em id="fstat-n"></em></div>' +
-        '<div class="feed" id="feed"></div>' +
-        '<div class="spd" id="spd" role="group" aria-label="播放速度">' +
-        '<button type="button" data-s="0" aria-label="暂停">Ⅱ</button><button type="button" data-s="1" aria-label="原速播放">1×</button>' +
-        '<button type="button" data-s="2" aria-label="两倍速">2×</button><button type="button" data-s="3" aria-label="三倍速">3×</button></div>';
-    }
-    $('fstat-n').textContent = countText;
-    $('feed').classList.toggle('ctf-feed', mode.compactFeed);
-    $('feed').innerHTML = feedHtml;
-    const cur = Engine.speed;
-    $('fight-status').textContent = cur ? '交战中' : '已暂停';
-    for (const b of el.querySelectorAll('#spd button')) {
-      b.setAttribute('aria-pressed', String(+b.dataset.s === cur));
-    }
-  } else if (phase === 'prep') {
-    if (el.dataset.mode !== 'prep') {
-      el.dataset.mode = 'prep';
-      el.className = 'fightbar';
-      el.innerHTML = '<div class="fstat"><span>备战中</span><em id="fstat-n"></em></div>';
-    }
-    const roster = rosterUnits();
-    const allies = roster.filter(u => u.side === 'p' && !u.dead).length;
-    const foes = roster.filter(u => u.side === 'e' && !u.dead).length;
-    const names = teamNames();
-    $('fstat-n').textContent = names.p + ' · ' + allies + '  vs  ' + names.e + ' · ' + foes;
-  } else {
-    if (el.dataset.mode !== phase) {
-      el.dataset.mode = phase;
-      el.className = 'fightbar';
-      el.innerHTML = '<div class="fstat"><span>战斗结束</span></div>';
-    }
+    count.textContent = names.p + ' ' + allies + ' · ' + names.e + ' ' + foes;
+  }
+  if (!fighting) return;
+
+  const trigger = menu.querySelector('summary');
+  const label = speed ? speed + '×' : '暂停';
+  if (trigger.textContent !== label) {
+    trigger.textContent = label;
+    trigger.setAttribute('aria-label', '播放速度，' + (speed ? speed + ' 倍速' : '已暂停'));
+  }
+  for (const button of $('spd').querySelectorAll('button')) {
+    button.setAttribute('aria-pressed', String(+button.dataset.s === speed));
   }
 }
 
@@ -1180,7 +1167,7 @@ function resetRestartButton() {
 }
 
 function bindDisclosures() {
-  const menus = [$('game-menu'), $('camera-menu')];
+  const menus = [$('game-menu'), $('camera-menu'), $('speed-menu')];
   for (const menu of menus) {
     const trigger = menu.querySelector('summary');
     menu.addEventListener('click', event => {
@@ -1468,7 +1455,6 @@ function bindBattleCommands() {
   const close = $('battle-command-close');
   const sidebar = $('battle-sidebar');
   const viewport = window.visualViewport;
-  const mobileLayout = window.matchMedia('(max-width:860px), (pointer:coarse) and (max-height:600px)');
   const alignDrawer = () => {
     if (!viewport || !battleWrap.hasAttribute('data-command-open')) return;
     const inset = Math.max(0, battleWrap.clientHeight - viewport.height - viewport.offsetTop);
@@ -1477,6 +1463,7 @@ function bindBattleCommands() {
   };
   trigger.addEventListener('click', () => {
     V3.battleCamera.clearInput();
+    $('speed-menu').open = false;
     battleWrap.setAttribute('data-command-open', '');
     trigger.setAttribute('aria-expanded', 'true');
     alignDrawer();
@@ -1484,7 +1471,6 @@ function bindBattleCommands() {
     close.focus({ preventScroll: true });
   });
   close.addEventListener('click', () => closeBattleCommands(true));
-  mobileLayout.addEventListener('change', () => closeBattleCommands());
   viewport?.addEventListener('scroll', alignDrawer);
   viewport?.addEventListener('resize', () => {
     alignDrawer();
@@ -1599,8 +1585,8 @@ function bind() {
     squadSide = button.dataset.side;
     buildSquadList();
   });
-  $('bottom').addEventListener('click', (e) => {
-    const sp = e.target.closest('#spd button');
+  $('spd').addEventListener('click', (e) => {
+    const sp = e.target.closest('button[data-s]');
     if (sp) { Engine.setSpeed(+sp.dataset.s); renderBottom(); }
   });
 
