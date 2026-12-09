@@ -192,6 +192,7 @@ function startBattle() {
   if (!canEnterBattle() || training?.active) return;
   $('game-menu').open = $('camera-menu').open = false;
   closeBattleInfo();
+  closeBattleCommands();
   characterControls?.release();
   $('result').classList.add('hidden');
   window.FXDEMO = window.FXDEMO_FOE = null;
@@ -258,6 +259,7 @@ function openTraining(event) {
   ++selection;
   $('battlefield').value = battlefield;
   closeBattleInfo();
+  closeBattleCommands();
   closeRaidMenu();
   trainingReturn = {
     openedAt: performance.now(), prepVisible: !$('prep').hidden,
@@ -427,6 +429,7 @@ Engine.start = function () {
 /* ---------------- 结算 ---------------- */
 function onEnd() {
   closeBattleInfo();
+  closeBattleCommands();
   $('game-menu').open = $('camera-menu').open = false;
   phase = 'over';
   characterControls?.release();
@@ -625,6 +628,7 @@ function refreshFollowState() {
   const id = window.V3?.followedUnitId ?? null;
   const isChaseView = window.V3?.isChaseView ?? false;
   battleWrap.toggleAttribute('data-chase', isChaseView);
+  if (isChaseView) closeBattleCommands();
   if (training?.active) return;
   $('squad-heading').textContent = isChaseView && !$('battle-info').open ? '我方部队' : '部队名单';
   if (renderedSquadSide !== visibleSquadSide()) buildSquadList();
@@ -1313,7 +1317,7 @@ function bindPlayerCommand() {
     inp.value = '';
     showRaidResult(sim, res);
     recordTrainingCommand(sim, { channel: 'text', result: res });
-    if (training?.commanderExercise && touchPlay.matches) inp.blur();
+    if (touchPlay.matches && (training?.commanderExercise || battleWrap.hasAttribute('data-command-open'))) inp.blur();
     else inp.focus();
   };
   btn.addEventListener('click', () => send());
@@ -1448,6 +1452,54 @@ function closeBattleInfo() {
   return true;
 }
 
+function closeBattleCommands(restoreFocus = false) {
+  if (!battleWrap.hasAttribute('data-command-open')) return;
+  closeRaidMenu();
+  battleWrap.removeAttribute('data-command-open');
+  battleWrap.style.removeProperty('--battle-keyboard-inset');
+  battleWrap.style.removeProperty('--battle-visible-height');
+  const trigger = $('battle-command-open');
+  trigger.setAttribute('aria-expanded', 'false');
+  if (restoreFocus) trigger.focus({ preventScroll: true });
+}
+
+function bindBattleCommands() {
+  const trigger = $('battle-command-open');
+  const close = $('battle-command-close');
+  const sidebar = $('battle-sidebar');
+  const viewport = window.visualViewport;
+  const mobileLayout = window.matchMedia('(max-width:860px), (pointer:coarse) and (max-height:600px)');
+  const alignDrawer = () => {
+    if (!viewport || !battleWrap.hasAttribute('data-command-open')) return;
+    const inset = Math.max(0, battleWrap.clientHeight - viewport.height - viewport.offsetTop);
+    battleWrap.style.setProperty('--battle-keyboard-inset', `${inset}px`);
+    battleWrap.style.setProperty('--battle-visible-height', `${viewport.height}px`);
+  };
+  trigger.addEventListener('click', () => {
+    V3.battleCamera.clearInput();
+    battleWrap.setAttribute('data-command-open', '');
+    trigger.setAttribute('aria-expanded', 'true');
+    alignDrawer();
+    sidebar.scrollTop = 0;
+    close.focus({ preventScroll: true });
+  });
+  close.addEventListener('click', () => closeBattleCommands(true));
+  mobileLayout.addEventListener('change', () => closeBattleCommands());
+  viewport?.addEventListener('scroll', alignDrawer);
+  viewport?.addEventListener('resize', () => {
+    alignDrawer();
+    if (battleWrap.hasAttribute('data-command-open') && document.activeElement === $('pc-input')) {
+      $('pc-input').scrollIntoView({ block: 'nearest' });
+    }
+  });
+  document.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || event.defaultPrevented || !battleWrap.hasAttribute('data-command-open')) return;
+    if ($('battle-info').open || $('ops-dialog').open || !$('lineup-modal').classList.contains('hidden')) return;
+    event.preventDefault();
+    closeBattleCommands(true);
+  });
+}
+
 function bindNativeGestures() {
   let lastPointerType;
   const clearPointerType = () => { lastPointerType = undefined; };
@@ -1481,6 +1533,7 @@ function bind() {
   bindLineMode();
   bindPlayerCommand();
   bindRaidCommands();
+  bindBattleCommands();
   $('btn-training').addEventListener('click', openTraining);
   $('battle-info-open').addEventListener('click', openBattleInfo);
   $('battle-info-close').addEventListener('click', closeBattleInfo);

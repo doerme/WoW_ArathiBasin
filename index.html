@@ -448,11 +448,6 @@
   @media (min-width:861px){
     .wrap[data-battlefield="frostpass"] #stage3d{aspect-ratio:5/6}
   }
-  @media (max-width:650px){
-    .wrap[data-battlefield="frostpass"] #stage3d{
-      aspect-ratio:4/5; min-height:0; max-height:max(260px, calc(100dvh - 215px));
-    }
-  }
   @media (max-width:540px){
     .rd-cols{grid-template-columns:minmax(0,1fr)}
     .rd-scroll{max-height:144px}
@@ -719,10 +714,17 @@
         </div>
         <div class="character-keys">WASD 移动 · 空格跳跃 · 右拖转向 · 左键选人 · 1–6 施放技能 · Tab 附近敌人 · Q 友方 · F 自身 · Esc 交还 AI</div>
       </div>
-      <div id="bottom"></div>
+      <div class="battle-dock">
+        <div id="bottom"></div>
+        <button type="button" class="primary-button" id="battle-command-open" aria-controls="battle-sidebar" aria-expanded="false">指挥</button>
+      </div>
     </div>
 
     <div class="side" id="battle-sidebar">
+      <div class="battle-command-heading">
+        <h2>战场指挥</h2>
+        <button type="button" id="battle-command-close">收起</button>
+      </div>
       <div class="panel" id="player-command-panel" hidden>
         <div class="ph">
           <span>玩家指挥</span>

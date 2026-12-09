@@ -306,7 +306,9 @@ var V3 = {
   overviewBottomInset() {
     if (!(this.map?.overviewScale > 1) || this.container.clientWidth > 500) return 0;
     const frame = this.container.getBoundingClientRect();
-    const controls = this.container.parentElement.querySelector('.camera-controls').getBoundingClientRect();
+    // The mobile dock spans the bottom of the view. The minimap only covers a corner.
+    const dock = this.battleWrap.querySelector('.battle-dock').getBoundingClientRect();
+    const controls = dock.height ? dock : this.container.parentElement.querySelector('.camera-controls').getBoundingClientRect();
     if (!controls.height) return 0;
     return THREE.MathUtils.clamp((frame.bottom - controls.top + 6) / Math.max(1, frame.height), 0, 0.6);
   },

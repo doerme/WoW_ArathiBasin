@@ -1,8 +1,8 @@
 :root{
-  --battle-top:max(10px, env(safe-area-inset-top));
-  --battle-right:max(10px, calc(env(safe-area-inset-right) + 6px));
-  --battle-bottom:max(10px, calc(env(safe-area-inset-bottom) + 6px));
-  --battle-left:max(10px, calc(env(safe-area-inset-left) + 6px));
+  --battle-top:max(10px, calc(env(safe-area-inset-top, 0px) + 8px));
+  --battle-right:max(10px, calc(env(safe-area-inset-right, 0px) + 8px));
+  --battle-bottom:max(10px, calc(env(safe-area-inset-bottom, 0px) + 8px));
+  --battle-left:max(10px, calc(env(safe-area-inset-left, 0px) + 8px));
 }
 
 [hidden]{display:none !important}
@@ -171,22 +171,166 @@ details[open] > summary::after{transform:translateY(2px) rotate(225deg)}
 #commander-panel > summary{margin:0; cursor:pointer}
 #commander-panel[open] > summary{margin-bottom:8px}
 
-@media (max-width:860px){
-  .wrap:not([data-chase]) .top{grid-template-columns:auto minmax(0,1fr) auto; gap:6px 8px; padding:7px 8px 8px; margin-bottom:8px}
-  .wrap:not([data-chase]) .battle-status{grid-column:1/-1; grid-row:2; gap:8px; justify-content:space-between; padding:5px 8px}
-  .wrap:not([data-chase]) .scorebox{width:100%; gap:6px}
-  .map-picker small{display:none}
-  .map-picker{align-items:end}
-  .brand{gap:6px}
-  .brand b{font-size:15px}
-  .brand-mark{width:25px; height:25px}
-  .brand-mark::before{left:7px}
-  .brand-mark::after{left:5px}
-  .more-mark{display:none}
-  #stage3d{min-height:clamp(280px,calc(69dvh - 92px),500px); aspect-ratio:1/1}
-  .wrap[data-battlefield="canyon"] #stage3d{min-height:clamp(280px,calc(69dvh - 92px),500px)}
+.battle-dock{display:contents}
+#battle-command-open, .battle-command-heading,
+.wrap:is([data-chase],[data-training]) .battle-dock{display:none}
+
+@media (max-width:860px), (pointer:coarse) and (max-height:600px){
+  body:has(>.wrap){overflow:hidden; overscroll-behavior:none; padding:0}
+  .wrap:not([data-training],[data-chase]){
+    position:fixed; inset:0;
+    max-width:none; margin:0; isolation:isolate; background:#080b07;
+    --battle-hud:#101813eb;
+    --battle-hud-line:#bfc5a042;
+    --battle-hud-shadow:0 4px 16px #0006;
+    --battle-header-height:96px;
+    --battle-dock-height:54px;
+    --battle-header-end:calc(var(--battle-top) + var(--battle-header-height));
+    --battle-dock-end:calc(var(--battle-bottom) + var(--battle-dock-height));
+  }
+  .wrap:not([data-training],[data-chase]) :is(.main,.stagewrap){position:absolute; inset:0}
+  .wrap:not([data-training],[data-chase]) .main{display:block; pointer-events:none}
+  .wrap:not([data-training],[data-chase]) .battle-view{display:contents}
+  .wrap:not([data-training],[data-chase]) .stagewrap{border:0; border-radius:0; box-shadow:none}
+  .wrap:not([data-training],[data-chase]) .stagewrap #stage3d{
+    height:100%; min-height:0; max-height:none; aspect-ratio:auto; pointer-events:auto;
+  }
+  .wrap:not([data-training],[data-chase]) .top{
+    position:absolute; inset:var(--battle-top) var(--battle-right) auto var(--battle-left);
+    grid-template-columns:auto minmax(0,1fr) auto; grid-template-rows:44px 34px;
+    gap:6px 8px; height:var(--battle-header-height); margin:0; padding:5px 7px;
+    background:var(--battle-hud); border-color:var(--battle-hud-line);
+    box-shadow:var(--battle-hud-shadow); pointer-events:none;
+  }
+  .top :is(.map-picker,.game-menu){pointer-events:auto}
+  .wrap:not([data-training],[data-chase]) .battle-status{
+    grid-column:1/-1; grid-row:2; height:100%; gap:8px; justify-content:space-between; padding:3px 7px;
+    background:#060d0980; border-color:#c2c9a320;
+  }
+  .wrap:not([data-training],[data-chase]) .scorebox{width:100%; gap:6px}
+  .top .map-picker{align-items:end}
+  .top :is(.map-picker small,.more-mark){display:none}
+  .top .brand{gap:5px}
+  .top .brand b{font-size:14px}
+  #battlefield, .top .menu-trigger, .camera-actions > button, .camera-menu > summary{
+    min-height:44px; touch-action:manipulation;
+  }
+  .wrap:not([data-training],[data-chase]) :is(.cmdbar,.hq-controls,.frost-build-view,#battlefield-status){
+    top:calc(var(--battle-header-end) + 8px);
+  }
+  .wrap:not([data-training],[data-chase]) .stagewrap:has(.cmdbar:not(.hidden)) :is(.hq-controls,.frost-build-view){
+    top:calc(var(--battle-header-end) + 42px);
+  }
+  .wrap:not([data-training],[data-chase]) :is(.hq-controls,.frost-build-view) button{
+    min-width:44px; min-height:44px; touch-action:manipulation;
+  }
+  .wrap:not([data-training],[data-chase]) .cmdbar{
+    min-height:30px;
+    max-width:calc(100% - var(--battle-left) - var(--battle-right));
+    background:var(--battle-hud);
+  }
+  .wrap:not([data-training],[data-chase]) #battlefield-status{
+    position:absolute; z-index:5; inset-inline:var(--battle-left) var(--battle-right); border-radius:8px;
+  }
+  .wrap:not([data-training],[data-chase]) #file-hint{padding:var(--battle-top) var(--battle-right) var(--battle-bottom) var(--battle-left)}
+  .wrap:not([data-training],[data-chase]) #file-hint.show{pointer-events:auto; z-index:9}
+  .wrap:not([data-training],[data-chase]) #visual-config-status{
+    left:auto; right:var(--battle-right); bottom:calc(var(--battle-dock-end) + 60px);
+    max-width:calc(100% - var(--battle-left) - var(--battle-right) - 114px);
+  }
+  .wrap:not([data-training],[data-chase]) .camera-controls{
+    left:var(--battle-left); bottom:calc(var(--battle-dock-end) + 8px); pointer-events:none;
+    max-width:calc(100% - var(--battle-left) - var(--battle-right));
+  }
+  .wrap:not([data-training],[data-chase]) .camera-controls :is(canvas,button,summary,.menu-panel){pointer-events:auto}
+  .wrap:not([data-training],[data-chase]) .camera-menu .menu-panel{
+    max-height:min(280px, calc(100dvh - var(--battle-header-end) - var(--battle-dock-end) - 60px));
+  }
+  #battle-minimap{max-width:104px; max-height:88px}
+  .camera-actions > button, .camera-menu > summary{min-width:44px}
+  .wrap:not([data-training],[data-chase]) .camera-actions :is(button,summary){
+    background:var(--battle-hud); border-color:var(--battle-hud-line); box-shadow:var(--battle-hud-shadow);
+  }
+  .wrap:not([data-training],[data-chase]) .battle-dock{
+    position:absolute; z-index:5; inset:auto var(--battle-right) var(--battle-bottom) var(--battle-left);
+    display:grid; grid-template-columns:minmax(0,1fr) auto; grid-template-rows:minmax(0,1fr); gap:6px;
+    width:min(100% - var(--battle-left) - var(--battle-right), 426px);
+    height:var(--battle-dock-height);
+  }
+  .wrap:not([data-training],[data-chase]) #bottom{
+    min-width:0; padding:3px 6px 3px 8px; gap:2px;
+    background:var(--battle-hud); border-color:var(--battle-hud-line);
+    box-shadow:var(--battle-hud-shadow); pointer-events:auto;
+  }
+  .battle-dock .fightbar:has(.ctf-feed){flex-wrap:nowrap}
+  .battle-dock .fstat{min-width:0}
+  .battle-dock .fstat span{white-space:nowrap}
+  .battle-dock .fstat em{overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+  .battle-dock .spd{gap:0; padding:0; border:0; background:transparent}
+  .battle-dock .spd button{min-width:44px; min-height:44px; touch-action:manipulation}
+  .battle-dock .feed:not(.ctf-feed){display:none}
+  .battle-dock .ctf-feed{
+    position:absolute; right:0; bottom:calc(100% + 60px); justify-content:end;
+    max-width:calc(100% - 114px); pointer-events:none;
+  }
+  .battle-dock .ctf-feed span{max-width:100%; background:var(--battle-hud)}
+  .battle-dock .ctf-feed span:not(:first-child){display:none}
+  .wrap:not([data-training],[data-chase]) #battle-command-open{
+    display:inline-flex; padding-inline:11px; border-radius:10px; box-shadow:var(--battle-hud-shadow);
+    pointer-events:auto;
+  }
+  .wrap:not([data-training],[data-chase]) #prep:not([hidden]){
+    position:absolute; z-index:6; top:50%; left:50%; transform:translate(-50%,-50%);
+    width:min(340px, calc(100% - var(--battle-left) - var(--battle-right)));
+    max-height:calc(100% - var(--battle-header-end) - var(--battle-dock-end) - 16px);
+    overflow:auto; background:var(--battle-hud);
+    box-shadow:var(--battle-hud-shadow); pointer-events:auto;
+  }
+  .wrap:not([data-training],[data-chase]) .side{
+    --battle-drawer-bottom:max(var(--battle-bottom), calc(var(--battle-keyboard-inset, 0px) + 6px));
+    --battle-drawer-height:64dvh;
+    display:none; position:absolute; z-index:7;
+    inset:auto var(--battle-right) var(--battle-drawer-bottom) var(--battle-left);
+    width:min(100% - var(--battle-left) - var(--battle-right), 426px);
+    max-height:min(var(--battle-drawer-height), calc(100% - var(--battle-top) - var(--battle-drawer-bottom)),
+      calc(var(--battle-visible-height, 100dvh) - 16px));
+    overflow:auto; overscroll-behavior:contain; pointer-events:auto;
+    gap:6px; padding:0 7px 7px; border:1px solid var(--battle-hud-line); border-radius:13px;
+    background:#101813fa; box-shadow:0 8px 32px #0009; scroll-padding-top:54px;
+  }
+  .wrap[data-command-open]:not([data-training],[data-chase]) .side{display:flex}
+  .wrap[data-command-open]:not([data-training],[data-chase]) :is(.battle-dock,.camera-controls){visibility:hidden}
   .side > :is(#objective-panel,#squad-panel){display:none}
-  #battle-minimap{max-width:94px; max-height:85px}
+  .wrap:not([data-training],[data-chase]) .battle-command-heading{
+    position:sticky; z-index:1; top:0; order:-1;
+    display:flex; align-items:center; justify-content:space-between;
+    min-height:51px; padding-inline:4px; background:#101813;
+  }
+  .battle-command-heading h2{margin:0; color:var(--gold); font-size:15px}
+  #battle-command-close{
+    min-height:44px; padding:0 10px; border:0; border-radius:7px;
+    font:inherit; font-size:13px; color:var(--dim); background:transparent; cursor:pointer;
+  }
+  .side > .panel{flex:none}
+  .side #pc-input{min-height:44px; font-size:16px}
+  .side :is(#pc-delegate,#pc-send,#raid-toggle,.pc-disclosure summary,#commander-panel > summary){min-height:44px}
+}
+
+@media (620px <= width <= 860px) and (orientation:landscape) and (max-height:600px),
+  (pointer:coarse) and (min-width:620px) and (orientation:landscape) and (max-height:600px){
+  .wrap:not([data-training],[data-chase]){--battle-header-height:56px}
+  .wrap:not([data-training],[data-chase]) .top{
+    grid-template-columns:auto auto minmax(0,1fr) auto; grid-template-rows:44px;
+  }
+  .wrap:not([data-training],[data-chase]) .battle-status{grid-column:auto; grid-row:auto}
+  .wrap:not([data-training],[data-chase]) .hq-controls{grid-auto-flow:column}
+  .wrap:not([data-training],[data-chase]) .side{left:auto; --battle-drawer-height:78dvh}
+  .wrap:not([data-training],[data-chase]) #battle-minimap{max-height:60px}
+}
+
+@media (max-width:345px){
+  .top .brand b{display:none}
+  .battle-dock .fstat em{font-size:10px; line-height:1.2; white-space:normal}
 }
 
 @media (max-width:390px){
@@ -289,11 +433,13 @@ details[open] > summary::after{transform:translateY(2px) rotate(225deg)}
 #ops-actions{display:flex; gap:8px; flex-wrap:wrap}
 .result-export{margin:0 0 10px}
 
-@media (max-width:860px){
+@media (max-width:860px), (pointer:coarse) and (max-height:600px){
   #battle-info{
     inset:auto var(--battle-right) var(--battle-bottom) var(--battle-left);
     margin:0 auto;
   }
+  :is(#result,#lineup-modal){padding:var(--battle-top) var(--battle-right) var(--battle-bottom) var(--battle-left)}
+  .lu-box{max-height:100%}
 }
 
 body:has(>.wrap[data-training]){overflow:hidden}
