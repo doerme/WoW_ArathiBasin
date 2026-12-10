@@ -357,6 +357,7 @@ var V3 = {
       startingView: true,
       startingYaw: this.startingYaw,
       startingPitch: this.mode?.startingPitch,
+      startingRotationSteps: this.mode?.startingRotationSteps,
     });
   },
 

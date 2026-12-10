@@ -457,7 +457,15 @@ function islandK(x, y) {
   const dy = (y - WATER.cy) / WATER.ib;
   return Math.hypot(dx, dy) / islandOutline(Math.atan2(dy, dx));
 }
-function inIsland(x, y) { return islandK(x, y) <= 1; }
+function inIsland(x, y) {
+  const dx = (x - WATER.cx) / WATER.ia;
+  const dy = (y - WATER.cy) / WATER.ib;
+  const radiusSquared = dx * dx + dy * dy;
+  // The harmonic shoreline lies entirely between these normalized radii.
+  if (radiusSquared < 0.93 ** 2) return true;
+  if (radiusSquared > 1.20 ** 2) return false;
+  return islandK(x, y) <= 1;
+}
 
 /* 这里是沙滩吗：在岛上、但不在铁匠铺那块台地上。
    只有这一圈能从水面直接走上来，岛的其余几面都是直接立在水里的崖。 */
@@ -887,14 +895,14 @@ function bridgeDeckAt(b, t) {
   return terrainElevationAt(b.x1 + dx * t, b.y1 + dy * t) + rise;
 }
 
-function surfaceElevationAt(x, y) {
+function surfaceElevationAt(x, y, includeWater = true) {
   const elevation = terrainElevationAt(x, y);
   const bridge = onBridgeAt(x, y);
   if (bridge) {
     const t = bridgeProgress(bridge, x, y);
     if (t >= 0 && t <= 1) return Math.max(elevation, bridgeDeckAt(bridge, t));
   }
-  return elevation < WATER_LEVEL && inRiver(x, y) ? WATER_LEVEL : elevation;
+  return includeWater && elevation < WATER_LEVEL && inRiver(x, y) ? WATER_LEVEL : elevation;
 }
 
 var ARATHI_STEEP_TRIANGLES = (() => {
@@ -1013,7 +1021,8 @@ function hasTerrainSight(x, y, elevation, tx, ty, targetElevation) {
   for (let i = 1; i < steps; i++) {
     const t = i / steps;
     const ray = elevation + (targetElevation - elevation) * t;
-    if (surfaceElevationAt(x + dx * t, y + dy * t) > ray) return false;
+    // Water cannot block a ray at or above its surface. Bridge decks still can.
+    if (surfaceElevationAt(x + dx * t, y + dy * t, ray < WATER_LEVEL) > ray) return false;
   }
   return true;
 }

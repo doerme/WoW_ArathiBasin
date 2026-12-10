@@ -1951,7 +1951,7 @@ var ArathiRules = {
     // 但潜行偷点看不见，远处的人不会凭空收到「旗被开了」的消息。
     if (n.capSide && n.capSide !== u.side && n.capBy) {
       const cu = this.unitById(n.capBy);
-      if (cu && !cu.dead && this.canHit(u, cu) && Math.hypot(cu.x - u.x, cu.y - u.y) < 320) return cu;
+      if (cu && !cu.dead && Math.hypot(cu.x - u.x, cu.y - u.y) < 320 && this.canHit(u, cu)) return cu;
     }
 
     /* 视野里有人在开旗（不管是哪个点），先打他。
@@ -2032,12 +2032,12 @@ var ArathiRules = {
       const huntBack = !!this.stealthOf(u) && u.tgt && !u.tgt.dead && u.tgt.role === 'melee'
         && !(tc.skills && tc.skills.heal);
       if (!huntBack && u.tgt && !u.tgt.dead && this.t >= (u.tgt.feignT || 0)
-          && !this.droppedRecently(u, u.tgt.id)
-          && !this.isHidden(u.tgt, u) && this.canHit(u, u.tgt)) {
+          && !this.droppedRecently(u, u.tgt.id)) {
         const d = Math.hypot(u.tgt.x - u.x, u.tgt.y - u.y);
         const dn = Math.hypot(u.tgt.x - n.x, u.tgt.y - n.y);
         const shooter = this.t < u.revengeT && u.tgt.id === u.lastHitId;
-        if (d < 170 && dn < (shooter ? 380 : 300)) return u.tgt;
+        if (d < 170 && dn < (shooter ? 380 : 300)
+            && !this.isHidden(u.tgt, u) && this.canHit(u, u.tgt)) return u.tgt;
       }
     }
 

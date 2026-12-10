@@ -172,6 +172,15 @@ test('南北木桥从外岸到铁匠铺连续上升，桥面两端与地面齐�
   }
 });
 
+test('视线在水面以下被挡，齐水面可通过，桥面仍会遮挡', () => {
+  const lakeStart = world(975, 570), lakeEnd = world(995, 570);
+  const bridgeStart = world(750, 340), bridgeEnd = world(770, 340);
+  const sight = (from, to, height) => ArathiMap.sight(from.x, from.y, height, to.x, to.y, height);
+  assert.equal(sight(lakeStart, lakeEnd, WATER_LEVEL - 1), false);
+  assert.equal(sight(lakeStart, lakeEnd, WATER_LEVEL), true);
+  assert.equal(sight(bridgeStart, bridgeEnd, WATER_LEVEL), false);
+});
+
 test('农场与矿洞之间的桥跨过实际河床，支流深水可游到对岸', () => {
   const bridge = ArathiMap.bridges.find(bridge => bridge.channel);
   const { x1, y1, x2, y2 } = bridge;
