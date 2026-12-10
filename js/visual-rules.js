@@ -95,7 +95,7 @@ const VISUAL_RULES = (() => {
     if (skill.cast > 0) stages.push('castStart');
     const attack = slot === 'attacks' || slot === 'burst';
     const tacticalHit = ['tactical', 'interrupt'].includes(slot) && skill.kind !== 'typhoon' &&
-      (skill.dmg || ['kick', 'cyclone', 'intimidate', 'silence', 'sleep', 'fear'].includes(skill.kind));
+      (skill.dmg || ['kick', 'cyclone', 'intimidate', 'silence', 'sleep', 'fear', 'shadowstep'].includes(skill.kind));
     const mobilityDamage = slot === 'mobility' && ['pull', 'leapstrike'].includes(skill.kind);
     if (skill.totem || (attack && !skill.aura && (skill.burstT && !skill.channel || skill.selfHeal || skill.cloneT)) ||
         (skill.channel && skill.triggerBurst) || ['mitigate', 'taunt', 'fur'].includes(slot) ||

@@ -93,12 +93,12 @@ export const skillEffectDefaults = {
     tactical: { hit: pixel('explosions/smoke-bomb', 0.42, 4.2, dust) },
   },
   subtlety: {
-    'attacks:背刺': { hit: pixel('melee/thrust', 0.40, 2.4, shadow) },
-    'attacks:出血': { hit: pixel('status/bleeding', 0.38, 3, blood) },
-    'attacks:刺骨': { hit: pixel('melee/dagger-flurry', 0.53, 1.8, moon) },
+    'attacks:影缚': { hit: pixel('melee/thrust', 0.40, 2.4, shadow) },
+    'attacks:影噬': { hit: pixel('status/bleeding', 0.38, 3, blood) },
+    'attacks:影绝': { hit: pixel('melee/dagger-flurry', 0.53, 1.8, moon) },
     burst: { activate: pixel('shadow/shadow-flames', 0.50, 2.7, shadow) },
     survival: { activate: pixel('explosions/smoke-bomb', 0.43, 4.6, shadow) },
-    tactical: { hit: pixel('status/stunned', 0.34, 2.8, moon) },
+    tactical: { hit: pixel('shadow/shadow-flames', 0.36, 2.0, shadow) },
   },
   discpriest: {
     'attacks:惩击': { castStart: charge(light), hit: holyHit },

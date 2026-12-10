@@ -4,6 +4,11 @@ function dist(ax, ay, bx, by) { return Math.hypot(ax - bx, ay - by); }
 function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
 
 var TRAVEL_DELAY = 2.0;  // 旅行形态：脱战多久才变旅行（真实是脱战即可，这里留一点反应时间避免边缘反复横跳）
+/* 统一战斗状态裁决（2026-12-10 用户拍板）：5 秒内没打人没被打 = 脱战。
+   旧版各系统自定脱战窗口（潜行 2.0~2.2s / 旅行 2.0s / 吃喝 FOOD_DELAY），
+   现在收敛到 combatT 单一时刻戳 + COMBAT_WINDOW；技能留 combatFree 接口
+   （个别技能出手不进战斗，潜行/消失类备用）。 */
+var COMBAT_WINDOW = 5;
 var TRAVEL_SAFE_R = 130; // 旅行形态：这个半径内有可见敌人就退回熊形态（同吃喝安全半径）
 var FOOT_SPEED = 0.5;
 var EPIC_MOUNT_SPEED = 2;
@@ -100,15 +105,16 @@ var WING_GLIDE = { havoc: 1, vengeance: 1, devastation: 1, preservation: 1, bdru
 
 /* ---------- AI 硬安全规则（修改点：优先级高于性格权重，性格只能打分、不能推翻）----------
    修三类智障行为：大路中间喝水 / 看见敌人路过不打 / 无脑追击被风筝拉扯。 */
-/* 三层视野（2026-12-09 用户拍板，口径全按码，×YARD 换算坐标单位）：
-   · SPOT_R 观察视野 700 码：配合战争迷雾/指挥官情报——只「发现」敌人、
+/* 三层视野（2026-12-09 三层拆分；2026-12-10 用户拍板收紧：700→250 /
+   告警 325→120 / 接战 150→60，口径全按码，×YARD 换算坐标单位）：
+   · SPOT_R 观察视野 250 码：配合战争迷雾/指挥官情报——只「发现」敌人、
      观察动态，不触发战斗、不触发告警；
-   · ALARM 告警范围 300~350 码（arathi.js 守点告警圈取 325）：守点人发现
+   · ALARM 告警范围 120 码（arathi.js 守点告警圈）：守点人发现
      圈内敌情 → 拉警报求援；
-   · ENGAGE_R 接战视野 150 码：治疗和 DPS 主动靠近攻击/加血的最底层触发，
+   · ENGAGE_R 接战视野 60 码：治疗和 DPS 主动靠近攻击/加血的最底层触发，
      指令与性格在其上覆盖（偷点令不接战、chase 决定追击深度等照旧）。 */
-var SPOT_R = 700 * YARD;     // 观察视野 700 码
-var ENGAGE_R = 150 * YARD;   // 接战视野 150 码
+var SPOT_R = 250 * YARD;     // 观察视野 250 码
+var ENGAGE_R = 60 * YARD;    // 接战视野 60 码
 var BLOB_SIZE = 3;       // 视野内敌人聚到这个数量算「敌方大团」
 var BLOB_R = 170;        // 大团判定：以任一敌人为圆心数邻居的聚拢半径
 var CHASE_MAX_BASE = 300;// 追击距离上限基数：chase 权重只决定「愿不愿意追」，上限由硬规则钉死
@@ -286,7 +292,7 @@ var Simulation = {
     const cls = CLASSES[clsKey] || CLASSES.warrior;
     const st = cls.stat || {};
     const b = buffs || {};
-    /* 远程射程按职业分档（猎人 40 码 / 法系 35 码 / 唤魔师 25 码），
+    /* 远程射程按职业分档（2026-12-10 拍板：除湮灭 25 码外全 40 码），
        近战与机动职业照旧用 ROLES 的贴身距离。
        keep 是「想保持的间距」，原本写死 90（30 码），唤魔师射程只有 75，
        沿用 90 会出现「一直后退却永远打不到」，所以按射程同比派生。 */
@@ -347,6 +353,7 @@ var Simulation = {
       dropT: -99,       // 上次跳崖的时间
       dryUntil: 0,      // 在这之前老实走桥，别又一步蹚回水里
       lastFightT: 0,    // 上次交手/挨打，用来算脱战回血
+      combatT: 0,       // 上次战斗动作时刻（打人或被打；统一脱战裁决，见 COMBAT_WINDOW）
       capBreak: 0,      // 开旗被打断的次数（连着被打断就改硬顶）
       driveT: 0,        // 驱逐型开始赶人的时刻（赶三秒就回头开旗）
       capBreakT: 0,     // 上次被打断的时刻
@@ -430,6 +437,8 @@ var Simulation = {
          字段记的是挂烙印的人 id，方便 UI 标注来源。 */
       brandSpellBy: 0, brandPhysBy: 0,
       openingMul: 0,   // 潜行首击加成（敏锐先手）
+      cpCharge: false, // 影蓄（敏锐 v5）：进潜/影临后首个攒点技直接满膛
+      firstBladeT: 0,  // 如影随形落地首刀 +40% 窗口到期时刻
       dotBoost: 0,     // 毒药：流血/DoT 伤害放大
       /* ---- 护盾：吸收量 + 到期时刻。持续时间到了还没被打光就一起消失，
              「先铺满再进场」这条路就堵死了 ---- */
@@ -702,7 +711,8 @@ var Simulation = {
           /* 冰冻陷阱：踩中冻结 dur 秒，走 blindT —— 受击立即解除就是「受伤破冻」，
              狂野怒火期间不生效（和硬控免役一致）。只触发一次，然后陷阱失效。 */
           if (z.fired || !this.canControl(o) || this.t < (o.frenzyT || 0)) continue;
-          this.mountCombat(o);
+          /* 骑乘赶路踩冰冻陷阱不拆马（2026-12-10 拍板）。 */
+          if (!(o.mounted || o.mountCastUntil)) this.mountCombat(o);
           o.blindT = Math.max(o.blindT || 0, this.t + (z.dur || 4));
           z.fired = true; z.until = this.t;
           this.fx.push({ kind: 'stun', x: o.x, y: o.y - 18, ...this.mapPosition(o), t: 0, color: '#8ED6FF' });
@@ -1548,6 +1558,7 @@ var Simulation = {
     u.lastRamp = null;
     u.revengeT = 0; u.fightHoldT = 0;
     u.lastFightT = 0; u.dmgT = 0; u.spdT = 0; u.healT = 0;
+    u.combatT = 0;
     u.hasteT = 0; u.hasteMul = 0;
     u.ghostWolfUntil = 0;
     u.demonFormUntil = 0;
@@ -2089,7 +2100,11 @@ var Simulation = {
 
     // 守点视野 + 物资箱：放在重排之前，指挥官才能按最新警报调人
     // 先算潜行/现形，再让视野、分岗、索敌读到最新的可见性
-    this.updateStealth();
+    this.updateStealth(dt);
+    /* 影息 HoT 逐帧跳（敏锐 v5）：潜行中挂上的回春，破潜后继续回满窗口期。 */
+    if (dt > 0) for (const w of this.units) {
+      if (!w.dead && w.hp > 0 && w.hp < w.maxHp && w.hotUntil > this.t) this.heal(w, w.hotPer * dt, w);
+    }
     this.computeVisibility();  // 战争迷雾：指挥官情报层的视野覆盖（潜行判定已在 updateStealth 里更新）
     this.updateAuras();     // 腐风灵气：移速光环 + 邪DK帧级计时（壁垒回充/雪球清零）
     this.updateBattlefieldAlerts();
@@ -3171,11 +3186,17 @@ var Simulation = {
   pickOrderUnits(side, node, count, verb, eligible = null) {
     const n = this.commandTargetOf(node);
     if (!n) return [];
-    const pool = this.units.filter(u => !u.dead && u.side === side
+    let pool = this.units.filter(u => !u.dead && u.side === side
       && !this.orderActive(u) && u.state !== 'capture' && !(u.capNode && u.capT > 0)
       && !(this.nodes && this.isDefender && this.nodes[u.task]
         && this.isDefender(u, this.nodes[u.task]))
       && (!eligible || eligible(u)));
+    /* 潜行贼不接防守令（2026-12-10 用户拍板）：潜行职业的价值在偷点和
+       游击，钉在旗下看旗等于白给。有别的选择就绝不征调潜行职业防守。 */
+    if (verb === 'defend') {
+      const ns = pool.filter(u => !this.stealthOf(u));
+      if (ns.length) pool = ns;
+    }
     for (const u of pool) {
       const tr = TRAITS[u.trait] || TRAITS.steady;
       let fit = 0;
@@ -3231,7 +3252,7 @@ var Simulation = {
   },
 
   /* ---------- 半上帝视角（战争迷雾）· 指挥官情报层 ----------
-     指挥官只能看到「己方单位 SPOT_R（观察视野 700 码）圆的并集」里的敌情，
+     指挥官只能看到「己方单位 SPOT_R（观察视野 250 码）圆的并集」里的敌情，
      魔兽争霸式。观察层只发现、只看动态——不触发战斗、不触发告警。
      只过滤指挥官的决策输入：单位自身索敌/战斗走 visionFoes（本来就视野受限），
      守军求援警报（updateAlerts）不经过这里、原样保留。
@@ -3597,7 +3618,8 @@ var Simulation = {
       let best = null;
       for (let g = 4; g < 8; g++) {
         const alive = (stq.squads[g] || []).map(id => this.unitById(id))
-          .filter(u => u && !u.dead && !u.npc && !this.orderActive(u) && guard(u));
+          .filter(u => u && !u.dead && !u.npc && !this.orderActive(u) && guard(u)
+            && !this.stealthOf(u));   // 潜行贼不接回防令（2026-12-10 用户拍板）
         if (alive.length < 2) continue;
         const d = alive.reduce((a, u) => a + Math.hypot(u.x - n.x, u.y - n.y), 0) / alive.length;
         if (!best || d < best.d) best = { g, alive, d };
@@ -3647,9 +3669,12 @@ var Simulation = {
         const u = this.unitById(id);
         if (u && u.order === o) {
           u.order = null; u.orderReflexT = 0;
-          /* 与到期释放同款：现岗位挂 12 秒衰减惯性，防止调度器
-             下一帧就把人拽去别的点、指挥官下个窗口又喊回来。 */
-          u.taskT = this.t;
+          /* 用户拍板（2026-12-10）：报平安 = 增援马上回归岗位。
+             不给「留在现岗位」的 12 秒惯性分（taskT=-999 → 惯性项归零），
+             调度器下一拍（≤2.7s）就把增援分回各自岗位。
+             不怕反复横跳：警报重拉要敌人再进圈 + 6 秒间隔，指挥官接警
+             有 5 秒冷却，报平安稳 3 秒才解除——几个窗口对不上。 */
+          u.taskT = -999;
         }
       }
       const it = this.cmdIntent[o.side];
@@ -3749,6 +3774,10 @@ var Simulation = {
         this.tacticalRegroup(side, '开局编组');
         this.issueSquadOrders(side, true);
       }
+      /* 开局潜行直奔偷点（2026-12-10 用户拍板）：不等 9 秒慢思考，
+         第一拍就把潜行组派去远点空旗，贼/德分头各摸一个——
+         steal 令自带大团绕行，再别让贼跟着主力往铁匠铺扎堆。 */
+      this.dispatchSteal(side, true);
       return;
     }
     const st = this.nodes.map((n, i) => {
@@ -3833,39 +3862,10 @@ var Simulation = {
     }
 
     /* 4) 偷点：潜行组使命优先（四队点队下令），没潜行组退化单人渗透。
-       确认期（assaultBy=我方）的点不算偷点目标——旗已开完在等确认，
-       期满必易主，再派人去「偷」就是添乱（用户抓包：四队被派去刚突袭
-       完的马厩）。 */
-    const targetI = this.cmdIntent[side] ? this.cmdIntent[side].node : -1;
-    const empty = st.filter(s => s.own !== side && s.n.assaultBy !== side
-      && s.foeIn === 0 && s.i !== targetI && this.t >= 10)
-      .sort((a, b) => b.n.w - a.n.w)[0];
-    if (empty) {
-      const already = this.orders.some(o => o.side === side && o.verb === 'steal'
-        && o.node === empty.i && (o.status === 'active' || o.status === 'pending'));
-      if (!already) {
-        const squadSneaks = stq && mis[3]
-          ? (stq.squads[3] || []).map(id => this.unitById(id))
-            .filter(u => u && !u.dead && !this.orderActive(u) && u.state !== 'capture')
-          : [];
-        if (squadSneaks.length) {
-          this.enqueueOrder({ side, verb: 'steal', node: empty.i,
-            units: squadSneaks.slice(0, 2).map(u => u.id), life: 24, delay: 2.5,
-            reason: empty.n.name + ' 无人防守，潜行组出动',
-            squadText: '四队潜行组' });
-        } else {
-          const sneaks = this.units.filter(u => !u.dead && u.side === side
-            && this.stealthOf(u) && !this.orderActive(u) && u.state !== 'capture'
-            && !this.isDefender(u, this.nodes[u.task]));
-          if (sneaks.length) {
-            const u = sneaks[0];
-            this.enqueueOrder({ side, verb: 'steal', node: empty.i,
-              units: [u.id], life: 20, delay: 2.5,
-              reason: empty.n.name + ' 无人防守，潜行偷点' });
-          }
-        }
-      }
-    }
+       确认期（assaultBy=我方）的点不算偷点目标（用户抓包：四队被派去
+       刚突袭完的马厩）。开局第一拍的偷点派工在 commanderThink 的
+       t<9 分支里（dispatchSteal opening），这里管开战 10 秒后的补派。 */
+    if (this.t >= 10) this.dispatchSteal(side, false);
 
     /* 5) 态势简报：每 15 秒一条，让玩家读得懂战场（不刷屏） */
     if (!this._briefT) this._briefT = {};
@@ -3876,6 +3876,64 @@ var Simulation = {
         + Math.floor(this.score[side]) + ':' + Math.floor(this.score[foe])
         + ' · 存活 ' + mine.length + ' 人', { source: 'ai_commander', side, phase: 'brief' });
     }
+  },
+
+  /* 偷点派工（2026-12-10 重构）：潜行组使命优先（四队点队下令），
+     没潜行组退化单人渗透。
+     opening=true（开局第一拍）：中枢留给主力，潜行组绕路直奔远点空旗，
+     贼/德分头各摸一个——steal 令自带大团绕行，不再跟着主力扎堆
+     （用户拍板：开战就往大团里扎 = 闲逛，开局就得走偷点路线）。
+     opening 时没 watched 的中立点视作空（敌我双方都还在行军，
+     不存在「看不见 = 有人」）；平时沿用雾口径：盲区按中性先验 1。 */
+  dispatchSteal(side, opening) {
+    const targetI = this.cmdIntent[side] ? this.cmdIntent[side].node : -1;
+    const empties = this.nodes.map((n, i) => {
+      const fog = this.fogFoesAt(side, n);
+      const foeIn = fog.watched ? fog.foeIn
+        : (opening ? 0 : (n.owner === side ? 0 : 1));
+      return { i, n, own: n.owner, foeIn };
+    }).filter(s => s.own !== side && s.n.assaultBy !== side && s.foeIn === 0
+      && s.i !== targetI && (!opening || s.i !== NODE_BS))
+      .sort((a, b) => b.n.w - a.n.w)
+      .slice(0, opening ? 2 : 1);
+    if (!empties.length) return false;
+    /* 选人护栏：身上有任何 pending/active 令（含玩家令）都不许抢——
+       只查 orderActive 会漏掉还没落地的 pending 令，开局偷点令会抢走
+       别人的编制，路上白折 0.3 秒（2026-12-10 实测）。 */
+    const busy = {};
+    for (const o of this.orders) {
+      if (o.status !== 'pending' && o.status !== 'active') continue;
+      for (const id of (o.units || [])) busy[id] = true;
+    }
+    const free = u => !u.dead && !this.orderActive(u) && u.state !== 'capture' && !busy[u.id];
+    const stq = this.raidFor ? this.raidFor(side) : null;
+    const mis = (this.squadMission && this.squadMission[side]) || {};
+    let sneaks = stq && mis[3]
+      ? (stq.squads[3] || []).map(id => this.unitById(id)).filter(free)
+      : [];
+    if (!sneaks.length) {
+      sneaks = this.units.filter(u => u.side === side && this.stealthOf(u)
+        && free(u) && !this.isDefender(u, this.nodes[u.task]));
+    }
+    if (!sneaks.length) return false;
+    let cursor = 0, issued = false;
+    for (const s of empties) {
+      const already = this.orders.some(o => o.side === side && o.verb === 'steal'
+        && o.node === s.i && (o.status === 'active' || o.status === 'pending'));
+      if (already) continue;
+      const want = opening ? 1 : 2;   // 开局贼/德分头，中途补派整组同走
+      const pick = sneaks.slice(cursor, cursor + want);
+      if (!pick.length) break;
+      cursor += pick.length;
+      this.enqueueOrder({ side, verb: 'steal', node: s.i,
+        units: pick.map(u => u.id),
+        life: opening ? 45 : 24, delay: opening ? 0.5 : 2.5,
+        reason: s.n.name + (opening ? ' 开局直奔，潜行偷点' : ' 无人防守，潜行组出动'),
+        squadText: stq && mis[3] ? '四队潜行组' : undefined });
+      issued = true;
+      if (cursor >= sneaks.length) break;
+    }
+    return issued;
   },
 
   /* 去向虚线的数据源：有命令取命令目标（动态解析，跟随旗/矿车移动），
@@ -4189,6 +4247,32 @@ var Simulation = {
         u.commitT = this.t + 26;   // 够走完整段桥，到位后还能守一会儿
       }
     };
+
+    /* 守点表定向配对：守点表岗位（own 点的常驻守军名额）先于机动进攻
+       岗落位。以前所有「人 × 岗位」一起排序，矿洞/伐木场这种远点守岗
+       距离惩罚大、职业 fit 又全是负分（治疗 -18 / 坦克 -16 / 潜行 -34），
+       永远排在整个队列末尾 —— 自由人全被进攻岗吸光，拿下矿洞后圈内的
+       人一走就永远没人补（2026-12-10 用户抓包：矿洞从来没留人防守）。
+       性格红线不破：勇猛绝不守点；潜行看旗是浪费 —— 两类不进候选池。 */
+    const guardSlots = [];
+    for (let i = 0; i < this.nodes.length; i++) {
+      if (st[i].own === side && defTotal[i] > assigned[i]) guardSlots.push(i);
+    }
+    for (const i of guardSlots) {
+      let best = null, bestSc = -1e9;
+      for (const u of list) {
+        if (taken[u.id] || u.trait === 'brave' || this.classTags(u).stealth) continue;
+        const sc = this.postScore(u, st[i], hasHome);
+        if (sc > bestSc) { bestSc = sc; best = u; }
+      }
+      if (best) {
+        this.setTask(best, i);
+        commitBS(best, i);
+        assigned[i] += 1;
+        taken[best.id] = 1;
+      }
+    }
+
     for (const p of pairs) {
       if (taken[p.u.id]) continue;
       if (assigned[p.i] >= quota[p.i]) continue;
@@ -4429,9 +4513,10 @@ var Simulation = {
 
     if (mine) {
       sc += 11 * tr.hold;
-      // 铁匠铺是湖心岛：刚打下来时人就在岛上，先让这几位守住旗，
-      // 别在两秒一次的重排里一窝蜂散去别的点，留新兵在半路上赶
-      if (s.i === NODE_BS && d < s.n.r * 2.4 && this.t - s.n.capAt < 16) sc += 30;
+      // 刚打下来时人就在圈里：先让这几位守住旗，别在两秒一次的重排里
+      // 一窝蜂散去别的点、留新兵在半路上赶（原先只给铁匠铺特权，
+      // 矿洞/伐木场开完旗圈内人立刻散伙 —— 2026-12-10 用户抓包）。
+      if (d < s.n.r * 2.4 && this.t - s.n.capAt < 16) sc += 30;
       if (s.foeIn > 0) sc += (26 + s.foeIn * 14) * tr.recall;
       if (s.foeCapping) sc += (34 + s.frac * 40) * tr.recall;   // 旗快被开掉了，拼了
       if (s.alarm && s.foeIn === 0) sc += (16 + s.alarmN * 3) * tr.recall;  // 守点人求援
@@ -4456,11 +4541,19 @@ var Simulation = {
       if (s.foeIn > s.myIn && s.n.stall > 5 && u.task !== s.i && s.n.w < 1.4) sc -= 22;
 
       /* 单走型潜行按性格挑活：sneak 高的专摸空点，有人守就绕着走。
-         刺杀贼虽也潜行，但定位是团战持续伤害，跟大队推进才对。 */
+         刺杀贼虽也潜行，但定位是团战持续伤害，跟大队推进才对。
+         没有空点可摸时别再绕圈游荡（2026-12-10 用户拍板：没偷点就
+         参战）——空点判定与偷点派工同口径，一个空点都没有就把
+         游击加分撤掉，按普通单位跟团推。 */
       if (this.classTags(u).lone) {
         const sn = tr.sneak || 0;
-        if (s.foeIn === 0) sc += 10 + 34 * sn;
-        else sc -= 14 + 26 * sn;
+        const anyEmpty = this.nodes.some(n => n.owner !== u.side
+          && !n.assaultBy
+          && ((u.side === 'p' ? n.eIn - n.eHidden : n.pIn - n.pHidden) === 0));
+        if (anyEmpty) {
+          if (s.foeIn === 0) sc += 10 + 34 * sn;
+          else sc -= 14 + 26 * sn;
+        } else if (s.foeIn > 0 && s.myIn > 0) sc += 12;
       }
       /* 治疗本职是跟团奶人，不抢旗手：我方人多的点才值得跟过去，
          独自去空点开旗既浪费奶量又容易被单杀。 */
@@ -4671,7 +4764,7 @@ var Simulation = {
     }
 
     if (u.dead) return;
-    if ((u.mounted || u.mountCastUntil) && this.mountBlocked(u)) this.dismount(u);
+    if ((u.mounted || u.mountCastUntil) && this.mountBreakHard(u)) this.dismount(u);
     if (control) {
       if (control.jumpRequested) {
         control.jumpRequested = false;
@@ -4820,7 +4913,10 @@ var Simulation = {
       }
       this.act(u, dt);
     }
-    if ((u.mounted || u.mountCastUntil) && (!u.mountTravel || !this.canMountAt(u))) this.dismount(u);
+    /* 帧尾兜底：骑乘单位只按硬条件拆（深水等，mountBreakHard 同口径）。
+       不再看 mountTravel——挨打单位战斗帧不调 prepareMount，标记无人
+       置回，旧兜底会把赶路中被点射的人每帧拆马（2026-12-10 拍板）。 */
+    if ((u.mounted || u.mountCastUntil) && !this.canMountAt(u)) this.dismount(u);
   },
 
   fightUnit(u, tgt, dt, n) {
@@ -4828,6 +4924,9 @@ var Simulation = {
     this.mountCombat(u);
     u.engaged = 0.7;
     u.state = 'fight';
+    /* 统一脱战：交战双方每帧计入战斗。 */
+    this.markCombat(u);
+    if (tgt) this.markCombat(tgt);
     const dx = tgt.x - u.x, dy = tgt.y - u.y;
     const d = Math.hypot(dx, dy);
     /* 修改点（硬安全规则·追击上限）：chase 权重只决定追击意愿，
@@ -4890,14 +4989,21 @@ var Simulation = {
         if (o.dead || o.side === u.side || o.role !== 'melee') continue;
         if (this.distanceBetween(o, u) < u.range * 0.9) { meleeNear = true; break; }
       }
-      const wantRun = tgt.role === 'melee' ? d < runAt : meleeNear;
+      /* 近战位不走后撤走位（2026-12-10 用户抓包「伐木场奶骑被打就到处
+         乱跑」）：panic/打带跑是远程的射程管理——近战贴脸后撤一撤就出
+         射程，追回又贴脸、贴脸又后撤，肉眼就是「乱跑、砍不出手、读条
+         被撕碎」。奶骑这类近战奶受伤最重（贴脸攒圣能是本职）。近战在
+         贴脸圈里站着对砍，生存交给保命技与 healerKiteOrHeal（远程集火
+         时治疗仍会风筝）。 */
+      const meleeFighter = role.key === 'melee';
+      const wantRun = !meleeFighter && (tgt.role === 'melee' ? d < runAt : meleeNear);
       u.kiting = false;
       u.kiteMode = '';
       const capTgt = !!this.capNodeOf(tgt);
       const castTgt = !!tgt.castKind;   // 站桩读条的人也别风筝掉，冲上去打断
       /* 护栏：正在开旗读条的人不进入 panic 后撤（和读条中 return 同一条规则），
          否则被贴脸时 panic 会抢走 state，自己的开旗条直接被清掉。 */
-      const panic = d < backAt && !u.capNode && !((capTgt || castTgt) && d > 34);
+      const panic = !meleeFighter && d < backAt && !u.capNode && !((capTgt || castTgt) && d > 34);
       /* 冰法『control』站桩条件（2026-12-07 玩家复盘反转）：冻结链在手
          → 站桩无距离要求（贴脸也硬读寒冰箭），唯一例外=目标被 root 且
          在挥剑圈内（root 只锁走位不锁挥剑，贴脸 root 仍要先拉开）。
@@ -5067,6 +5173,18 @@ var Simulation = {
       || !this.canMountAt(u) || this.carriesObjective(u);
   },
 
+  /* 骑乘中被迫下马的硬条件（2026-12-10 用户拍板「骑马赶路不拆马」）：
+     深水/潜行/开旗/施法/吃喝/吹天/扛旗才拆马；挨打类状态
+     （hasDot、engaged、mountCombatUntil）和沉默/致盲/定身等软控
+     不算——骑在马上挨打照跑，下马留给主动接战（fightUnit）、施法、
+     开旗的各自链路；软控链路也已改为骑乘豁免（命中不拆马）。 */
+  mountBreakHard(u) {
+    return !u.role || u.npc || u.dead || u.stealth || u.capNode || u.castKind
+      || this.t < u.foodT || this.t < u.ghostWolfUntil || this.t < u.feignT
+      || this.t < u.cycloneT
+      || this.carriesObjective(u) || !this.canMountAt(u);
+  },
+
   prepareMount(u, remaining) {
     const footSpeed = u.speed * FOOT_SPEED;
     const ridingSpeed = MOUNT_SPEED;               // 全职业骑乘速度一致
@@ -5079,7 +5197,13 @@ var Simulation = {
       u.mountThreatUntil = this.t + MOUNT_THREAT_DELAY;
     }
     if (blocked || this.t < u.mountThreatUntil) {
-      if (u.mounted || u.mountCastUntil) this.dismount(u);
+      /* 骑乘赶路不拆马（2026-12-10 用户拍板）：已在马上的单位不再因
+         威胁/DoT/接战状态被这里强拆——挨打照跑，下马留给主动接战、
+         施法、开旗、被控；mountBreakHard 是硬条件（深水/潜行/开旗/
+         吃喝/被控），仍照旧拆。只有正在召唤（mountCastUntil）才原地
+         打断读条。已骑乘单位维持 mountTravel，防帧尾兜底误拆。 */
+      if ((u.mounted || u.mountCastUntil) && this.mountBreakHard(u)) this.dismount(u);
+      else if (u.mounted) u.mountTravel = true;
       return false;
     }
     if (!u.mounted && !u.mountCastUntil) this.startMountCast(u);
@@ -5211,10 +5335,21 @@ var Simulation = {
       ringR = n.r + 14;
     }
 
+    /* 骑乘赶路不接战（2026-12-10 用户拍板）：骑着马还在路上的单位，
+       敌人进接战范围不下马开打，继续赶路；到达目的地圈（n.r）内、
+       有能打到的敌人才下马攻击。被打还手（revengeT 分支）保留——
+       被动挨打仍会还手，只是不主动半路开团。
+       血线门（2026-12-10 二次修正「奶骑被打到处乱跑」）：被打到
+       HP <65% 就解除赶路豁免——贴脸被一路磨还不还手太钝，掉血狠了
+       就地恢复战斗（还手/加血），别被追死。 */
+    const mountedMarch = (u.mounted || u.mountTravel)
+      && u.hp / u.maxHp > 0.65
+      && Math.hypot(u.x - n.x, u.y - n.y) > n.r;
+
     /* 守点铁律：敌人进旗圈，第一优先级是冲脸打断开旗，不是追着人打。
        守军被引走一次，旗就没了 —— 所以这里不看能不能打到、也不看距离
        （追出去的上限由 chase 里的缰绳管），只认「谁在开我的旗」。 */
-    if (n.owner === u.side && u.task === n.i && NODE_DEF[n.id]) {
+    if (!mountedMarch && n.owner === u.side && u.task === n.i && NODE_DEF[n.id]) {
       let ic = null, icd = 1e9;
       for (const o of this.units) {
         if (o.dead || o.side === u.side) continue;
@@ -5227,7 +5362,7 @@ var Simulation = {
 
     // 我要守的点正被人开旗 —— 放下手里的事也得冲过去打断。
     // 但潜行偷点看不见，远处的人不会凭空收到「旗被开了」的消息。
-    if (n.capSide && n.capSide !== u.side && n.capBy) {
+    if (!mountedMarch && n.capSide && n.capSide !== u.side && n.capBy) {
       const cu = this.unitById(n.capBy);
       if (cu && !cu.dead && this.canHit(u, cu) && Math.hypot(cu.x - u.x, cu.y - u.y) < 320) return cu;
     }
@@ -5235,12 +5370,13 @@ var Simulation = {
     /* 视野里有人在开旗（不管是哪个点），先打他。
        打断一次进度掉一半多，比在原地多砍两下前排有价值得多；
        以前只认「自己任务点的那面旗」，所以路过看到别人开旗基本不理会。 */
-    const opener = ringR ? null : this.flagOpenerNear(u);
+    const opener = (ringR || mountedMarch) ? null : this.flagOpenerNear(u);
     if (opener) return opener;
 
     /* 守点视野看到敌人站桩读条：自己去打断，别光拉警报等队友。
-       眼前已经有贴脸敌人时先还手，免得被远处的读条钓走岗位。 */
-    if (!ringR) {
+       眼前已经有贴脸敌人时先还手，免得被远处的读条钓走岗位。
+       骑乘赶路中不钓（mountedMarch，2026-12-10）。 */
+    if (!ringR && !mountedMarch) {
       const caster = this.casterNear(u);
       if (caster) {
         const closeFoe = this.foeNearby(u, u.range + 16);
@@ -5252,7 +5388,7 @@ var Simulation = {
     // 盗贼例外——只对贴脸的挑衅还手，别被前排一路牵着走，忘了后排。
     // 修改点：刚被硬规则放手的目标（超出追击上限）这几秒不接回来，
     // 否则「放弃追击 → 记仇再锁」等于追击上限白设。
-    if (this.t < u.revengeT) {
+    if (!mountedMarch && this.t < u.revengeT) {
       const av = this.unitById(u.lastHitId);
       if (av && !av.dead && !this.droppedRecently(u, av.id)
           && !this.isHidden(av, u) && this.canHit(u, av)) {
@@ -5293,8 +5429,10 @@ var Simulation = {
         const blob = this.enemyBlob(vis, BLOB_SIZE, BLOB_R);
         if (blob) {
           u.blob = { x: blob.x, y: blob.y, t: this.t + 2 };   // 移动/喝水层共用
-        } else {
-          const engageR = Math.max(ENGAGE_R, u.range + 60);   // 底层接战视野 150 码内必接战；性格 chase 只影响追击深度（CHASE_MAX），不再决定接敌意愿（2026-12-09 三层视野）
+        } else if (!mountedMarch) {
+          /* 骑乘赶路单位落单敌也不接（mountedMarch，2026-12-10 拍板）：
+             骑着马路过不下马开打，目的圈内才恢复交战。 */
+          const engageR = Math.max(ENGAGE_R, u.range + 60);   // 底层接战视野 60 码内必接战（远程按射程放宽）；性格 chase 只影响追击深度（CHASE_MAX），不再决定接敌意愿（2026-12-09 三层视野）
           let near = null, nd = 1e9;
           for (const o of vis) {
             const d = dist(o.x, o.y, u.x, u.y);
@@ -5499,6 +5637,49 @@ var Simulation = {
       || (skill.immolateBonus && this.t < (u.backdraftT || 0))));
   },
 
+  /* 敏锐贼 v5 辅助三件（2026-12-10 样板间落地）：
+     specPassive —— 按专精被动 key 判定（影庇/影蓄/弱点洞察）；
+     resolveVariant —— 分态解析器：潜行态/影临态下把攻击技替换成 alt 版
+       （影缚→影伏 / 影噬→影绞）。真潜行（出手前的 stealthed）和影临窗
+       （t < burstT）共享同一判据 ——「影临是桥梁」的实现本义。
+       baseName 保留基础技名，攻击槽 CD（u.atkCd）按槽位计而非分态名。 */
+  specPassive(u, key) {
+    const ps = (CLASSES[u.cls] || {}).passive;
+    return !!(ps && ps.some(p => p.key === key));
+  },
+  resolveVariant(u, s, wasStealth) {
+    if (!s || !s.alt) return s;
+    if (wasStealth || this.t < (u.burstT || 0)) {
+      /* visualId 挂基础技名：特效表（skill-effect-defaults）按目录技能
+         注册，分态变体共用基础技的特效。 */
+      return { ...s, ...s.alt, baseName: s.name, visualId: s.visualId || s.name };
+    }
+    return s;
+  },
+  /* 影绝「饱饮」：回复造成伤害的 x% 生命，超出满血的部分转为护盾
+     （上限 10% 最大生命、6s）。dmg 为名义伤害（护甲/闪避减免前的
+     结算面）——近似口径，样板间 ⚖3b 校准项。 */
+  /* 影庇·影息（敏锐 v5）：进潜事件挂弱化回春——10s 共回 50% 最大生命，
+     内置 CD 15s（防反复进出潜刷血，⚖ 校准项）。破潜不打断，照常跳。 */
+  shadowEnter(u) {
+    if (u.cls !== 'subtlety' || this.t < (u.hotCd || 0)) return;
+    u.hotCd = this.t + 15;
+    u.hotPer = u.maxHp * 0.05;
+    u.hotUntil = this.t + 10;
+    this.fx.push({ kind: 'skill', soft: true, x: u.x, y: u.y - 20, ...this.mapPosition(u), t: 0, text: '影息', color: (CLASSES[u.cls] || {}).color });
+  },
+  shadowFeast(u, amt) {
+    if (amt <= 0) return;
+    const room = u.maxHp - u.hp;
+    const healAmt = Math.min(amt, room);
+    if (healAmt > 0) this.heal(u, healAmt, u);
+    const over = amt - healAmt;
+    if (over > 0) {
+      u.shieldHp = Math.min(u.maxHp * 0.10, (u.shieldHp || 0) + over);
+      u.shieldT = Math.max(u.shieldT || 0, this.t + 6);
+      this.fx.push({ kind: 'skill', soft: true, x: u.x, y: u.y - 24, ...this.mapPosition(u), t: 0, text: '影盾', color: (CLASSES[u.cls] || {}).color });
+    }
+  },
   prepareAttack(u, target, skill) {
     if (!this.quickAttack(u, target, skill)) return skill;
     if (skill.hotStreak) u.hotStreakT = u.hotStreakHits = 0;
@@ -5551,7 +5732,10 @@ var Simulation = {
     if (this.focusMarks.length > 40) this.focusMarks.shift();
   },
 
-  focusTargetOf(side) {
+  /* 集火带地点（用户拍板 2026-12-10）：传 self 时只对「目标身边的人」
+     生效——离集火目标超过 320px（一场团的尺度）的单位不受令，
+     别的点的人照常打自己的任务，不再全图被集火拽走。 */
+  focusTargetOf(side, self) {
     let best = null, bestTier = 99, bestT = -1;
     for (const m of this.focusMarks) {
       if (m.side !== side || this.t - m.t > 8) continue;
@@ -5561,6 +5745,7 @@ var Simulation = {
         best = u; bestTier = m.tier; bestT = m.t;
       }
     }
+    if (best && self && this.distanceBetween(self, best) > 320) return null;
     return best;
   },
 
@@ -5749,6 +5934,14 @@ var Simulation = {
         }
         if (near < 2 && !this.nearFlag(t) && this.battlefield !== 'duel') ok = false;
       }
+      /* 影临开窗门（敏锐 v5，样板间 3.3）：连击点 <3（开窗首攒点即满膛，
+         点越少收益越大）+ 目标贴脸 + 非偷点令。潜行态允许开——影临只是
+         结算层形态窗，不破潜行（ stealth+影临=潜行打潜行版技能，最优解）。 */
+      if (ok && u.cls === 'subtlety') {
+        ok = u.rage < 3 && t && !t.dead
+          && this.distanceBetween(u, t) <= 10 * YARD
+          && !(u.order && u.order.verb === 'steal');
+      }
       if (ok) {
         u.burstCd = this.t + b.cd;
         return { s: b, burst: true };
@@ -5807,6 +6000,31 @@ var Simulation = {
       u.formT = this.t;
       return { s, burst: false, formChained: chained, formBroken: broken, formLast: idx === list.length - 1 };
     }
+    /* 影伏起手（敏锐 v5）：影蓄满膛时优先出带 alt 的起手技 —— 潜行态/
+       影临态下首刀=影伏（晕 1.2s + 满膛 5 点）。起手技 CD 中退影噬。
+       起手分流（用户拍板 2026-12-10）：近战/坦克影伏起手（晕），
+       治疗/远程影绞起手（沉默锁读条）。 */
+    if (u.cls === 'subtlety' && u.cpCharge && (u.stealth || this.t < (u.burstT || 0))) {
+      const isCaster = t && !t.dead
+        && (t.role === 'ranged' || killTierOf(t.cls, t.role) === 'healer');
+      const want = isCaster ? '影噬' : '影缚';
+      const opener = list.find(a => a.alt && a.name === want && this.t >= (u.atkCd[a.name] || 0))
+        || list.find(a => a.alt && this.t >= (u.atkCd[a.name] || 0));
+      if (opener) return { s: opener, burst: false };
+    }
+    /* 影绝（敏锐 v5）：变耗终结技 —— 默认攒 5 点打（满膛收益）；
+       目标 <35% 血 3 点收割（拍板 #11，⚖3 测试指标：3 点击杀次数/局）。
+       dmg 按实际消耗点数结算：baseDmg + perPt × 点数。 */
+    if (u.cls === 'subtlety') {
+      const fin = list.find(a => a.costMax);
+      if (fin && this.t >= (u.atkCd[fin.name] || 0)) {
+        const execute = t && !t.dead && t.hp / t.maxHp < 0.35;
+        if (u.rage >= (execute ? fin.cost : fin.costMax)) {
+          const pts = Math.min(u.rage, fin.costMax);
+          return { s: { ...fin, cost: pts, dmg: fin.baseDmg + fin.perPt * pts }, burst: false };
+        }
+      }
+    }
     const fury = this.t < (u.frenzyT || 0);
     const costOf = skill => fury && skill.petBite ? 0 : skill.cost || 0;
     /* 凋零缠绕（邪DK）rangeOnly：目标在近战圈内时不进候选——贴脸让位普攻
@@ -5863,6 +6081,9 @@ var Simulation = {
          ②狂野怒火窗口内杀戮命令免消耗 —— 消耗视为 0，和攒资源招并列。 */
       let spend = null;
       for (const a of ready) {
+        /* 影绝类变耗终结技（敏锐 v5）：收割线（<35% 血）以外不达标 5 点
+           不放 —— 攒点技先走，别被 3 点档的终结技把满膛循环打散。 */
+        if (a.costMax && !(t && !t.dead && t.hp / t.maxHp < 0.35) && u.rage < a.costMax) continue;
         /* aiReserve：次要耗资源技的保留线（射击猎多重让位瞄准重炮）——
            资源不够越过保留线就先攒，别被便宜的 spend 吸干。 */
         if (!a.cost || a.dotPriority || u.rage - costOf(a) < Math.max(reserve, a.aiReserve || 0)) continue;
@@ -5990,6 +6211,10 @@ var Simulation = {
     if (s.burstT) {
       u.burstT = this.t + s.burstT; u.burstMul = s.burstMul || 1;
       u.burstName = s.name || '爆发';
+      /* 影临（敏锐 v5）：开启形态窗也是影蓄进潜事件 → 首个攒点技满膛；
+         顺手清窗内出手审计（影临窗利用率指标）。 */
+      if (s.cpFull && this.specPassive(u, 'cpfull')) u.cpCharge = true;
+      if (u.cls === 'subtlety') u._danceHits = 0;
       if (s.visualForm === 'demon') u.demonFormUntil = u.burstT;
       /* 龙怒期间满蓄力，裂解自动溅射。 */
       if (s.eternal) {
@@ -6216,7 +6441,8 @@ var Simulation = {
        不占 stun 的递减窗口 —— 0.8 秒的定身不该把后面的真晕抗掉。 */
     if (s.pull && !immune) this.pullTo(u, t, s.pull);
     if (s.root && !immune && !this.ccBlocked(t)) {
-      this.mountCombat(t);
+      /* 骑乘赶路被定身不拆马（2026-12-10 拍板）：原地钉住，控制结束继续骑。 */
+      if (!(t.mounted || t.mountCastUntil)) this.mountCombat(t);
       t.rootT = Math.max(t.rootT || 0, this.t + s.root);
     }
     /* 缴械：能动能施法，但不能普攻。melee/shoot 出手前会检查 disarmT。 */
@@ -6394,7 +6620,8 @@ var Simulation = {
     // 抗性在递减之后再打折：钢铁意志这种被动只影响时长，不影响「被控几次会免疫」
     const real = dur * mul * (1 - (t.ccRes || 0));
     if (real < 0.12) return 0;
-    this.mountCombat(t);
+    /* 骑乘赶路被晕不拆马（2026-12-10 拍板）：原地晕住，结束继续骑。 */
+    if (!(t.mounted || t.mountCastUntil)) this.mountCombat(t);
     t.ccT = Math.max(t.ccT || 0, this.t + real);
     /* 眩晕当场打断读条：这一条是硬控真正的价值，
        不然「晕 1.2 秒」只等于让对方少走两步。
@@ -6469,6 +6696,8 @@ var Simulation = {
        保持干净；停手 1s 后恢复骑乘判定。 */
     u.mountThreatUntil = Math.max(u.mountThreatUntil || 0, u.castT + 1.0);
     u.castName = skill.name;
+    /* 统一脱战：施法出手计入战斗（combatFree: true 的技能豁免——接口）。 */
+    if (!skill.combatFree) this.markCombat(u);
     u.castStyle = skill.style || (kind === 'heal' ? 'holy' : 'arcane');
     u.castColor = cls.color;
     u.castSkill = skill;
@@ -6901,7 +7130,11 @@ var Simulation = {
       return true;
     }
     friends.sort((a, b) => a.hp / a.maxHp - b.hp / b.maxHp);
-    if (!manual && friends[0].hp / friends[0].maxHp > (h.at || 0.65)) return false;
+    /* h.at 是「队友受伤才出手」的门槛 —— 但圈里只剩自己可奶时，
+       这个门槛会把空闲自奶掐断在 82%（2026-12-11 用户拍板：
+       治疗空闲先把自己奶满）。只有自己时跳过门槛，奶满为止。 */
+    if (!manual && !(friends.length === 1 && friends[0] === u)
+        && friends[0].hp / friends[0].maxHp > (h.at || 0.65)) return false;
     /* 治疗职业的本职是奶队友：只要自己没到濒死，就把队友排到自己前面。
        以前纯按血量排，自己掉一点血就永远先奶自己，看着像「只会给自己加血」。 */
     const self = friends.find(o => o.id === u.id);
@@ -6930,9 +7163,14 @@ var Simulation = {
     /* 只奶自己的时候，血还没掉到 selfAt 就先还手。
        治疗本身不设冷却（独自面对输出时血线要撑得住），但「每帧都先满足
        自愈」会让混合职业一刀不出：被贴着打就全程读条，别人也打不死它，
-       它也不打人。留一个自愈阈值，血线在阈值上方时正常输出。 */
+       它也不打人。留一个自愈阈值，血线在阈值上方时正常输出。
+       空闲例外（2026-12-11 用户拍板「治疗空闲时先把自己奶满」）：
+       圈内没有需要奶的队友、身边也没敌人 —— 这时候半血还挂着 selfAt
+       门槛空跑赶路，就是伐木场那个半血织雾来回晃的来源。空闲时自愈
+       不设门槛，奶满为止；被贴脸打（45 码内有敌人）时保留原门槛。 */
     if (!manual && picks.length === 1 && picks[0] === u
-        && u.hp / u.maxHp > (h.selfAt != null ? h.selfAt : 0.55)) return false;
+        && u.hp / u.maxHp > (h.selfAt != null ? h.selfAt : 0.55)
+        && this.foesNear(u, 45) > 0) return false;
     this.dismount(u);
     const cnt = picks.length;
     /* 雷光聚神茶：下一次治疗瞬发且 ×1.5。趁还没读条把 h 换成一个临时副本，
@@ -7098,6 +7336,13 @@ var Simulation = {
       const d = this.distanceBetween(o, u);
       if (d > 240) continue;
       if (o.role === 'melee') {
+        /* 近战位治疗（奶骑/恢复萨/织雾僧/恢复德）不把「近战贴身」当逃跑
+           威胁（2026-12-10 用户抓包「伐木场奶骑被打就到处乱跑」）：他们
+           本来就要站在近战堆里干活——奶骑贴脸攒圣能（受击还能 +1 能）、
+           恢复萨织雾僧近战治疗，见近战就逃 = 永远拿不到资源、奶不出手，
+           20 秒里 79% 在逃、0% 在打的复现就是这条一刀切造成的。近战堆里
+           的生存由板甲 HP/圣能免伤/生存技兜底；远程集火的威胁照旧逃。 */
+        if ((CLASSES[u.cls] || {}).role === 'melee') continue;
         const meleePress = d <= 100
           && (d < 55 || (recentlyHit && (o.id === u.lastHitId || o.tgt === u)));
         if (!meleePress) continue;
@@ -7471,7 +7716,20 @@ var Simulation = {
       this.fx.push({ kind: 'skill', x: best.x, y: best.y - 18, ...this.mapPosition(best), t: 0, text: sv.name, color: (CLASSES[u.cls] || {}).color });
       return true;
     }
-    if (!manual && u.hp / u.maxHp > (sv.at || 0.45)) return false;
+    /* 匿影双模式（敏锐 v5，用户拍板 2026-12-10）：保命（血<at）之外加
+       进攻模式——战斗中、目标贴脸、连击点少、影临还在 CD（缺形态资源）
+       时主动进潜吃影蓄满膛（影伏+影绝爆发）。进攻模式不清目标。 */
+    if (sv.vanish && !manual) {
+      if (u.hp / u.maxHp > (sv.at || 0.30)) {
+        const t0 = (u.tgt && !u.tgt.dead) ? u.tgt : null;
+        const ok = t0 && this.inCombat(u) && this.t < (u.burstCd || 0)
+          && u.rage <= 2 && !u.stealth
+          && this.distanceBetween(u, t0) <= 12 * YARD;   // 近战贴身尺度（8码<近战攻击距离30px，探针实测收紧）
+        if (!ok) return false;
+        u._vanishBurst = true;
+      } else u._vanishBurst = false;
+    }
+    if (!manual && !u._vanishBurst && u.hp / u.maxHp > (sv.at || 0.45)) return false;
     this.castTactical(u, tgt, sv, manual ? yaw : undefined);
     u.survCd = this.t + sv.cd;
     return true;
@@ -7994,6 +8252,24 @@ var Simulation = {
        而该断的是旁边正在读条的治疗/法师。所以自己在射程内找一个
        正在读条的人，找不到再退回「旗手 / 残血」这两种值得控的情况。 */
     const tc = sk.tactical;
+    /* 如影随形（敏锐 v5）：唯一允许潜行中使用的战术技（不破潜行）。
+       用途：追杀拉距离（目标 >100px 才值得交）、影伏起手贴近。
+       偷点接近段不用（保持潜行走位交给接近逻辑）；贴脸不放。 */
+    if (tc && tc.kind === 'shadowstep' && this.t >= u.tacCd) {
+      let st = null, sd2 = 1e9;
+      for (const o of this.units) {
+        if (o.dead || o.side === u.side) continue;
+        const od = this.distanceBetween(u, o);
+        if (od <= (tc.range || 30 * YARD) && od < sd2) { st = o; sd2 = od; }
+      }
+      /* 偷点也用（用户拍板 2026-12-10：偷点先杀人再开旗——影步是接近
+         技，贴旗前的最后一个敌人用影步跳脸杀）。 */
+      if (st && sd2 > 100) {
+        this.castTactical(u, st, tc);
+        u.tacCd = this.t + tc.cd;
+        return true;
+      }
+    }
     // 潜行中一律不放战术技（2026-12-07）：castTactical 出手即现形，
     // 潜行接近时偷放疾奔/台风等于自己拆先手；stealthHold（偷袭）由
     // 决斗潜行分支在偷袭距离显式直调，不经这里。
@@ -8430,7 +8706,8 @@ var Simulation = {
       if (picks.length >= 2 || manual) {
         this.playSpellPose(u, mb, 'nature');
         for (const o of picks) {
-          this.mountCombat(o);
+          /* 骑乘赶路被群缠不拆马（2026-12-10 拍板）。 */
+          if (!(o.mounted || o.mountCastUntil)) this.mountCombat(o);
           o.rootT = Math.max(o.rootT || 0, this.t + (mb.root || 3));
         }
         this.fx.push({ kind: 'aoe', ...skillVisualEvent(u, mb), x: u.x, y: u.y, ...this.mapPosition(u), t: 0, r: R, color: (CLASSES[u.cls] || {}).color });
@@ -8509,6 +8786,30 @@ var Simulation = {
   castTactical(u, tgt, s, yaw) {
     if (s?.name) u['_sk_' + s.name] = (u['_sk_' + s.name] || 0) + 1;   // 样板间审计：施放次数
     if (tgt && !this.canAffect(u, tgt)) return;
+    /* 如影随形（敏锐 v5）：不破潜行的贴身位移 —— 引擎无朝向系统，
+       落点取「目标→自身连线延长线」25px 处（样板间约定的无朝向近似）。
+       落地 3 秒首刀 +40%（firstBladeT，melee 结算消耗）。 */
+    if (s.kind === 'shadowstep') {
+      if (!tgt || tgt.dead) return;
+      const d = Math.hypot(tgt.x - u.x, tgt.y - u.y);
+      if (d > (s.range || 30 * YARD) || d < 1) return;
+      const nx = (u.x - tgt.x) / d, ny = (u.y - tgt.y) / d;
+      const lx = clamp(tgt.x + nx * (s.step || 25), 20, this.field.w - 20);
+      const ly = clamp(tgt.y + ny * (s.step || 25), 20, this.field.h - 20);
+      this.recordSkillTravel(u, tgt, s, 'shadow', { style: 'slash' });
+      this.displace(u, lx, ly);
+      if (s.firstBlade) u.firstBladeT = this.t + s.firstBlade;
+      /* 影步察觉免疫（用户拍板 2026-12-10）：潜行中影步落地后 3 秒
+         完全无法被察觉（-100%），并清掉已有察觉 —— 影步买的是距离
+         也是隐蔽，跳脸杀有完整的起手窗口。 */
+      if (u.stealth) { u.veilT = this.t + 3; u.seenBy = {}; }
+      const cls0 = CLASSES[u.cls] || CLASSES.warrior;
+      u.cd = Math.max(ROLES[u.role].cd * 0.5, 0.4);
+      u.swing = 1;
+      this.fx.push({ kind: 'hit', ...skillVisualEvent(u, s), school: 'shadow', x: u.x, y: u.y - 26, ...this.mapPosition(u), t: 0 });
+      this.pushEvent(cls0.name + '·' + s.name + ' 瞬移近身' + (u.stealth ? '（保持潜行）' : ''));
+      return;
+    }
     /* 潜行先手（偷袭/突袭）：从潜行中释放且未被察觉 = 真偷袭 —— 偷袭
        本身就是第一击，伤害吃 opening 加成（与 melee() 的 opening 同语义，
        必须在下方 breakStealth 之前判定）。 */
@@ -8610,7 +8911,8 @@ var Simulation = {
         if (o.dead || o.side === u.side || o === tgt || !this.canControl(o)) continue;
         if (this.t < (o.immuneT || 0) || this.t < (o.frenzyT || 0) || this.ccBlocked(o)) continue;
         if (this.distanceBetween(o, u) > (s.range || u.range)) continue;
-        this.mountCombat(o);
+        /* 骑乘赶路被恐惧不拆马（2026-12-10 拍板）。 */
+        if (!(o.mounted || o.mountCastUntil)) this.mountCombat(o);
         o.blindT = Math.max(o.blindT || 0, this.t + s.fear);
         this.fx.push({ kind: 'stun', x: o.x, y: o.y - 18, ...this.mapPosition(o), t: 0, color: '#FFE9A8' });
         any = true;
@@ -8671,7 +8973,12 @@ var Simulation = {
       u.stealth = true;
       u.seenBy = {};
       u.stealthT = 0;
-      u.tgt = null;
+      /* 匿影（敏锐 v5）：主动进潜也是进潜事件 → 影蓄满膛（保命转爆发的支线）。 */
+      if (s.cpFull && this.specPassive(u, 'cpfull')) u.cpCharge = true;
+      this.shadowEnter(u);   // 影息：进潜挂弱化回春
+      /* 匿影双模式（用户拍板 2026-12-10）：进攻性使用（战斗中买潜行态打
+         爆发）不丢目标——保命模式才清目标脱离。 */
+      if (!u._vanishBurst) u.tgt = null;
     }
     if (s.cleanseSlow) u.slowT = 0;
     /* 寒渊结界（冰法 v2 战术键）：目标位置布下 5s 冰霜结界（12 码）——
@@ -8915,6 +9222,9 @@ var Simulation = {
     if (u.stealth) this.breakStealth(u, 'attack');   // 出手即现形
     const pick = { ...(requested || this.chooseSkill(u, t)) };
     if (pick.target && !pick.target.dead) { t = pick.target; u.tgt = t; }
+    /* 分态解析（敏锐 v5）：出手前的潜行态（stealthed）或影临窗内 →
+       攻击技替换为潜行版 alt（影缚→影伏 / 影噬→影绞）。 */
+    if (pick.s) pick.s = this.resolveVariant(u, pick.s, stealthed);
     pick.s = this.prepareAttack(u, t, pick.s);
     if (pick.s?.totem || pick.s?.cloneT) { this.castSelfAttack(u, pick.s); return; }
     /* 惩戒骑专用通道：神罚标记 / 直线风暴不走常规近战命中。 */
@@ -8980,8 +9290,18 @@ var Simulation = {
     /* 撕碎潜行加成：潜行中释放的那一击 ×1.5（野性德）。
        和 opening 首击被动（+10%）并存、各自结算：一个是「技能条件」，一个是「状态加成」。 */
     const stealthMul = stealthed && pick.s && pick.s.stealthMul ? pick.s.stealthMul : 1;
+    /* 弱点洞察（敏锐 v5）：潜行态/影临态伤害 +10% —— 与分态解析器同判据。 */
+    const weakspot = (stealthed || this.t < (u.burstT || 0)) && this.specPassive(u, 'weakspot') ? 1.10 : 1;
+    /* 潜行态/影临态爆发倍率（敏锐 v5.1，2026-12-10）：stealthDmgMul 整体
+       伤害 ×N —— 爆发职业定位，起手与影临窗就是赢法；数据驱动便于校准。 */
+    const stateBurst = (stealthed || this.t < (u.burstT || 0))
+      ? ((CLASSES[u.cls] || {}).stealthDmgMul || 1) : 1;
+    /* 如影随形首刀：落地 3 秒内第一刀 +40%，出刀即消耗。 */
+    const firstBlade = this.t < (u.firstBladeT || 0) ? 1 + 0.40 : 1;
+    if (firstBlade > 1) u.firstBladeT = 0;
     const dmg = u.atk * (this.t < u.dmgT ? CRATE_DMG : 1) * mul * bal * tax * pas
       * (1 + wrath) * dance * aura * (1 + (u.formBonus || 0)) * formMul * stealthMul
+      * weakspot * firstBlade * stateBurst
       * rampMul
       * this.skillMul(u, t, pick.s) * this.rollProc(u) * (0.88 + Math.random() * 0.24);
     if (pick.s && pick.s.cast) {
@@ -9000,10 +9320,17 @@ var Simulation = {
     }
     if (pick.s && pick.s.gain) {
       /* 野性德撕碎：猛虎之怒窗口内每击 +burstGain(3) 星，加速凶猛撕咬循环。 */
-      const g = (this.t < u.burstT && pick.s.burstGain) ? pick.s.burstGain : pick.s.gain;
-      u.rage = Math.min(u.rageMax, u.rage + g);
+      /* 影蓄（敏锐 v5）：进潜/影临后首个攒点技直接满膛 —— 一次性结算，用掉即清。 */
+      if (u.cpCharge) {
+        u.rage = u.rageMax;
+        u.cpCharge = false;
+        this.fx.push({ kind: 'skill', soft: true, x: u.x, y: u.y - 22, ...this.mapPosition(u), t: 0, text: '影蓄', color: cls.color });
+      } else {
+        const g = (this.t < u.burstT && pick.s.burstGain) ? pick.s.burstGain : pick.s.gain;
+        u.rage = Math.min(u.rageMax, u.rage + g);
+      }
     }
-    if (pick.s && pick.s.cd) u.atkCd[pick.s.name] = this.t + pick.s.cd;
+    if (pick.s && pick.s.cd) u.atkCd[pick.s.baseName || pick.s.name] = this.t + pick.s.cd;
     if (pick.s?.petBite) {
       this.commandPet(u, t, pick.s, dmg);
       return;
@@ -9021,6 +9348,35 @@ var Simulation = {
     } else {
       this.recordAttackTravel(u, t, pick.s);
       this.applySkillHit(u, t, pick.s, dmg);
+      /* 影绝「饱饮」：按伤害比例回血，溢出转护盾（敏锐 v5，⚖3b 校准项）。 */
+      if (pick.s && pick.s.lifesteal && dmg > 0 && t && !t.dead) {
+        /* 用户拍板 2026-12-10：按对方实际掉的血吸血，打在护盾上的也算。 */
+        const actual = (t.lastTakenT === this.t) ? (t.lastTaken || 0) : dmg;
+        this.shadowFeast(u, actual * pick.s.lifesteal);
+      }
+    }
+    /* 敏锐贼审计计数（样板间验收指标）：潜行态伤害占比 / 影临窗出手 /
+       起手链完成 / 3 点影绝击杀。 */
+    if (u.cls === 'subtlety' && pick.s && dmg > 0) {
+      const inShadow = stealthed || this.t < (u.burstT || 0);
+      u._subAll = (u._subAll || 0) + dmg;
+      if (inShadow) u._subShadow = (u._subShadow || 0) + dmg;
+      if (this.t < (u.burstT || 0)) u._danceHits = (u._danceHits || 0) + 1;
+      if (pick.s.baseName && pick.s.name !== pick.s.baseName) {
+        if (pick.s.name === '影伏') {
+          u._ambushN = (u._ambushN || 0) + 1;
+          u._chainT = this.t; u._chain2 = 0;
+        } else if (pick.s.name === '影绞') {
+          if (this.t - (u._chainT || -9) < 6) u._chain2 = this.t;
+        }
+      }
+      if (pick.s.name === '影绝') {
+        u._finN = (u._finN || 0) + 1;
+        if ((pick.s.cost || 3) <= 3) u._fin3N = (u._fin3N || 0) + 1;
+        if (u._chain2 && this.t - u._chain2 < 6) u._chain3N = (u._chain3N || 0) + 1;
+        else if (u._chainT && this.t - u._chainT < 6) u._chainFastN = (u._chainFastN || 0) + 1;
+        if (t.dead && (pick.s.cost || 3) <= 3) u._finKill3 = (u._finKill3 || 0) + 1;
+      }
     }
     /* 乘胜追击（武器战）：命中斩杀线内（≤35%）目标 → 返还 20 怒；
        若这一击击杀目标 → 冲锋 CD 清零 + 回复 20% 血量。
@@ -9282,7 +9638,15 @@ var Simulation = {
       this.fx.push({ kind: 'dodge', x: t.x, y: t.y - 12, ...this.mapPosition(t), t: 0 });
       return;
     }
-    if (dmg > 0) this.mountCombat(t);
+    if (dmg > 0) {
+      /* 骑乘赶路挨打不下马（2026-12-10 用户拍板）：骑在马上的单位被
+         点射/DoT 磨血照算，但不打断赶路——下马链路留给主动接战、
+         施法、开旗、被控（各自分支自带 mountCombat/dismount）。 */
+      if (!(t.mounted || t.mountCastUntil)) this.mountCombat(t);
+      /* 统一脱战：被打（含 DoT tick）双方都计入战斗（闪避掉的已在上面 return）。 */
+      this.markCombat(t);
+      if (from && !from.dead) this.markCombat(from);
+    }
     // 被伤害打中（单体或范围）立刻现形；闪避掉的不算
     if (t.stealth) this.breakStealth(t, 'hit');
     /* 致盲：任何伤害立刻醒。放在减伤之前，哪怕这一刀被盾吃掉也算打破。 */
@@ -9441,6 +9805,7 @@ var Simulation = {
        反射的那一刀会递归走这里，自然算成反弹者打出的伤害。 */
     const landed = Math.min(hpBefore, Math.max(0, hpBefore - t.hp)) + (raw - dmg);
     t.dmgTaken += landed;
+    t.lastTaken = landed; t.lastTakenT = this.t;   // 饱饮数据源（敏锐 v5）：实际扣血+护盾吸收
     if (from && from !== t) from.dmgDone += landed;
     /* 兽王猎：主人挨打时宠物跟着分一份伤害（45%），宠物会掉血、会阵亡，
        但宠物不占索敌列表、不抢战场单位 —— 这是「附属战斗单元」的代价。 */
@@ -9646,10 +10011,19 @@ var Simulation = {
     return false;
   },
 
+  /* 统一战斗状态裁决（2026-12-10 用户拍板）：5 秒内没打人没被打 = 脱战。
+     计入口径：打人（fightUnit 交战/施法出手）、被打（hurt，含 DoT tick）；
+     技能配 combatFree: true 则出手不计入（接口，潜行/消失类备用）。 */
+  markCombat(u) { if (u && !u.dead) u.combatT = this.t; },
+  inCombat(u) { return this.t - (u.combatT || -1e9) < COMBAT_WINDOW; },
+
   breakStealth(u, why) {
     if (!u.stealth) return;
     u.stealth = false;
     u.stealthT = this.t;
+    /* 影庇·离影（敏锐 v5）：破潜后 3 秒受伤 -20% —— 正好罩住 3s 重潜
+       冷却这个最危险窗口。dr 乘区语义与技能减伤同款（u.dr = 1 - 减伤）。 */
+    if (this.specPassive(u, 'shadowshelter')) { u.drT = this.t + 3; u.dr = 0.80; }
     u.seenBy = {};
     if (why === 'hit') this.stat.breakHit++;
     else if (why === 'cap' || why === 'flag') this.stat.breakCap++;
@@ -9662,7 +10036,7 @@ var Simulation = {
     }
   },
 
-  updateStealth() {
+  updateStealth(dt = 0) {
     for (const u of this.units) {
       const sd = this.stealthOf(u);
       if (!sd) { u.stealth = false; continue; }
@@ -9670,12 +10044,20 @@ var Simulation = {
       if (u.mounted || u.mountCastUntil || this.carriesObjective(u)) continue;
 
       if (!u.stealth) {
-        // 脱战、没读条、没开旗、没吃喝，安静 wait 秒才潜得下去；水里藏不住
+        // 潜行重潜口径（2026-12-10 二次拍板）：脱战（统一 5s 裁决 inCombat）
+        // 立刻潜行，破潜后 3s 内置冷却（stealthT=破潜时刻，breakStealth 写入）；
+        // 消失等主动技直接置 stealth=true 并清 stealthT=0，不受冷却影响。
         // sneakTravelUntil（盗贼跑图段，用户拍板 2026-12-07）：赶路途中
-        // 压制自动潜行——骑马跑图，进 300px 潜行接近圈后标记过期才潜
+        // 压制自动潜行——骑马跑图，进 300px 潜行接近圈后标记过期才潜。
+        // 偷点接近豁免：偷点令接近阶段不受脱战窗约束——战场 AoE 溅射
+        // ~4s 一跳会把 5s 净窗口锁死，偷点机制失灵（12-10 实测 20/20→4/20）；
+        // 挨打照旧现形（breakStealth hit），溅射间隙即可进潜。
+        const od = u.order;
+        const stealApproach = od && od.verb === 'steal' && od.status === 'active'
+          && this.t < (od.until || 0) && this.t >= (u.sneakTravelUntil || 0);
         const calm = u.engaged <= 0 && u.state !== 'cast' && u.state !== 'capture'
           && this.t >= u.foodT
-          && this.t - u.lastFightT > sd.wait && this.t - u.stealthT > 1.2
+          && (!this.inCombat(u) || stealApproach) && this.t - u.stealthT > 3
           && this.t >= (u.sneakTravelUntil || 0)
           && !this.inWater(u.x, u.y);
         if (calm) {
@@ -9683,6 +10065,9 @@ var Simulation = {
           u.seenBy = {};
           u.seeAt = this.t + (sd.seeTick || 0.5);
           u.spotted = false;
+          /* 影蓄（敏锐 v5）：进潜事件 → 首个攒点技满膛（一次性标记）。 */
+          if (this.specPassive(u, 'cpfull')) u.cpCharge = true;
+          this.shadowEnter(u);   // 影息：进潜挂弱化回春
           this.fx.push({ kind: 'stealth', x: u.x, y: u.y - 14, ...this.mapPosition(u), t: 0, side: u.side });
         }
         continue;
@@ -9692,6 +10077,8 @@ var Simulation = {
          不会把潜行取消 —— 只有真挨打/出手才会。 */
       if (this.t >= u.seeAt) {
         u.seeAt = this.t + (sd.seeTick || 0.5);
+        /* 影步后 3 秒察觉免疫（敏锐 v5）：跳过全部察觉 roll。 */
+        if (this.t < (u.veilT || 0)) continue;
         let noticed = false;
         for (const o of this.units) {
           if (o.dead || o.side === u.side) continue;

@@ -176,7 +176,7 @@ test('神圣震击触发一次瞬发圣光闪现，治疗链读取首跳目标�
   assert.ok(Math.abs(chainHealing(true) / chainHealing(false) - 1.22) < 1e-8);
 });
 
-test('惩戒骑按人数选择圣能终结技，敏锐贼可在暗影之舞中用偷袭衔接刺骨', () => {
+test('惩戒骑按人数选择圣能终结技，敏锐贼影临窗内影蓄满膛接影绝', () => {
   const paladin = setup('retpal');
   const paladinSkills = CLASSES.retpal.skills;
   paladin.actor.rage = 3;
@@ -198,12 +198,15 @@ test('惩戒骑按人数选择圣能终结技，敏锐贼可在暗影之舞中�
 
   const { sim, actor, enemy } = setup('subtlety');
   actor.rage = 0;
-  for (const attack of ['背刺', '出血', '背刺']) castAndResolve(sim, actor, 'attacks:' + attack, enemy);
+  // 影噬无 CD 可连打；影缚 CD 5s 只能打一次（审判同款攻击槽 CD）
+  for (const attack of ['影缚', '影噬', '影噬']) castAndResolve(sim, actor, 'attacks:' + attack, enemy);
   assert.equal(actor.rage, 3);
-  castAndResolve(sim, actor, 'burst');
-  castAndResolve(sim, actor, 'tactical', enemy);
-  assert.ok(enemy.ccT > sim.t);
-  castAndResolve(sim, actor, 'attacks:刺骨', enemy);
+  castAndResolve(sim, actor, 'burst');   // 影临：纯形态窗（不增伤、不吃圣能式资源）
+  assert.equal(actor.rage, 3);
+  // 影蓄：开窗后首个攒点技满膛 —— 影缚进窗即 5 点（这里用 3 点验证终结技本身）
+  castAndResolve(sim, actor, 'tactical', enemy);   // 如影随形：不破潜行位移 + 首刀窗
+  assert.ok(sim.t < actor.firstBladeT);
+  castAndResolve(sim, actor, 'attacks:影绝', enemy);
   assert.equal(actor.rage, 0);
 });
 
