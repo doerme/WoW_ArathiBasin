@@ -87,12 +87,11 @@ function fallDamageAtHeight(cls, height) {
   return fallDamageFor(cls) * clamp((height - 12) / (96 - 12), 0, 1);
 }
 
-function arathiObstacleRoute(unit, goal, waypoints, avoidLake = false) {
+function arathiObstacleRoute(unit, goal, waypoints, { avoidLake = false, canConnect } = {}) {
   const near = waypoints ?? ArathiMap.detourPoints.filter(point => dist(point.x, point.y, unit.x, unit.y) < 145 * ARATHI_SCALE);
   const allowWater = !avoidLake && (ArathiMap.inWater(unit.x, unit.y) || ArathiMap.inWater(goal.x, goal.y));
   const crossesWater = avoidLake ? ArathiMap.crossesLakeOrBridge : ArathiMap.crossesWater;
-  const canConnect = (a, b) => (allowWater || !crossesWater(a.x, a.y, b.x, b.y))
-    && ArathiMap.clearSegment(a, b);
+  canConnect ??= (a, b) => (allowWater || !crossesWater(a.x, a.y, b.x, b.y)) && ArathiMap.clearSegment(a, b);
   const points = [unit, ...near, goal];
   const last = points.length - 1;
   const cost = points.map(() => Infinity), previous = points.map(() => -1);
@@ -120,6 +119,49 @@ function arathiObstacleRoute(unit, goal, waypoints, avoidLake = false) {
     }
   }
   return [];
+}
+
+const arathiBridgePassages = ArathiMap.bridges.map(bridge => {
+  // 把木桥和相接的引桥视为同一条通道，两端都延伸到岸上的平地。
+  const { x1, y1, x2, y2, half } = bridge.ramp ?? bridge;
+  const length = Math.hypot(x2 - x1, y2 - y1);
+  const dx = (x2 - x1) / length, dy = (y2 - y1) / length;
+  const along = ({ x, y }) => (x - x1) * dx + (y - y1) * dy;
+  const at = (distance, offset = 0) => ({ x: x1 + dx * distance - dy * offset, y: y1 + dy * distance + dx * offset });
+  const margin = 2 * ArathiMap.heightCell;
+  const near = point => {
+    const distance = along(point);
+    return distance >= -4 * margin && distance <= length + 4 * margin
+      && Math.abs((point.x - x1) * dy - (point.y - y1) * dx) <= half + 4 * margin;
+  };
+  return {
+    near,
+    center: point => at(clamp(along(point), -margin, length + margin)),
+    waypoints: [at(0), at(length), ...[-margin, length + margin].flatMap(distance =>
+      [-half, 0, half].map(offset => at(distance, offset)))],
+  };
+});
+
+function arathiBridgePassage(from, to) {
+  return arathiBridgePassages.find(passage => passage.near(from) && passage.near(to));
+}
+
+function arathiDrySegment(from, to) {
+  return ArathiMap.clearSegment(from, to, { dryOnly: true });
+}
+
+function arathiBridgeStep(from, to, canStart) {
+  const passage = arathiBridgePassage(from, to);
+  if (!passage || ArathiMap.inWater(from.x, from.y) || ArathiMap.inWater(to.x, to.y)) return null;
+  if (!canStart && arathiDrySegment(from, to)) return { ...to, bridge: true };
+
+  // 岸边直线走不通时，用桥轴和两端的落脚点接回同一条路线。
+  const points = [...passage.waypoints, passage.center(from), passage.center(to)]
+    .filter(point => dist(from.x, from.y, point.x, point.y) >= 0.6);
+  const canConnect = (a, b) => (!canStart || a !== from || canStart(b))
+    && arathiDrySegment(a, b);
+  const [next] = arathiObstacleRoute(from, to, points, { canConnect });
+  return next ? { ...next, bridge: true } : null;
 }
 
 function arathiPathLength(from, path) {
@@ -1495,7 +1537,9 @@ var ArathiRules = {
     // 拉开到 95px 才退出，决策方向不再翻转。
     const noNavHold = this.t < (u.noNavUntil || 0);
     const noNav = (d < 70 || (noNavHold && d < 95))
-      && !ArathiMap.inWater(u.x, u.y) && !ArathiMap.inWater(tgt.x, tgt.y);
+      && !ArathiMap.inWater(u.x, u.y) && !ArathiMap.inWater(tgt.x, tgt.y)
+      && !arathiBridgePassage(u, tgt)
+      && (!ArathiMap.nearMillCliff(u.x, u.y) || arathiDrySegment(u, tgt));
     if (d < 70) u.noNavUntil = this.t + 3;
     /* 受令近战「边走边打」（2026-12-07 移动意图仲裁）：目标在命令圈外
        但还在挥砍范围内——脚下继续向命令点走，手上照打（攻击判定只看
@@ -2273,7 +2317,7 @@ var ArathiRules = {
     const reachIslandBridge = targetBridge && !targetBridge.channel;
     const r = ArathiMap.bridgeRoute(u.x, u.y, tx, ty);
     const shorePath = !fromIsland && !toIsland && (stayOnBank || !r || reachIslandBridge)
-      ? arathiObstacleRoute(u, target, ArathiMap.shoreTrail, !reachIslandBridge) : [];
+      ? arathiObstacleRoute(u, target, ArathiMap.shoreTrail, { avoidLake: !reachIslandBridge }) : [];
     const dryCost = shorePath.length ? arathiPathLength(u, shorePath) : r?.cost ?? Infinity;
     if (!mustBridge && !stayOnBank && !crossesIsland && !targetBridge && crossesWater
         && arathiGroundCost(u, target) < dryCost) {
@@ -2380,6 +2424,9 @@ var ArathiRules = {
 
   /* 决定下一步往哪走：先看高度层（只能走坡道），再看水（尽量走桥） */
   navTo(u, tx, ty) {
+    const bridgeStep = arathiBridgeStep(u, { x: tx, y: ty });
+    if (bridgeStep) return bridgeStep;
+
     const h0 = ArathiMap.layerAt(u.x, u.y);
     const h1 = ArathiMap.layerAt(tx, ty);
     const ground = this.moveOrderPoint(u);
@@ -2405,6 +2452,10 @@ var ArathiRules = {
        规矩是——中段就沿坡道走，走到头再按那一头的层重新规划。 */
     if (h0 === 'r') {
       const rp = ArathiMap.rampAtHeightCell(u.x, u.y);
+      // 同一条坡道上的目的地直接走，避免把追击或赶路引向坡道两端。
+      if (rp && h1 === 'r' && ArathiMap.rampAtHeightCell(tx, ty) === rp) {
+        return { x: tx, y: ty, water: false, ramp: true };
+      }
 
       /* 桥上的引桥单独一套规矩。
          引桥一头踩在岛上的高台，一头接到桥面，方向只可能是「上山」或「下桥」：
@@ -2413,8 +2464,6 @@ var ArathiRules = {
          按「目标在南岸却在北桥上」的极端情况算，就直接穿岛去另一座桥，
          而不是沿着北桥再爬回北岸兜一大圈。 */
       if (rp && rp.bridge) {
-        // 目标也在同一条引桥上时直接靠近，避免追击和进岛任务把单位拉向相反方向。
-        if (h1 === 'r' && ArathiMap.rampAtHeightCell(tx, ty) === rp) return { x: tx, y: ty, water: false, ramp: true };
         const top = rp.z1 === 1 ? { x: rp.x1, y: rp.y1 } : { x: rp.x2, y: rp.y2 };
         const out = rp.z1 === 0 ? { x: rp.x1, y: rp.y1 } : { x: rp.x2, y: rp.y2 };
         const bridgeIsSouth = Math.max(rp.y1, rp.y2) > ArathiMap.water.cy;
@@ -2583,7 +2632,7 @@ var ArathiRules = {
   },
 
   moveTo(u, tx, ty, dt, mul, noNav, _goal, manual = false, allowDrop = true) {
-    let gx = tx, gy = ty, dropOK = false;
+    let gx = tx, gy = ty, dropOK = false, bridge = false;
     if (!noNav) {
       const c = u.nav;
       /* 缓存强化（2026-12-07 桥头蹦迪修复）：追击中目标每帧移动，旧阈值
@@ -2597,12 +2646,14 @@ var ArathiRules = {
       const combatNav = u.tgt && !u.tgt.dead;
       const navTol = combatNav ? 64 : 26;
       const navTtl = combatNav ? 1.4 : 0.9;
-      if (c && Math.abs(c.tx - tx) < navTol && Math.abs(c.ty - ty) < navTol && this.t - c.t < navTtl) {
-        gx = c.gx; gy = c.gy; dropOK = !!c.drop;
+      const reachedBridgePoint = c?.bridge && (c.gx !== tx || c.gy !== ty) && dist(u.x, u.y, c.gx, c.gy) < 0.6;
+      if (c && !reachedBridgePoint && Math.abs(c.tx - tx) < navTol && Math.abs(c.ty - ty) < navTol
+          && this.t - c.t < navTtl) {
+        gx = c.gx; gy = c.gy; dropOK = !!c.drop; bridge = !!c.bridge;
       } else {
         const r = this.navTo(u, tx, ty);
-        gx = r.x; gy = r.y; dropOK = !!r.drop;
-        u.nav = { tx, ty, gx, gy, drop: dropOK, t: this.t };
+        gx = r.x; gy = r.y; dropOK = !!r.drop; bridge = !!r.bridge;
+        u.nav = { tx, ty, gx, gy, drop: dropOK, bridge, t: this.t };
       }
     }
 
@@ -2618,7 +2669,7 @@ var ArathiRules = {
       const ndx = gx - u.x, ndy = gy - u.y;
       const nlen = Math.hypot(ndx, ndy);
       const inCombat = u.tgt && !u.tgt.dead;
-      if (!manual && inCombat && nlen > 3) {
+      if (!manual && !bridge && inCombat && nlen > 3) {
         const frozen = this.t < (u.turnUntil || 0) && u.turnG;
         if (frozen) {
           gx = u.turnG.x; gy = u.turnG.y;
@@ -2669,7 +2720,8 @@ var ArathiRules = {
       const ramp = ArathiMap.rampAtHeightCell(u.x, u.y);
       if (ramp) u.lastRamp = ramp;
     }
-    const sp = this.movementSpeed(u, u.speed ?? 260) * (mul || 1) * walkingSpeedFactor(u, dx, dy, h0);
+    const speed = this.movementSpeed(u, u.speed ?? 260) * (mul || 1);
+    const sp = speed * walkingSpeedFactor(u, dx, dy, h0);
     const fraction = Math.min(1, sp * dt / d);
     const nx = u.x + dx * fraction, ny = u.y + dy * fraction;
     const step = this.traceGround(u.x, u.y, nx, ny);
@@ -2716,10 +2768,38 @@ var ArathiRules = {
        现在手动同样吃滑墙扇形与脱困方向；AI 的绕障路径点仍不用于手动
        （goal 每帧刷新 100px，路径点没意义），不污染导航状态。 */
     if (advance(step.x, step.y)) return;
-    if (followingDetour && this.moveOrderPoint(u)) {
+    const nearMillCliff = !manual && !noNav && ArathiMap.nearMillCliff(u.x, u.y)
+      && !ArathiMap.inWater(u.x, u.y) && !ArathiMap.inWater(goal.x, goal.y);
+    if (!manual && !noNav) {
+      // 长线采样可能跨过高程格的边角，重算时也验证这一帧实际能迈出第一步。
+      const destination = bridge ? { x: tx, y: ty } : goal;
+      const canStart = point => {
+        const dx = point.x - u.x, dy = point.y - u.y;
+        const distance = Math.hypot(dx, dy);
+        if (distance < 0.6) return false;
+        const fraction = Math.min(1, speed * dt * walkingSpeedFactor(u, dx, dy, h0) / distance);
+        return !this.traceGround(u.x, u.y, u.x + dx * fraction, u.y + dy * fraction).block;
+      };
+      const next = arathiBridgeStep(u, destination, canStart);
+      if (next) {
+        u.nav = { tx, ty, gx: next.x, gy: next.y, drop: false, bridge: true, t: this.t };
+        u.arathiDetour = null;
+        return;
+      }
+      // 桥头和伐木场的崖脚都容易切过地形格边角，绕行时检查整段干地和实际起步。
+      const retry = !route || route.points.length || this.t >= route.retryAt;
+      if ((nearMillCliff && retry) || arathiBridgePassages.some(passage => passage.near(u))) {
+        const points = arathiObstacleRoute(u, destination, undefined, {
+          canConnect: (a, b) => (a !== u || canStart(b)) && arathiDrySegment(a, b),
+        });
+        if (nearMillCliff || points.length) u.arathiDetour = { goal, points, retryAt: this.t + 0.8 };
+        if (points.length) return;
+      }
+    }
+    if (!nearMillCliff && followingDetour && this.moveOrderPoint(u)) {
       // 短步碰撞失败先脱离障碍，再重新规划，避免每帧返回同一条走不通的路。
       u.arathiDetour = null;
-    } else if (!manual && (step.block === 'wall' || step.block === 'slope') &&
+    } else if (!nearMillCliff && !manual && (step.block === 'wall' || step.block === 'slope') &&
         (!route || route.points.length || this.t >= route.retryAt)) {
       /* 合并定版（2026-12-09 远程条件为基准）：points 有货就持续重算
          arathiObstacleRoute，靠多次重规划换出一条过得去的路；配合前面

@@ -1,6 +1,7 @@
 import { MathUtils, MOUSE, PerspectiveCamera, TOUCH, Vector3 } from '../lib/three/three.module.min.js';
 
 export const TOUCH_PLAY_MEDIA = '(pointer: coarse), (any-pointer: coarse) and (max-width: 860px)';
+export const TACTICAL_ZOOM_STEP = 1.25;
 
 const MOVEMENT_KEYS = new Set([
   'KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowLeft', 'ArrowDown', 'ArrowRight',
@@ -22,7 +23,7 @@ const IDLE_FOLLOW_DELAY = 6000;
 const FOLLOW_SEARCH_INTERVAL = 250;
 const TACTICAL_DISTANCE = 780;
 const TACTICAL_PITCH = MathUtils.degToRad(55);
-const STARTING_DISTANCE = 420;
+const STARTING_DISTANCE = 420 * TACTICAL_ZOOM_STEP ** 3;
 const STARTING_LOOK_AHEAD = 36;
 const FOLLOW_PITCH = MathUtils.degToRad(44);
 const FOLLOW_CLEARANCE_PITCHES = [55, 65, 75].map(MathUtils.degToRad);
@@ -442,7 +443,9 @@ export class BattleCamera {
     this.rememberPose();
   }
 
-  centerOn(sim, x, z, { elevation, startingView = false, startingYaw = Math.PI, startingPitch = 44 } = {}) {
+  centerOn(sim, x, z, {
+    elevation, startingView = false, startingYaw = Math.PI, startingPitch = 44, startingRotationSteps = 0,
+  } = {}) {
     if (!Number.isFinite(x) || !Number.isFinite(z)) return;
     const useDefaultPose = startingView || this.fitOnResize || !this.tacticalView || !this.usesTacticalControls;
     if (startingView) {
@@ -459,7 +462,8 @@ export class BattleCamera {
       const { target } = this.controls;
       const { position } = this.camera;
       if (startingView) {
-        rearOffset(position, startingYaw, MathUtils.degToRad(startingPitch), STARTING_DISTANCE);
+        rearOffset(position, startingYaw, MathUtils.degToRad(startingPitch), STARTING_DISTANCE)
+          .applyAxisAngle(UP, startingRotationSteps * ROTATION_STEP);
       } else if (useDefaultPose) {
         position.set(0, Math.sin(TACTICAL_PITCH) * TACTICAL_DISTANCE, Math.cos(TACTICAL_PITCH) * TACTICAL_DISTANCE);
       } else {

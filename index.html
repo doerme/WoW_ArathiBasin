@@ -31,7 +31,6 @@
     position:relative; width:100%; height:100%;
     cursor:grab; touch-action:none; pointer-events:auto;
   }
-  #battlefield-status{padding:7px 10px;color:#ffd589;background:#2a2118}
   #stage3d > canvas{position:absolute; inset:0; display:block; width:100%; height:100%}
   #stage3d.character-targeting{cursor:crosshair}
   #stage3d.character-active::after{
@@ -497,19 +496,10 @@
   <span class="game-loading-mark" aria-hidden="true"></span>
   <span id="game-loading-status">正在加载游戏…</span>
 </div>
-<div class="wrap" inert>
+<div class="wrap" data-battlefield="arathi" inert>
 
   <header class="top">
-    <div class="brand"><span class="brand-mark" aria-hidden="true"></span><b>战场模拟</b></div>
-    <div class="map-picker">
-      <select id="battlefield" aria-label="战场" title="15 对 15 · 开旗战" disabled>
-        <option value="arathi">阿拉希盆地</option>
-        <option value="canyon">战歌峡谷</option>
-        <option value="frostpass">霜狼山谷</option>
-        <option value="duel">插旗决斗</option>
-      </select>
-    </div>
-    <strong id="battle-name">阿拉希盆地</strong>
+    <div class="brand" title="15 对 15 · 开旗战"><span class="brand-mark" aria-hidden="true"></span><b id="battle-name">阿拉希盆地</b></div>
     <div class="battle-status">
       <div class="scorebox" role="group" aria-label="比分">
         <div class="score-side sp">
@@ -531,12 +521,10 @@
         <div role="group" aria-label="对局设置">
           <button type="button" id="btn-lineup" data-close-menu>配置职业</button>
           <button type="button" id="btn-mode" data-close-menu>阵容模式<i>评级</i></button>
-          <select id="duel-foe" aria-label="对手职业" hidden></select>
           <button type="button" id="btn-fair" aria-pressed="true">公平模式<i aria-hidden="true">开</i></button>
         </div>
         <div role="group" aria-label="游戏工具">
           <button type="button" id="btn-music" aria-label="背景音乐" aria-pressed="false" disabled>背景音乐<i aria-hidden="true">待播放</i></button>
-          <button type="button" id="btn-training" data-close-menu hidden>新手训练</button>
           <a id="visual-editor-link" href="visual-editor.html">外观配置</a>
           <button type="button" id="ops-export" data-close-menu>导出操作记录</button>
           <button type="button" id="btn-restart">重开一局</button>
@@ -562,7 +550,6 @@
     <div class="battle-view">
       <div class="stagewrap">
         <div id="visual-config-status" role="status" hidden></div>
-        <div id="battlefield-status" role="status" hidden></div>
         <div id="stage3d" tabindex="-1">
           <div id="character-feedback" hidden>
             <span id="character-feedback-text" role="status"></span><span id="character-cast-time" aria-hidden="true" hidden></span>
@@ -736,7 +723,7 @@
         <div id="cmd-feed" class="cmd-feed"></div>
       </details>
       <div class="panel" id="objective-panel">
-        <div class="ph"><span id="objective-label">据 点</span><span class="sub" id="objective-hint">我方·敌方</span></div>
+        <div class="ph"><span id="objective-label">据 点</span><span class="sub" id="objective-hint">小圈开旗 · 大圈看战况</span></div>
         <div id="node-list"></div>
       </div>
       <div class="panel" id="squad-panel" role="region" aria-labelledby="squad-heading">
@@ -757,66 +744,6 @@
       </div>
     </div>
   </div>
-  <section id="training" aria-labelledby="training-heading" hidden>
-    <header class="training-bar">
-      <div class="brand"><span class="brand-mark" aria-hidden="true"></span><h2 id="training-heading" tabindex="-1">新手训练</h2></div>
-      <div class="training-nav">
-        <button type="button" id="training-lessons" hidden>返回教程</button>
-        <button type="button" id="training-skip" hidden>跳过教程</button>
-        <button type="button" id="training-exit">返回战场</button>
-      </div>
-    </header>
-    <section id="training-menu" aria-labelledby="training-lesson-heading" hidden>
-      <div class="training-hero">
-        <h3 id="training-lesson-heading">战场指挥</h3>
-        <p><span class="mouse-viewhint">练习下达文字指令，调动整支小队或单名队员。</span><span class="touch-viewhint">练习拖动队伍旗和职业旗，在地图上调动队员。</span></p>
-        <button type="button" class="primary-button" id="training-commander">练习战场指挥</button>
-        <p id="training-menu-status" role="status"></p>
-      </div>
-      <section aria-labelledby="training-victory-heading">
-        <h3 id="training-victory-heading">胜利指引</h3>
-        <div class="training-guides">
-          <details name="victory-guide">
-            <summary>
-              <img src="assets/battlefields/arathi.webp" alt="" decoding="async">
-              <span><strong>阿拉希盆地</strong><small>控制据点，积满 2000 资源</small></span>
-            </summary>
-            <div class="guide-copy">
-              <p>先积满 <strong>2000 资源</strong>的一方获胜。200 秒到时，资源领先的一方获胜，同分平局。</p>
-              <p>派队员到旗圈开旗，守满 12 秒确认占领。稳定控制的据点越多，资源积累越快。优先守住三个据点，再派人支援被抢的旗点。</p>
-            </div>
-          </details>
-          <details name="victory-guide">
-            <summary>
-              <img src="assets/battlefields/canyon.webp" alt="" decoding="async">
-              <span><strong>战歌峡谷</strong><small>夺旗并交回 3 面敌旗</small></span>
-            </summary>
-            <div class="guide-copy">
-              <p>先交回 <strong>3 面敌旗</strong>的一方获胜。5 分钟到时，交旗更多的一方获胜，同分平局。</p>
-              <p>派队员夺旗，护送旗手回到己方旗台。己旗在位才能交旗得分。己旗被夺时，击倒敌方旗手，再让队员接触掉落的己旗使其归位。</p>
-            </div>
-          </details>
-          <details name="victory-guide">
-            <summary>
-              <img src="assets/battlefields/frostpass.webp" alt="" decoding="async">
-              <span><strong>霜狼山谷</strong><small>击败指挥官或耗尽援军</small></span>
-            </summary>
-            <div class="guide-copy">
-              <p><strong>击败敌方指挥官</strong>或<strong>耗尽敌方援军</strong>即可获胜。15 分钟到时，剩余援军多的一方获胜，援军相同则平局。</p>
-              <p>焚毁首座敌方攻坚塔可打开敌堡，每焚毁一座敌塔可扣对方 50 援军。占领前线墓地可缩短复活后的行军距离，控制矿场或护送矿车可补充援军。</p>
-            </div>
-          </details>
-        </div>
-      </section>
-    </section>
-    <div id="training-goal" hidden>
-      <div id="training-progress" role="status"></div>
-      <p id="training-copy"></p>
-      <span id="training-timer" hidden></span>
-      <button type="button" id="training-retry">重试本项</button>
-    </div>
-    <section id="training-command-panels" aria-label="指挥面板与战报" hidden></section>
-  </section>
 </div>
 
 <dialog id="map-command-dialog" aria-labelledby="map-command-heading">
@@ -826,26 +753,23 @@
   </header>
   <section id="map-command-interface" aria-label="地图指挥" hidden>
     <div class="map-command-controls">
+      <div class="map-command-tools">
+        <button type="button" id="map-command-mode" class="raid-toggle" aria-label="按队伍指挥，切换到按职业指挥" aria-controls="map-command-squad-flags map-command-formation map-command-class-flags">按队伍指挥</button>
+        <button type="button" id="map-command-delegate" class="raid-toggle" aria-label="指挥托管" aria-pressed="true">托管开启</button>
+      </div>
       <div class="map-command-control-panels">
-        <div class="map-command-toolbar">
-          <div class="map-command-tools">
-            <h3 id="map-command-squad-flags-heading">队伍旗</h3>
-            <button type="button" id="map-command-delegate" class="raid-toggle" aria-label="指挥托管" aria-pressed="true">托管开启</button>
-          </div>
-          <div class="map-command-flags" id="map-command-squad-flags" role="group" aria-labelledby="map-command-squad-flags-heading"></div>
-          <h3 id="map-command-class-flags-heading">职业旗</h3>
-          <div class="map-command-flags" id="map-command-class-flags" role="group" aria-labelledby="map-command-class-flags-heading"></div>
-        </div>
-        <aside class="map-command-formation" aria-labelledby="map-command-roster-heading">
+        <div id="map-command-squad-flags" role="group" aria-label="队伍旗"></div>
+        <aside class="map-command-formation" id="map-command-formation" aria-labelledby="map-command-roster-heading">
           <div class="map-command-formation-heading">
             <h3 id="map-command-roster-heading">团队架构</h3>
             <span>拖动头像调整队伍</span>
           </div>
           <div id="map-command-roster"></div>
         </aside>
+        <div id="map-command-class-flags" role="group" aria-label="职业旗与成员" hidden></div>
       </div>
       <div class="map-command-feedback">
-        <p class="map-command-hint"><span class="map-command-hint-horizontal">把队伍旗或职业旗拖到左侧地图下令</span><span class="map-command-hint-vertical">把队伍旗或职业旗拖到地图下令</span></p>
+        <p class="map-command-hint">把队伍旗拖到地图下令</p>
         <p id="map-command-status" role="status"></p>
       </div>
     </div>

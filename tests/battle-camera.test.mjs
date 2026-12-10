@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { BoxGeometry, Group, InstancedMesh, Matrix4, Mesh, MeshBasicMaterial, MOUSE, PerspectiveCamera, PlaneGeometry, TOUCH, Vector3 } from '../lib/three/three.module.min.js';
-import { BattleCamera } from '../js/battle-camera.js';
+import { BattleCamera, TACTICAL_ZOOM_STEP } from '../js/battle-camera.js';
 import { cameraFootprint, minimapPoint } from '../js/battle-minimap.js';
 import { CameraOcclusion } from '../js/camera-occlusion.js';
 
@@ -551,16 +551,35 @@ test('定位从全图恢复战术镜头，自由镜头定位保留方向和距�
   assert.deepEqual(camera.position.clone().sub(controls.target).toArray(), offset.toArray());
 });
 
-test('己方出生点从我方后方看向出发路线，小地图定位沿用缩放和角度', () => {
+test('开局镜头从我方后方看向出发路线，默认缩小三档，小地图定位沿用缩放和角度', () => {
   const { camera, controls, rig, sim } = setup();
   rig.centerOn(sim, 340, 680, { elevation: 55, startingView: true, startingYaw: Math.PI / 2 });
   const offset = camera.position.clone().sub(controls.target);
   assert.deepEqual(controls.target.toArray(), [376, 55, 680]);
-  assert.ok(Math.abs(offset.length() - 420) < 1e-9);
+  assert.ok(Math.abs(offset.length() - 420 * TACTICAL_ZOOM_STEP ** 3) < 1e-9);
   assert.ok(Math.abs(Math.atan2(offset.y, -offset.x) * 180 / Math.PI - 44) < 1e-9);
   assert.ok(camera.position.x < 340);
   rig.centerOn(sim, 600, 900);
   assert.ok(camera.position.clone().sub(controls.target).distanceTo(offset) < 1e-9);
+});
+
+test('开局镜头的负两档旋转与点两次左转相同，重复定位时恢复该视角', () => {
+  const view = setup();
+  const { camera, controls, rig, sim } = view;
+  const { left, right, tap } = setupRotation(view);
+  const options = { elevation: 55, startingView: true, startingYaw: Math.PI / 2 };
+  rig.centerOn(sim, 340, 680, options);
+  tap(left);
+  tap(left);
+  const position = camera.position.clone();
+  const target = controls.target.clone();
+
+  for (let i = 0; i < 2; i++) {
+    tap(right);
+    rig.centerOn(sim, 340, 680, { ...options, startingRotationSteps: -2 });
+    assert.ok(camera.position.distanceTo(position) < 1e-9);
+    assert.deepEqual(controls.target.toArray(), target.toArray());
+  }
 });
 
 test('自由镜头和自动跟随默认支持左键与单指旋转，并保留平移和缩放', () => {

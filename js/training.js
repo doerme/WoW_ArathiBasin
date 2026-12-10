@@ -211,8 +211,7 @@ export class Training {
     this.retry.textContent = step ? '重试本项' : '重练本项';
     this.commandPanels.toggleAttribute('data-text-command', Boolean(step?.prompt));
     if (exercise.useMap) {
-      this.commandPanels.querySelector('[data-lesson-flag]')?.removeAttribute('data-lesson-flag');
-      if (step?.focus) this.commandPanels.querySelector(step.focus)?.setAttribute('data-lesson-flag', '');
+      this.commandUi.focusFlag(step?.focus);
       return;
     }
     if (step?.focus && step.focus !== this.commandFocus) {

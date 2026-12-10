@@ -25,7 +25,7 @@ export function setupCommanderTraining(sim, useMap = false) {
       hint: '把「2队」的旗拖到地图上的「马厩」。',
       accepts: (action, order) => action.selection.id === 1 && order?.node === stable },
     { title: '拖动职业旗', channel: 'map-class', focus: '[data-kind="class"][data-key="盗贼"]',
-      hint: '把「盗贼」的旗拖到「农场」。职业旗会调动团队中该职业的所有存活队员。',
+      hint: '点托管旁的「按队伍指挥」切换到「按职业指挥」，再把「盗贼」旗拖到「农场」。',
       accepts: (action, order) => action.selection.id === '盗贼' && order?.node === farm },
   ] : [
     { title: '托管开启时下令', focus: '#pc-send', channel: 'text', prompt: FIRST_ORDER,

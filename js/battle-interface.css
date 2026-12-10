@@ -3,6 +3,8 @@
   --battle-right:max(10px, calc(env(safe-area-inset-right, 0px) + 8px));
   --battle-bottom:max(10px, calc(env(safe-area-inset-bottom, 0px) + 8px));
   --battle-left:max(10px, calc(env(safe-area-inset-left, 0px) + 8px));
+  --battle-header-right:var(--battle-right);
+  --battle-header-clearance:0px;
 }
 
 [hidden]{display:none !important}
@@ -35,16 +37,6 @@ details[open] > summary::after{transform:translateY(2px) rotate(225deg)}
   background:#f0cd80; clip-path:polygon(0 0,100% 0,100% 100%,50% 76%,0 100%);
 }
 .brand-mark::after{content:""; position:absolute; top:4px; left:6px; width:14px; height:1px; background:#f0cd80}
-.map-picker{display:flex; justify-content:end; min-width:0}
-#battlefield, #duel-foe{
-  min-height:33px; max-width:100%; padding:4px 20px 4px 8px; appearance:none;
-  border:1px solid var(--line2); border-radius:7px; background:#202822;
-  background-image:linear-gradient(45deg,transparent 49%,var(--gold) 50%),linear-gradient(135deg,var(--gold) 50%,transparent 51%);
-  background-position:right 11px center,right 7px center; background-size:4px 4px; background-repeat:no-repeat;
-  color:var(--ink); font:inherit; font-size:13px; font-weight:650; cursor:pointer;
-}
-#battlefield:hover, #duel-foe:hover{border-color:#8d774e}
-#battle-name{display:none}
 .battle-status{
   display:flex; align-items:center; justify-content:center; gap:12px; min-width:0;
   padding:5px 10px; background:#101612; border:1px solid var(--line); border-radius:8px;
@@ -102,7 +94,6 @@ details[open] > summary::after{transform:translateY(2px) rotate(225deg)}
 .menu-panel button:disabled{color:var(--dim); cursor:default}
 .menu-panel button i{font-style:normal; font-size:11px; color:var(--dim); white-space:nowrap}
 .menu-panel button[aria-pressed="true"] i{color:#a7dbb7}
-#duel-foe{width:100%; margin-inline:auto; font-size:12px}
 .menu-panel #btn-restart{color:#f3ad98}
 .menu-panel #btn-restart.arm{background:#402720; border-color:#a55e4b}
 
@@ -135,8 +126,8 @@ details[open] > summary::after{transform:translateY(2px) rotate(225deg)}
   display:flex; gap:6px; width:max-content; max-width:calc(100% - 2 * var(--chase-gap)); margin:0; padding:3px 5px 3px 9px;
   background:var(--chase-panel-bg); pointer-events:none;
 }
-.wrap[data-chase] .top > :is(.brand,.map-picker){display:none}
-.wrap[data-chase] #battle-name{display:block; color:var(--gold); font-size:11px; white-space:nowrap}
+.wrap[data-chase] .top .brand-mark{display:none}
+.wrap[data-chase] #battle-name{color:var(--gold); font-size:11px}
 .wrap[data-chase] .battle-status{padding:3px 5px; gap:5px; background:transparent; border:0}
 .wrap[data-chase] .scorebox{gap:4px; width:auto}
 .wrap[data-chase] .score-side{gap:2px; grid-template-columns:1fr; text-align:center}
@@ -177,23 +168,23 @@ details[open] > summary::after{transform:translateY(2px) rotate(225deg)}
   --battle-dock-end:calc(var(--battle-bottom) + var(--battle-dock-height));
 }
 .wrap:not([data-training],[data-chase]) .top{
-  position:absolute; inset:var(--battle-top) var(--battle-right) auto var(--battle-left);
-  grid-template-columns:auto auto minmax(0,1fr) auto; grid-template-rows:44px;
+  position:absolute; inset:var(--battle-top) var(--battle-header-right) auto var(--battle-left);
+  grid-template-columns:auto minmax(0,1fr) auto; grid-template-rows:44px;
   gap:6px 8px; height:var(--battle-header-height); padding:5px 7px;
   background:var(--battle-hud); border-color:var(--battle-hud-line);
   box-shadow:var(--battle-hud-shadow); pointer-events:none;
 }
-.top :is(.map-picker,.game-menu){pointer-events:auto}
+.top .game-menu{pointer-events:auto}
 .wrap:not([data-training],[data-chase]) .battle-status{
   height:100%; gap:8px; padding:3px 7px;
   background:#060d0980; border-color:#c2c9a320;
 }
 .top .brand{gap:5px}
 .top .brand b{font-size:14px}
-#battlefield, .top .menu-trigger, .camera-actions > button, .camera-menu > summary{
+.top .menu-trigger, .camera-actions > button, .camera-menu > summary{
   min-height:44px; touch-action:manipulation;
 }
-.wrap:not([data-training],[data-chase]) :is(.cmdbar,.hq-controls,.frost-build-view,#battlefield-status){
+.wrap:not([data-training],[data-chase]) :is(.cmdbar,.hq-controls,.frost-build-view){
   top:calc(var(--battle-header-end) + 8px);
 }
 .wrap:not([data-training],[data-chase]) .stagewrap:has(.cmdbar:not(.hidden)) :is(.hq-controls,.frost-build-view){
@@ -207,9 +198,6 @@ details[open] > summary::after{transform:translateY(2px) rotate(225deg)}
   min-height:30px;
   max-width:calc(100% - var(--battle-left) - var(--battle-right));
   background:var(--battle-hud);
-}
-.wrap:not([data-training],[data-chase]) #battlefield-status{
-  position:absolute; z-index:5; inset-inline:var(--battle-left) var(--battle-right); border-radius:8px;
 }
 #file-hint{padding:var(--battle-top) var(--battle-right) var(--battle-bottom) var(--battle-left)}
 #file-hint.show{pointer-events:auto; z-index:9}
@@ -301,15 +289,12 @@ details[open] > summary::after{transform:translateY(2px) rotate(225deg)}
 .wrap:not([data-training],[data-chase]) .side :is(#pc-delegate,#pc-send,#raid-toggle,.pc-disclosure summary,#commander-panel > summary){min-height:44px}
 
 @media (pointer:coarse), (any-pointer:coarse) and (max-width:860px){
-  .wrap:not([data-training],[data-chase]) .top{
-    right:max(var(--battle-right), 30%);
-  }
+  :root{--battle-header-right:max(var(--battle-right), 30vw); --battle-header-clearance:56px}
   .wrap:not([data-training],[data-chase]) .game-menu > .menu-panel{
     width:min(194px, calc(70vw - var(--battle-left) - 8px));
   }
   .wrap:not([data-training],[data-chase]) :is(.battle-clock,.battle-round) span{line-height:1.15}
   @media (width >= 800px){
-    .wrap:not([data-training],[data-chase]) .top .brand b{display:none}
     .wrap:not([data-training],[data-chase]) .score-side.sp{grid-template-columns:minmax(0,1fr) auto}
   }
   @media (orientation:landscape){
@@ -322,7 +307,7 @@ details[open] > summary::after{transform:translateY(2px) rotate(225deg)}
 @media (width < 620px), (any-pointer:coarse) and (width < 800px){
   .wrap:not([data-training],[data-chase]){--battle-header-height:96px}
   .wrap:not([data-training],[data-chase]) .top{
-    grid-template-columns:auto minmax(0,1fr) auto; grid-template-rows:44px 34px;
+    grid-template-columns:minmax(0,1fr) auto; grid-template-rows:44px 34px;
   }
   .wrap:not([data-training],[data-chase]) .battle-status{
     grid-column:1/-1; grid-row:2; justify-content:space-between;
@@ -339,7 +324,6 @@ details[open] > summary::after{transform:translateY(2px) rotate(225deg)}
 }
 
 @media (max-width:345px){
-  .top .brand b{display:none}
   .battle-dock .fstat em{font-size:10px; line-height:1.2; white-space:normal}
 }
 
@@ -356,7 +340,6 @@ details[open] > summary::after{transform:translateY(2px) rotate(225deg)}
 @media (any-pointer:coarse) and (max-width:440px){
   .wrap:not([data-training],[data-chase]){--battle-header-height:104px}
   .wrap:not([data-training],[data-chase]) .top{grid-template-rows:44px 42px}
-  .wrap:not([data-training],[data-chase]) .top .brand b{display:none}
   .wrap:not([data-training],[data-chase]) .battle-status{padding-inline:4px; gap:4px}
   .wrap:not([data-training],[data-chase]) .scorebox{gap:3px}
   .wrap:not([data-training],[data-chase]) .score-side{
@@ -455,23 +438,50 @@ details[open] > summary::after{transform:translateY(2px) rotate(225deg)}
 }
 #map-command-dialog[open]{display:grid; grid-template-rows:auto minmax(0,1fr); gap:8px}
 #map-command-dialog::backdrop{background:#070a08cd}
-.map-command-header,.map-command-tools,.map-command-formation-heading{display:flex; align-items:center; justify-content:space-between; gap:6px}
-.map-command-header{padding:0 2px; border-bottom:1px solid var(--line)}
+.map-command-header,.map-command-formation-heading{display:flex; align-items:center; justify-content:space-between; gap:6px}
+.map-command-header{
+  min-height:var(--battle-header-clearance); margin-right:calc(var(--battle-header-right) - var(--battle-right));
+  padding:0 2px; border-bottom:1px solid var(--line);
+}
 .map-command-header h2{margin:0; font-size:17px; color:var(--gold)}
 #map-command-close{min-height:44px; min-width:50px; border:0; border-radius:6px; background:transparent; cursor:pointer}
 #map-command-interface:not([hidden]){
-  display:grid; grid-template-columns:minmax(0,1fr) minmax(90px,27%);
-  grid-template-areas:"flags flags" "map roster" "status status"; grid-template-rows:auto minmax(0,1fr) auto;
+  display:grid; grid-template-columns:minmax(0,1fr) minmax(145px,32%);
+  grid-template-areas:"tools tools" "map roster" "status status"; grid-template-rows:auto minmax(0,1fr) auto;
   gap:8px; min-height:0; min-width:0;
   user-select:none; -webkit-user-select:none; pointer-events:auto;
 }
-.map-command-controls,.map-command-control-panels{display:contents}
+.map-command-controls{display:contents}
+.map-command-control-panels{
+  grid-area:roster; display:grid; align-content:start; gap:8px; min-height:0; min-width:0;
+  overflow:auto; overscroll-behavior:contain; scrollbar-width:thin;
+}
 #map-command-interface h3{margin:0; color:#e5d6ad; font-size:12px; font-weight:700}
-.map-command-toolbar{grid-area:flags; display:grid; gap:4px}
-#map-command-delegate{min-height:36px; padding:3px 8px; touch-action:manipulation}
+.map-command-tools{grid-area:tools; display:flex; align-items:center; flex-wrap:wrap; gap:4px}
+.map-command-tools button{min-height:38px; padding:3px 6px; white-space:nowrap; touch-action:manipulation}
+#map-command-mode{color:var(--gold); border-color:#867046; background:#30291c}
+#map-command-mode::after{content:"⇄"; margin-left:4px}
 #map-command-delegate[aria-pressed="true"]{color:#b3dfc0; border-color:#497057; background:#1b2e23}
-.map-command-flags{
-  display:grid; grid-template-columns:repeat(auto-fill, minmax(70px, 1fr)); gap:4px;
+#map-command-squad-flags{
+  display:grid; grid-template-columns:repeat(auto-fill,minmax(58px,1fr)); gap:4px;
+}
+#map-command-class-flags{
+  display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,128px),1fr)); gap:5px;
+}
+.map-command-class-group{
+  display:grid; align-content:start; gap:4px; min-width:0; padding:4px;
+  border:1px solid var(--line); border-radius:6px; background:#0b120e;
+}
+.map-command-class-members{display:grid; gap:3px; margin:0; padding:0; list-style:none}
+.map-command-class-members li{
+  display:grid; grid-template-columns:20px minmax(0,1fr) auto; align-items:center; gap:4px;
+  color:var(--ink); font-size:11px;
+}
+.map-command-class-members small{color:var(--dim); font-size:10px; white-space:nowrap}
+.map-command-class-members .map-command-member{cursor:default; touch-action:auto}
+.map-command-class-members li:has([data-dead]){color:var(--dim)}
+#map-command-class-flags .map-command-flag{
+  grid-template-columns:auto minmax(0,1fr) auto; min-height:38px; font-size:11px; text-align:left;
 }
 .map-command-flag{
   display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:center; gap:3px;
@@ -491,8 +501,7 @@ details[open] > summary::after{transform:translateY(2px) rotate(225deg)}
 }
 .map-command-banner img{width:14px; height:14px}
 .map-command-formation{
-  grid-area:roster;
-  display:grid; grid-template-rows:auto minmax(0,1fr); gap:6px; min-width:0; min-height:0;
+  display:grid; gap:6px; min-width:0;
   padding:6px; border:1px solid var(--line); border-radius:8px; background:#0b120e;
 }
 .map-command-formation-heading{flex-wrap:wrap; gap:4px 6px}
@@ -532,7 +541,7 @@ details[open] > summary::after{transform:translateY(2px) rotate(225deg)}
 .map-command-objective:is(:focus-visible,:hover,[data-drop-hover]){z-index:2}
 .map-command-objective:is(:focus-visible,:hover,[data-drop-hover]) i{box-shadow:0 0 0 2px #ffdf93}
 #map-command-objectives[data-dense] .map-command-objective:not(:focus-visible,:hover,[data-drop-hover]) span{display:none}
-#map-command-roster{display:grid; align-content:start; gap:5px; overflow:auto; overscroll-behavior:contain}
+#map-command-roster{display:grid; align-content:start; gap:5px}
 .map-command-group{display:grid; gap:4px; padding:4px; border:1px solid var(--line); border-radius:5px; background:#18211b}
 .map-command-group[data-empty]{min-height:32px; border-style:dashed}
 .map-command-group[data-empty] .map-command-members{display:none}
@@ -554,7 +563,6 @@ details[open] > summary::after{transform:translateY(2px) rotate(225deg)}
 .map-command-feedback{grid-area:status; display:grid; gap:4px; font-size:12px; line-height:1.3}
 .map-command-feedback p{margin:0}
 .map-command-hint{color:var(--gold)}
-.map-command-hint-vertical{display:none}
 #map-command-status{color:#ded2b6}
 #map-command-status:empty{display:none}
 #map-command-status[data-error]{color:#ffac93}
@@ -570,45 +578,44 @@ details[open] > summary::after{transform:translateY(2px) rotate(225deg)}
   #map-command-dialog{padding:7px}
   #map-command-dialog[open],#map-command-interface:not([hidden]){gap:6px}
   #map-command-interface:not(.map-command-tall,[hidden]){
-    grid-template-columns:minmax(0,1fr); grid-template-areas:"flags" "map" "roster" "status";
-    grid-template-rows:auto minmax(0,1fr) auto auto;
+    grid-template-columns:minmax(0,1fr); grid-template-areas:"tools" "map" "roster" "status";
+    grid-template-rows:auto minmax(0,1fr) minmax(0,auto) auto;
   }
-  #map-command-interface:not(.map-command-tall) .map-command-hint-horizontal{display:none}
-  #map-command-interface:not(.map-command-tall) .map-command-hint-vertical{display:inline}
   .map-command-viewport{place-items:center}
-  #map-command-interface:not(.map-command-tall) .map-command-formation{max-height:clamp(65px,17dvh,133px)}
+  #map-command-interface:not(.map-command-tall) .map-command-control-panels{max-height:min(29dvh,245px)}
   .map-command-formation{padding:5px; gap:4px}
   #map-command-interface:not(.map-command-tall) #map-command-roster{grid-template-columns:repeat(auto-fit,minmax(116px,1fr))}
   .map-command-member{max-width:25px}
-  .map-command-flags{grid-template-columns:repeat(auto-fill,minmax(50px,1fr))}
-  .map-command-flag{grid-template-columns:1fr 1fr; gap:1px; min-height:40px; padding:2px}
-  .map-command-flag .map-command-banner{width:15px; height:19px; justify-self:end}
-  .map-command-flag > span:not(.map-command-banner){grid-column:1/-1; grid-row:2}
-  .map-command-flag small{justify-self:start; padding-left:3px}
-  #map-command-delegate{min-height:32px}
+  #map-command-squad-flags{grid-template-columns:repeat(auto-fill,minmax(51px,1fr))}
+  #map-command-squad-flags .map-command-flag{min-height:40px; padding:2px; font-size:10px}
+  #map-command-squad-flags .map-command-banner{width:14px; height:19px}
 }
 @media (orientation:landscape){
   :is(#map-command-dialog,#training[data-map-command]){
-    --map-command-map-width:calc(100dvh * var(--map-aspect,1.333));
-    --map-command-available-width:calc(100vw - env(safe-area-inset-left,0px) - env(safe-area-inset-right,0px));
-    --map-command-sidebar-min:min(136px,24vw);
+    --map-command-map-width:calc((100dvh - var(--battle-top) - var(--battle-bottom)) * var(--map-aspect,1.333));
+    --map-command-available-width:calc(100vw - var(--battle-left) - var(--battle-right));
     --map-command-sidebar:clamp(var(--map-command-sidebar-min),min(34vw,calc(var(--map-command-available-width) - var(--map-command-map-width))),360px);
   }
   :is(#map-command-dialog,#training[data-map-command]):has(.map-command-tall){
-    --map-command-sidebar:clamp(180px,42vw,420px);
+    --map-command-sidebar:clamp(max(180px,var(--map-command-sidebar-min)),42vw,420px);
   }
-  #training[data-map-command]{--map-command-sidebar-min:min(184px,32vw)}
+  #training[data-map-command]{--map-command-sidebar-min:max(min(184px,32vw),calc(var(--battle-header-right) - var(--battle-right)))}
   #map-command-dialog{
+    /* 标题占用胶囊左侧的空间，收起按钮排在下方工具行。 */
+    --map-command-sidebar-min:max(min(222px,44vw),calc(var(--battle-header-right) - var(--battle-right) + 84px));
+    --map-command-title-height:max(32px,var(--battle-header-clearance));
     inset:0; width:100%; height:100dvh; margin:0; padding:0;
     border:0; border-radius:0; box-shadow:none; background:#0b120e;
   }
   #map-command-dialog[open]{display:block}
   #map-command-dialog .map-command-header{
-    position:absolute; z-index:3; inset:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) auto auto;
-    width:var(--map-command-sidebar); height:44px; padding-inline:10px;
+    position:absolute; z-index:3; inset:var(--battle-top) var(--battle-right) auto auto;
+    align-items:flex-start; width:var(--map-command-sidebar); height:var(--map-command-title-height);
+    min-height:0; margin:0; padding:4px 9px 0 10px; border:0;
   }
+  #map-command-dialog #map-command-close{position:absolute; top:100%; right:9px}
   #map-command-interface:not([hidden]){
-    height:100%; padding-inline:env(safe-area-inset-left,0px) env(safe-area-inset-right,0px);
+    height:100%; padding:var(--battle-top) var(--battle-right) var(--battle-bottom) var(--battle-left);
     grid-template-columns:minmax(0,1fr) var(--map-command-sidebar); grid-template-rows:minmax(0,1fr);
     grid-template-areas:"map controls"; gap:0;
   }
@@ -616,31 +623,21 @@ details[open] > summary::after{transform:translateY(2px) rotate(225deg)}
   /* 横屏高度固定。较窄的横屏可压缩地图宽度，给右侧留出操作空间。 */
   #map-command-drop{height:100cqh; aspect-ratio:auto}
   .map-command-controls{
-    grid-area:controls; display:grid; grid-template-rows:minmax(0,1fr) auto; gap:8px; min-height:0; min-width:0;
-    position:relative; z-index:2; padding:8px 9px max(8px,env(safe-area-inset-bottom,0px));
+    grid-area:controls; display:grid; grid-template-rows:auto minmax(0,1fr) auto; gap:8px; min-height:0; min-width:0;
+    position:relative; z-index:2; padding:8px 9px;
     border-left:1px solid var(--line); background:#111913;
   }
-  #map-command-dialog .map-command-controls{padding-top:calc(52px + env(safe-area-inset-top,0px))}
+  #map-command-dialog .map-command-controls{padding-top:var(--map-command-title-height)}
+  #map-command-dialog .map-command-tools{min-height:44px; padding-right:54px}
   .map-command-control-panels{
-    display:grid; align-content:start; gap:8px; min-height:0; padding-right:8px;
-    overflow:auto; overscroll-behavior:contain; scrollbar-width:thin;
+    padding-right:4px;
   }
-  .map-command-toolbar,.map-command-formation,.map-command-feedback{grid-area:auto}
-  .map-command-formation{grid-template-rows:auto auto}
-  #map-command-roster{overflow:visible}
+  .map-command-tools,.map-command-control-panels,.map-command-feedback{grid-area:auto}
   .map-command-tall #map-command-roster{grid-template-columns:repeat(auto-fit,minmax(130px,1fr))}
-  .map-command-flags{grid-template-columns:repeat(auto-fill,minmax(65px,1fr))}
   #map-command-squad-flags{grid-template-columns:repeat(auto-fill,minmax(51px,1fr))}
   .map-command-flag{padding-inline:3px; min-height:38px}
   .map-command-flag .map-command-banner{width:14px; height:20px}
   #map-command-squad-flags .map-command-flag{font-size:10px; gap:2px}
-  #map-command-class-flags .map-command-flag{display:flex; flex-wrap:wrap; justify-content:center; gap:1px 3px}
-  #map-command-delegate{min-height:30px}
-  #map-command-dialog .map-command-controls{container-type:inline-size}
-  @container (max-width:160px){
-    #map-command-class-flags{grid-template-columns:repeat(2,minmax(0,1fr))}
-    #map-command-class-flags .map-command-flag{font-size:10px}
-  }
 }
 #ops-status{color:var(--dim); font-size:13px; margin:12px 0 0}
 #ops-status:empty{display:none}
@@ -840,29 +837,36 @@ details[open] > summary::after{transform:translateY(2px) rotate(225deg)}
 #training[data-map-command] #training-command-panels:not([hidden]){
   grid-column:1; grid-row:3; display:grid; grid-template-rows:minmax(0,1fr); overflow:visible;
 }
-#training[data-map-command] .map-command-flag[data-lesson-flag]{outline:2px solid var(--gold); outline-offset:-1px}
+#training[data-map-command] [data-lesson-flag]{outline:2px solid var(--gold); outline-offset:-1px}
+
+@media (orientation:portrait){
+  #training[data-map-command][data-screen="commander"]{grid-template-rows:auto auto minmax(0,1fr)}
+  #training[data-map-command] .training-bar{flex-wrap:wrap}
+  #training[data-map-command] .training-bar .brand{flex-basis:100%; min-height:var(--battle-header-clearance)}
+}
 
 @media (orientation:landscape){
   #training[data-map-command][data-screen="commander"]{
     grid-template-columns:minmax(0,1fr) var(--map-command-sidebar);
-    grid-template-rows:auto auto minmax(0,1fr) auto; gap:0; overflow:hidden;
-    padding:0 env(safe-area-inset-right,0px) 0 env(safe-area-inset-left,0px);
+    grid-template-rows:auto auto auto minmax(0,1fr) auto; gap:0; overflow:hidden;
+    padding:var(--battle-top) var(--battle-right) var(--battle-bottom) var(--battle-left);
   }
   #training[data-map-command] :is(#training-command-panels,#map-command-interface):not([hidden]),
   #training[data-map-command] .map-command-controls{display:contents}
   #training[data-map-command] .map-command-viewport{grid-column:1; grid-row:1/-1}
-  #training[data-map-command] :is(.training-bar,#training-goal,.map-command-control-panels,.map-command-feedback){
+  #training[data-map-command] :is(.training-bar,#training-goal,.map-command-tools,.map-command-control-panels,.map-command-feedback){
     grid-column:2;
   }
   #training[data-map-command] .training-bar{
-    grid-row:1; min-height:48px; padding:env(safe-area-inset-top,0px) 6px 0; justify-content:flex-end;
+    grid-row:1; min-height:48px; padding:var(--battle-header-clearance) 6px 0; justify-content:flex-end;
   }
   #training[data-map-command] .training-bar .brand{position:absolute; top:0; right:100%; width:1px; height:1px; overflow:hidden; clip-path:inset(50%)}
   #training[data-map-command] #training-goal{
     grid-row:2; margin:0 6px 6px; padding:5px 6px; gap:3px 4px; box-shadow:none;
   }
-  #training[data-map-command] .map-command-control-panels{grid-row:3; margin-left:6px; position:relative; z-index:2}
-  #training[data-map-command] .map-command-feedback{grid-row:4; margin:6px 8px max(6px,env(safe-area-inset-bottom,0px))}
+  #training[data-map-command] .map-command-tools{grid-row:3; margin:0 6px 6px}
+  #training[data-map-command] .map-command-control-panels{grid-row:4; margin-left:6px; position:relative; z-index:2}
+  #training[data-map-command] .map-command-feedback{grid-row:5; margin:6px 8px 0}
   #training[data-map-command] #training-copy{font-size:11px; line-height:1.3}
 }
 

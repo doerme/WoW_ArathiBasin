@@ -19,8 +19,11 @@ export class MapCommand {
     this.squads = root.querySelector('#map-command-squad-flags');
     this.classes = root.querySelector('#map-command-class-flags');
     this.roster = root.querySelector('#map-command-roster');
+    this.formation = root.querySelector('#map-command-formation');
     this.rosterPanels = this.roster.closest('.map-command-control-panels');
+    this.modeButton = root.querySelector('#map-command-mode');
     this.delegate = root.querySelector('#map-command-delegate');
+    this.hint = root.querySelector('.map-command-hint');
     this.status = root.querySelector('#map-command-status');
     this.map = root.querySelector('#map-command-drop');
     this.objectives = root.querySelector('#map-command-objectives');
@@ -43,6 +46,9 @@ export class MapCommand {
     root.addEventListener('keydown', event => {
       if (event.key === 'Escape' && this.cancel()) event.preventDefault();
     });
+    this.modeButton.addEventListener('click', () => {
+      this.setCommandMode(this.commandBy === 'squad' ? 'class' : 'squad');
+    });
     this.delegate.addEventListener('click', () => {
       if (this.sim && this.canOrder()) onDelegate(this.sim);
     });
@@ -59,17 +65,44 @@ export class MapCommand {
     this.root.classList.toggle('map-command-tall', sim.field.h > sim.field.w);
     const layout = host.closest('#training') ?? host;
     layout.style.setProperty('--map-aspect', sim.field.w / sim.field.h);
+    this.setCommandMode('squad', true);
     this.updatePixelScale(this.map.getBoundingClientRect());
-    this.refresh(true);
     this.minimap.lastDraw = -Infinity;
     this.render(performance.now());
   }
 
   hide() {
     this.cancel();
+    this.setLessonFocus();
     this.root.hidden = true;
     this.sim = null;
     this.setStatus('');
+  }
+
+  setCommandMode(commandBy, force = false) {
+    if (!this.sim || (!force && commandBy === this.commandBy)) return;
+    this.cancel();
+    this.setStatus('');
+    this.commandBy = commandBy;
+    const byClass = commandBy === 'class';
+    const label = byClass ? '按职业指挥' : '按队伍指挥';
+    this.modeButton.textContent = label;
+    this.modeButton.setAttribute('aria-label', `${label}，切换到${byClass ? '按队伍指挥' : '按职业指挥'}`);
+    this.squads.hidden = this.formation.hidden = byClass;
+    this.classes.hidden = !byClass;
+    this.hint.textContent = `把${byClass ? '职业' : '队伍'}旗拖到地图下令`;
+    this.rosterPanels.scrollTop = 0;
+    this.refresh(true);
+  }
+
+  setLessonFocus(selector) {
+    this.lessonFocus = selector;
+    this.root.querySelector('[data-lesson-flag]')?.removeAttribute('data-lesson-flag');
+    if (!selector) return;
+    const flags = this.commandBy === 'class' ? this.classes : this.squads;
+    const target = flags.querySelector(selector) ?? this.modeButton;
+    target.setAttribute('data-lesson-flag', '');
+    target.scrollIntoView({ block: 'nearest' });
   }
 
   setStatus(text, error = false) {
@@ -82,8 +115,7 @@ export class MapCommand {
   }
 
   select(button) {
-    const flags = [this.squads, this.classes];
-    for (const list of flags) list.querySelector('[aria-pressed="true"]')?.setAttribute('aria-pressed', 'false');
+    this.root.querySelector('.map-command-flag[aria-pressed="true"]')?.setAttribute('aria-pressed', 'false');
     this.selection = button ? this.flagKey(button) : null;
     button?.setAttribute('aria-pressed', 'true');
     this.map.toggleAttribute('data-armed', Boolean(button));
@@ -99,37 +131,28 @@ export class MapCommand {
     const sim = this.sim;
     if (!sim) return;
     const { squads, where } = sim.raidFor('p');
-    const roster = sim.units.filter(unit => unit.side === 'p' && !unit.npc);
-    const families = new Map();
-    for (const cls of CLASS_ORDER) {
-      const name = CLASS_FAMILY[cls];
-      if (!families.has(name)) families.set(name, { cls, units: [] });
-    }
-    for (const unit of roster) {
-      const name = classFamily(unit.cls);
-      if (!families.has(name)) families.set(name, { cls: unit.cls, units: [] });
-      families.get(name).units.push(unit);
-    }
     this.where = where;
     const canOrder = this.canOrder();
     this.delegate.disabled = !canOrder;
     this.delegate.textContent = sim.delegate ? '托管开启' : '托管关闭';
     this.delegate.setAttribute('aria-pressed', String(sim.delegate));
 
+    if (this.commandBy === 'class') this.refreshClasses(canOrder, force);
+    else this.refreshSquads(squads, canOrder, force);
+    this.updateRecipients();
+  }
+
+  refreshSquads(squads, canOrder, force) {
+    const { sim } = this;
     const groups = squads.map((ids, i) => ({ ids, i })).filter(group => group.ids.length);
-    const classes = [...families].filter(([, group]) => group.units.length);
-    const signature = `${groups.map(group => group.i).join(',')}|${classes.map(([name]) => name).join(',')}`;
-    if (!this.pointer && (force || signature !== this.flagSignature)) {
-      const selection = this.selection;
-      this.flagSignature = signature;
+    const signature = groups.map(group => group.i).join(',');
+    if (!this.pointer && (force || signature !== this.squadFlagSignature)) {
+      this.squadFlagSignature = signature;
       this.squads.replaceChildren(...groups.map(({ i }) => this.makeFlag('squad', i, `${i + 1}队`, SQUAD_COLORS[i])));
-      this.classes.replaceChildren(...classes.map(([name, { cls }]) => this.makeFlag('class', name, name, this.classColor(cls), cls)));
-      const replacement = selection && [...this.squads.children, ...this.classes.children].find(button =>
-        button.dataset.kind === selection.kind && button.dataset.key === String(selection.id));
-      this.select(replacement);
+      this.restoreSelection(this.squads);
+      if (this.lessonFocus) this.setLessonFocus(this.lessonFocus);
     }
     for (const button of this.squads.children) this.updateFlag(button, squads[Number(button.dataset.key)].map(id => sim.unitById(id)), canOrder);
-    for (const button of this.classes.children) this.updateFlag(button, families.get(button.dataset.key)?.units ?? [], canOrder);
 
     const rosterSignature = JSON.stringify(squads);
     if (!this.pointer?.member && (force || rosterSignature !== this.rosterSignature)) {
@@ -137,13 +160,7 @@ export class MapCommand {
       this.roster.innerHTML = squads.map((ids, i) => `
         <div class="map-command-group" data-squad="${i}"${ids.length ? '' : ' data-empty'} style="--flag-color:${SQUAD_COLORS[i]}">
           <div class="map-command-group-title"><strong>${i + 1}队</strong><span>空队</span></div>
-          <div class="map-command-members">${ids.map(id => {
-            const unit = sim.unitById(id);
-            const { cls } = unit;
-            return `<div class="map-command-member" data-id="${id}" style="--flag-color:${this.classColor(cls)}">
-              <img src="${this.icon(cls)}" alt="${CLASSES[cls].name}" draggable="false"><i></i>
-            </div>`;
-          }).join('')}</div>
+          <div class="map-command-members">${ids.map(id => this.memberTile(sim.unitById(id))).join('')}</div>
         </div>`).join('');
     }
     for (const row of this.roster.children) {
@@ -152,14 +169,63 @@ export class MapCommand {
       const alive = [...members].filter(tile => sim.unitById(Number(tile.dataset.id))?.dead === false).length;
       row.querySelector('.map-command-group-title span').textContent = `${alive}/${members.length}`;
     }
-    for (const tile of this.roster.querySelectorAll('[data-id]')) {
+    this.refreshMembers(this.roster);
+  }
+
+  refreshClasses(canOrder, force) {
+    const families = new Map([...new Set(CLASS_ORDER.map(cls => CLASS_FAMILY[cls]))].map(name => [name, []]));
+    for (const unit of this.sim.units) {
+      if (unit.side !== 'p' || unit.npc) continue;
+      families.get(classFamily(unit.cls))?.push(unit);
+    }
+    const groups = [...families].filter(([, members]) => members.length);
+    const signature = JSON.stringify(groups.map(([name, members]) =>
+      [name, members.map(({ id, cls }) => [id, cls, this.where[id]])]));
+    if (!this.pointer && (force || signature !== this.classRosterSignature)) {
+      this.classRosterSignature = signature;
+      this.classes.replaceChildren(...groups.map(([name, members]) => {
+        const { cls } = members[0];
+        const group = document.createElement('div');
+        group.className = 'map-command-class-group';
+        group.append(this.makeFlag('class', name, name, this.classColor(cls), cls));
+        group.insertAdjacentHTML('beforeend', `<ul class="map-command-class-members" aria-label="${name}成员">${members.map(unit => {
+          const squad = this.where[unit.id];
+          return `<li>${this.memberTile(unit)}<span>${CLASSES[unit.cls].name}</span><small>${squad == null ? '未编队' : `${squad + 1}队`}</small></li>`;
+        }).join('')}</ul>`);
+        return group;
+      }));
+      this.restoreSelection(this.classes);
+      if (this.lessonFocus) this.setLessonFocus(this.lessonFocus);
+    }
+    for (const button of this.classes.querySelectorAll('.map-command-flag')) {
+      this.updateFlag(button, families.get(button.dataset.key) ?? [], canOrder);
+    }
+    this.refreshMembers(this.classes);
+  }
+
+  restoreSelection(container) {
+    if (!this.selection) return;
+    const replacement = [...container.querySelectorAll('.map-command-flag')].find(button =>
+      button.dataset.kind === this.selection.kind && button.dataset.key === String(this.selection.id));
+    this.select(replacement);
+  }
+
+  memberTile({ id, cls }) {
+    return `<div class="map-command-member" data-id="${id}" style="--flag-color:${this.classColor(cls)}">
+      <img src="${this.icon(cls)}" alt="${CLASSES[cls].name}" draggable="false"><i></i>
+    </div>`;
+  }
+
+  refreshMembers(container) {
+    const { sim } = this;
+    for (const tile of container.querySelectorAll('[data-id]')) {
       const unit = sim.unitById(Number(tile.dataset.id));
+      if (!unit) continue;
       const hp = Math.max(0, Math.min(100, Math.round(unit.hp / unit.maxHp * 100)));
       tile.title = `${CLASSES[unit.cls].name} · ${hp}% · ${sim.taskText(unit)}`;
       tile.toggleAttribute('data-dead', Boolean(unit.dead));
       tile.querySelector('i').style.width = `${hp}%`;
     }
-    this.updateRecipients();
   }
 
   updateRecipients() {
@@ -170,7 +236,8 @@ export class MapCommand {
       return selection.kind === 'squad' ? where[unit.id] === selection.id
         : classFamily(unit.cls) === selection.id;
     }).map(unit => unit.id));
-    for (const tile of this.roster.querySelectorAll('[data-id]')) {
+    const members = this.commandBy === 'class' ? this.classes : this.roster;
+    for (const tile of members.querySelectorAll('[data-id]')) {
       tile.toggleAttribute('data-recipient', this.recipients.has(Number(tile.dataset.id)));
     }
   }
@@ -301,7 +368,7 @@ export class MapCommand {
 
   startDrag(event) {
     if (!this.canOrder() || !event.isPrimary || event.button !== 0 || this.pointer) return;
-    const source = event.target.closest('.map-command-flag,.map-command-member');
+    const source = event.target.closest('.map-command-flag,#map-command-roster .map-command-member');
     if (!source || source.disabled) return;
     const member = source.classList.contains('map-command-member');
     this.suppressClick = false;
@@ -347,7 +414,7 @@ export class MapCommand {
 
   scrollRoster() {
     const { point } = this.pointer;
-    const scroller = this.roster.scrollHeight > this.roster.clientHeight ? this.roster : this.rosterPanels;
+    const scroller = this.rosterPanels;
     if (scroller.scrollHeight <= scroller.clientHeight) return;
     const { top, right, bottom, left } = scroller.getBoundingClientRect();
     const { clientX: x, clientY: y } = point;
@@ -405,6 +472,7 @@ export class MapCommand {
     const button = event.target.closest('.map-command-flag');
     if (button) {
       if (this.suppressClick && event.detail) { this.suppressClick = false; return; }
+      if (button.disabled || button.dataset.kind !== this.commandBy) return;
       this.select(button.getAttribute('aria-pressed') === 'true' ? null : button);
       this.setStatus(this.selection ? `已选${button.dataset.label}，点地图下令。` : '');
       return;
@@ -440,7 +508,7 @@ export class MapCommand {
       this.select(null);
       this.setStatus(`${label} · ${sim.verbText(result.order.verb)}${target.name} · ${result.order.units.length} 人`);
     } else this.setStatus(result.message, true);
-    this.onOrder(sim, selection, result);
+    this.onOrder?.(sim, selection, result);
     this.refresh();
   }
 }

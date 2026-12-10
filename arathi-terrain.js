@@ -112,6 +112,7 @@ var TERRAIN = [
     seed: 3.1, h: 1, elevation: layoutHeight(ARATHI_REFERENCE_HEIGHTS.mill),
     shoulder: { angle: 2.08, reach: 1.38, rise: layoutHeight(24) } },
 ];
+const millTerrace = TERRAIN.find(region => region.id === 'hill');
 
 /* z1 / z2 是两端的地形层，half 是半宽。坡道端点按地形及高差贴合。 */
 var RAMPS = [
@@ -716,6 +717,8 @@ function heightAt(x, y) {
   if (i < 0) i = 0; else if (i >= g.w) i = g.w - 1;
   if (j < 0) j = 0; else if (j >= g.h) j = g.h - 1;
   const v = g.arr[j * g.w + i];
+  // 崖沿的缓坡接着盆地地面，高度格的中心可能还在台地里。
+  if (v === 1 && x < WATER.cx - WATER.ia && terrainK(x, y, millTerrace) > 0.97) return 0;
   return v === 9 ? 'r' : v;
 }
 
@@ -944,7 +947,7 @@ function arathiGroundBlock(x, y, tx, ty, layer, nextLayer) {
   return arathiSteepGround(tx, ty) ? 'slope' : null;
 }
 
-function traceArathiGround(x, y, tx, ty, gatesClosed = false, wadingOnly = false) {
+function traceArathiGround(x, y, tx, ty, gatesClosed = false, { wadingOnly, dryOnly } = {}) {
   const dx = tx - x, dy = ty - y, length = Math.hypot(dx, dy);
   if (length === 0) return { x, y, block: null };
   let wallT = Infinity;
@@ -952,14 +955,16 @@ function traceArathiGround(x, y, tx, ty, gatesClosed = false, wadingOnly = false
     const entry = arathiWallHit(x, y, tx, ty, wall);
     if (entry !== null) wallT = Math.min(wallT, entry);
   }
-  const steps = Math.ceil(length / (HG_CELL / 2));
+  // 桥头的岸线斜穿高程网格，需要更密的采样来检查狭窄的干地通道。
+  const steps = Math.ceil(length / (dryOnly ? HG_CELL / 8 : HG_CELL / 2));
   const wallStop = Math.max(0, wallT - 0.02 / length);
   let px = x, py = y, layer = heightAt(x, y);
   for (let i = 1; i <= steps; i++) {
     const limit = Math.min(i / steps, wallStop);
     const nx = x + dx * limit, ny = y + dy * limit;
     const nextLayer = heightAt(nx, ny);
-    const block = wadingOnly && deepWaterAt(nx, ny) ? 'deep-water' : arathiGroundBlock(px, py, nx, ny, layer, nextLayer);
+    const block = dryOnly && inRiver(nx, ny) ? 'water'
+      : wadingOnly && deepWaterAt(nx, ny) ? 'deep-water' : arathiGroundBlock(px, py, nx, ny, layer, nextLayer);
     if (block) return { x: px, y: py, block, downhill: block === 'drop'
       || block === 'slope' && surfaceElevationAt(nx, ny) < surfaceElevationAt(px, py) };
     if (limit === wallStop) return { x: nx, y: ny, block: 'wall' };
@@ -1038,13 +1043,14 @@ const ArathiMap = (() => {
   const samplePoint = read => (x, y) => read(toLayout(x), toLayout(y));
   const sampleSegment = read => (x, y, tx, ty) => read(toLayout(x), toLayout(y), toLayout(tx), toLayout(ty));
 
-  const bridges = new Map(BRIDGES.map(bridge => [bridge, {
-    ...worldSegment(bridge), half: toWorld(bridge.half), channel: !!bridge.channel,
-  }]));
   // 保持坡道对象身份，寻路需要比较当前坡道与上一段坡道。
   const ramps = new Map(RAMPS.map(ramp => [ramp, {
     ...ramp, ...worldSegment(ramp), half: toWorld(ramp.half), length: toWorld(ramp.length),
     elevation1: toWorld(ramp.elevation1), elevation2: toWorld(ramp.elevation2),
+  }]));
+  const bridges = new Map(BRIDGES.map(bridge => [bridge, {
+    ...worldSegment(bridge), half: toWorld(bridge.half), channel: !!bridge.channel,
+    ramp: bridge.channel ? null : ramps.get(RAMPS.find(r => r.bridge && (r.y1 < WATER.cy) === (bridge.y1 < WATER.cy))),
   }]));
   const detourPoints = [
     ...ARATHI_WALLS.flatMap(({ centerX, centerY, cos, sin, halfX, halfY }) =>
@@ -1054,6 +1060,10 @@ const ArathiMap = (() => {
       }))),
     ...ARATHI_ROADS.flatMap(track => track.points.map(([x, y]) => ({ x, y }))),
     ...RAMPS.flatMap(ramp => [rampEnd(ramp, ramp.z1), rampEnd(ramp, ramp.z2)]),
+    // 伐木场崖线有凹角，在崖脚和平缓的台地内沿留出绕行点。
+    ...[[95, 843], [133, 850], [134, 760], [150, 690], [197, 774], [215, 773],
+      [424, 678], [450, 669], [516, 778], [541, 840], [550, 860]]
+      .map(([x, y]) => ({ x, y })),
   ].filter(point => arathiCanStand(point.x, point.y)).map(worldPoint);
   const shoreTrail = [
     ...eastBankNorth,
@@ -1068,8 +1078,8 @@ const ArathiMap = (() => {
       y: WATER.cy + Math.sin(angle) * WATER.ib * radius };
   }).filter(point => inRiver(point.x, point.y) && arathiCanStand(point.x, point.y)).map(worldPoint);
 
-  const trace = (x, y, tx, ty, gatesClosed, wadingOnly) =>
-    traceArathiGround(toLayout(x), toLayout(y), toLayout(tx), toLayout(ty), gatesClosed, wadingOnly);
+  const trace = (x, y, tx, ty, gatesClosed, options) =>
+    traceArathiGround(toLayout(x), toLayout(y), toLayout(tx), toLayout(ty), gatesClosed, options);
   const findDrop = sampleSegment(arathiDropLanding);
   const readBridgeRoute = sampleSegment(bridgeRoute);
   return {
@@ -1104,6 +1114,7 @@ const ArathiMap = (() => {
     rimRiseAt: samplePoint((x, y) => toWorld(basinRimHeight(x, y))),
     elevationAt: samplePoint((x, y) => toWorld(surfaceElevationAt(x, y))),
     blobIdAt: samplePoint(blobIdAt),
+    nearMillCliff: samplePoint((x, y) => terrainK(x, y, millTerrace) <= 1.35),
     inWater: samplePoint(inRiver),
     deepWaterAt: samplePoint(deepWaterAt),
     waterDepthAt: samplePoint((x, y) => inRiver(x, y)
@@ -1129,7 +1140,7 @@ const ArathiMap = (() => {
         toLayout(tx), toLayout(ty), toLayout(targetElevation));
     },
     canStand: samplePoint(arathiCanStand),
-    clearSegment: (a, b, { wadingOnly } = {}) => !trace(a.x, a.y, b.x, b.y, false, wadingOnly).block,
+    clearSegment: (a, b, options) => !trace(a.x, a.y, b.x, b.y, false, options).block,
     traceGround: (x, y, tx, ty, gatesClosed) => worldPoint(trace(x, y, tx, ty, gatesClosed)),
     dropLanding(x, y, tx, ty) {
       const landing = findDrop(x, y, tx, ty);

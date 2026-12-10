@@ -221,6 +221,49 @@ test('湖心敌占时 AI 仍能沿支流桥双向增援农场和矿洞', () => {
     });
     assert.ok(crossed, from + ' 到 ' + to);
   }
+  const target = node('mine').flag;
+  let crossed = false;
+  walkTo('p', world(1265.65, 761.38), target, target.r, true, unit => {
+    crossed ||= ArathiMap.onBridgeAt(unit.x, unit.y)?.channel === true;
+  });
+  assert.ok(crossed, '从支流桥南端外侧上桥去矿洞');
+});
+
+test('阿拉希三座桥的两端可从侧面上下桥，走到陆地或引桥上的目标', () => {
+  for (const [a, b] of [
+    [world(804, 180), world(723, 420)],          // 北桥：外岸到岛上引桥侧面
+    [world(804, 640), world(723, 690)],          // 南桥：岛上台地经过引桥
+    [world(804, 845), world(740, 800)],          // 南桥：外岸斜切入桥面
+    [world(1264.4, 568.76), world(1243.1, 785.89)], // 支流桥：斜着跨过整座桥
+    [world(1263.8, 639.22), world(1208.93, 814.64)], // 支流桥：两端都偏离桥轴
+  ]) {
+    for (const [from, to] of [[a, b], [b, a]]) {
+      Sim.reset();
+      const unit = unitAt('p', from);
+      unit.dryUntil = 12;
+      const distance = () => Math.hypot(unit.x - to.x, unit.y - to.y);
+      for (let tick = 1; tick <= 12 / dt && distance() > 2; tick++) {
+        Sim.t = tick * dt;
+        Sim.moveTo(unit, to.x, to.y, dt);
+        assert.ok(!inRiver(unit.x, unit.y), '桥头路线走进了水里');
+      }
+      assert.ok(distance() <= 2, `从 (${from.x}, ${from.y}) 未走到 (${to.x}, ${to.y})`);
+    }
+  }
+});
+
+test('支流桥头的近距离追击沿可走的桥面绕到目标', () => {
+  Sim.reset();
+  const unit = unitAt('p', world(1254, 736));
+  const target = world(1265, 751);
+  unit.tgt = target;
+  const distance = () => Math.hypot(unit.x - target.x, unit.y - target.y);
+  for (let tick = 1; tick <= 3 / dt && distance() > 2; tick++) {
+    Sim.t = tick * dt;
+    Sim.chase(unit, target, distance(), dt);
+    assert.ok(!inRiver(unit.x, unit.y));
+  }
+  assert.ok(distance() <= 2);
 });
 
 test('伐木场与矿场的四条坡道以可走坡度连接两层，可双向通行', () => {
@@ -575,6 +618,33 @@ test('同一地点的陡崖不能直爬，坡口可通行，开旗仍要求处�
   assert.equal(Sim.canCapture(unit, mill), false);
   Object.assign(unit, { x: mill.flag.x, y: mill.flag.y });
   assert.equal(Sim.canCapture(unit, mill), true);
+});
+
+test('AI 从伐木场的崖沿和崖脚绕到旗杆', () => {
+  const flag = node('mill').flag;
+  for (const from of [world(505.7, 815.3), world(185.7, 785.3), world(225.7, 705.3), world(175.7, 825.3)]) {
+    assert.ok(ArathiMap.canStand(from.x, from.y));
+    const elapsed = walkTo('p', from, flag, flag.r, false, unit => {
+      assert.equal(Sim.stat.drops, 0);
+      assert.ok(!inRiver(unit.x, unit.y));
+    });
+    assert.ok(elapsed < 55);
+  }
+});
+
+test('伐木场东侧崖边的近距离追击能绕到目标', () => {
+  Sim.reset();
+  const unit = unitAt('p', world(473, 820));
+  const target = world(461, 846);
+  unit.tgt = target;
+  assert.ok(!ArathiMap.clearSegment(unit, target, { dryOnly: true }));
+  const distance = () => Math.hypot(unit.x - target.x, unit.y - target.y);
+  for (let tick = 1; tick <= 5 / dt && distance() > 2; tick++) {
+    Sim.t = tick * dt;
+    Sim.chase(unit, target, distance(), dt);
+    assert.ok(!inRiver(unit.x, unit.y));
+  }
+  assert.ok(distance() <= 2);
 });
 
 test('开旗判定以旗杆为圆心，小圈可通行，坡道单位不计入战况或续读', () => {

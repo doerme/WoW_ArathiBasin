@@ -2,23 +2,11 @@
    主流程：开战 → 结算 → 下一战（战术卡暂未启用）
    ========================================================== */
 
-var BATTLEFIELD_KEY = 'battleground_selection_v1';
-var battlefield = 'arathi';
 var mode;
 var Sim;
-var selection = 0;
-var arathiMode;
 var readBattleSave;
 var assignBattleModelGenders;
-var hasPreviousBattle = false;
-var initialGameStarting = false;
-var loadBattlefields = {
-  arathi: () => Promise.resolve(arathiMode),
-  canyon: () => import('./js/canyon-mode.js').then(module => module.canyonMode),
-  frostpass: () => import('./js/frostpass-mode.js').then(module => module.frostpassMode),
-  duel: () => import('./js/duel-mode.js').then(module => module.duelMode),
-};
-var DEFAULT_TEAM_NAMES = { p: '联盟', e: '部落' };
+var TEAM_NAMES = { p: '联盟', e: '部落' };
 var restartTimer = 0;
 var DEFAULT_COMP = { melee: 7, ranged: 5, scout: 3 };
 
@@ -39,7 +27,6 @@ var squadIcons = new Map();
 var raidFrameSig = '';
 var raidSelected = new Set();
 var raidMenuState = null;
-var trainingCommandState;
 var touchPlay;
 var mapCommand;
 var RAID_VERBS = [
@@ -66,21 +53,16 @@ var RAID_CLASS_COLORS = {
   evoker: '#33937F', devastation: '#33937F', preservation: '#33937F', augvoker: '#33937F',
 };
 var characterControls;
-var training;
-var trainingReturn;
 var lineupInvoker;
 
 function $(id) { return document.getElementById(id); }
-function teamNames() { return mode.teamNames || DEFAULT_TEAM_NAMES; }
 function rosterUnits() { return Sim.units.filter(unit => !unit.npc); }
-function canEnterBattle() { return hasPreviousBattle || training?.completed === true || training?.skipped === true; }
 
 /* ---------------- 存档 ---------------- */
 function saveRun(wave = run.wave) {
   try {
     localStorage.setItem(mode.saveKey, JSON.stringify({
       wave, comp: run.comp, fair: run.fair, lineup: run.lineup, mode: run.mode,
-      foeSpec: run.foeSpec || 'random',
     }));
   } catch (e) { /* 无痕模式忽略 */ }
 }
@@ -103,66 +85,9 @@ function loadRun() {
       lineup: lineup.length === size && lineup.every(playableClass)
         ? lineup
         : generateLineup(d.mode === 'random' ? 'random' : 'rated'),
-      // 决斗点名的对手专精：非法值交给 newRun 兜底回 'random'
-      foeSpec: d.foeSpec === 'random' || playableClass(d.foeSpec) ? d.foeSpec : undefined,
     };
   } catch (e) { return null; }
 }
-async function selectBattlefield(key) {
-  if (!canEnterBattle() || training?.active) return;
-  const request = ++selection;
-  const requested = key === 'frostpass-classic' ? 'frostpass' : key;
-  const id = Object.hasOwn(loadBattlefields, requested) ? requested : 'arathi';
-  const notice = $('battlefield-status');
-  notice.hidden = true;
-  let wanted;
-  try {
-    wanted = await loadBattlefields[id]();
-  } catch (error) {
-    if (request !== selection) return;
-    console.error('战场加载失败', error);
-    $('battlefield').value = battlefield;
-    const option = Array.from($('battlefield').options).find(option => option.value === id);
-    notice.textContent = (option?.textContent || '战场') + '加载失败，请刷新后重试。';
-    notice.hidden = false;
-    if (mode) return;
-    wanted = arathiMode;
-  }
-  if (request !== selection) return;
-  if (mode === wanted) {
-    $('battlefield').value = battlefield;
-    return;
-  }
-  resetRestartButton();
-  mode = wanted;
-  battlefield = wanted.id;
-  if (id === wanted.id) {
-    try { localStorage.setItem(BATTLEFIELD_KEY, battlefield); } catch (error) {}
-  }
-  $('battlefield').value = battlefield;
-  battleWrap.dataset.battlefield = battlefield;
-  $('battle-name').textContent = mode.name;
-  $('battlefield').title = mode.subtitle;
-  const names = teamNames();
-  $('score-name-p').textContent = names.p;
-  $('score-name-e').textContent = names.e;
-  document.title = mode.name + ' · 战场模拟';
-  $('objective-label').textContent = mode.objectiveLabel;
-  $('objective-hint').textContent = mode.objectiveHint;
-  squadSide = 'p';
-  closeLineup();
-  $('result').classList.add('hidden');
-  newRun(loadRun());
-  /* 决斗限定：对手职业下拉只在决斗场出现，值跟随存档（默认随机按热度） */
-  const foeSel = $('duel-foe');
-  foeSel.hidden = wanted.id !== 'duel';
-  if (!foeSel.options.length) {
-    foeSel.innerHTML = '<option value="random">对手：随机（按热度）</option>' + groupedSpecOptions();
-  }
-  foeSel.value = run.foeSpec;
-  $('btn-music').disabled = false;
-}
-
 function generateLineup(kind) {
   return lineupForMode(kind, null, mode.size, mode.ratedCounts, mode.id);
 }
@@ -179,8 +104,6 @@ function newRun(fromSave) {
        之后玩家自己在「配置职业」里改什么就是什么，只有对手每战重抽。 */
     lineup: s && s.lineup ? s.lineup.slice() : generateLineup(lineupMode),
     mode: lineupMode,
-    /* 决斗限定：对手专精。'random'=按热度加权现抽，其余=玩家点名的专精。 */
-    foeSpec: s && (s.foeSpec === 'random' || playableClass(s.foeSpec)) ? s.foeSpec : 'random',
     foeLineup: null,
     // 公平模式：双方数值完全对等，只比阵容和打法（默认开）
     fair: s && s.fair !== undefined ? !!s.fair : true,
@@ -190,7 +113,6 @@ function newRun(fromSave) {
 
 /* ---------------- 开战 ---------------- */
 function startBattle() {
-  if (!canEnterBattle() || training?.active) return;
   $('game-menu').open = $('camera-menu').open = $('speed-menu').open = false;
   closeBattleInfo();
   closeBattleCommands();
@@ -208,17 +130,13 @@ function startBattle() {
     wave: run.wave,
     headP: 0,
     respawnEvery: mode.fixedRulesProfile ? Sim.defaultRespawn : 10,
-    commanderMode: mode.commanderMode ?? 2,   // AI 指挥官（老兵）：双边开战；决斗 1v1 自关
+    commanderMode: mode.commanderMode ?? 2,
   });
   Sim.capMul = { p: 1, e: 1 };
 
-  /* 对手阵容按模式现抽：评级模式配比恒定、人选有浮动；随机模式纯看运气。
-     每一战重抽一次，所以「继续」进下一战时会看到不同的对手。
-     决斗例外：玩家点名了对手专精（run.foeSpec）就照单全收，选随机才走热度加权。 */
+  /* 对手阵容每战重抽：评级模式保持配比，随机模式按热度抽取。 */
   const { size } = mode;
-  run.foeLineup = mode.id === 'duel' && run.foeSpec && run.foeSpec !== 'random'
-    ? [run.foeSpec]
-    : generateLineup(run.mode);
+  run.foeLineup = generateLineup(run.mode);
 
   for (const u of makeSquad(null, null, run.lineup, size)) Sim.add('p', u.role, u.trait, pBuff, u.cls);
   for (const u of makeSquad(null, null, run.foeLineup, size)) Sim.add('e', u.role, u.trait, eBuff, u.cls);
@@ -252,49 +170,6 @@ function openPrep() {
   dialog.hidden = false;
   dialog.focus({ preventScroll: true });
   prepDeadline = performance.now() + PREP_SECONDS * 1000;
-}
-
-/* ---------------- 独立训练 ---------------- */
-function openTraining(event) {
-  if (!Sim || training.active || window.FXDEMO || phase === 'over' || !$('lineup-modal').classList.contains('hidden')) return;
-  ++selection;
-  $('battlefield').value = battlefield;
-  closeBattleInfo();
-  closeBattleCommands();
-  $('speed-menu').open = false;
-  closeRaidMenu();
-  trainingReturn = {
-    openedAt: performance.now(), prepVisible: !$('prep').hidden,
-    invoker: event.currentTarget.closest('.disclosure')?.querySelector('summary') ?? event.currentTarget,
-    orderLineMode: V3.orderLineMode,
-  };
-  characterControls.clearInput();
-  V3.battleCamera.clearInput();
-  $('prep').hidden = true;
-  battleWrap.setAttribute('data-training', '');
-  const exitLabel = phase === 'prep' && trainingReturn.prepVisible ? '返回备战' : undefined;
-  training.open({ exitLabel });
-}
-
-function closeTraining() {
-  const previous = trainingReturn;
-  if (!previous) {
-    if (training.active && training.required && training.canExit) void startInitialGame();
-    return;
-  }
-  trainingReturn = null;
-  training.close();
-  battleWrap.removeAttribute('data-training');
-  V3.showBattle(mode, Sim);
-  V3.overview();
-  V3.orderLineMode = previous.orderLineMode;
-  $('prep').hidden = !previous.prepVisible;
-  characterControls.refresh(true);
-  refreshFollowState();
-  (previous.invoker.getClientRects().length ? previous.invoker : $('stage3d')).focus({ preventScroll: true });
-  const now = performance.now();
-  if (phase === 'prep') prepDeadline += now - previous.openedAt;
-  Engine.last = now;
 }
 
 function finishPrep() {
@@ -401,19 +276,6 @@ Engine.start = function () {
     const refreshUi = this.uiT > 110;
     if (refreshUi) this.uiT = 0;
 
-    if (training?.active) {
-      training.render(ts, raw, stepSimulation);
-      mapCommand.render(ts);
-      characterControls?.refresh();
-      if (refreshUi && training.commanderExercise) {
-        if (training.commanderExercise.useMap) mapCommand.refresh();
-        else {
-          refreshDelegateToggle();
-          refreshCommander();
-        }
-      }
-      return;
-    }
     if (!Sim) return;
 
     if (window.FXDEMO) fxDemoTick();
@@ -525,7 +387,7 @@ function refreshTop() {
   $('sc-e').textContent = se;
   $('bar-p').style.width = Math.min(100, sp / target * 100) + '%';
   $('bar-e').style.width = Math.min(100, se / target * 100) + '%';
-  $('score-target').textContent = mode.scoreLabel || (mode.id === 'duel' ? '对决' : '目标 ' + target);
+  $('score-target').textContent = mode.scoreLabel || '目标 ' + target;
   $('score-target').title = mode.scoreLabel ? '满额 ' + target : '';
   const unlimited = !Number.isFinite(Sim.timeLimit);
   const seconds = unlimited ? Math.floor(Sim.t) : Math.max(0, Math.ceil(Sim.timeLimit - Sim.t));
@@ -632,6 +494,7 @@ function refreshSquadSelection(id) {
 }
 
 function refreshFollowState() {
+  if (!Sim) return;
   const id = window.V3?.followedUnitId ?? null;
   const isChaseView = window.V3?.isChaseView ?? false;
   battleWrap.toggleAttribute('data-chase', isChaseView);
@@ -639,7 +502,6 @@ function refreshFollowState() {
     closeBattleCommands();
     $('speed-menu').open = false;
   }
-  if (training?.active) return;
   $('squad-heading').textContent = isChaseView && !$('battle-info').open ? '我方部队' : '部队名单';
   if (renderedSquadSide !== visibleSquadSide()) buildSquadList();
   refreshSquadSelection(id);
@@ -690,66 +552,6 @@ function refreshSquad() {
 /* ---------------- 团队框架：8 小队 · 拖放编队 · 右键下令 ----------------
    框架只管「谁跟谁一队」和「给谁下命令」，不打乱单位 AI 的战斗打法。
    15 人全在 1–8 队里；没被玩家下令的队由 AI 调度器自由发挥，编队 = 玩家指挥的基本单位。 */
-function commandSimulation() {
-  return training?.active ? training.commanderExercise?.sim : Sim;
-}
-
-function commandInputSimulation() {
-  return training?.active && !training.canOperate ? null : commandSimulation();
-}
-
-function recordTrainingCommand(sim, action) {
-  const exercise = training?.commanderExercise;
-  if (exercise?.sim === sim) exercise.commander.record(exercise, action);
-}
-
-function showTrainingCommands(visible) {
-  closeRaidMenu();
-  if (visible && training.commanderExercise.useMap) {
-    const { sim, mode } = training.commanderExercise;
-    mapCommand.show($('training-command-panels'), sim, mode);
-    return;
-  }
-  if (!visible && mapCommand.root.parentElement === $('training-command-panels')) {
-    mapCommand.hide();
-    $('map-command-dialog').append(mapCommand.root);
-    return;
-  }
-  const panels = [$('player-command-panel'), $('raid-panel'), $('commander-panel')];
-  const input = $('pc-input'), raidBody = $('raid-body'), toggle = $('raid-toggle');
-  const callouts = $('pc-callouts'), reports = $('commander-panel');
-  if (visible) {
-    trainingCommandState = {
-      draft: input.value, collapsed: raidBody.hidden, selected: raidSelected,
-      calloutsOpen: callouts.open, reportsOpen: reports.open,
-    };
-    input.value = training.commanderExercise.step?.prompt ?? '';
-    raidBody.hidden = false;
-    callouts.open = false;
-    reports.open = true;
-    raidSelected = new Set();
-    const host = $('training-command-panels');
-    host.append(panels[2], panels[0], panels[1]);
-    host.scrollTop = 0;
-  } else {
-    const state = trainingCommandState;
-    if (!state) return;
-    $('battle-sidebar').prepend(...panels);
-    input.value = state.draft;
-    raidBody.hidden = state.collapsed;
-    callouts.open = state.calloutsOpen;
-    reports.open = state.reportsOpen;
-    raidSelected = state.selected;
-    trainingCommandState = null;
-  }
-  toggle.textContent = raidBody.hidden ? '展开' : '收起';
-  toggle.setAttribute('aria-expanded', String(!raidBody.hidden));
-  const sim = visible ? commandSimulation() : Sim;
-  refreshPlayerCommandPanel(sim);
-  refreshCommander(sim);
-  buildRaidFrame(true, sim);
-}
-
 function raidTargets(sim) {
   if (sim.commandTargets) return sim.commandTargets() || [];
   return (sim.nodes || []).map((n, i) => ({ id: i, name: n.name, num: true }));
@@ -784,7 +586,7 @@ function raidSlotHtml(sim, id) {
     + (solo ? '<span class="solo">单</span>' : '')
     + '<span class="hp"><i></i></span></button>';
 }
-function buildRaidFrame(force, sim = commandSimulation()) {
+function buildRaidFrame(force, sim = Sim) {
   const host = $('raid-grid');
   if (!host || !sim?.raidFor) return;
   const st = sim.raidFor('p');
@@ -884,7 +686,7 @@ function bindRaidCommands() {
   const callouts = $('raid-callouts');
   if (callouts) callouts.addEventListener('click', e => {
     const b = e.target.closest('button[data-callout]');
-    const sim = commandInputSimulation();
+    const sim = Sim;
     if (!b || b.disabled || !sim?.playerCallout) return;
     const res = sim.playerCallout(b.dataset.callout);
     /* 逐条回执：一条话术里哪几条成了、哪几条没成，一眼看清 */
@@ -892,11 +694,10 @@ function bindRaidCommands() {
       for (const c of res.calls) showRaidResult(sim, { ok: c.ok, message: c.text + ' → ' + c.message });
     }
     showRaidResult(sim, res);
-    recordTrainingCommand(sim, { channel: 'callout', result: res });
     buildRaidFrame(true);
   });
   const openForTarget = (e, touch) => {
-    const sim = commandInputSimulation();
+    const sim = Sim;
     const gh = e.target.closest('.raid-gh');
     const slot = e.target.closest('.raid-slot[data-id]');
     if (!sim || !gh && !slot) return false;
@@ -937,7 +738,7 @@ function bindRaidCommands() {
   /* HTML5 拖放：头像 → 小队框（随时可拖，含托管中） */
   panel.addEventListener('dragstart', e => {
     const slot = e.target.closest('.raid-slot[data-id]');
-    if (!slot || !commandInputSimulation()) { e.preventDefault(); return; }
+    if (!slot || !Sim) { e.preventDefault(); return; }
     e.dataTransfer.setData('text/plain', slot.dataset.id);
     e.dataTransfer.effectAllowed = 'move';
     e.target.classList.add('drag');
@@ -954,7 +755,7 @@ function bindRaidCommands() {
     zone.addEventListener('drop', e => {
       e.preventDefault();
       const grp = e.target.closest('.raid-grp');
-      const sim = commandInputSimulation();
+      const sim = Sim;
       if (!grp || !sim) return;
       const res = sim.assignSquad('p', e.dataTransfer.getData('text/plain'), Number(grp.dataset.g));
       showRaidResult(sim, res);
@@ -969,14 +770,13 @@ function bindRaidCommands() {
     const b = e.target.closest('button[data-act]');
     const st = raidMenuState;
     if (!b || !st || b.disabled) return;
-    const sim = commandInputSimulation();
+    const sim = Sim;
     if (sim !== st.sim) { closeRaidMenu(); return; }
     if (b.dataset.act === 'cancel') {
       const res = st.kind === 'squad'
         ? sim.raidCancelSquadOrder('p', st.g)
         : sim.raidCancelUnitOrder('p', st.id);
       showRaidResult(sim, res);
-      recordTrainingCommand(sim, { channel: 'cancel-' + st.kind, squad: st.g, unitId: st.id, result: res });
       buildRaidFrame(true);
       closeRaidMenu(true);
       return;
@@ -992,7 +792,6 @@ function bindRaidCommands() {
       ? sim.raidSquadOrder('p', st.g, st.verb, node)
       : sim.raidUnitOrder('p', st.id, st.verb, node);
     showRaidResult(sim, res);
-    recordTrainingCommand(sim, { channel: st.kind, squad: st.g, unitId: st.id, result: res });
     buildRaidFrame(true);
     closeRaidMenu(true);
   });
@@ -1025,8 +824,7 @@ function renderBottom() {
     const roster = rosterUnits();
     const allies = roster.filter(u => u.side === 'p' && !u.dead).length;
     const foes = roster.filter(u => u.side === 'e' && !u.dead).length;
-    const names = teamNames();
-    count.textContent = names.p + ' ' + allies + ' · ' + names.e + ' ' + foes;
+    count.textContent = TEAM_NAMES.p + ' ' + allies + ' · ' + TEAM_NAMES.e + ' ' + foes;
   }
   if (!fighting) return;
 
@@ -1046,7 +844,7 @@ function renderAll() {
   refreshTop();
   const foeLine = run.foeLineup;
   const modeName = compModeOf(run.mode).name;
-  const foeBase = teamNames().e + ' · ' + modeName + ' · ' + fmtComp(roleCounts(foeLine));
+  const foeBase = TEAM_NAMES.e + ' · ' + modeName + ' · ' + fmtComp(roleCounts(foeLine));
   refreshObjectives();
   refreshSquad();
   buildRaidFrame();
@@ -1275,7 +1073,7 @@ function renderCommandReports(feed, reports, classFor) {
 }
 
 /* ---------------- AI 指挥官：意图横幅 + 结构化战报 ---------------- */
-function refreshCommander(sim = commandSimulation()) {
+function refreshCommander(sim = Sim) {
   if (!sim) return;
   refreshPlayerCmd(sim);
   const bar = $('cmdbar');
@@ -1312,15 +1110,14 @@ function bindPlayerCommand() {
   const inp = $('pc-input'), btn = $('pc-send'), quick = $('pc-quick');
   if (!inp || !btn) return;
   const send = (textOverride) => {
-    const sim = commandInputSimulation();
+    const sim = Sim;
     if (!sim?.supportsPlayerCommand) return;
     const text = String(textOverride != null ? textOverride : inp.value).trim();
     if (!text) return;
     const res = sim.playerCommand(text);
     inp.value = '';
     showRaidResult(sim, res);
-    recordTrainingCommand(sim, { channel: 'text', result: res });
-    if (touchPlay.matches && (training?.commanderExercise || battleWrap.hasAttribute('data-command-open'))) inp.blur();
+    if (touchPlay.matches && battleWrap.hasAttribute('data-command-open')) inp.blur();
     else inp.focus();
   };
   btn.addEventListener('click', () => send());
@@ -1333,41 +1130,37 @@ function bindPlayerCommand() {
     send(b.dataset.cmd);
   });
   bindPlayerCmdPad(send);
-  $('pc-delegate').addEventListener('click', () => togglePlayerDelegate(commandInputSimulation()));
+  $('pc-delegate').addEventListener('click', () => togglePlayerDelegate(Sim));
 }
 
 function togglePlayerDelegate(sim) {
   if (!sim?.supportsPlayerCommand) return;
   sim.setDelegate(!sim.delegate);
   delegatePref = sim.delegate;
-  recordTrainingCommand(sim, { channel: 'delegate' });
   if (mapCommand.sim) mapCommand.refresh();
   else refreshDelegateToggle(sim);
 }
 
-function refreshPlayerCommandPanel(sim = commandSimulation()) {
+function refreshPlayerCommandPanel(sim = Sim) {
   $('player-command-panel').hidden = !sim?.supportsPlayerCommand;
-  if (!training?.active) refreshBattleCommandTrigger();
+  refreshBattleCommandTrigger();
   if (!sim?.supportsPlayerCommand) return;
   refreshDelegateToggle(sim);
   refreshPlayerCmd(sim);
 }
 
-function refreshDelegateToggle(sim = commandSimulation()) {
+function refreshDelegateToggle(sim = Sim) {
   const on = sim.delegate;
-  const finished = training?.commanderExercise?.sim === sim && !training.canOperate;
   const btn = $('pc-delegate'), pad = $('pc-pad');
   if (!btn) return;
   btn.textContent = on ? '托管开启' : '托管关闭';
   btn.setAttribute('aria-pressed', String(on));
-  btn.disabled = $('pc-input').disabled = $('pc-send').disabled = finished;
-  $('raid-grid').inert = finished;
   if (pad) { pad.style.opacity = on ? '0.35' : '1'; pad.style.pointerEvents = on ? 'none' : ''; }
   /* 托管开启：只置灰常用话术按钮；输入框和团队框架保持可用 */
   const co = $('raid-callouts');
   if (co) {
     $('pc-callouts-hint').hidden = !on;
-    for (const b of co.querySelectorAll('button[data-callout]')) b.disabled = on || finished;
+    for (const b of co.querySelectorAll('button[data-callout]')) b.disabled = on;
   }
   buildRaidFrame(false, sim);
 }
@@ -1409,7 +1202,7 @@ function bindPlayerCmdPad(send) {
 /* H 键：去向虚线三档 —— 关 / 仅赶路（默认）/ 全部 */
 function bindLineMode() {
   document.addEventListener('keydown', (e) => {
-    if (training?.active || $('battle-info').open || $('ops-dialog').open) return;
+    if ($('battle-info').open || $('ops-dialog').open) return;
     if (e.key !== 'h' && e.key !== 'H') return;
     const tag = (e.target && e.target.tagName || '').toLowerCase();
     if (tag === 'input' || tag === 'textarea' || (e.target && e.target.isContentEditable)) return;
@@ -1436,7 +1229,7 @@ function setBattleInfoTab(panel) {
 
 function openBattleInfo() {
   const dialog = $('battle-info');
-  if (dialog.open || training?.active) return;
+  if (dialog.open) return;
   characterControls.clearInput();
   V3.battleCamera.clearInput();
   closeRaidMenu();
@@ -1564,7 +1357,7 @@ function bindNativeGestures() {
   });
 }
 
-function bind() {
+function bind(zoomStep) {
   $('prep-watch').addEventListener('click', finishPrep);
   $('prep-lineup').addEventListener('click', openLineup);
   bindDisclosures();
@@ -1573,7 +1366,6 @@ function bind() {
   bindPlayerCommand();
   bindRaidCommands();
   bindBattleCommands();
-  $('btn-training').addEventListener('click', openTraining);
   $('battle-info-open').addEventListener('click', openBattleInfo);
   $('battle-info-close').addEventListener('click', closeBattleInfo);
   $('battle-info').addEventListener('cancel', event => {
@@ -1584,22 +1376,10 @@ function bind() {
     const button = event.target.closest('[data-info-tab]');
     if (button) setBattleInfoTab(button.dataset.infoTab);
   });
-  $('battlefield').addEventListener('change', e => selectBattlefield(e.target.value));
-  /* 决斗点名对手：换对手没法「战斗中生效」（人都在场上），照 btn-mode 的
-     语义直接重开这一战，点一下立刻看到新对手。 */
-  $('duel-foe').addEventListener('change', e => {
-    if (!run) return;
-    const v = e.target.value;
-    if (v !== 'random' && !playableClass(v)) return;
-    run.foeSpec = v;
-    saveRun();
-    $('result').classList.add('hidden');
-    startBattle();
-  });
   $('camera-overview').addEventListener('click', () => window.V3?.overview());
   $('camera-home').addEventListener('click', () => window.V3?.showStartingView());
-  $('camera-zoom-in').addEventListener('click', () => V3.battleCamera.zoomTactical(0.8));
-  $('camera-zoom-out').addEventListener('click', () => V3.battleCamera.zoomTactical(1.25));
+  $('camera-zoom-in').addEventListener('click', () => V3.battleCamera.zoomTactical(1 / zoomStep));
+  $('camera-zoom-out').addEventListener('click', () => V3.battleCamera.zoomTactical(zoomStep));
   V3.battleCamera.bindRotationPad($('camera-rotate'));
   $('camera-perspective').addEventListener('click', () => window.V3?.toggleChaseView());
   $('camera-release').addEventListener('click', () => window.V3?.followUnit(null));
@@ -1698,7 +1478,7 @@ function bind() {
     if (e.code !== 'Space' && e.key !== ' ') return;
     if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || $('map-command-dialog').open || $('battle-info').open || $('ops-dialog').open || !$('lineup-modal').classList.contains('hidden')) return;
     if (characterControls?.handleSpace(e)) return;
-    if (training?.active || !Sim) return;
+    if (!Sim) return;
     if (e.target.closest?.('button, select, summary, input, textarea, [contenteditable]') || phase === 'over') return;
     e.preventDefault();
     if (e.repeat) return;
@@ -1717,10 +1497,9 @@ Engine.setSpeed = function (s) {
 };
 
 /* ---------------- 启动 ---------------- */
-function setGameLoading(message) {
-  if (message) $('game-loading-status').textContent = message;
-  $('game-loading').hidden = !message;
-  battleWrap.inert = Boolean(message);
+function finishGameLoading() {
+  $('game-loading').hidden = true;
+  battleWrap.inert = false;
 }
 
 function showGameLoadError(error) {
@@ -1731,57 +1510,14 @@ function showGameLoadError(error) {
   hint.querySelector('p').textContent = '模块没能加载：' + error.message;
 }
 
-async function startInitialGame() {
-  if (!canEnterBattle() || initialGameStarting || Sim) return;
-  initialGameStarting = true;
-  setGameLoading('正在进入战场…');
-  try {
-    if (training.active) {
-      training.close();
-      battleWrap.removeAttribute('data-training');
-      // 训练结束进入战场时，给加载层一次绘制机会，再同步构建场景。
-      if (document.visibilityState === 'visible') {
-        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-      }
-    }
-    if (/[?&]fxdemo/.test(location.search)) {
-      mode = arathiMode;
-      fxDemoStart();
-    } else {
-      let savedBattlefield;
-      try { savedBattlefield = localStorage.getItem(BATTLEFIELD_KEY); } catch (error) {}
-      const query = new URLSearchParams(location.search);
-      const requestedBattlefield = query.get('battlefield');
-      await selectBattlefield(Object.hasOwn(loadBattlefields, requestedBattlefield) ? requestedBattlefield : savedBattlefield);
-      const area = query.get('area');
-      if (area && V3.focusArea(area)) {
-        finishPrep();
-        Engine.setSpeed(0);
-        renderBottom();
-      }
-      $('btn-training').hidden = false;
-    }
-    refreshFollowState();
-    $('battlefield').disabled = false;
-  } catch (error) {
-    showGameLoadError(error);
-  } finally {
-    initialGameStarting = false;
-    setGameLoading();
-    if (!$('prep').hidden) $('prep').focus({ preventScroll: true });
-  }
-}
-
 bindNativeGestures();
 window.addEventListener('DOMContentLoaded', async () => {
   if (location.protocol === 'file:') {
-    setGameLoading();
+    finishGameLoading();
     return;
   }
   try {
-    const saves = await import('./js/battlefield-saves.js');
-    readBattleSave = saves.readBattleSave;
-    hasPreviousBattle = Object.values(saves.BATTLEFIELD_SAVE_KEYS).some(readBattleSave);
+    ({ readBattleSave } = await import('./js/battlefield-saves.js'));
     const { loadVisualConfig } = await import('./js/visual-config.js');
     const failures = await loadVisualConfig();
     if (failures.length) {
@@ -1789,39 +1525,41 @@ window.addEventListener('DOMContentLoaded', async () => {
       status.textContent = '配置加载失败，已使用默认外观：' + failures.join('、');
       status.hidden = false;
     }
-    const module = await import('./js/arathi-mode.js');
-    arathiMode = module.arathiMode;
+    ({ arathiMode: mode } = await import('./js/arathi-mode.js'));
     const { V3 } = await import('./js/render3d.js');
+    const { TACTICAL_ZOOM_STEP } = await import('./js/battle-camera.js');
     ({ assignBattleModelGenders } = await import('./js/unit-forms.js'));
     const { CharacterControls } = await import('./js/character-controls.js');
-    const { Training } = await import('./js/training.js');
     const { MapCommand } = await import('./js/map-command.js');
     const { bindBattleMusic } = await import('./js/battle-music.js');
     V3.init($('stage3d'), $('camera-pan'), $('battle-minimap'));
     window.V3 = V3;
-    characterControls = new CharacterControls(V3, () => training?.active
-      ? { sim: training.commanderExercise?.sim, blocked: true }
-      : { sim: Sim, playing: phase === 'fight' && !window.FXDEMO, paused: Engine.speed === 0, blocked: $('map-command-dialog').open }, { allowControl: false });
-    mapCommand = new MapCommand($('map-command-interface'), () => Boolean(commandInputSimulation()?.supportsPlayerCommand),
-      (sim, selection, result) => recordTrainingCommand(sim, { channel: `map-${selection.kind}`, selection, result }),
-      togglePlayerDelegate, cls => RAID_CLASS_COLORS[cls] || CLASSES[cls].color);
-    training = new Training($('training'), V3, arathiMode, closeTraining, {
-      show: showTrainingCommands,
-      dismissMenu: () => mapCommand.cancel() || closeRaidMenu(true),
-    });
+    characterControls = new CharacterControls(V3, () => ({
+      sim: Sim, playing: phase === 'fight' && !window.FXDEMO, paused: Engine.speed === 0, blocked: $('map-command-dialog').open,
+    }), { allowControl: false });
+    mapCommand = new MapCommand($('map-command-interface'), () => Boolean(Sim?.supportsPlayerCommand),
+      null, togglePlayerDelegate, cls => RAID_CLASS_COLORS[cls] || CLASSES[cls].color);
     touchPlay = V3.battleCamera.touchPlay;
     touchPlay.addEventListener('change', refreshFollowState);
     bindBattleMusic($('btn-music'));
-    bind();
-    if (canEnterBattle()) await startInitialGame();
-    else {
-      battleWrap.setAttribute('data-training', '');
-      setGameLoading();
-      training.open({ required: true });
-      Engine.start();
+    bind(TACTICAL_ZOOM_STEP);
+    if (/[?&]fxdemo/.test(location.search)) {
+      fxDemoStart();
+    } else {
+      newRun(loadRun());
+      const area = new URLSearchParams(location.search).get('area');
+      if (area && V3.focusArea(area)) {
+        finishPrep();
+        Engine.setSpeed(0);
+        renderBottom();
+      }
+      $('btn-music').disabled = false;
     }
+    refreshFollowState();
   } catch (error) {
     showGameLoadError(error);
-    setGameLoading();
+  } finally {
+    finishGameLoading();
+    if (!$('prep').hidden) $('prep').focus({ preventScroll: true });
   }
 });
