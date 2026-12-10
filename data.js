@@ -412,15 +412,15 @@ var CLASSES = {
     skills: {
       resource: { name: '集中值', max: 100, start: 0, color: '#F4D35E' },
       attacks: [
-        { name: '稳固射击', dmg: 0.75, cast: 1.2, gain: 25, style: 'arrow', actionPose: 'ranged',
-          desc: '1.2 秒读条攒 25 集中值，基础填充弹' },
+        { name: '稳固射击', dmg: 0.75, cast: 1.2, gain: 25, style: 'arrow', actionPose: 'ranged', filler: true,
+          desc: '1.2 秒读条攒 25 集中值，基础填充弹（百发百中窗口内瞬发的唯一技能）' },
         { name: '多重射击', dmg: 0.80, cost: 25, aoe: 12 * YARD, multiCleave: true, aiReserve: 35, style: 'arrow', actionPose: 'ranged',
           desc: '耗 25 集中值，主目标 + 12 码内弹幕溅射（60%）——守点弹幕，站桩 cleave；AI 攒到 60 才放，别把瞄准重炮的资源吸干' },
         { name: '瞄准射击', dmg: 1.40, cost: 35, cast: 1.5, style: 'arcane', finish: true,
           desc: '1.5 秒读条重炮（超远射程），耗 35 集中值——站桩输出的主要伤害口' },
       ],
       burst: { name: '百发百中', handGlowSchool: 'arcane', actionPose: 'ranged', cd: 30, burstT: 6, burstMul: 1.10, trueshot: true,
-        desc: '爆发窗口 6 秒：所有读条瞬发 + 全伤害 +20%——评级集火转火就打这一轮；窗口由战场时机自选，不锁目标' },
+        desc: '爆发窗口 6 秒：填充技能（稳固射击）瞬发 + 全伤害 +10%——瞄准射击等重炮仍需正常读条，评级集火转火就打这一轮；窗口由战场时机自选，不锁目标' },
       tactical: { kind: 'root', name: '冰冻陷阱', actionPose: 'other', cd: 18, dmg: 0.30, root: 2.0, range: 20 * YARD, style: 'frost',
         desc: '20 码内定身 2 秒——守点控制 / 保护自己被贴脸' },
       support: { kind: 'mark', name: '猎人印记', cd: 16, dur: 8, dmgTaken: 0.12, range: 140,

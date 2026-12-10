@@ -134,19 +134,23 @@ test('压制强化在原目标的对应终结技命中时消耗', () => {
   }
 });
 
-test('射击猎百发百中窗口：读条瞬发', () => {
+test('射击猎百发百中窗口：仅填充（稳固射击）瞬发，瞄准射击仍读条（方案 A 2026-12-10）', () => {
   const { sim, actor, enemy } = setup('markhunter');
   use(sim, actor, 'burst');                          // 手动开窗不受 AI 集火门槛约束
   assert.equal(actor.trueshotT, sim.t + CLASSES.markhunter.skills.burst.burstT);
-  actor.cd = 0;                                      // 过开窗公共 CD（测试跳帧跳表），仍在 10s 窗口内
-  use(sim, actor, 'attacks:瞄准射击', enemy);        // 窗口内读条瞬发
+  actor.cd = 0;                                      // 过开窗公共 CD（测试跳帧跳表），仍在窗口内
+  use(sim, actor, 'attacks:稳固射击', enemy);         // 窗口内填充瞬发
   assert.ok(!actor.castKind);                        // 没有进入读条状态
-  assert.equal(sim.control.message, '瞄准射击');
+  assert.equal(sim.control.message, '稳固射击');
   for (let i = 0; i < 8; i++) {                      // 弹道飞行结算
     sim.updateUnit(actor, 1 / 60);
     sim.updateShots(1 / 60);
   }
   assert.ok(enemy.hp < enemy.maxHp || sim.shots.length);
+  actor.cd = 0;
+  use(sim, actor, 'attacks:瞄准射击', enemy);         // 窗口内重炮不再瞬发，仍需正常读条
+  assert.ok(actor.castKind);                         // 进入读条状态
+  assert.equal(sim.control.message, '瞄准射击');
 });
 
 test('神圣震击触发一次瞬发圣光闪现，治疗链读取首跳目标上的本方激流', () => {

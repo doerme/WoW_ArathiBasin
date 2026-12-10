@@ -1792,6 +1792,7 @@ var Simulation = {
         && this.t < unit.disarmT) return '缴械中';
     if (skill.vanish && this.carriesObjective(unit)) return '携带战场目标时无法消失';
     const instant = this.t < unit.instantT || (slot === 'heal' && (this.t < unit.teaT || this.t < unit.swiftHealT))
+      || (skill.filler && this.t < (unit.trueshotT || 0))   // 百发百中方案 A：窗口内填充瞬发
       || this.quickAttack(unit, target, skill)
       || (skill.hotStreak && this.t < unit.hotStreakT && unit.hotStreakTgt === target?.id);
     if (moving && skill.cast && !skill.moveCast && !skill.moveChannel && !instant) {
@@ -6010,14 +6011,14 @@ var Simulation = {
       this.fx.push({ kind: 'aura', x: u.x, y: u.y, ...this.mapPosition(u), t: 0.6, r: 40, color: '#D2A679' });
       this.pushEvent((CLASSES[u.cls] || {}).name + '·狂野怒火 · 宠物狂暴');
     }
-    /* 百发百中（射击猎）：trueshot 窗口内读条全瞬发（instantT 通用通道），
-       伤害 +30% 由通用 burstT/burstMul 窗口结算；_tsDmg 审计窗口内打出的伤害。 */
+    /* 百发百中（射击猎）方案 A（2026-12-10 用户拍板）：窗口内只有填充技能
+       （filler: true，即稳固射击）瞬发，瞄准射击等重炮仍需正常读条；
+       伤害加成仍由通用 burstT/burstMul 窗口结算；_tsDmg 审计窗口内打出的伤害。 */
     if (s.trueshot) {
       u.trueshotT = this.t + s.burstT;
-      u.instantT = Math.max(u.instantT || 0, this.t + s.burstT);
       u._tsUses = (u._tsUses || 0) + 1;
       this.fx.push({ kind: 'aura', x: u.x, y: u.y, ...this.mapPosition(u), t: 0.8, r: 44, color: '#B9D779' });
-      this.pushEvent((CLASSES[u.cls] || {}).name + '·百发百中 · 爆发窗口 10 秒');
+      this.pushEvent((CLASSES[u.cls] || {}).name + '·百发百中 · 爆发窗口 ' + s.burstT + ' 秒');
     }
     /* 恶魔变形：临时 +25% 最大生命，窗口结束由 updateUnit 收回 */
     if (s.maxHp && !u.burstMaxHp) {
@@ -6452,7 +6453,9 @@ var Simulation = {
        寒冰指 v2：瞬发窗亮着 → 本次读条时长抹 0 并消耗窗口（下一个读条技能瞬发）。 */
     const fof = (skill.cast || 0) > 0 && this.t < (u.fofT || 0);
     if (fof) u.fofT = 0;
-    const dur = (this.t < (u.instantT || 0) || fof) ? 0 : (skill.cast || 0) * (skill.paceless ? 1 : CAST_PACE)
+    /* 百发百中方案 A：窗口内仅 filler（稳固射击）瞬发，重炮照常读条。 */
+    const tsFiller = skill.filler && this.t < (u.trueshotT || 0);
+    const dur = (this.t < (u.instantT || 0) || fof || tsFiller) ? 0 : (skill.cast || 0) * (skill.paceless ? 1 : CAST_PACE)
       * (1 + 0.015 * this.freezeStacks(u));
     if (skill.channel) kind = 'channel';   // 眼棱这类持续引导，逐跳结算
     if (u.stealth) this.breakStealth(u, 'attack');   // 起手施法即现形
