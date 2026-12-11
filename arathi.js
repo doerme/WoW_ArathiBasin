@@ -1870,7 +1870,22 @@ var ArathiRules = {
           u.battleSide = ((battle.x - u.x) * nx + (battle.y - u.y) * ny) >= 0 ? -1 : 1;
           u.battleSideT = this.t;
         }
-        return { x: battle.x + nx * u.battleSide * 140, y: battle.y + ny * u.battleSide * 140 };
+        /* 绕行点必须落在能站的地面上（2026-12-11 用户抓包：中途下令贼
+           被引上铁匠铺岛）。切线点纯几何——战团在岛边时垂线 140px 常
+           落进岛内，贼朝它走就被领上大团绞肉机。修正：沿垂线外推到
+           出岛出水；本侧不行换另一侧；都出不去就放弃绕行，目标点交给
+           waterNav 的锁岸线逻辑（南去农场锁南岸链）兜底。 */
+        const dodge = side => {
+          for (const k of [1, 1.4, 1.9, 2.6]) {
+            const px = battle.x + nx * side * 140 * k;
+            const py = battle.y + ny * side * 140 * k;
+            if (!ArathiMap.inIsland(px, py) && !ArathiMap.inWater(px, py)
+                && ArathiMap.layerAt(px, py) === 0) return { x: px, y: py };
+          }
+          return null;
+        };
+        const p = dodge(u.battleSide) || dodge(-u.battleSide);
+        if (p) return p;
       }
     }
     if (u.blob && this.t < u.blob.t) {
@@ -2395,8 +2410,21 @@ var ArathiRules = {
     const targetBridge = ArathiMap.onBridgeAt(tx, ty);
     const reachIslandBridge = targetBridge && !targetBridge.channel;
     const r = ArathiMap.bridgeRoute(u.x, u.y, tx, ty);
+    /* 偷点绕岛锁岸线（2026-12-11 用户抓包：中途下令贼往铁匠铺绕）：
+       shoreTrail 是南北岸混合点集，Dijkstra 自由选路——从西岸北段出发
+       「直插北岸贴铁匠铺绕」和「沿西岸南下大外环」总长相近，贼一移动
+       选择就翻转，表现为来回折返徘徊；翻到北岸方案时路线正好擦铁匠铺。
+       偷点目标固定，直接按目标方位只喂目标侧链段（南北各留 200px 过渡
+       缓冲保住 channelMouth 衔接段），方向锁死、震荡消失。 */
+    let trailPts = ArathiMap.shoreTrail;
+    if (stealDetourIsland) {
+      const southGoal = ty > ArathiMap.water.cy;
+      trailPts = trailPts.filter(p => southGoal
+        ? p.y > ArathiMap.water.cy - 200
+        : p.y < ArathiMap.water.cy + 200);
+    }
     const shorePath = !fromIsland && !toIsland && (stayOnBank || !r || reachIslandBridge)
-      ? arathiObstacleRoute(u, target, ArathiMap.shoreTrail, { avoidLake: !reachIslandBridge }) : [];
+      ? arathiObstacleRoute(u, target, trailPts, { avoidLake: !reachIslandBridge }) : [];
     const dryCost = shorePath.length ? arathiPathLength(u, shorePath) : r?.cost ?? Infinity;
     if (!mustBridge && !stayOnBank && !crossesIsland && !targetBridge && crossesWater
         && arathiGroundCost(u, target) < dryCost) {
