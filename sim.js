@@ -9219,8 +9219,13 @@ var Simulation = {
     }
     const opening = u.stealth && this.isHidden(u, t);   // 潜行中且没被察觉 = 真偷袭
     const stealthed = !!u.stealth;                       // 出手前是否在潜行（野性德撕碎：潜行中释放 ×1.5）
-    if (u.stealth) this.breakStealth(u, 'attack');   // 出手即现形
+    /* 先选招、再决定破潜：纯形态技（burstT 窗、无伤害，如敏锐影临）不破潜行
+       —— 样板间 3.3 设计意图「潜行+影临=潜行打潜行版技能，最优解」。
+       此前「出手即现形」排在选招之前，AI 开影临必破开场真潜行，
+       再用进攻匿影补潜，白填 35s 保命 CD（2026-12-11 用户抓包）。 */
     const pick = { ...(requested || this.chooseSkill(u, t)) };
+    const pureForm = pick.s && pick.s.burstT && !pick.s.dmg;
+    if (u.stealth && !pureForm) this.breakStealth(u, 'attack');   // 出手即现形
     if (pick.target && !pick.target.dead) { t = pick.target; u.tgt = t; }
     /* 分态解析（敏锐 v5）：出手前的潜行态（stealthed）或影临窗内 →
        攻击技替换为潜行版 alt（影缚→影伏 / 影噬→影绞）。 */
