@@ -3117,6 +3117,48 @@ var Simulation = {
         }
       }
       const settled = o.units.every(id => o.arrived[id] || !this.unitById(id) || this.unitById(id).dead);
+      /* 偷点转点（用户拍板 2026-12-11「蹲点多久没机会会转去其他点吗」）：
+         玩家偷点令在目标点蹲守（明面守军 ≥ 全组人数，无窗可打）满 45 秒
+         → 全组转向「守军人数少于全组（有窗可打）且最近」的其他敌方据点；
+         各处都没窗就留在原点继续等（窗口可能自己打开），令到期自然解散。
+         窗口出现过一次就把蹲守计时清零重新数。转点同步改团队框架记录，
+         战报播报给玩家。 */
+      if (o.verb === 'steal' && o.source === 'player' && o.status === 'active' && !o.achieved) {
+        const tn = this.nodes[o.node];
+        const squad = o.units.map(id => this.unitById(id)).filter(u => u && !u.dead);
+        if (tn && tn.flag && squad.length) {
+          const foesAt = nd => this.units.filter(v => !v.dead && v.side !== o.side
+            && Math.hypot(v.x - nd.flag.x, v.y - nd.flag.y) <= nd.r + 120).length;
+          if (foesAt(tn) >= squad.length) {
+            if (!o.waitSince) o.waitSince = this.t;
+            if (this.t - o.waitSince >= 45) {
+              let best = null, bs = 1e9;
+              for (const nd of this.nodes) {
+                if (nd === tn || nd.owner == null || nd.owner === o.side) continue;
+                const foes = foesAt(nd);
+                if (foes >= squad.length) continue;   // 那边也没窗，不去
+                let d = 1e9;
+                for (const u of squad) d = Math.min(d, Math.hypot(u.x - nd.flag.x, u.y - nd.flag.y));
+                const sc = foes * 1000 + d;   // 守军少优先，其次近
+                if (sc < bs) { bs = sc; best = nd; }
+              }
+              if (best) {
+                const oldName = tn.name;
+                o.node = best.i;
+                o.waitSince = this.t;
+                for (const u of squad) this.applyOrderTask(u, best.i);
+                for (const rec of (this.raidOrders[o.side] || []))
+                  if (rec && rec.orderId === o.id) rec.node = best.i;
+                this.pushReport('order',
+                  '偷点转点：' + oldName + ' 蹲守无窗，全组转向 ' + best.name,
+                  { source: o.source, side: o.side, node: best.i, verb: 'steal', orderId: o.id });
+              }
+            }
+          } else {
+            o.waitSince = 0;   // 窗口出现过，蹲守计时清零
+          }
+        }
+      }
       if (n && !o.achieved && o.verb !== 'defend') {
         const verdict = move ? settled && o.units.some(id => o.arrived[id]) && ('抵达 ' + n.name)
           : this.orderAchieved(o, n);
