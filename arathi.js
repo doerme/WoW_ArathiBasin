@@ -3388,7 +3388,7 @@ var ArathiRules = {
           this.cancelUnitCap(u, false);
           continue;
         }
-        const elapsed = Math.max(0, capEnd - Math.max(this.t - dt, u.capSince));
+        const elapsed = Math.max(0, capEnd - Math.max(Math.min(this.t - dt, capEnd), u.capSince));
         u.capT += elapsed * (u.capBoost || 1);
         if (u.capT + 1e-9 >= u.capNeed) {
           this.finishCap(n, u);

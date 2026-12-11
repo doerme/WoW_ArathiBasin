@@ -5209,7 +5209,8 @@ var Simulation = {
          施法、开旗、被控；mountBreakHard 是硬条件（深水/潜行/开旗/
          吃喝/被控），仍照旧拆。只有正在召唤（mountCastUntil）才原地
          打断读条。已骑乘单位维持 mountTravel，防帧尾兜底误拆。 */
-      if ((u.mounted || u.mountCastUntil) && this.mountBreakHard(u)) this.dismount(u);
+      if ((shortTrip || !u.mounted) && u.mountCastUntil) this.dismount(u);
+      else if ((u.mounted || u.mountCastUntil) && this.mountBreakHard(u)) this.dismount(u);
       else if (u.mounted) u.mountTravel = true;
       return false;
     }
@@ -6449,7 +6450,7 @@ var Simulation = {
     if (s.pull && !immune) this.pullTo(u, t, s.pull);
     if (s.root && !immune && !this.ccBlocked(t)) {
       /* 骑乘赶路被定身不拆马（2026-12-10 拍板）：原地钉住，控制结束继续骑。 */
-      if (!(t.mounted || t.mountCastUntil)) this.mountCombat(t);
+      if (!t.mounted) this.mountCombat(t);
       t.rootT = Math.max(t.rootT || 0, this.t + s.root);
     }
     /* 缴械：能动能施法，但不能普攻。melee/shoot 出手前会检查 disarmT。 */
@@ -9658,7 +9659,7 @@ var Simulation = {
       /* 骑乘赶路挨打不下马（2026-12-10 用户拍板）：骑在马上的单位被
          点射/DoT 磨血照算，但不打断赶路——下马链路留给主动接战、
          施法、开旗、被控（各自分支自带 mountCombat/dismount）。 */
-      if (!(t.mounted || t.mountCastUntil)) this.mountCombat(t);
+      if (!t.mounted) this.mountCombat(t);
       /* 统一脱战：被打（含 DoT tick）双方都计入战斗（闪避掉的已在上面 return）。 */
       this.markCombat(t);
       if (from && !from.dead) this.markCombat(from);

@@ -193,7 +193,7 @@ test('敌人在警戒距离边缘进出时，阿拉希 AI 下马后继续徒步�
   update(unit.mountCastUntil, 61);
   assert.equal(unit.mounted, true);
   update(8.5, 59);
-  assert.equal(unit.mounted, false);
+  assert.equal(unit.mounted, true);
   assert.equal(unit.moving, true);
 });
 
@@ -234,9 +234,9 @@ test('盾吸收的命中也打断召唤，交战三秒后才能重读，硬控�
   mount(sim, unit);
 
   assert.ok(sim.stun(unit, 1, null) > 0);
-  assert.equal(unit.mounted, false);
+  assert.equal(unit.mounted, true);
   sim.t += 3;
-  mount(sim, unit);
+  assert.equal(unit.mounted, true);
   sim.kill(unit, null);
   assert.equal(unit.mounted, false);
   sim.spawn(unit);

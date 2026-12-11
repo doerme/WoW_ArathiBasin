@@ -548,6 +548,7 @@ test('反夺读条必须在确认截止时完成，中立旗仍由先读完的�
     Sim.reset();
     const smith = objective('bs');
     Object.assign(smith, { owner: 'p', assaultBy: 'e', assaultUntil: secondsLeft });
+    unitAt('e', smith.flag, smith.i);
     const defender = unitAt('p', smith.flag, smith.i);
     assert.equal(Sim.beginCap(smith, defender), true);
     advanceObjectives(4);
