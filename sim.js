@@ -611,6 +611,9 @@ var Simulation = {
       u.stealth = true;
       u.seenBy = {};
       u.seeAt = 0.5;
+      /* 影蓄（敏锐 v5）：出生潜行同样是进潜事件 → 起手伏击满膛
+         （2026-12-11 用户拍板起手路线：伏击→影绝→影临）。 */
+      if (this.specPassive(u, 'cpfull')) u.cpCharge = true;
     }
     /* 开局预骑（2026-12-08 用户拍板 A+B）：出生即骑在马上——真实 AB
        玩家开场（和跑墓）都是第一时间上马，不读 3 秒召唤条。进战/下马
@@ -5934,11 +5937,11 @@ var Simulation = {
         }
         if (near < 2 && !this.nearFlag(t) && this.battlefield !== 'duel') ok = false;
       }
-      /* 影临开窗门（敏锐 v5，样板间 3.3）：连击点 <3（开窗首攒点即满膛，
-         点越少收益越大）+ 目标贴脸 + 非偷点令。潜行态允许开——影临只是
-         结算层形态窗，不破潜行（ stealth+影临=潜行打潜行版技能，最优解）。 */
+      /* 影临开窗门（敏锐 v5，样板间 3.3 + 2026-12-11 用户拍板起手路线）：
+         连击点 <3 + 目标贴脸 + 非偷点令 + 非潜行态 —— 开场真潜行留给
+         影伏偷袭（晕+满膛影绝），打完再开窗续形态（伏击→影绝→影临）。 */
       if (ok && u.cls === 'subtlety') {
-        ok = u.rage < 3 && t && !t.dead
+        ok = u.rage < 3 && !u.stealth && t && !t.dead
           && this.distanceBetween(u, t) <= 10 * YARD
           && !(u.order && u.order.verb === 'steal');
       }
@@ -7722,7 +7725,11 @@ var Simulation = {
     if (sv.vanish && !manual) {
       if (u.hp / u.maxHp > (sv.at || 0.30)) {
         const t0 = (u.tgt && !u.tgt.dead) ? u.tgt : null;
+        /* 影临窗口内不交匿影（窗内技能已是潜行版，形态重复）——
+           窗口打完（t≥burstT）、影临还在 CD 时才进攻消失开第二波
+           （2026-12-11 用户拍板路线：…→窗口打完→匿影爆发一波）。 */
         const ok = t0 && this.inCombat(u) && this.t < (u.burstCd || 0)
+          && this.t >= (u.burstT || 0)
           && u.rage <= 2 && !u.stealth
           && this.distanceBetween(u, t0) <= 12 * YARD;   // 近战贴身尺度（8码<近战攻击距离30px，探针实测收紧）
         if (!ok) return false;
