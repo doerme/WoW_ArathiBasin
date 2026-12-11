@@ -95,6 +95,11 @@ var SPELL_SCHOOLS = { fire: 1, lightning: 1, bolt: 1, storm: 1, frost: 1,
   water: 1, arcane: 1, holy: 1, shadow: 1, fel: 1, nature: 1, spell: 1 };
 function isSpellSchool(sc) { return !!sc && !!SPELL_SCHOOLS[sc]; }
 
+/* DoT 统一跳伤间隔（2026-12-11 拍板）：全职业持续伤害 2.5 秒一跳，
+   总伤不变（perTick = dps × tick），单次跳伤集中结算。
+   旧行为是 dps×dt 每帧掉血——匿影/脱身被每帧 tick 打醒，无操作空间。 */
+const DOT_TICK = 2.5;
+
 function spellHandSchool(skill, fallback = 'arcane') {
   return skill?.handGlowSchool || skill?.fxSchool || skill?.style || fallback;
 }
@@ -1167,6 +1172,8 @@ var Simulation = {
 
   addDot(t, s, from) {
     if (!t || t.dead || !s || !s.dot || !s.dotMul) return;
+    /* 暗影斗篷（匿影）免疫期：法术系 DoT 挂不上。 */
+    if (this.t < (t._cloakT || 0) && isSpellSchool(s.fxSchool || s.style)) return;
     const key = s.name || 'dot';
     /* 月神铠甲：窗口内该平衡德挂的月火 DoT 伤害 +moonDotBoost(25%)。
        用「挂 DoT 的那一刻」快照进 dps —— 铠甲 6 秒内补的月火都吃到，
@@ -1175,14 +1182,17 @@ var Simulation = {
       ? (1 + (from.moonDotBoost || 0)) : 1;
     const dps = from.atk * s.dotMul * (1 + (from.dotBoost || 0)) * moonBoost
       * (s.style ? 1 + (from.spellBonus || 0) : 1);
+    /* 全职业统一 2.5s 一跳（DOT_TICK，2026-12-11 拍板）：总伤不变，
+       单跳 = dps × 间隔。技能自带 dotTick（月火 2s）优先。 */
+    const tick = s.dotTick || DOT_TICK;
     let d = null;
     for (const x of t.dots) if (x.key === key && x.from === from) { d = x; break; }
     if (d) {
       d.until = this.t + s.dot;
       d.dps = dps;
       d.from = from;
-      if (s.dotTick) { d.tick = s.dotTick; d.nextTick = this.t + s.dotTick; d.perTick = dps * s.dotTick;
-        d.energyChance = s.dotEnergyChance || 0; d.energyGain = s.dotEnergyGain || 0; }
+      d.tick = tick; d.nextTick = this.t + tick; d.perTick = dps * tick;
+      d.energyChance = s.dotEnergyChance || 0; d.energyGain = s.dotEnergyGain || 0;
     } else {
       t.dots.push({ key, until: this.t + s.dot, dps, from, seed: !!s.seed,
         school: s.fxSchool || s.style || 'spell',   // 烙印分流：DoT 也按派系算
@@ -1191,10 +1201,7 @@ var Simulation = {
         visual: (s.dotScene || s.visualScene)
           ? { fxClass: from?.cls, fxSkill: s.visualId, fxScene: s.dotScene || s.visualScene }
           : undefined,
-        /* 分跳 DoT（月火术）：每 2 秒一跳，每跳 10% 回 5 能量。
-           连续伤害仍走 dps 字段兜底，分跳技能才读 tick/perTick。 */
-        tick: s.dotTick || 0, nextTick: s.dotTick ? this.t + s.dotTick : 0,
-        perTick: s.dotTick ? dps * s.dotTick : 0,
+        tick, nextTick: this.t + tick, perTick: dps * tick,
         energyChance: s.dotEnergyChance || 0, energyGain: s.dotEnergyGain || 0 });
     }
     if (d?.until && d.visual === undefined && (s.dotScene || s.visualScene)) {
@@ -4737,13 +4744,13 @@ var Simulation = {
           /* 月火术：2 秒一跳，每跳按几率给施法者回星界能量；
              不用连续 dps，跳与跳之间不结算，数字才对得上技能描述。 */
           while (this.t >= d.nextTick && d.nextTick <= d.until) {
-            this.hurt(u, d.perTick * hauntMul, d.from, d.school);
+            this.hurt(u, d.perTick * hauntMul, d.from, d.school, true);
             if (d.energyGain && d.from && !d.from.dead && Math.random() < (d.energyChance || 0)) {
               d.from.rage = Math.min(d.from.rageMax || 100, (d.from.rage || 0) + d.energyGain);
             }
             d.nextTick += d.tick;
           }
-        } else this.hurt(u, d.dps * dt * hauntMul, d.from, d.school);
+        } else this.hurt(u, d.dps * dt * hauntMul, d.from, d.school, true);
       }
     }
     /* 多个 HoT 各自跳：不同 key 并存、同 key 续时。每 tick 秒才跳一大口，
@@ -4924,6 +4931,17 @@ var Simulation = {
 
   fightUnit(u, tgt, dt, n) {
     const role = ROLES[u.role];
+    /* 匿影拖盾（敏锐 v5，2026-12-11 用户拍板）：保命消失后若目标护盾仍在，
+       保持潜行拉开到反炸圈（10 码）外，盾没了再破潜开满膛第二波。
+       只对拖盾的那个人生效；不对自己人/别的敌人空耗。 */
+    if (u.cls === 'subtlety' && u.stealth && this.t < (u._vanishHoldT || 0)
+        && tgt && tgt.id === u._vanishHoldTgt) {
+      const hdx = tgt.x - u.x, hdy = tgt.y - u.y;
+      if (Math.hypot(hdx, hdy) < 12 * YARD) this.moveAway(u, hdx, hdy, dt, 1);
+      u.tgt = null;
+      u.state = 'move';
+      return;
+    }
     this.mountCombat(u);
     u.engaged = 0.7;
     u.state = 'fight';
@@ -8888,6 +8906,11 @@ var Simulation = {
       return;
     }
     if (s.dr) { u.drT = this.t + (s.drT || 5); u.dr = 1 - s.dr; }
+    /* 暗影斗篷（匿影，2026-12-11 拍板）：免疫法术技能。免疫窗口独立
+       （cloakT，拍板 1s）——比减伤窗口（drT 3s）短，减伤照常走满。
+       清负面（cleanseAll）已移除（拍板撤销）：DoT 照挂照炸，带 DoT 的
+       职业保有反潜手段。 */
+    if (s.cloak) u._cloakT = this.t + (s.cloakT || s.drT || 3);
     /* 消散：减伤期间完全不能行动（不是眩晕，不吃递减、不算被控）。
        updateUnit 在硬控判定后面单独拦 dissolveT。 */
     if (s.kind === 'dissolve' || s.dissolve) u.dissolveT = this.t + (s.drT || 4);
@@ -8985,12 +9008,21 @@ var Simulation = {
       u.stealth = true;
       u.seenBy = {};
       u.stealthT = 0;
+      u._vanishGraceT = this.t + 0.5;   // 消失缓冲：在途伤害不现形 0.5s
       /* 匿影（敏锐 v5）：主动进潜也是进潜事件 → 影蓄满膛（保命转爆发的支线）。 */
       if (s.cpFull && this.specPassive(u, 'cpfull')) u.cpCharge = true;
       this.shadowEnter(u);   // 影息：进潜挂弱化回春
       /* 匿影双模式（用户拍板 2026-12-10）：进攻性使用（战斗中买潜行态打
          爆发）不丢目标——保命模式才清目标脱离。 */
-      if (!u._vanishBurst) u.tgt = null;
+      if (!u._vanishBurst) {
+        /* 拖盾（用户拍板 2026-12-11）：保命消失时目标护盾仍在持续——
+           记住盾到期时刻，拖盾期保持潜行拉到反炸圈外，盾没了再破潜收割。 */
+        if (tgt && tgt.shieldHp > 0 && this.t < tgt.shieldT) {
+          u._vanishHoldT = tgt.shieldT + 0.3;
+          u._vanishHoldTgt = tgt.id;
+        }
+        u.tgt = null;
+      }
     }
     if (s.cleanseSlow) u.slowT = 0;
     /* 寒渊结界（冰法 v2 战术键）：目标位置布下 5s 冰霜结界（12 码）——
@@ -9644,11 +9676,12 @@ var Simulation = {
 
   /* hurt 的 school 参数：伤害派系（fire/shadow/物理…），烙印加成靠它分流。
      没传的按物理处理 —— 平砍、宠物咬、图腾拍击都是物理。 */
-  hurt(t, dmg, from, school) {
+  hurt(t, dmg, from, school, isDot) {
     if (t.dead) return;
     /* 百发百中（射击猎）窗口审计：来源处于爆发窗口时累计其窗口伤害。 */
     if (from && !from.dead && from.trueshotT && this.t < from.trueshotT) from._tsDmg = (from._tsDmg || 0) + dmg;
     if (this.t < (t.immuneT || 0)) return;   // 圣盾术：刀箭直接穿过
+    if (this.t < (t._cloakT || 0) && isSpellSchool(school)) return;   // 暗影斗篷（匿影）：减伤期免疫法术
     if (this.t < (t.cycloneT || 0)) return;  // 旋风：吹上天免疫一切伤害（DoT tick 也走这里被拦）
     // 武僧/恶魔猎手的闪避：留个飘字，没打中就不算进战
     if (this.t < t.dodgeT && Math.random() < 0.35) {
@@ -9664,8 +9697,11 @@ var Simulation = {
       this.markCombat(t);
       if (from && !from.dead) this.markCombat(from);
     }
-    // 被伤害打中（单体或范围）立刻现形；闪避掉的不算
-    if (t.stealth) this.breakStealth(t, 'hit');
+    // 被伤害打中（单体或范围）立刻现形；闪避掉的不算。
+    // 消失免察觉窗口（2026-12-11 拍板 3s）：匿影后 3 秒内任何伤害——包括 DoT
+    // 跳伤——都不现形；窗口过后 DoT 照常炸出（dot 会把匿影炸出来是正确的，
+    // 只是跳伤稀疏化后第一跳有 3s 免察觉兜着，脱身/拖盾才有操作空间）。
+    if (t.stealth && this.t >= (t._vanishGraceT || 0)) this.breakStealth(t, 'hit');
     /* 致盲：任何伤害立刻醒。放在减伤之前，哪怕这一刀被盾吃掉也算打破。 */
     if (this.t < (t.blindT || 0)) { t.blindT = 0; t.rootT = 0; }
     /* 忏悔（奶骑软控）：受到任何伤害立即清醒——这是它和硬控的本质区别。 */
