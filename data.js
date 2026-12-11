@@ -86,29 +86,29 @@ var HYBRID_DMG_TAX = 0.88;   // 带治疗技能的职业，伤害 ×
    只有守护唤魔师是 30 码。以前治疗写死 300/320（约 100 码），能隔着半张
    地图把人奶起来；治疗链真正的「短」在跳距，见 shaman 的 heal.jump。
    ROLES.ranged.range 现在只是「没有职业时的兜底」，实战射程走下面的
-   RANGED_YD：猎人 40 码、法系 35 码、元素/平衡法术 30 码、唤魔师 25 码。 */
+   RANGED_YD（2026-12-10 拍板：除湮灭 25 码外全 40 码）。 */
 var YARD = 3;
 var HEAL_RANGE_YD = 40;
-var HEAL_RANGE = HEAL_RANGE_YD * YARD;   // 120 个坐标单位 = 40 码
+var HEAL_RANGE = HEAL_RANGE_YD * YARD;   // 120 个坐标单位 = 40 码（治疗技能射程，2026-12-10 维持 40 不变）
 
-/* 远程输出射程（码），按魔兽现行数值收敛：
-   法师/牧师/术士 35 码，唤魔师是唯一的中距离职业（25 码），
-   猎人保留最远的 40 码。
+/* 远程输出射程（码）：2026-12-10 用户拍板——除湮灭（25 码中距离，
+   保留个性）外，全部远程伤害射程统一 40 码（原表法系 35 / 平衡德 30 /
+   奶唤魔师 25 的分档取消）。
    萨满/德鲁伊虽然也会放闪电箭、月火术，但本作里是近战定位（凑 7 近战
-   编制），所以它们的 30 码只在以后改成远程定位时才会生效。 */
+   编制），所以它们的档位只在以后改成远程定位时才会生效。 */
 var RANGED_YD = {
   hunter: 40, markhunter: 40, bmhunter: 40,
-  mage: 35,
-  discpriest: 35, shadowpriest: 35,
-  priest: 35,
-  warlock: 35,
-  shaman: 30,
-  elsham: 35,   // 元素萨：远程定位，法系 35 码
-  druid: 30, bdruid: 30,
-  evoker: 25,
-  firemage: 35, frostmage: 35,
-  affwarlock: 35, deswarlock: 35,
-  devastation: 25, preservation: 25,
+  mage: 40,
+  discpriest: 40, shadowpriest: 40,
+  priest: 40,
+  warlock: 40,
+  shaman: 40,
+  elsham: 40,   // 元素萨：远程定位
+  druid: 40, bdruid: 40,
+  evoker: 40,
+  firemage: 40, frostmage: 40,
+  affwarlock: 40, deswarlock: 40,
+  devastation: 25, preservation: 40,
 };
 function rangeYdOf(clsKey) {
   return RANGED_YD[clsKey] || 0;
@@ -552,35 +552,48 @@ var CLASSES = {
       tactical: { kind: 'stun', name: '致盲', cd: 22, dmg: 0.30, blind: 1.5, range: 20 * YARD, stealthHold: true, desc: '致盲 1.5 秒，受击立刻解除' },
     },
   },
-  /* 敏锐贼：评级里的外场单杀位。平伤低、爆发长，攒满连击点后
-     暗影之舞开一轮 6 秒窗口倾泻；团战有奶就打不动，别往人堆里挤。 */
+  /* 敏锐贼 v5（2026-12-10 样板间定稿落地）：分态技能盘 —— 影缚/影噬带
+     潜行版分支（alt），影临=纯形态窗（无增伤），影蓄让每次进潜自带满膛
+     影绝。三被动：影庇（生存）/ 影蓄（功能）/ 弱点洞察（攻击）。 */
   subtlety: {
     name: '敏锐贼', color: '#E8D34A', role: 'scout',
-    stat: { hp: 0.94, atk: 1.10, spd: 1.00 },
+    stat: { hp: 1.03, atk: 1.10, spd: 1.00 },   // 影庇·皮韧：0.94→1.03（+10%）
     fall: 0.5,
+    /* 潜行态/影临态整体伤害 ×1.5（2026-12-10 用户提出：爆发职业定位；
+       ×2 试测单挑 12/13 制霸后回调 1.5，⚖ 看单挑/战场数据再定）。 */
+    stealthDmgMul: 1.5,
     stealth: {
       speed: 0.82, detect: 5 * YARD, seeChance: 0.45,
       seeMem: 2.5, seeTick: 0.5, wait: 2.0,
     },
-    active: { name: '暗影之舞', cd: 25, burstT: 6, burstMul: 2.20, desc: '6 秒内伤害 ×2.2，攒满连击点再开' },
+    active: { name: '影临', cd: 25, burstT: 12, desc: '12 秒内技能被潜行态版本代替（纯形态窗，无增伤）' },
     passive: [
-      { key: 'opening', name: '先手', val: 0.40, desc: '潜行未被察觉时的第一击 +40%' },
-      { name: '轻身', desc: '跳落差伤害减半' },
+      { key: 'shadowshelter', name: '影庇', desc: '最大生命+10%（已计入 stat）；潜行态脱战回血+60%；破潜后 3 秒受伤-20%' },
+      { key: 'cpfull', name: '影蓄', desc: '进入潜行或开启影临后，第一个攒点技直接获得满 5 点' },
+      { key: 'weakspot', name: '弱点洞察', desc: '潜行态/影临态下伤害+10%' },
     ],
     skills: {
       resource: { name: '连击点', max: 5, start: 0, color: '#FFF468' },
       attacks: [
-        { name: '背刺', dmg: 0.95, gain: 1 },
-        { name: '出血', dmg: 0.70, gain: 1, dot: 8, dotMul: 0.045 },
-        { name: '刺骨', dmg: 1.45, cost: 3, desc: '消耗 3 个连击点，对单个目标造成伤害' },
+        { name: '影缚', dmg: 0.60, gain: 1, cd: 5, cc: 0.8,
+          desc: '眩晕 0.8 秒，+1 连击点（CD 5s，审判同款攻击槽 CD）',
+          alt: { name: '影伏', dmg: 0.80, gain: 2, cc: 1.2,
+            desc: '潜行态：眩晕 1.2 秒，+2 连击点' } },
+        { name: '影噬', dmg: 0.70, gain: 1, dot: 8, dotMul: 0.045,
+          desc: '0.70 伤害 + 8 秒流血，+1 连击点',
+          alt: { name: '影绞', dmg: 0.85, dot: 8, dotMul: 0.06, silence: 2,
+            desc: '潜行态：0.85 + 流血 + 沉默 2 秒（无法释放技能）' } },
+        { name: '影绝', cost: 3, costMax: 5, baseDmg: 0.65, perPt: 0.27, dmg: 1.46, lifesteal: 0.12,
+          alt: { lifesteal: 0.20 },
+          desc: '变耗终结技 3~5 点：0.65+0.27/点；饱饮=回复伤害 12%（潜行态 20%），溢出转护盾（上限 10% 生命 / 6s）' },
       ],
-      /* 暗影之舞：无 dmg 字段，靠 burstT/burstMul 给自己开增伤窗口。
-         CD 25s / 窗口 6s ≈ 24% 覆盖率，不能常驻。 */
-      burst: { name: '暗影之舞', cd: 25, burstT: 6, burstMul: 2.20, aiResource: 3,
-        desc: '6 秒内提高伤害，可留到连击点足够时接刺骨' },
-      survival: { kind: 'dr', name: '消失', cd: 35, vanish: true, dr: 0.30, drT: 2, at: 0.30 },
-      tactical: { kind: 'stun', name: '偷袭', cd: 20, dmg: 0.45, cc: 1.2, range: 20 * YARD, stealthHold: true,
-        desc: '眩晕目标 1.2 秒，可用来打断读条或为刺骨创造窗口' },
+      burst: { name: '影临', cd: 25, burstT: 12, aiResource: 0, cpFull: true,
+        desc: '12 秒内技能被潜行态版本代替（纯形态窗，无增伤）；开启后首个攒点技满膛' },
+      survival: { kind: 'dr', name: '匿影', cd: 35, vanish: true, dr: 0.30, drT: 3, at: 0.30, cpFull: true,
+        desc: '血 <30% 触发：减伤 30%×3s + 真潜行（豁免重潜冷却）；首个攒点技满膛' },
+      tactical: { kind: 'shadowstep', name: '如影随形', cd: 10, range: 30 * YARD, step: 25,
+        firstBlade: 3, firstBladeMul: 0.40,
+        desc: '瞬移至 30 码内敌方目标近身（不破潜行）；落地 3 秒内首刀伤害 +40%' },
     },
   },
   /* 狂徒：正脸流氓。军刀猛击正脸输出、手枪射击远程攒点，命运骨骰开运窗。
@@ -1542,7 +1555,7 @@ var SPEC_COMBOS = {
   survhunter: '杀戮命令命中后回集中值，接猫鼬撕咬。连续撕咬可以叠伤。',
   bmhunter: '倒刺射击加快宠物撕咬，狂野怒火窗口内免费下达杀戮命令。',
   assassin: '毁伤攒连击点，敌人扎堆时用刀扇施毒，攒够后毒伤引爆结清毒伤。',
-  subtlety: '背刺和出血攒连击点，暗影之舞期间接偷袭和刺骨。',
+  subtlety: '进潜首刀影伏满膛（影蓄），接影绝打爆发；读条职业走影伏→影绞→影绝控杀链；影临窗内贴身打满双影绝；偷点途中影临禁开。',
   discpriest: '先用真言术：盾标记救赎，再以惩击或苦修转化伤害为治疗。',
   shadowpriest: '暗言术：痛维持续伤，精神鞭笞减速 50% 拖住近战，用心灵震爆攒狂乱再放噬灵疫病。',
   rstsham: '先给队友挂激流，从该队友起跳的治疗链会增强。',
