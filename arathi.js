@@ -1147,12 +1147,14 @@ var ArathiRules = {
        再触发承诺。两头都锁死，圈外逐帧横跳消失。 */
     const needCap = !ground && this.shouldOpenFlag(u, n);
     const flagD = n.flag ? dist(u.x, u.y, n.flag.x, n.flag.y) : 1e9;
-    /* 偷点蹲守（用户拍板 2026-12-11「好几个人在旗下就等」）：偷点令在场
-       且目标旗圈 120 内明面守军人数 ≥ 己方偷点在场人数（旗圈 150 内
-       同令队友，含自己）→ 不索敌、不进开旗承诺。守军走人/减员到
-       「人比敌人多」才恢复「先杀人再开旗」。明面守军=旗圈公开信息，
-       不看贼自己的视野远近；已接战（engaged>0，被察觉挨打）放行
-       正常战斗流还手，打完脱战回潜行继续蹲。 */
+    /* 偷点蹲守（用户拍板 2026-12-11「好几个人在旗下就等」，后放宽
+       「2v2 还是可以试试打的」）：偷点令在场且目标旗圈 120 内明面
+       守军人数 > 己方偷点在场人数（旗圈 150 内同令队友，含自己）
+       → 不索敌、不进开旗承诺。守军人数不多于己方（2v2、2v1、1v1）
+       就照打。守军走人/减员到「人比敌人多」也恢复「先杀人再开旗」。
+       明面守军=旗圈公开信息，不看贼自己的视野远近；已接战
+       （engaged>0，被察觉挨打）放行正常战斗流还手，打完脱战回潜行
+       继续蹲。 */
     const sodSteal = u.order && u.order.verb === 'steal' && u.order.status === 'active';
     let stealWait = false;
     if (sodSteal && !u.capNode && u.engaged <= 0) {
@@ -1166,7 +1168,7 @@ var ArathiRules = {
             && o.order && o.order.verb === 'steal' && o.order.node === u.order.node
             && o.order.status === 'active'
             && Math.hypot(o.x - wn.flag.x, o.y - wn.flag.y) <= wn.r + 150).length;
-          if (foes.length >= allies) stealWait = true;
+          if (foes.length > allies) stealWait = true;
         }
       }
     }
