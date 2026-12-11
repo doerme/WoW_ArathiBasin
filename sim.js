@@ -8906,19 +8906,10 @@ var Simulation = {
     }
     if (s.dr) { u.drT = this.t + (s.drT || 5); u.dr = 1 - s.dr; }
     /* 暗影斗篷（匿影，2026-12-11 拍板）：免疫法术技能。免疫窗口独立
-       （cloakT，拍板 1s）——比减伤窗口（drT 3s）短，减伤照常走满。 */
+       （cloakT，拍板 1s）——比减伤窗口（drT 3s）短，减伤照常走满。
+       清负面（cleanseAll）已移除（拍板撤销）：DoT 照挂照炸，带 DoT 的
+       职业保有反潜手段。 */
     if (s.cloak) u._cloakT = this.t + (s.cloakT || s.drT || 3);
-    /* 暗影斗篷清负面：解掉一切持续伤害与减益（DoT/烙印/猎人印记/神罚池/
-       种子/减速/定身/治疗削减/忏悔睡眠）。圣盾术的 cleanse 是另一份清单，
-       互不影响。硬控（ccT 递减）不清——那是挨控攒出来的免疫，不是负面。 */
-    if (s.cleanseAll) {
-      u.dots.length = 0; u.dotT = 0; u.dotDps = 0;
-      u.slowT = 0; u.rootT = 0; u.sleepT = 0; u.blindT = 0;
-      u.healCutT = 0; u.markT = 0;
-      u.brandSpellBy = 0; u.brandPhysBy = 0;
-      u.penT = 0; u.penPool = 0; u.penBy = 0; u.penStart = 0;
-      u.seedT = 0; u.seedBy = 0; u.seedVisual = null;
-    }
     /* 消散：减伤期间完全不能行动（不是眩晕，不吃递减、不算被控）。
        updateUnit 在硬控判定后面单独拦 dissolveT。 */
     if (s.kind === 'dissolve' || s.dissolve) u.dissolveT = this.t + (s.drT || 4);
