@@ -1147,12 +1147,35 @@ var ArathiRules = {
        再触发承诺。两头都锁死，圈外逐帧横跳消失。 */
     const needCap = !ground && this.shouldOpenFlag(u, n);
     const flagD = n.flag ? dist(u.x, u.y, n.flag.x, n.flag.y) : 1e9;
+    /* 偷点蹲守（用户拍板 2026-12-11「好几个人在旗下就等」）：偷点令在场
+       且目标旗圈 120 内明面守军人数 ≥ 己方偷点在场人数（旗圈 150 内
+       同令队友，含自己）→ 不索敌、不进开旗承诺。守军走人/减员到
+       「人比敌人多」才恢复「先杀人再开旗」。明面守军=旗圈公开信息，
+       不看贼自己的视野远近；已接战（engaged>0，被察觉挨打）放行
+       正常战斗流还手，打完脱战回潜行继续蹲。 */
+    const sodSteal = u.order && u.order.verb === 'steal' && u.order.status === 'active';
+    let stealWait = false;
+    if (sodSteal && !u.capNode && u.engaged <= 0) {
+      const wn = this.nodes[u.order.node];
+      if (wn && wn.flag) {
+        const foes = this.units.filter(o => !o.dead && o.side !== u.side
+          && Math.hypot(o.x - wn.flag.x, o.y - wn.flag.y) <= wn.r + 120
+          && !this.isHidden(o, u));
+        if (foes.length) {
+          const allies = 1 + this.units.filter(o => !o.dead && o.side === u.side && o !== u
+            && o.order && o.order.verb === 'steal' && o.order.node === u.order.node
+            && o.order.status === 'active'
+            && Math.hypot(o.x - wn.flag.x, o.y - wn.flag.y) <= wn.r + 150).length;
+          if (foes.length >= allies) stealWait = true;
+        }
+      }
+    }
     if (needCap && flagD <= n.r + 120 && u.hp > u.maxHp * 0.35
-        && (!u.tgt || u.tgt.dead || u.capNode))
+        && (!u.tgt || u.tgt.dead || u.capNode) && !stealWait)
       u.capGoUntil = this.t + 5;
-    const capGo = needCap && !u.capNode && this.t < (u.capGoUntil || 0)
+    const capGo = needCap && !stealWait && !u.capNode && this.t < (u.capGoUntil || 0)
       && u.hp > u.maxHp * 0.35;
-    const tgt = capGo ? null : this.pickEnemy(u);
+    const tgt = (capGo || stealWait) ? null : this.pickEnemy(u);
     u.tgt = tgt;
     if (tgt) {
       this.dismount(u);
@@ -1163,6 +1186,39 @@ var ArathiRules = {
          prepareMount 直接返回 false，赶路段徒步 moveTo 走起来；
          敌人离开视野 0.4s 后恢复骑乘判定。 */
       u.mountThreatUntil = Math.max(u.mountThreatUntil || 0, this.t + 0.4);
+    }
+    /* 蹲守就位（2026-12-11）：潜行接近圈（320）内守军未清时停在旗圈外
+       ~260 蹲点，不再往旗圈里凑（旗圈里有守军，凑进去 5 码就会被察觉）。
+       有敌人靠近 150 内（守军出旗追人/大部队推进波及蹲点）就沿
+       「远离敌人」挪位绕到背后继续蹲，不当钉子。远距离不 return
+       ——让跑图段骑马赶路，靠近了再蹲。 */
+    if (stealWait && this.nodes[u.order.node] === n && flagD <= n.r + 320) {
+      u.tgt = null;
+      let ax = u.x - n.flag.x, ay = u.y - n.flag.y;
+      let nearFoe = null, nd2 = 1e9;
+      for (const o of this.units) {
+        if (o.dead || o.side === u.side || o.stealth) continue;
+        const d2 = dist(u.x, u.y, o.x, o.y);
+        if (d2 < 150 && d2 < nd2) { nd2 = d2; nearFoe = o; }
+      }
+      if (nearFoe) {
+        ax = (u.x - nearFoe.x) * 1.2 + (u.x - n.flag.x) * 0.5;
+        ay = (u.y - nearFoe.y) * 1.2 + (u.y - n.flag.y) * 0.5;
+      }
+      const ad = Math.hypot(ax, ay) || 1;
+      let spot = null;
+      for (let rr = n.r + 260; rr >= n.r + 200; rr -= 12) {
+        const x = n.flag.x + ax / ad * rr, y = n.flag.y + ay / ad * rr;
+        if (this.canStandAt(x, y) && !this.inWater(x, y)) { spot = { x, y }; break; }
+      }
+      if (spot && dist(u.x, u.y, spot.x, spot.y) > 14) {
+        u.state = 'move';
+        this.moveTo(u, spot.x, spot.y, dt, 1, true);
+      } else {
+        u.state = 'hold';
+        u.moving = false;
+      }
+      return;
     }
     /* 集合再进攻（用户拍板）：背多人进攻令的人先去坡口集合点等大部队，
        人齐（命令侧全员到位或 12s 超时转 phase='go'）才扑向目标。

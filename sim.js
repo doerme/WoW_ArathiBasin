@@ -2597,10 +2597,16 @@ var Simulation = {
         if (u && !u.dead) travel = Math.max(travel, Math.hypot(u.x - tgtPos.x, u.y - tgtPos.y) / 32);
       }
     }
+    /* 偷点令蹲守宽限（用户拍板 2026-12-11「守军多就等」）：偷点令在
+       目标点蹲守等窗口，通用寿命（PC_LIFE+路程）常常在窗口打开前就
+       到期——贼刚等出机会人被交还调度器。偷点令额外 +60s 蹲守宽限
+       （封顶仍是 240），让「等」真的有等待时间；其他命令寿命不变。 */
+    const life = opts.life != null ? opts.life
+      : Math.min(240, PC_LIFE + travel + (p.verb === 'steal' ? 60 : 0));
     const o = this.enqueueOrder({
       source: 'player', side, verb: p.verb, node: p.node, units: p.units,
       delay: opts.delay != null ? opts.delay : 0.8,
-      life: opts.life != null ? opts.life : Math.min(240, PC_LIFE + travel),
+      life,
       reason: p.reason, text: p.text, stagger: true,
     });
     if (!o) {
