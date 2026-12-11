@@ -4950,6 +4950,10 @@ var Simulation = {
 
     /* 战术技能通道：生存 → 控制 → 位移。条件不成立就落到普攻。
        放在远近分支之前，因为近战和远程都可能带战术技能。 */
+    /* 保命技不占普攻公共 CD（对齐魔兽语义：防御技走 GCD 外）——
+       2026-12-11 抓包：贼 15% 血匿影就绪，却被自己刚放完的影噬
+       GCD 挡住 0.25s，CD 转好那帧正好吃下骑的斩杀刀。 */
+    if (this.trySurvival(u, tgt, d)) return;
     if (u.cd <= 0 && this.tryTactical(u, tgt, d)) return;
 
     if (role.key === 'ranged') {
