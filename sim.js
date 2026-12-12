@@ -9056,7 +9056,13 @@ var Simulation = {
       u.stealth = true;
       u.seenBy = {};
       u.stealthT = 0;
-      u._vanishGraceT = this.t + 0.5;   // 消失缓冲：在途伤害不现形 0.5s
+      /* 金身窗口（用户拍板 2026-12-12 对齐正版）：2s 内伤害照吃但不现形
+         （正版 3s，用户要求短一点取 2s）。 */
+      u._vanishGraceT = this.t + 2;
+      /* 解定身/减速（正版消失行为）：冰环、缠绕、减速类移动限制清除；
+         其他 debuff（DoT/烙印/治疗削减）一律不解。 */
+      u.rootT = 0;
+      u.slowT = 0;
       /* 匿影（敏锐 v5）：主动进潜也是进潜事件 → 影蓄满膛（保命转爆发的支线）。 */
       if (s.cpFull && this.specPassive(u, 'cpfull')) u.cpCharge = true;
       this.shadowEnter(u);   // 影息：进潜挂弱化回春
