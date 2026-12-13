@@ -10,7 +10,7 @@ const DIRECTIONS = {
 const TARGET_LABELS = { ally: '友方', enemy: '敌方', either: '友方或敌方', self: '自身', direction: '朝向' };
 const EDITABLE = 'input, select, textarea, [contenteditable]:not([contenteditable="false"])';
 const NATIVE_KEYS = `${EDITABLE}, #training`;
-const BLOCKING_PANEL = '#lineup-modal:not(.hidden), #result:not(.hidden), #battle-info[open], #ops-dialog[open], #game-menu[open]';
+const BLOCKING_PANEL = '#lineup-modal:not(.hidden), #result:not(.hidden), #battle-info[open], #ops-dialog[open], #sound-dialog[open], #game-menu[open]';
 const TOUCH_DRAG_THRESHOLD = 8;
 const TOUCH_TAP_LIMIT_MS = 450;
 const MOUSE_AIM_SENSITIVITY = 0.006;
@@ -437,6 +437,7 @@ export class CharacterControls {
 
   selectFromInput(kind, pointer) {
     if (!this.canSelect()) return;
+    const previous = this.target;
     if (kind === 'self') this.target = this.watched;
     else {
       const candidates = this.visibleCandidates(kind, pointer);
@@ -444,6 +445,7 @@ export class CharacterControls {
       this.target = candidates[index] || null;
     }
     this.targetDeaths = this.target?.deaths;
+    if (previous !== this.target) this.onTargetChange?.();
     this.refresh(true);
   }
 

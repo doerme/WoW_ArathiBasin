@@ -2084,6 +2084,7 @@ var Simulation = {
         const site = this.spawn(u);
         Object.assign(u, { x: clamp(d.x + 14, 26, this.field.w - 26), y: clamp(d.y + 10, 26, this.field.h - 26) });
         this.onRespawn(u, site);
+        this.onCombatSound?.(u, 'rise');
         this.fx.push({ kind: 'rise', x: u.x, y: u.y, ...this.mapPosition(u), t: 0, side: u.side });
         this.fx.push({ kind: 'heal', x: u.x, y: u.y - 14, ...this.mapPosition(u), t: 0, side: u.side, pct: 1.0, ...skillVisualEvent(d, { name: '复生' }) });
         this.pushEvent((CLASSES[d.cls] || {}).name + '·复生 · ' + (CLASSES[u.cls] || {}).name + ' 战场复活');
@@ -2100,6 +2101,7 @@ var Simulation = {
             this.revivalPulses.set(site.serviceId, this.t);
           }
           this.onRespawn(u, site);
+          this.onCombatSound?.(u, 'rise');
           this.fx.push({ kind: 'rise', x: u.x, y: u.y, ...this.mapPosition(u), t: 0, side: u.side });
         }
       }
@@ -6775,6 +6777,7 @@ var Simulation = {
     u.castStyle = skill.style || (kind === 'heal' ? 'holy' : 'arcane');
     u.castColor = cls.color;
     u.castSkill = skill;
+    if (dur > 0) this.onCombatSound?.(u, 'cast');
     if (dur > 0 && skill.visualId) {
       this.fx.push({ kind: 'castStart', ...skillVisualEvent(u, skill), school: skill.fxSchool || u.castStyle,
         x: u.x, y: u.y, ...this.mapPosition(u), t: 0 });
@@ -9283,6 +9286,7 @@ var Simulation = {
     u.spellPoseUntil = this.t + SPELL_RELEASE_POSE_TIME;
     u.spellPoseFromCast = fromCast;
     u.handGlowSchool = spellHandSchool(skill, fallback);
+    this.onCombatSound?.(u, 'spell', u.handGlowSchool);
   },
 
   playSkillPose(u, skill, target, fallback) {
@@ -9292,6 +9296,7 @@ var Simulation = {
     if (pose === 'spell') {
       this.playSpellPose(u, skill);
     } else if (pose === 'ranged') {
+      this.onCombatSound?.(u, 'ranged');
       u.weaponStrike = null;
       u.spellPoseUntil = 0;
     } else if (pose === 'weapon' && target && this.distanceBetween(u, target) <= u.range + 6) {
@@ -9299,6 +9304,7 @@ var Simulation = {
       u.lastWeaponHand = hand;
       u.spellPoseUntil = 0;
       u.weaponStrike = { time: this.t, yaw: Math.atan2(target.x - u.x, target.y - u.y), hand };
+      this.onCombatSound?.(u, 'melee');
     }
   },
 
@@ -9908,6 +9914,7 @@ var Simulation = {
       t.rage = Math.min(t.rageMax, t.rage + t.rageOnHurt);
     }
     t.hp -= dmg;
+    if (dmg > 0 && t.hp > 0) this.onCombatSound?.(t, 'hit');
     /* 赛后统计：伤害按「实际打掉的血 + 护盾吃掉的」算，溢出不计。
        反射的那一刀会递归走这里，自然算成反弹者打出的伤害。 */
     const landed = Math.min(hpBefore, Math.max(0, hpBefore - t.hp)) + (raw - dmg);
@@ -9961,6 +9968,7 @@ var Simulation = {
   },
 
   kill(u, by) {
+    this.onCombatSound?.(u, 'death');
     this.dismount(u);
     this.onDeath(u, by);
     u.dead = true;

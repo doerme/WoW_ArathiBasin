@@ -37,7 +37,7 @@ const CLEARANCE_FRACTIONS = [1, 0.65, 0.3, 0];
 const TACTICAL_CLEARANCE_PITCHES = [55, 65, 75, 85].map(MathUtils.degToRad);
 const UP = new Vector3(0, 1, 0);
 const EDITABLE = 'input, select, textarea, [contenteditable]:not([contenteditable="false"])';
-const DIALOG = '#lineup-modal:not(.hidden), #result:not(.hidden), #map-command-dialog[open], #battle-info[open], #ops-dialog[open], #game-menu[open], #training:is([data-screen="menu"],[data-map-command]):not([hidden])';
+const DIALOG = '#lineup-modal:not(.hidden), #result:not(.hidden), #map-command-dialog[open], #battle-info[open], #ops-dialog[open], #sound-dialog[open], #game-menu[open], #training:is([data-screen="menu"],[data-map-command]):not([hidden])';
 
 function rearOffset(vector, yaw, pitch, distance) {
   const horizontal = Math.cos(pitch) * distance;

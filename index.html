@@ -524,7 +524,7 @@
           <button type="button" id="btn-fair" aria-pressed="true">公平模式<i aria-hidden="true">开</i></button>
         </div>
         <div role="group" aria-label="游戏工具">
-          <button type="button" id="btn-music" aria-label="背景音乐" aria-pressed="false" disabled>背景音乐<i aria-hidden="true">待播放</i></button>
+          <button type="button" id="btn-music" aria-haspopup="dialog" aria-controls="sound-dialog" data-close-menu disabled>声音<i>设置</i></button>
           <a id="visual-editor-link" href="visual-editor.html">外观配置</a>
           <button type="button" id="ops-export" data-close-menu>导出操作记录</button>
           <button type="button" id="btn-restart">重开一局</button>
@@ -796,6 +796,30 @@
 </dialog>
 
 <div id="raid-menu"></div>
+
+<dialog id="sound-dialog" aria-labelledby="sound-heading">
+  <header>
+    <h2 id="sound-heading">声音</h2>
+    <button type="button" id="sound-close" autofocus>完成</button>
+  </header>
+  <div class="sound-row" data-channel="music">
+    <label><input type="checkbox">背景音乐</label>
+    <input type="range" aria-label="背景音乐音量"><output></output>
+  </div>
+  <div class="sound-row" data-channel="ui">
+    <label><input type="checkbox">交互与战场提示</label>
+    <input type="range" aria-label="交互与战场提示音量"><output></output>
+  </div>
+  <div class="sound-row" data-channel="combat">
+    <label><input type="checkbox">角色战斗</label>
+    <input type="range" aria-label="角色战斗音量"><output></output>
+  </div>
+  <p>自动跟随时，角色战斗音量减半。自由镜头下关闭角色战斗音。</p>
+  <footer>
+    <button type="button" id="sound-mute" aria-pressed="false">全部静音</button>
+    <button type="button" id="sound-reset">恢复默认</button>
+  </footer>
+</dialog>
 
 <dialog id="ops-dialog" aria-labelledby="ops-heading">
   <header>

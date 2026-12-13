@@ -3384,6 +3384,7 @@ var ArathiRules = {
         if (n._clearSince) n._clearSince[side] = 0;
         if (this.t - n.alarmAt[side] > 6) {
           n.alarmAt[side] = this.t;
+          this.onObjectiveSound?.('alert', side);
           this.pushEvent((side === 'p' ? '联盟' : '部落') + '求援 · ' + n.name + '告急');
           /* 接警快响应：守军拉响警报，指挥官马上抽人回防（用户拍板） */
           this.commanderReact(side, n.i, seen);
@@ -3491,6 +3492,7 @@ var ArathiRules = {
           n.assaultBy = null; n.assaultUntil = 0;
           n.capAt = this.t;
           this.allocTimer = 0;
+          this.onObjectiveSound?.('capture', n.owner);
           this.pushEvent((n.owner === 'p' ? '联盟' : '部落') + '完全占领 · ' + n.name,
             this.SIDE_COLOR[n.owner]);
         } else {
@@ -3601,6 +3603,7 @@ var ArathiRules = {
     if (n.owner === side) {
       n.assaultBy = null; n.assaultUntil = 0;
       n.lockT = 1.6;
+      this.onObjectiveSound?.('repel', side);
       this.pushEvent((side === 'p' ? '联盟' : '部落') + '成功反夺 · ' + n.name,
         this.SIDE_COLOR[side]);
     } else {
@@ -3610,6 +3613,7 @@ var ArathiRules = {
         this.relocateGraveyardQueue(n);
         this.cmdThinkT[n.owner] = this.t;
       }
+      this.onObjectiveSound?.('contest', side);
       this.pushEvent((side === 'p' ? '联盟' : '部落') + '率先开旗 · ' + n.name
         + '，' + this.assaultWindow + ' 秒内守住才算数', this.SIDE_COLOR[side]);
     }

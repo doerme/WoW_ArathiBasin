@@ -382,6 +382,7 @@ export class MapCommand {
     if (!pointer.moved) {
       if (Math.hypot(event.clientX - pointer.x, event.clientY - pointer.y) < 7) return;
       pointer.moved = true;
+      this.onFeedback?.('flag');
       const { source, member } = pointer;
       const symbol = source.querySelector(member ? 'img' : '.map-command-banner');
       this.select(member ? null : source);
@@ -440,8 +441,10 @@ export class MapCommand {
     if (!moved) return;
     if (member) {
       if (target) this.moveMember(Number(source.dataset.id), Number(target.dataset.squad));
+      else this.onFeedback?.('reject');
     } else if (target) this.submit(target.destination);
     else {
+      this.onFeedback?.('reject');
       this.select(null);
       this.setStatus('');
     }
@@ -474,6 +477,7 @@ export class MapCommand {
       if (this.suppressClick && event.detail) { this.suppressClick = false; return; }
       if (button.disabled || button.dataset.kind !== this.commandBy) return;
       this.select(button.getAttribute('aria-pressed') === 'true' ? null : button);
+      this.onFeedback?.('select');
       this.setStatus(this.selection ? `已选${button.dataset.label}，点地图下令。` : '');
       return;
     }
@@ -487,12 +491,14 @@ export class MapCommand {
     }
     const drop = this.dropTarget(event);
     if (drop) this.submit(drop.destination);
+    else this.onFeedback?.('reject');
   }
 
   moveMember(id, squad) {
     const { sim } = this;
     if (!sim || !this.canOrder() || sim.raidFor('p').where[id] === squad) return;
     const result = sim.assignSquad('p', id, squad);
+    this.onFeedback?.(result.ok ? 'order' : 'reject');
     if (result.ok) this.setStatus(`${CLASSES[sim.unitById(id).cls].name}已调至${squad + 1}队`);
     else this.setStatus(result.message, true);
     this.refresh();

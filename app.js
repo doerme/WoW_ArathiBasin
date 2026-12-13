@@ -29,6 +29,7 @@ var raidSelected = new Set();
 var raidMenuState = null;
 var touchPlay;
 var mapCommand;
+var battleAudio;
 var RAID_VERBS = [
   { v: 'assault', label: '突击' }, { v: 'defend', label: '防守' },
   { v: 'steal', label: '偷点' }, { v: 'support', label: '支援' },
@@ -149,6 +150,7 @@ function startBattle() {
 
   phase = 'prep';
   Engine.speed = 1;
+  battleAudio?.attach(Sim);
   resetRestartButton();
   saveRun();
   window.V3?.showBattle(mode, Sim);
@@ -283,6 +285,7 @@ Engine.start = function () {
     else if (phase === 'fight' && this.speed > 0) {
       stepSimulation(Sim, raw * this.speed);
       if (Sim.over) onEnd();
+      else if (!window.FXDEMO) battleAudio?.update(phase, this.speed);
     }
 
     if (window.V3) V3.render(ts, raw, Sim, mode, {
@@ -622,7 +625,8 @@ function buildRaidFrame(force, sim = Sim) {
   }
   /* 团队框架任何时候可用（包括托管中）：玩家命令优先生效，AI 兜底 */
 }
-function showRaidResult(sim, res) {
+function showRaidResult(sim, res, announce = true) {
+  if (announce) battleAudio?.result(res);
   if (!res || !res.message) return;
   const feed = $('pc-feed');
   if (!feed) return;
@@ -691,7 +695,7 @@ function bindRaidCommands() {
     const res = sim.playerCallout(b.dataset.callout);
     /* 逐条回执：一条话术里哪几条成了、哪几条没成，一眼看清 */
     if (res && res.calls && res.calls.length > 1) {
-      for (const c of res.calls) showRaidResult(sim, { ok: c.ok, message: c.text + ' → ' + c.message });
+      for (const c of res.calls) showRaidResult(sim, { ok: c.ok, message: c.text + ' → ' + c.message }, false);
     }
     showRaidResult(sim, res);
     buildRaidFrame(true);
@@ -711,6 +715,7 @@ function bindRaidCommands() {
     const rect = anchor.getBoundingClientRect();
     const from = e.clientX || e.clientY ? e : { clientX: rect.left, clientY: rect.bottom };
     openRaidMenu(from, { ...state, sim, touch }, 'verb');
+    battleAudio?.effect('open');
     return true;
   };
   panel.addEventListener('contextmenu', e => {
@@ -733,6 +738,7 @@ function bindRaidCommands() {
     if (e.ctrlKey || e.metaKey || e.shiftKey) {
       if (raidSelected.has(id)) raidSelected.delete(id); else raidSelected.add(id);
     } else raidSelected = new Set([id]);
+    battleAudio?.effect('select');
     buildRaidFrame();
   });
   /* HTML5 拖放：头像 → 小队框（随时可拖，含托管中） */
@@ -741,6 +747,7 @@ function bindRaidCommands() {
     if (!slot || !Sim) { e.preventDefault(); return; }
     e.dataTransfer.setData('text/plain', slot.dataset.id);
     e.dataTransfer.effectAllowed = 'move';
+    battleAudio?.effect('flag');
     e.target.classList.add('drag');
   });
   panel.addEventListener('dragend', e => e.target.classList.remove('drag'));
@@ -782,6 +789,7 @@ function bindRaidCommands() {
       return;
     }
     if (b.dataset.act === 'verb') {
+      battleAudio?.effect('select');
       openRaidMenu({ clientX: menu.offsetLeft, clientY: menu.offsetTop },
         Object.assign(st, { verb: b.dataset.v }), 'node');
       return;
@@ -1136,6 +1144,7 @@ function bindPlayerCommand() {
 function togglePlayerDelegate(sim) {
   if (!sim?.supportsPlayerCommand) return;
   sim.setDelegate(!sim.delegate);
+  battleAudio?.effect(sim.delegate ? 'order' : 'close');
   delegatePref = sim.delegate;
   if (mapCommand.sim) mapCommand.refresh();
   else refreshDelegateToggle(sim);
@@ -1202,7 +1211,7 @@ function bindPlayerCmdPad(send) {
 /* H 键：去向虚线三档 —— 关 / 仅赶路（默认）/ 全部 */
 function bindLineMode() {
   document.addEventListener('keydown', (e) => {
-    if ($('battle-info').open || $('ops-dialog').open) return;
+    if ($('battle-info').open || $('ops-dialog').open || $('sound-dialog').open) return;
     if (e.key !== 'h' && e.key !== 'H') return;
     const tag = (e.target && e.target.tagName || '').toLowerCase();
     if (tag === 'input' || tag === 'textarea' || (e.target && e.target.isContentEditable)) return;
@@ -1326,7 +1335,7 @@ function bindBattleCommands() {
   });
   document.addEventListener('keydown', event => {
     if (event.key !== 'Escape' || event.defaultPrevented || !battleWrap.hasAttribute('data-command-open')) return;
-    if ($('battle-info').open || $('ops-dialog').open || !$('lineup-modal').classList.contains('hidden')) return;
+    if ($('battle-info').open || $('ops-dialog').open || $('sound-dialog').open || !$('lineup-modal').classList.contains('hidden')) return;
     event.preventDefault();
     closeBattleCommands(true);
   });
@@ -1476,7 +1485,7 @@ function bind(zoomStep) {
 
   window.addEventListener('keydown', (e) => {
     if (e.code !== 'Space' && e.key !== ' ') return;
-    if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || $('map-command-dialog').open || $('battle-info').open || $('ops-dialog').open || !$('lineup-modal').classList.contains('hidden')) return;
+    if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || $('map-command-dialog').open || $('battle-info').open || $('ops-dialog').open || $('sound-dialog').open || !$('lineup-modal').classList.contains('hidden')) return;
     if (characterControls?.handleSpace(e)) return;
     if (!Sim) return;
     if (e.target.closest?.('button, select, summary, input, textarea, [contenteditable]') || phase === 'over') return;
@@ -1485,6 +1494,7 @@ function bind(zoomStep) {
     if (phase === 'prep') finishPrep();
     else {
       Engine.setSpeed(Engine.speed === 0 ? 1 : 0);
+      battleAudio?.effect('click');
       renderBottom();
     }
   });
@@ -1493,6 +1503,7 @@ function bind(zoomStep) {
 Engine.setSpeed = function (s) {
   if (s === 0) characterControls?.clearInput();
   this.speed = s;
+  if (!window.FXDEMO) battleAudio?.update(phase, s);
   if (s > 0) this.last = performance.now();
 };
 
@@ -1531,17 +1542,25 @@ window.addEventListener('DOMContentLoaded', async () => {
     ({ assignBattleModelGenders } = await import('./js/unit-forms.js'));
     const { CharacterControls } = await import('./js/character-controls.js');
     const { MapCommand } = await import('./js/map-command.js');
-    const { bindBattleMusic } = await import('./js/battle-music.js');
     V3.init($('stage3d'), $('camera-pan'), $('battle-minimap'));
     window.V3 = V3;
     characterControls = new CharacterControls(V3, () => ({
       sim: Sim, playing: phase === 'fight' && !window.FXDEMO, paused: Engine.speed === 0, blocked: $('map-command-dialog').open,
     }), { allowControl: false });
+    try {
+      const { bindBattleAudio } = await import('./js/sound-panel.js');
+      if (window.AudioContext) battleAudio = bindBattleAudio($('btn-music'), V3);
+    } catch (error) {
+      console.warn('声音模块加载失败，继续静音运行', error);
+    }
+    if (!battleAudio) $('btn-music').querySelector('i').textContent = '不可用';
+    characterControls.onTargetChange = () => battleAudio?.effect('select');
     mapCommand = new MapCommand($('map-command-interface'), () => Boolean(Sim?.supportsPlayerCommand),
-      null, togglePlayerDelegate, cls => RAID_CLASS_COLORS[cls] || CLASSES[cls].color);
+      (sim, selection, result) => battleAudio?.result(result), togglePlayerDelegate,
+      cls => RAID_CLASS_COLORS[cls] || CLASSES[cls].color);
+    mapCommand.onFeedback = name => battleAudio?.effect(name);
     touchPlay = V3.battleCamera.touchPlay;
     touchPlay.addEventListener('change', refreshFollowState);
-    bindBattleMusic($('btn-music'));
     bind(TACTICAL_ZOOM_STEP);
     if (/[?&]fxdemo/.test(location.search)) {
       fxDemoStart();
@@ -1553,7 +1572,7 @@ window.addEventListener('DOMContentLoaded', async () => {
         Engine.setSpeed(0);
         renderBottom();
       }
-      $('btn-music').disabled = false;
+      $('btn-music').disabled = !battleAudio;
     }
     refreshFollowState();
   } catch (error) {
