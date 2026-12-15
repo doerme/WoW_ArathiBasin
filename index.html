@@ -318,7 +318,7 @@
     min-height:44px; padding:6px 10px; color:var(--ink); font:inherit; font-size:13px;
     border:1px solid var(--line2); border-radius:7px; background:#1b231d; cursor:pointer;
   }
-  .prep-actions{display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px}
+  .prep-actions{display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px}
   #prep button:hover{border-color:var(--gold)}
   #prep button:focus-visible{outline:2px solid var(--gold); outline-offset:2px}
   /* ---------- 结算 ---------- */  #result{
@@ -363,7 +363,7 @@
   table.rdt tr.rd-top td:first-child{color:var(--gold)}
   .rd-name{display:inline-flex; align-items:center; gap:4px}
   .rd-dot{width:8px; height:8px; border-radius:50%; flex:0 0 auto; background-color:#888}
-  #r-note{font-size:11px; color:#8e957f; line-height:1.6; margin:13px 0 16px}
+  #r-note{font-size:13px; color:#c9ceb8; line-height:1.6; margin:12px 0}
   #r-btn{
     width:100%; padding:11px; cursor:pointer;
     background:linear-gradient(180deg,#3a4a30,#26301f); border:1px solid #6d7a52;
@@ -524,6 +524,7 @@
           <button type="button" id="btn-fair" aria-pressed="true">公平模式<i aria-hidden="true">开</i></button>
         </div>
         <div role="group" aria-label="游戏工具">
+          <button type="button" id="btn-command-guide" data-close-menu>指挥入门</button>
           <button type="button" id="btn-music" aria-haspopup="dialog" aria-controls="sound-dialog" data-close-menu disabled>声音<i>设置</i></button>
           <a id="visual-editor-link" href="visual-editor.html">外观配置</a>
           <button type="button" id="ops-export" data-close-menu>导出操作记录</button>
@@ -540,10 +541,11 @@
           <h2 id="prep-title">备战</h2>
           <span id="prep-countdown" role="timer"><b id="prep-clock">60</b> 秒后开战</span>
         </div>
-        <p id="prep-description">可调整我方阵容，倒计时结束后自动开战。</p>
+        <p id="prep-description"></p>
       </div>
       <div class="prep-actions">
-        <button type="button" class="primary-button" id="prep-watch">开始观战</button>
+        <button type="button" class="primary-button" id="prep-command">开始指挥</button>
+        <button type="button" id="prep-watch">开始观战</button>
         <button type="button" id="prep-lineup">配置职业</button>
       </div>
     </section>
@@ -679,6 +681,7 @@
         <h2>战场指挥</h2>
         <button type="button" id="battle-command-close">收起</button>
       </div>
+      <div id="command-guide-slot"></div>
       <div class="panel" id="player-command-panel" hidden>
         <div class="ph">
           <span>玩家指挥</span>
@@ -744,6 +747,15 @@
       </div>
     </div>
   </div>
+  <section id="command-guide" aria-labelledby="command-guide-title" hidden>
+    <div class="command-guide-heading">
+      <h3 id="command-guide-title">指挥入门</h3>
+      <button type="button" id="command-guide-dismiss">跳过引导</button>
+    </div>
+    <p id="command-guide-message" role="status"></p>
+    <button type="button" id="command-guide-example" hidden>填入示例</button>
+    <button type="button" id="command-guide-view" hidden>查看行军</button>
+  </section>
 </div>
 
 <dialog id="map-command-dialog" aria-labelledby="map-command-heading">
@@ -769,6 +781,7 @@
         <div id="map-command-class-flags" role="group" aria-label="职业旗与成员" hidden></div>
       </div>
       <div class="map-command-feedback">
+        <div id="map-command-guide-slot"></div>
         <p class="map-command-hint">把队伍旗拖到地图下令</p>
         <p id="map-command-status" role="status"></p>
       </div>
@@ -836,10 +849,29 @@
 
 <div id="result" class="hidden">
   <div class="rbox">
-    <div class="rtitle" id="r-title">—</div>
+    <div class="rtitle" id="r-title" tabindex="-1">—</div>
     <div id="r-stats"></div>
-    <div id="r-detail"></div>
     <div id="r-note"></div>
+    <section id="r-review" aria-label="战术复盘" hidden>
+      <h3>关键据点变化</h3>
+      <p id="r-no-objectives" hidden>本局没有据点变化。</p>
+      <ol id="r-objectives" class="review-list"></ol>
+      <details id="r-all-objectives" hidden>
+        <summary></summary>
+        <ol class="review-list"></ol>
+      </details>
+      <h3>你的指令</h3>
+      <p id="r-no-orders" hidden>本局未下达指令。</p>
+      <ol id="r-orders" class="review-list"></ol>
+      <details id="r-all-orders" hidden>
+        <summary></summary>
+        <ol class="review-list"></ol>
+      </details>
+    </section>
+    <details id="r-unit-stats">
+      <summary>逐人统计</summary>
+      <div id="r-detail"></div>
+    </details>
     <button type="button" class="result-export" id="result-ops-export" hidden>导出操作记录</button>
     <button id="r-btn" data-act="next">继 续</button>
   </div>

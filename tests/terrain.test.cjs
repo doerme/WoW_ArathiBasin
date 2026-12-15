@@ -53,6 +53,39 @@ test('模拟器规则按每秒每据点 5 分结算，争夺中的据点暂停�
   assert.equal(sim.winner, 'p');
 });
 
+test('复盘保留开旗、确认占领和反夺，资源归到实际产分的据点', () => {
+  const sim = createSimulation(ArathiRules);
+  sim.reset();
+  const stable = sim.nodes.find(node => node.id === 'st');
+  const ally = sim.add('p', 'melee', 'steady', null, 'warrior');
+  const foe = sim.add('e', 'melee', 'steady', null, 'warrior');
+  for (const unit of [ally, foe]) Object.assign(unit, { x: stable.flag.x, y: stable.flag.y });
+
+  sim.finishCap(stable, ally);
+  sim.t = stable.assaultUntil;
+  sim.updateNodes(1);
+  assert.deepEqual(stable.resources, { p: 5, e: 0 });
+  sim.finishCap(stable, foe);
+  sim.updateResourceScore(1);
+  assert.deepEqual(stable.resources, { p: 5, e: 0 });
+  sim.finishCap(stable, ally);
+  sim.updateResourceScore(1);
+  assert.deepEqual(stable.resources, { p: 10, e: 0 });
+  assert.deepEqual(sim.objectiveHistory.map(({ kind, side, score }) => [kind, side, score.p]), [
+    ['contest', 'p', 0], ['capture', 'p', 0], ['contest', 'e', 5], ['retake', 'p', 5],
+  ]);
+  assert.ok(sim.objectiveHistory.every(event => event.name === stable.name));
+  sim.finishCap(stable, foe);
+  Object.assign(foe, ArathiMap.bases.e);
+  sim.t = stable.assaultUntil;
+  sim.updateNodes(1);
+  assert.equal(sim.objectiveHistory.at(-1).kind, 'failed');
+  assert.equal(stable.owner, 'p');
+  sim.reset();
+  assert.deepEqual(sim.objectiveHistory, []);
+  assert.deepEqual(sim.nodes.find(node => node.id === 'st').resources, { p: 0, e: 0 });
+});
+
 test('阿拉希双方营门在开战前阻挡通行，开战后开放', () => {
   const passages = Object.values(startGates).map(({ x, y, yaw }) => {
     const dx = 16 * Math.sin(yaw), dy = 16 * Math.cos(yaw);

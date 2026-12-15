@@ -30,6 +30,9 @@ var raidMenuState = null;
 var touchPlay;
 var mapCommand;
 var battleAudio;
+var COMMAND_GUIDE_KEY = 'arathi_command_guide_v1';
+var commandGuideSeen = false;
+var commandGuide = null;
 var RAID_VERBS = [
   { v: 'assault', label: '突击' }, { v: 'defend', label: '防守' },
   { v: 'steal', label: '偷点' }, { v: 'support', label: '支援' },
@@ -115,6 +118,7 @@ function newRun(fromSave) {
 /* ---------------- 开战 ---------------- */
 function startBattle() {
   $('game-menu').open = $('camera-menu').open = $('speed-menu').open = false;
+  hideCommandGuide();
   closeBattleInfo();
   closeBattleCommands();
   characterControls?.release();
@@ -168,6 +172,8 @@ function openPrep() {
   const clock = $('prep-clock');
   clock.textContent = PREP_SECONDS;
   clock.classList.remove('urgent');
+  $('prep-description').textContent = '每个稳定据点每秒产出 ' + RES_PER_NODE + ' 资源，争夺中暂停产出。先到 '
+    + Sim.scoreTarget + ' 或时间结束时资源领先的一方获胜。';
   const dialog = $('prep');
   dialog.hidden = false;
   dialog.focus({ preventScroll: true });
@@ -197,6 +203,99 @@ function tickPrep() {
     clock.textContent = seconds;
     clock.classList.toggle('urgent', seconds <= 10);
   }
+}
+
+/* ---------------- 指挥入门 ---------------- */
+function hideCommandGuide() {
+  commandGuide = null;
+  $('command-guide').hidden = true;
+  battleWrap.append($('command-guide'));
+  mapCommand?.setLessonFocus();
+  $('pc-input').removeAttribute('aria-describedby');
+}
+
+function dismissCommandGuide() {
+  commandGuideSeen = true;
+  try { localStorage.setItem(COMMAND_GUIDE_KEY, '1'); } catch {}
+  const mapOpen = $('map-command-dialog').open;
+  const drawerOpen = battleWrap.hasAttribute('data-command-open');
+  hideCommandGuide();
+  if (mapOpen) $('map-command-close').focus({ preventScroll: true });
+  else if (drawerOpen) $('pc-input').focus({ preventScroll: true });
+  else if (phase === 'fight') $('stage3d').focus({ preventScroll: true });
+}
+
+function startCommanding(forceGuide = false) {
+  if (!Sim?.supportsPlayerCommand || phase === 'over') return;
+  finishPrep();
+  if ((forceGuide || !commandGuideSeen) && !commandGuide) commandGuide = {};
+  $('battle-command-open').click();
+}
+
+function refreshCommandGuide() {
+  if (!commandGuide) return;
+  const review = commandGuide.order?.review;
+  if (review && !commandGuide.moved) {
+    commandGuide.moved = [...review.received].some(([id, start]) => {
+      const unit = Sim.unitById(id);
+      return unit?.order === commandGuide.order && !unit.dead && unit.state === 'move'
+        && Math.hypot(unit.x - start.x, unit.y - start.y) >= 8;
+    });
+  }
+  const mapOpen = $('map-command-dialog').open;
+  const drawerOpen = battleWrap.hasAttribute('data-command-open');
+  let instruction = '打开「指挥」，给一支队伍下令。';
+  if (!review && (mapOpen || drawerOpen)) {
+    const squad = Sim.raidFor('p').squads.findIndex(ids => ids.some(id => Sim.unitById(id)?.dead === false));
+    const label = (squad + 1) + '队';
+    const bySquad = mapOpen && mapCommand.commandBy === 'squad';
+    const highlight = bySquad && squad >= 0 ? '[data-key="' + squad + '"]' : undefined;
+    if (mapOpen && mapCommand.lessonFocus !== highlight) mapCommand.setLessonFocus(highlight);
+    commandGuide.example = squad >= 0 ? label + ' 防守 马厩' : '';
+    instruction = squad < 0 ? '等待队员复活后再下令。'
+      : bySquad ? '点选' + label + '旗，再点马厩下令。'
+      : mapOpen ? '点选一个职业旗，再点马厩下令。'
+      : '输入「' + commandGuide.example + '」并下达。';
+  }
+  const received = review?.received.size ?? 0;
+  const arrived = review?.arrived.size ?? 0;
+  const paused = Engine.speed === 0 ? ' · 已暂停' : '';
+  const finished = commandGuide.moved || arrived > 0;
+  const progress = arrived ? arrived + ' 人已到位'
+    : review?.end ? '指令已结束，可再下达一条'
+    : commandGuide.moved ? '已开始行军' : '等待部队行动';
+  const message = review ? review.recipient + ' · ' + review.verb + review.target + ' · '
+    + received + '/' + review.units.length + ' 人接令 · ' + progress + paused : instruction;
+  const guide = $('command-guide');
+  const parent = mapOpen ? $('map-command-guide-slot') : drawerOpen ? $('command-guide-slot') : battleWrap;
+  if (guide.parentElement !== parent) parent.append(guide);
+  guide.hidden = false;
+  const status = $('command-guide-message');
+  if (status.textContent !== message) status.textContent = message;
+  $('command-guide-example').hidden = Boolean(review) || !drawerOpen || !commandGuide.example;
+  $('command-guide-view').hidden = !review || !mapOpen && !drawerOpen;
+  const dismiss = $('command-guide-dismiss');
+  const dismissText = finished ? '完成引导' : '跳过引导';
+  if (dismiss.textContent !== dismissText) dismiss.textContent = dismissText;
+  if (!review && drawerOpen) $('pc-input').setAttribute('aria-describedby', 'command-guide-message');
+  else $('pc-input').removeAttribute('aria-describedby');
+}
+
+function guideOrder(result) {
+  if (!commandGuide || phase !== 'fight') return;
+  const order = result?.order ?? result?.calls?.find(call => call.ok && call.order)?.order;
+  if (!order?.review) return;
+  commandGuide.order = order;
+  commandGuide.moved = false;
+  mapCommand.setLessonFocus();
+  refreshCommandGuide();
+}
+
+function showGuideMarch() {
+  if (!commandGuide?.order) return;
+  closeBattleCommands();
+  V3.overview();
+  $('stage3d').focus({ preventScroll: true });
 }
 
 /* ---------------- 特效演示模式 ----------------
@@ -293,13 +392,14 @@ Engine.start = function () {
     });
     mapCommand.render(ts);
     characterControls?.refresh();
-    if (refreshUi) { refreshTop(); refreshSide(); mapCommand.refresh(); }
+    if (refreshUi) { refreshTop(); refreshSide(); mapCommand.refresh(); refreshCommandGuide(); }
   };
   this.raf = requestAnimationFrame(tick);
 };
 
 /* ---------------- 结算 ---------------- */
 function onEnd() {
+  hideCommandGuide();
   closeBattleInfo();
   closeBattleCommands();
   $('game-menu').open = $('camera-menu').open = false;
@@ -338,6 +438,8 @@ function showResult(win, draw) {
   renderBoard();
 
   $('r-note').textContent = result.note;
+  renderBattleReview();
+  $('r-unit-stats').open = false;
 
   const b = $('r-btn');
   b.textContent = win ? '继续 · 第 ' + run.wave + ' 战' : '重 新 开 始';
@@ -345,6 +447,60 @@ function showResult(win, draw) {
   $('result-ops-export').hidden = !Sim._opsLog?.snaps.length;
   window.V3?.battleCamera.clearInput();
   $('result').classList.remove('hidden');
+  $('result').querySelector('.rbox').scrollTop = 0;
+  t.focus({ preventScroll: true });
+}
+
+function renderBattleReview() {
+  const events = Sim.objectiveHistory;
+  const orders = Sim.playerOrderHistory;
+  $('r-review').hidden = !events || !orders;
+  if (!events || !orders) return;
+
+  const changes = events.filter(event => event.kind === 'capture' || event.kind === 'retake');
+  const highlights = changes.length > 4 ? [changes[0], ...changes.slice(-3)]
+    : changes.length ? changes : events.slice(-4);
+  const pointActions = { contest: '开旗', capture: '占领', retake: '反夺', failed: '开旗确认失败' };
+  const orderEnd = { cancelled: '已撤销', replaced: '已被新指令覆盖', expired: '已到期', finished: '执行结束' };
+  const pointRow = event => reviewRow(event.t, TEAM_NAMES[event.side] + pointActions[event.kind] + ' · ' + event.name,
+    '当时资源 ' + Math.floor(event.score.p) + ' : ' + Math.floor(event.score.e), event.side);
+  const orderRow = order => reviewRow(order.t,
+    order.recipient + ' · ' + order.verb + order.originalTarget
+      + (order.originalTarget === order.target ? '' : ' → ' + order.target),
+    [order.received.size + '/' + order.units.length + ' 人接令', order.arrived.size + ' 人到位', order.goal,
+      order.reassigned.size && order.end !== 'replaced' ? order.reassigned.size + ' 人曾被改派' : '',
+      orderEnd[order.end] ?? '结算时仍有效'].filter(Boolean).join(' · '));
+
+  $('r-no-objectives').hidden = events.length > 0;
+  $('r-no-orders').hidden = orders.length > 0;
+  $('r-objectives').replaceChildren(...highlights.map(pointRow));
+  $('r-orders').replaceChildren(...orders.slice(-2).map(orderRow));
+  const timeline = $('r-all-objectives');
+  timeline.open = false;
+  timeline.hidden = events.length <= highlights.length;
+  timeline.querySelector('summary').textContent = '完整据点时间线（' + events.length + ' 条）';
+  timeline.querySelector('ol').replaceChildren(...(timeline.hidden ? [] : events.map(pointRow)));
+  const allOrders = $('r-all-orders');
+  allOrders.open = false;
+  allOrders.hidden = orders.length <= 2;
+  allOrders.querySelector('summary').textContent = '全部指令（' + orders.length + ' 条）';
+  allOrders.querySelector('ol').replaceChildren(...(allOrders.hidden ? [] : orders.map(orderRow)));
+}
+
+function reviewRow(seconds, label, detail, side) {
+  const timestamp = document.createElement('time');
+  const whole = Math.floor(seconds + 1e-6);
+  timestamp.textContent = Math.floor(whole / 60) + ':' + String(whole % 60).padStart(2, '0');
+  timestamp.dateTime = 'PT' + whole + 'S';
+  const text = document.createElement('span');
+  text.textContent = label;
+  const meta = document.createElement('small');
+  meta.textContent = detail;
+  text.append(meta);
+  const row = document.createElement('li');
+  if (side) row.dataset.side = side;
+  row.append(timestamp, text);
+  return row;
 }
 
 /* ---------------- 结算：逐人统计 ---------------- */
@@ -626,7 +782,10 @@ function buildRaidFrame(force, sim = Sim) {
   /* 团队框架任何时候可用（包括托管中）：玩家命令优先生效，AI 兜底 */
 }
 function showRaidResult(sim, res, announce = true) {
-  if (announce) battleAudio?.result(res);
+  if (announce) {
+    battleAudio?.result(res);
+    guideOrder(res);
+  }
   if (!res || !res.message) return;
   const feed = $('pc-feed');
   if (!feed) return;
@@ -1268,14 +1427,16 @@ function closeBattleCommands(restoreFocus = false) {
     $('battle-command-open').setAttribute('aria-expanded', 'false');
     if (restoreFocus) $('battle-command-open').focus({ preventScroll: true });
   }
-  if (!battleWrap.hasAttribute('data-command-open')) return;
-  closeRaidMenu();
-  battleWrap.removeAttribute('data-command-open');
-  battleWrap.style.removeProperty('--battle-keyboard-inset');
-  battleWrap.style.removeProperty('--battle-visible-height');
-  const trigger = $('battle-command-open');
-  trigger.setAttribute('aria-expanded', 'false');
-  if (restoreFocus) trigger.focus({ preventScroll: true });
+  if (battleWrap.hasAttribute('data-command-open')) {
+    closeRaidMenu();
+    battleWrap.removeAttribute('data-command-open');
+    battleWrap.style.removeProperty('--battle-keyboard-inset');
+    battleWrap.style.removeProperty('--battle-visible-height');
+    const trigger = $('battle-command-open');
+    trigger.setAttribute('aria-expanded', 'false');
+    if (restoreFocus) trigger.focus({ preventScroll: true });
+  }
+  refreshCommandGuide();
 }
 
 function refreshBattleCommandTrigger() {
@@ -1308,6 +1469,7 @@ function bindBattleCommands() {
       dialog.showModal();
       mapCommand.show(dialog, Sim, mode);
       trigger.setAttribute('aria-expanded', 'true');
+      refreshCommandGuide();
       return;
     }
     battleWrap.setAttribute('data-command-open', '');
@@ -1315,6 +1477,7 @@ function bindBattleCommands() {
     alignDrawer();
     sidebar.scrollTop = 0;
     close.focus({ preventScroll: true });
+    refreshCommandGuide();
   });
   close.addEventListener('click', () => closeBattleCommands(true));
   $('map-command-close').addEventListener('click', () => closeBattleCommands(true));
@@ -1325,6 +1488,7 @@ function bindBattleCommands() {
   touchPlay.addEventListener('change', () => {
     closeBattleCommands(true);
     refreshBattleCommandTrigger();
+    refreshCommandGuide();
   });
   viewport?.addEventListener('scroll', alignDrawer);
   viewport?.addEventListener('resize', () => {
@@ -1367,7 +1531,17 @@ function bindNativeGestures() {
 }
 
 function bind(zoomStep) {
-  $('prep-watch').addEventListener('click', finishPrep);
+  try { commandGuideSeen = localStorage.getItem(COMMAND_GUIDE_KEY) === '1'; } catch {}
+  $('prep-watch').addEventListener('click', () => { closeBattleCommands(); finishPrep(); });
+  $('prep-command').addEventListener('click', () => startCommanding());
+  $('btn-command-guide').addEventListener('click', () => startCommanding(true));
+  $('command-guide-dismiss').addEventListener('click', dismissCommandGuide);
+  $('command-guide-example').addEventListener('click', () => {
+    const input = $('pc-input');
+    input.value = commandGuide.example;
+    input.focus();
+  });
+  $('command-guide-view').addEventListener('click', showGuideMarch);
   $('prep-lineup').addEventListener('click', openLineup);
   bindDisclosures();
   bindOpsExport();
@@ -1556,7 +1730,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     if (!battleAudio) $('btn-music').querySelector('i').textContent = '不可用';
     characterControls.onTargetChange = () => battleAudio?.effect('select');
     mapCommand = new MapCommand($('map-command-interface'), () => Boolean(Sim?.supportsPlayerCommand),
-      (sim, selection, result) => battleAudio?.result(result), togglePlayerDelegate,
+      (sim, selection, result) => { battleAudio?.result(result); guideOrder(result); }, togglePlayerDelegate,
       cls => RAID_CLASS_COLORS[cls] || CLASSES[cls].color);
     mapCommand.onFeedback = name => battleAudio?.effect(name);
     touchPlay = V3.battleCamera.touchPlay;
