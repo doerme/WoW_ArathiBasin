@@ -108,40 +108,7 @@ test('地图令走常规优先级，后发的同级文字令只覆盖其受领�
   const text = sim.playerCommand('#' + warrior.id + ' 防守 马厩');
   assert.equal(text.ok, true);
   assert.equal(ground.order.status, 'expired');
-  assert.equal(ground.order.review.end, 'replaced');
-  assert.equal(ground.order.review.received.size, 0);
   assert.deepEqual(text.order.units, [warrior.id]);
-});
-
-test('指令复盘区分下达、接令、到位与撤销，并在对局重置时清空', () => {
-  const sim = start();
-  const first = add(sim);
-  const second = add(sim);
-  const stable = sim.nodes.find(node => node.id === 'st');
-  stable.owner = 'p';
-  const { order } = sim.playerMapOrder(squad(0), stable.i);
-  const [review] = sim.playerOrderHistory;
-  assert.equal(review, order.review);
-  assert.deepEqual(review.units, [first.id, second.id]);
-  assert.equal(review.received.size, 0);
-  assert.equal(review.arrived.size, 0);
-
-  second.ccT = 10;
-  Object.assign(second, { x: stable.x, y: stable.y });
-  sim.t = 3;
-  sim.resolveOrders();
-  assert.deepEqual([...review.received.keys()], [first.id]);
-  assert.equal(review.arrived.size, 0);
-  Object.assign(first, { x: stable.x, y: stable.y });
-  sim.t = 4;
-  sim.resolveOrders();
-  assert.deepEqual([...review.arrived], [first.id]);
-  assert.equal(sim.raidCancelSquadOrder('p', 0).ok, true);
-  assert.equal(review.end, 'cancelled');
-  assert.equal(sim.playerOrderHistory.length, 1);
-  assert.equal(review.goal, null);
-  sim.reset();
-  assert.deepEqual(sim.playerOrderHistory, []);
 });
 
 test('峡谷和霜狼接收字符串据点 ID，目标解析携带楼层', () => {

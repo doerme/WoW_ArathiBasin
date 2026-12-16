@@ -2617,15 +2617,6 @@ var Simulation = {
       return { ok: false, message: msg };
     }
     this.cmdStat.playerIssued++;
-    if (side === 'p' && this.playerOrderHistory && !p.inherited) {
-      const target = tgtPos?.name || '地图落点';
-      o.review = {
-        t: this.t, recipient: p.matched, verb: this.verbText(o.verb), target, originalTarget: target,
-        units: o.units.slice(), received: new Map(), arrived: new Set(),
-        goal: null, reassigned: new Set(), end: null,
-      };
-      this.playerOrderHistory.push(o.review);
-    }
     /* 回执列出受令人职业：谁接到命令一目了然。
        「潜行」筛选只会选潜行系（盗贼/浩劫）——其他单位去同一据点
        是 AI 指挥官或调度器自己的安排，回执写清楚免得算到玩家头上。 */
@@ -2711,7 +2702,7 @@ var Simulation = {
     if (order && !u.dead) {
       inherited = this.issuePlayerOrder({ ok: true, units: [id], verb: order.verb,
         node: order.node, matched: (g + 1) + '队继承', text: '编队继承 ' + (g + 1) + '队',
-        reason: '编队继承', squad: g, inherited: true }, side);
+        reason: '编队继承', squad: g }, side);
     }
     this.pushReport('player', '编队：' + ((CLASSES[u.cls] || {}).name || u.cls)
       + ' → ' + (g + 1) + '队', { source: 'player', ok: true, squad: g });
@@ -2786,10 +2777,7 @@ var Simulation = {
       count++;
     }
     const squadOrder = this.orders.find(o => o.id === rec.orderId);
-    if (squadOrder) {
-      squadOrder.status = 'done';
-      if (squadOrder.review) squadOrder.review.end = 'cancelled';
-    }
+    if (squadOrder) squadOrder.status = 'done';
     /* 该队及由该队派出的个人令一起撤销 */
     for (const id of Object.keys(this.raidUnitOrders[side])) {
       const r = this.raidUnitOrders[side][id];
@@ -2797,10 +2785,7 @@ var Simulation = {
       const u = this.unitById(Number(id));
       if (u && u.order && u.order.id === r.orderId) { u.order = null; u.orderReflexT = 0; u.taskT = this.t; }
       const oo = this.orders.find(o => o.id === r.orderId);
-      if (oo) {
-        oo.status = 'done';
-        if (oo.review) oo.review.end = 'cancelled';
-      }
+      if (oo) oo.status = 'done';
       delete this.raidUnitOrders[side][id];
       count++;
     }
@@ -2820,10 +2805,7 @@ var Simulation = {
     const u = this.unitById(id);
     const o = this.orders.find(x => x.id === rec.orderId);
     if (u && u.order && o && u.order.id === o.id) { u.order = null; u.orderReflexT = 0; }
-    if (o) {
-      o.status = 'done';
-      if (o.review) o.review.end = 'cancelled';
-    }
+    if (o) o.status = 'done';
     delete this.raidUnitOrders[side][id];
     const cls = (u && (CLASSES[u.cls] || {}).name) || '单位';
 
@@ -2896,7 +2878,6 @@ var Simulation = {
       if (keep.length !== prev.units.length) {
         for (const id of prev.units) {
           if (covered.has(id)) {
-            if (prev.review?.units.includes(id)) prev.review.reassigned.add(id);
             const u = this.unitById(id);
             if (u && u.order === prev) u.order = null;
           }
@@ -2905,7 +2886,6 @@ var Simulation = {
       }
       if (!prev.units.length) {
         prev.status = 'expired';
-        if (prev.review) prev.review.end = 'replaced';
         if (prev.source === 'ai_commander' && o.source === 'player') overridden++;
         if (this.cmdIntent[prev.side] && this.cmdIntent[prev.side].node === prev.node) {
           // 意图只记录引用特征，命令撤销时由下一轮思考重建
@@ -3000,10 +2980,6 @@ var Simulation = {
   /* 命令落地：钉岗位但不进 setTask 的惯性/回摆账本 ——
      否则「刚换岗 12 秒强惯性 + 离岗回摆惩罚」会把刚下的命令顶回原岗位。 */
   applyOrderTask(u, node) {
-    const review = u.order?.review;
-    if (review?.units.includes(u.id) && !review.received.has(u.id)) {
-      review.received.set(u.id, { x: u.x, y: u.y });
-    }
     u.task = node;
     u.lastTask = node;
     u.lastOrderNode = node;          // 选人连续性：下次同点任务优先还是他
@@ -3127,20 +3103,15 @@ var Simulation = {
         this.applyOrderTask(u, o.node);
       }
       const move = o.verb === 'move';
-      const orderNode = o.node;
-      const n = move ? orderNode : this.commandTargetOf(orderNode);
+      const n = move ? o.node : this.commandTargetOf(o.node);
       if (n) {
         for (const id of o.units) {
-          const reviewArrival = o.review?.received.has(id) && !o.review.arrived.has(id);
-          if (o.arrived[id] && !reviewArrival) continue;
+          if (o.arrived[id]) continue;
           const u = this.unitById(id);
           if (!u || u.dead) continue;
           const reached = move ? u.order === o && this.groundOrderReached(u, n)
             : dist(u.x, u.y, n.x, n.y) <= n.r + 12;
-          if (reviewArrival && reached && u.order === o && (move || this.orderAtObjective?.(u, n))) {
-            o.review.arrived.add(id);
-          }
-          if (reached && !o.arrived[id]) {
+          if (reached) {
             o.arrived[id] = this.t;
             this.cmdStat.arrived++;
             if (this.t - o.startAt <= 12) this.cmdStat.fastArrive++;
@@ -3177,10 +3148,6 @@ var Simulation = {
                 const oldName = tn.name;
                 o.node = best.i;
                 o.waitSince = this.t;
-                if (o.review) {
-                  o.review.target = best.name;
-                  o.review.arrived.clear();
-                }
                 for (const u of squad) this.applyOrderTask(u, best.i);
                 for (const rec of (this.raidOrders[o.side] || []))
                   if (rec && rec.orderId === o.id) rec.node = best.i;
@@ -3199,10 +3166,6 @@ var Simulation = {
           : this.orderAchieved(o, n);
         if (verdict) {
           o.achieved = true;
-          if (o.review && o.node === orderNode) {
-            o.review.goal = move ? '已抵达地图落点'
-              : n.assaultBy === o.side ? '我方曾开旗' : '我方曾控制据点';
-          }
           this.cmdStat.achieved++;
           if (o.source === 'player') this.cmdStat.playerAchieved++;
           this.pushReport('result', verdict + '，命令达成',
@@ -3218,7 +3181,6 @@ var Simulation = {
           || (o.achieved && o.releaseOnAchievement !== false && (o.verb === 'assault' || o.verb === 'steal')
               && (o.source !== 'player' || settled))) {
         o.status = 'done';
-        if (o.review) o.review.end = this.t >= o.until ? 'expired' : 'finished';
         if (!o.achieved) this.cmdStat.expired++;
         for (const id of o.units) {
           const u = this.unitById(id);

@@ -47,30 +47,17 @@ export const arathiMode = {
   feed: sim => sim.events,
 
   result(sim, win, draw) {
-    const taken = sim.nodes.filter(node => node.owner === 'p' && !node.assaultBy).length;
-    const { p, e } = sim.score;
-    const winner = win ? '联盟' : '部落';
-    const cause = draw ? '时间结束，双方资源持平。' : sim.reason === 'score'
-      ? winner + '先达到 ' + sim.scoreTarget + ' 资源。'
-      : '时间结束，' + winner + '领先 ' + Math.floor(Math.abs(p - e)) + ' 资源。';
-    const winnerSide = win ? 'p' : 'e';
-    const loserSide = win ? 'e' : 'p';
-    const leaders = sim.nodes.map(node => ({ node, lead: node.resources[winnerSide] - node.resources[loserSide] }))
-      .sort((a, b) => b.lead - a.lead);
-    const resourceLeader = leaders[0];
-    let contribution = '';
-    if (!draw && resourceLeader?.lead > 0) {
-      const { node, lead } = resourceLeader;
-      contribution = winner + '在' + node.name + '的资源优势最大，在该点多得 ' + lead
-        + ' 资源（联盟 ' + node.resources.p + '，部落 ' + node.resources.e + '）。';
-    }
+    const taken = sim.nodes.filter(node => node.owner === 'p').length;
     return {
       title: draw ? '平 局' : win ? '据 点 控 制 成 功' : '据 点 失 守',
       rows: [
-        ['资源', Math.floor(p) + ' : ' + Math.floor(e)],
-        ['终场稳定据点', taken + ' / ' + sim.nodes.length],
+        ['资源', Math.floor(sim.score.p) + ' : ' + Math.floor(sim.score.e)],
+        ['控制据点', taken + ' / ' + sim.nodes.length],
       ],
-      note: cause + contribution,
+      note: win
+        ? (taken >= 4 ? '四点半场全握在手里，这一战打得干净。' : taken >= 3
+          ? '三点开局，部落被压回自家门口。' : '险胜，最后靠资源堆过去的。')
+        : draw ? '资源咬得太紧，谁也没拿下。' : '五个点被部落轮着抢，下一战换套阵容试试。',
     };
   },
 

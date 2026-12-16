@@ -346,15 +346,12 @@ var ArathiRules = {
 
   resetObjectives() {
     this.flags = null;
-    this.objectiveHistory = [];
-    this.playerOrderHistory = [];
     arathiGraveyardRoutes ??= buildArathiGraveyardRoutes();
     this.resTick = 0.5;
     this.startGatesClosed = true;
     this.nodes = ArathiMap.nodes.map((n, i) => ({
       i, ...n,
       owner: null,
-      resources: { p: 0, e: 0 },
       /* capBy / capT / capNeed 现在只是「领先者聚合」，给 AI 和侧栏看；
          真正的进度在每个人的 u.capT 上。capCount 是同时读条的人数。 */
       capT: 0, capNeed: CAP_NEUTRAL, capBy: null, capSide: null, capCount: 0,
@@ -3475,7 +3472,6 @@ var ArathiRules = {
           if (this.t - n._vacT >= 3) {
             const as = n.assaultBy;
             n.assaultBy = null; n.assaultUntil = 0; n._vacT = 0; n.lockT = 1.6;
-            this.recordObjective('failed', n, as);
             this.pushEvent((as === 'p' ? '联盟' : '部落') + '确认失败 · ' + n.name
               + '（开旗方无人守旗）');
           }
@@ -3496,14 +3492,12 @@ var ArathiRules = {
           n.assaultBy = null; n.assaultUntil = 0;
           n.capAt = this.t;
           this.allocTimer = 0;
-          this.recordObjective('capture', n, n.owner);
           this.onObjectiveSound?.('capture', n.owner);
           this.pushEvent((n.owner === 'p' ? '联盟' : '部落') + '完全占领 · ' + n.name,
             this.SIDE_COLOR[n.owner]);
         } else {
           const as = n.assaultBy;
           n.assaultBy = null; n.assaultUntil = 0; n.lockT = 1.6;
-          this.recordObjective('failed', n, as);
           this.pushEvent((as === 'p' ? '联盟' : '部落') + '确认失败 · ' + n.name
             + '（开旗方无人守旗）');
         }
@@ -3519,23 +3513,12 @@ var ArathiRules = {
     this.updateResourceScore(dt);
   },
 
-  recordObjective(kind, node, side) {
-    this.objectiveHistory.push({ t: this.t, kind, name: node.name, side, score: { ...this.score } });
-  },
-
-  orderAtObjective(unit, node) {
-    return ArathiMap.layerAt(unit.x, unit.y) === ArathiMap.layerAt(node.x, node.y);
-  },
-
   updateResourceScore(dt) {
     this.resTick -= dt;
     if (this.resTick <= 0) {
       this.resTick += RES_TICK;
       for (const n of this.nodes) {
-        if (n.owner && !n.assaultBy) {
-          this.score[n.owner] += RES_PER_NODE;
-          n.resources[n.owner] += RES_PER_NODE;
-        }
+        if (n.owner && !n.assaultBy) this.score[n.owner] += RES_PER_NODE;
       }
     }
   },
@@ -3620,7 +3603,6 @@ var ArathiRules = {
     if (n.owner === side) {
       n.assaultBy = null; n.assaultUntil = 0;
       n.lockT = 1.6;
-      this.recordObjective('retake', n, side);
       this.onObjectiveSound?.('repel', side);
       this.pushEvent((side === 'p' ? '联盟' : '部落') + '成功反夺 · ' + n.name,
         this.SIDE_COLOR[side]);
@@ -3631,7 +3613,6 @@ var ArathiRules = {
         this.relocateGraveyardQueue(n);
         this.cmdThinkT[n.owner] = this.t;
       }
-      this.recordObjective('contest', n, side);
       this.onObjectiveSound?.('contest', side);
       this.pushEvent((side === 'p' ? '联盟' : '部落') + '率先开旗 · ' + n.name
         + '，' + this.assaultWindow + ' 秒内守住才算数', this.SIDE_COLOR[side]);
